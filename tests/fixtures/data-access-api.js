@@ -14,7 +14,8 @@ export const DATA_ACCESS_TABLES = {
   entries: 'da_entries',
   labels: 'da_labels',
   entryLabels: 'da_entry_labels',
-  jobs: 'da_jobs'
+  jobs: 'da_jobs',
+  events: 'da_events'
 }
 
 /**
@@ -122,7 +123,24 @@ export async function createDataAccessApi (knex, { storage = storageMode.mode, e
     tableName: 'da_jobs'
   })
 
-  for (const [resource, table] of [['da_accounts', 'da_accounts'], ['da_entries', 'da_entries'], ['da_labels', 'da_labels'], ['da_entry_labels', 'da_entry_labels'], ['da_jobs', 'da_jobs']]) {
+  // An audit trail: distinctValues lists its actors along (workspace_id, actor).
+  await api.addResource('da_events', {
+    schema: {
+      id: { type: 'id' },
+      actor: { type: 'string', nullable: true, max: 40, indexed: true },
+      kind: { type: 'string', required: true, max: 20, search: true },
+      workspace_id: { type: 'string', required: true, max: 40 },
+      access_group: { type: 'string', required: true, max: 20 },
+      ...(storage === 'anyapi' ? {} : { payload: { type: 'blob', maxBytes: 100, nullable: true } }),
+      secret: { type: 'string', nullable: true, hidden: true }
+    },
+    autofilter: 'workspace',
+    rowPolicy: 'groupVisibility',
+    indexes: [{ columns: ['workspace_id', 'actor'] }],
+    tableName: 'da_events'
+  })
+
+  for (const [resource, table] of [['da_accounts', 'da_accounts'], ['da_entries', 'da_entries'], ['da_labels', 'da_labels'], ['da_entry_labels', 'da_entry_labels'], ['da_jobs', 'da_jobs'], ['da_events', 'da_events']]) {
     if (storage === 'knex') await api.resources[resource].createKnexTable()
     mapTable(knex, api, table, resource)
   }

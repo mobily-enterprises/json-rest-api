@@ -238,6 +238,44 @@ the caller may see, or scope it with its own `scopedQuery`.
 own code produces. On MySQL and MariaDB both builders take `forceIndex(...names)`
 for the table they read (see the lock section below).
 
+## distinctValues
+
+An activity filter over a large audit trail wants the distinct actors. A
+`DISTINCT` reads every event; one query per actor costs a round trip each.
+`distinctValues(params, context)` lists the distinct non-null values of one
+stored field among the rows the caller may query, ascending, in pages:
+
+```js
+const actors = []
+let after
+let more = true
+while (more) {
+  const page = await api.resources.events.distinctValues({ field: 'actor', after, limit: 50 }, context)
+  actors.push(...page.values)
+  after = page.values.at(-1)
+  more = page.more
+}
+```
+
+It applies the ownership filters, the row policy (`queryPurpose` `'report'`)
+and `filters` (validated as `query` validates them), and needs `query`
+permission. `after` is the last value of the previous page; `limit` defaults to
+`queryDefaultLimit` and cannot exceed `queryMaxLimit`. NULL is never listed. A
+field that is not a plain stored scalar (a blob, a virtual, computed,
+polymorphic or hidden field, one with a getter or storage serializer) is
+refused before any statement.
+
+It runs one statement. On PostgreSQL and SQLite each step of a recursive query
+reads the scoped rows and takes the first value after the previous one: one
+index jump per value, so the cost follows the values returned, not the events
+stored. On MySQL and MariaDB it groups by the field and the pinned ownership
+columns, read as a loose index scan. Either way it needs an index on the
+equality-bound columns followed by the field, such as
+`indexes: [{ columns: ['home_id', 'actor'] }]`. On MySQL and MariaDB a row
+policy or filter on a column outside that index, or AnyAPI storage (whose
+owner slot has no index), makes it read the owner's rows instead: still
+correct, still one statement.
+
 ## queryAll
 
 `query` returns one page. `queryAll(params, context)` returns every matching

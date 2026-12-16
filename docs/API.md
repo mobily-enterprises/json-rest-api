@@ -84,6 +84,7 @@ a separate context for each enlisted operation. See [transaction support](#trans
    - [AGGREGATE - Grouped Totals](#aggregate---grouped-totals)
 3. [Data-Access Methods](#data-access-methods)
    - [scopedQuery - Scoped Read-Only Builder](#scopedquery---scoped-read-only-builder)
+   - [distinctValues - Distinct Values by Index Skip](#distinctvalues---distinct-values-by-index-skip)
    - [queryAll - Every Matching Record](#queryall---every-matching-record)
    - [Many-Row Writes](#many-row-writes)
    - [lockByIds, lockWhere and claim - Row Locks](#lockbyids-lockwhere-and-claim---row-locks)
@@ -1343,6 +1344,78 @@ builder over a table it hints that table. It takes plain index names
 (letters, digits, `_` and `$`, at most 64), sets the hint once, changes no
 clone or builder it reads from, and throws a `TypeError` on PostgreSQL and
 SQLite, which have no index hints.
+
+### distinctValues - Distinct Values by Index Skip
+
+```javascript
+const { values, more } = await api.resources.events.distinctValues(
+  { field, after, limit, filters, transaction }, context)
+```
+
+Resolves to the distinct non-null values of one stored field among the rows
+the caller may query (ownership filters, row policy with `queryPurpose`
+`'report'`, and the search `filters`, validated as `query` validates them),
+in ascending order, strictly after `after`, at most `limit` of them. `more` is
+true when another value follows; NULL is never listed. It lists the actors of a
+large audit trail, say, for an activity filter, without a `DISTINCT` that reads
+every event and without one query per value.
+
+| Parameter | Default | Meaning |
+| --- | --- | --- |
+| `field` | | The stored field whose values are listed |
+| `after` | | The last value of the previous page; a string, number or boolean |
+| `limit` | `queryDefaultLimit` | Values per call, an integer from 1 to `queryMaxLimit` |
+| `filters` | | Search filters, validated as `query` validates them |
+| `transaction` | | Knex transaction to read in |
+
+The caller needs `query` permission (`checkPermissions` runs with method
+`'query'`; its `originalContext` has `distinctValues: true`). Before any
+statement it refuses, as a `RestApiValidationError`, unknown options, a `limit`
+out of range, an `after` that is not a string, number or boolean, and a `field`
+that is unknown, a blob, virtual, computed, polymorphic, hidden, of a
+non-scalar type, or has a getter or a storage serializer.
+
+```javascript
+const actors = []
+let after
+let more = true
+while (more) {
+  const page = await api.resources.events.distinctValues(
+    { field: 'actor', after, limit: 50 }, context)
+  actors.push(...page.values)
+  after = page.values.at(-1)
+  more = page.more
+}
+```
+
+It runs one statement. On PostgreSQL and SQLite it is a recursive query whose
+first step and every repeated step read the scoped rows (through the scoped
+builder, never a hand-named table) and take the first value after the previous
+one (`> previous ORDER BY field LIMIT 1`): one index jump per value, so its cost
+follows the values returned, not the history stored. On MySQL and MariaDB it
+groups by the field, plus the ownership columns the autofilter pins to one
+owner: these leave the groups unchanged but let the server read the index they
+lead as a loose index scan (`Using index for group-by`).
+
+It needs an index whose columns are the equality-bound columns (the ownership
+column, equality filters) followed by the field:
+
+```javascript
+indexes: [{ columns: ['home_id', 'actor'] }]
+```
+
+Limits:
+
+- On MySQL and MariaDB the loose index scan needs every condition on index
+  columns. A row policy or filter on another column makes the read scan the
+  owner's rows; it is still correct and still one statement.
+- A shared-rows autofilter (owner or NULL) pins no single owner, so it is not
+  grouped by.
+- On AnyAPI storage declare the field `indexed: true`, which gives it an
+  indexed slot. With MySQL or MariaDB the owner lives in an unindexed slot,
+  so the cost follows the owner's rows. PostgreSQL and SQLite still jump along
+  AnyAPI's `(tenant_id, resource, slot)` index, each step passing over other
+  owners' rows of the same tenant and resource that sit between two values.
 
 ### queryAll - Every Matching Record
 

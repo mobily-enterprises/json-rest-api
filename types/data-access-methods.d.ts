@@ -94,6 +94,17 @@ export interface DataAccessMethods<
 > {
   // Resolves to { query }: a builder is thenable, so it cannot be the promise's value.
   scopedQuery(params?: ScopedQueryParams, context?: Context): Promise<{ query: ReadOnlyQueryBuilder }>
+  // The distinct non-null values of one stored field among the visible rows, ascending, after
+  // `after`, at most `limit`; one statement whose steps jump along the field's index.
+  distinctValues<Field extends Extract<keyof Fields, string>>(params: {
+    field: Field
+    // The last value of the previous page.
+    after?: string | number | boolean
+    // 1 to queryMaxLimit; default queryDefaultLimit.
+    limit?: number
+    filters?: Record<string, unknown>
+    transaction?: Knex.Transaction
+  }, context?: Context): Promise<{ values: Array<NonNullable<Fields[Field]>>; more: boolean }>
   queryAll<Format extends ResourceFormat = DefaultFormat>(params?: {
     transaction?: Knex.Transaction
     format?: Format

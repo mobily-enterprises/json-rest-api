@@ -1,0 +1,149 @@
+# Subsystems
+
+## `package` Package and tooling
+
+Owns the published package's front door and everything around the library code
+that is not runtime behavior. `index.js` re-exports the public plugins, runtime,
+errors and helpers as named ESM exports, and `index.d.ts` with `types/` carries
+the public TypeScript contract that downstream consumers such as JSKIT compile
+against. `scripts/` holds the development tooling: the native database runner
+that starts disposable PostgreSQL, MySQL, MariaDB and Redis servers, query-budget
+and stress measurements, documentation checks that execute the guides, package
+and public-type checks, and the Jekyll documentation build. `examples/`,
+`quickTest.js`, `docs/` and `tests/` also live under this root. It depends on
+every other subsystem only by re-exporting or exercising them.
+
+### Source
+- Directory `.`
+
+### Program
+- `genesis/program/package/public-entry.md`
+- `genesis/program/package/maintenance-scripts.md`
+
+### Data owned
+- Nothing.
+
+### Data used
+- Nothing.
+
+## `runtime` Runtime and errors
+
+Owns the `JsonRestApi` instance that every plugin installs into: resource
+registration, the `api.resources` surface, managed transactions and their
+outcome callbacks, logging, and the typed error classes and formatters that
+every operation reports failures with. It also owns the system context used
+for population-wide work such as jobs. Plugins in `resource-api`, `connectors`
+and storage build on these seams rather than defining their own.
+
+### Source
+- Directory `lib`
+
+### Program
+- `genesis/program/runtime/json-rest-api.md`
+- `genesis/program/runtime/errors.md`
+- `genesis/program/runtime/system-context.md`
+
+### Data owned
+- Nothing.
+
+### Data used
+- Nothing.
+
+## `resource-api` Resource API and plugins
+
+Owns the REST API core and its optional plugins. `RestApiPlugin` compiles
+resource schemas and relationships, registers the resource methods (query,
+get, related reads, aggregates, scoped reads, single and many-row writes,
+relationship writes) and runs their hooks, permissions and transactions. The
+two storage plugins persist resources either in ordinary Knex tables or in the
+canonical AnyAPI store, through shared storage adapters, query builders and
+write helpers under `plugins/core/lib`. Optional plugins add autofilters, row
+policies, query projections, labels, positioning, bulk operations, CORS, file
+uploads and Socket.IO live updates. HTTP transport belongs to `connectors`,
+the AnyAPI registry to `anyapi`, and file storage backends to `file-storage`.
+The library declares no tables of its own: applications define them through
+their resources, and the AnyAPI registry's tables are created by
+`ensureAnyApiSchema` in the application's database.
+
+### Source
+- Directory `plugins/core`
+
+### Program
+- `genesis/program/resource-api/rest-api-plugin.md`
+- `genesis/program/resource-api/reads.md`
+- `genesis/program/resource-api/writes.md`
+- `genesis/program/resource-api/many-row-writes.md`
+- `genesis/program/resource-api/bulk-operations.md`
+- `genesis/program/resource-api/knex-storage.md`
+- `genesis/program/resource-api/anyapi-storage.md`
+- `genesis/program/resource-api/autofilter.md`
+- `genesis/program/resource-api/row-policy.md`
+- `genesis/program/resource-api/query-projections.md`
+- `genesis/program/resource-api/labels.md`
+- `genesis/program/resource-api/positioning.md`
+- `genesis/program/resource-api/cors.md`
+- `genesis/program/resource-api/file-handling.md`
+- `genesis/program/resource-api/socketio.md`
+
+### Data owned
+- Nothing.
+
+### Data used
+- Nothing.
+
+## `connectors` HTTP connectors
+
+Owns the Express (4 and 5) and Fastify connectors that expose resource
+methods and custom routes over HTTP: route registration, request and query
+parsing, multipart detection, conditional-request validators, transport
+schemas and the mapping of library errors to HTTP responses. It calls the
+`resource-api` methods and never reaches storage directly.
+
+### Source
+- Directory `plugins/core/connectors`
+
+### Program
+- `genesis/program/connectors/express.md`
+- `genesis/program/connectors/fastify.md`
+
+### Data owned
+- Nothing.
+
+### Data used
+- Nothing.
+
+## `anyapi` AnyAPI registry
+
+Owns the canonical AnyAPI store's registry: stored resource definitions,
+field slots and their capacity, schema synchronisation, the canonical link
+store for relationships, and `ensureAnyApiSchema`, which creates the store's
+tables. The AnyAPI storage plugin in `resource-api` reads and writes through it.
+
+### Source
+- Directory `plugins/core/lib/anyapi`
+
+### Program
+- `genesis/program/anyapi/registry.md`
+
+### Data owned
+- Nothing.
+
+### Data used
+- Nothing.
+
+## `file-storage` File storage backends
+
+Owns the storage adapters that the file-handling plugin saves uploaded files
+through; the library ships `LocalStorage` for the local disk.
+
+### Source
+- Directory `plugins/storage`
+
+### Program
+- `genesis/program/file-storage/local-storage.md`
+
+### Data owned
+- Nothing.
+
+### Data used
+- Nothing.

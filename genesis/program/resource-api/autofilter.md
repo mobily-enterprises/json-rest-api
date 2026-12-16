@@ -1,0 +1,25 @@
+# Autofilter ownership scoping
+
+Multi-tenant and per-user data must never leak across owners, whichever route reads or writes it. Autofilter declares ownership fields per resource, narrows every Knex query to the resolved owner, and stamps or checks those fields on writes.
+
+## Sources
+
+- Main: `plugins/core/rest-api-autofilter-plugin.js`
+- `plugins/core/lib/querying/query-constraint.js`
+- `plugins/core/lib/querying/storage-adapter-utils.js`
+- `lib/system-context.js`
+
+## Public contract
+
+- `AutoFilterPlugin` (name `autofilter`) depends on `rest-api` and either `rest-api-knex` or `rest-api-anyapi-knex`; throws at install without `api.knex.instance`.
+- Options: `resolvers` (name to function; non-functions throw) and `presets` (name to filter array or `{ filters }`); a `public` preset with no filters always exists.
+- Resource option `autofilter`: a preset name, an array of filters, or `{ preset, filters }`. Each filter has `field` (a persisted schema field), `resolve`/`resolver` (registered name or function), `required` (default true) and `shared` (boolean; shared fields must be nullable and NULL marks a row every owner can read).
+- `schema:compiled` stores the compiled config on `schemaInfo.autofilter` and `schemaInfo.ownershipFields`. Unknown fields, resolvers or presets throw.
+- `knexQueryFiltering` adds `WHERE field = owner` (or `IS NULL`) and records the owner for later writes. Shared filters let reads also see NULL rows, but writes, locks and claims see only the owner's rows. System contexts (`createSystemContext`) are not narrowed.
+- Writes: POST, PUT and postMany stamp missing owner values; PATCH only checks. A conflicting attribute or relationship value fails with `RestApiValidationError` (rule `autofilter_consistency`). A required resolver returning `undefined` throws code `REST_API_AUTOFILTER_CONTEXT`. Creating a shared (NULL-owner) row, or changing, deleting or relinking one, outside a system context throws `RestApiResourceError` subtype `forbidden`. System-context creates must set every ownership field explicitly (rule `system_ownership_required`).
+- `api.autofilter.getConfig()` and `getScopeConfig(scopeName)` report presets, resolvers and per-resource filters.
+
+## Implementation map
+
+- `normalizeFilterDefinition` maps `belongsTo` fields to their relationship input path, so ownership is checked on `data.relationships`.
+- `recordWriteCondition` (query constraint) carries the owner from a scoped read into the write that follows it; `ANY_OWNER` excludes shared rows when an optional owner did not resolve.

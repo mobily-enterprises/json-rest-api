@@ -1,0 +1,27 @@
+# API runtime and resource registry
+
+Every feature of the library is a plugin installed on one `JsonRestApi` instance. The runtime exists so plugins, resources and hooks share one small, explicit contract: a named API with options, a logger, shared `vars`/`helpers`, a hook pipeline and a registry of resources, without the runtime itself knowing anything about HTTP, storage or JSON:API.
+
+## Sources
+
+- Main: `lib/runtime/json-rest-api.js`
+- `lib/error-context.js`
+- `lib/knex-transaction.js`
+
+## Public contract
+
+- `new JsonRestApi({ name, logger, ...options })`: `options` are frozen into `api.options`; `api.log` exposes `trace`..`fatal` that forward to the given logger (missing levels are no-ops). Passing `log` or `logging` throws a `TypeError`.
+- `api.use(plugin, pluginOptions)`: a plugin is `{ name, install, dependencies? }`. Installing the same name twice, or before a dependency (an entry may be an array of alternatives) is installed, throws. `install` receives the shared handler arguments plus `pluginOptions`, `addApiMethod`, `addResourceMethod` and `addHook`. Returns the API.
+- `api.addResource(name, { hooks, methods, vars, helpers, ...scopeOptions })`: names must be valid identifiers (not `__proto__`, `prototype`, `constructor`, `then`) and unique. The resource lands in `api.resources[name]`, its `scopeOptions` are frozen, and its `vars`/`helpers` inherit live from the API's. Runs the `resource:added` hook (where plugins compile schemas and register routes), then adds the resource's own hooks. `scopeMethods` is rejected in favour of `methods`.
+- Resource methods (`api.resources.x.get(params, context)` and friends, added by plugins through `addResourceMethod`) all receive one argument object: `api`, `params`, `context`, `scope`, `scopeName`, `scopeOptions`, `scopes`, `vars`, `helpers`, `log`, `runHooks`, `hasHooks`, `hookNames`, `perRecordHooks`. `name`, `vars`, `helpers` and `scopeOptions` are reserved member names.
+- `api.customize({ hooks, methods, vars, helpers })`: adds API-wide values, resource methods and hooks; other keys throw.
+- `api.runHooks(event, context)`: runs handlers in order; a handler returning `false` stops the chain and the call returns `false`. Resource-bound handlers run only for that resource.
+- Hooks are added with `beforeFunction` or `afterFunction` (at most one, naming an existing handler) and `batch: true` to mark per-record handlers that many-row operations may skip.
+- Transactions: `api.transaction(callback)` is installed by the REST API plugin from `transactionMethod`. It opens one owned, top-level transaction through `helpers.newTransaction` (Knex storage uses `createKnexTransaction`, which leases its own connection), passes it to the callback, and commits once every library operation in it has finished. Library writes accept only such managed transactions; raw Knex transactions, savepoints and nested owners are refused with `RestApiValidationError`. A failed write marks the whole transaction failed and surfaces as `RestApiWriteError` with its `transactionOutcome`.
+
+## Implementation map
+
+- `Hooks` keeps an ordered handler list per event; `perRecord` reports handlers without a batch form so many-row writes can refuse them.
+- `#arguments` builds the shared handler argument object; resource objects use a prototype holding plugin-added methods.
+- `beginWriteTransaction`, `commitTransaction`, `rollbackAfterError` and `wrapWriteError` in `lib/error-context.js` track participants, run `afterCommit`/`afterRollback` hooks and finalizers, and record outcomes.
+- `serializableTransaction` / `readCommittedTransaction` symbols let connectors request isolation levels that HTTP input cannot select.

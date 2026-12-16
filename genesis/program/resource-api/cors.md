@@ -1,0 +1,27 @@
+# CORS
+
+Browsers on other origins need preflight answers and `Access-Control-*` headers on every API response, including errors and unknown paths. This plugin adds both through the transport-neutral route and `transport:response` hook, so it works the same on any HTTP connector.
+
+## Sources
+
+- Main: `plugins/core/rest-api-cors-plugin.js`
+- `plugins/core/connectors/lib/transport-http-helpers.js`
+- `plugins/core/connectors/lib/connector-core.js`
+
+## Public contract
+
+- `CorsPlugin` (name `rest-api-cors`, depends on `rest-api`). Install fails unless an HTTP connector has already set `vars.transport`.
+- Options (defaults): `origin` (`'*'`; also an exact string, `RegExp`, array of these, or sync/async predicate), `credentials` (`true`), `methods` (GET, POST, PUT, PATCH, DELETE, OPTIONS), `allowedHeaders` (Content-Type, Authorization, X-Requested-With, X-HTTP-Method-Override, Accept, Origin), `exposedHeaders` (X-Total-Count, X-Page-Count, Link, Location), `maxAge` (`86400`), `optionsSuccessStatus` (`204`). The resolved config is stored in `vars.cors`.
+- Adds an `OPTIONS` route on the connector's match-all path:
+  - allowed origin: `optionsSuccessStatus` with `Access-Control-Allow-Methods`, `Access-Control-Allow-Headers`, `Access-Control-Max-Age`;
+  - disallowed origin: `403` JSON:API error `CORS origin not allowed`.
+- On every response (`transport:response`):
+  - unless the policy is a pure wildcard (`origin: '*'` with `credentials: false`), `Vary: Origin` is appended even when the origin is refused;
+  - for an allowed origin, `Access-Control-Allow-Origin` is `*` in wildcard mode, otherwise the echoed request `Origin`; `Access-Control-Allow-Credentials: true` when credentials are on; `Access-Control-Expose-Headers` when non-empty.
+- A request without `Origin` is only "allowed" in pure wildcard mode. With the default `'*'` plus `credentials: true`, any present origin is echoed back with credentials allowed.
+- Disallowed origins on non-OPTIONS requests are not blocked; they simply receive no allow headers.
+
+## Implementation map
+
+- `allowRequestOrigin` memoises the decision on the context under a private symbol, set to `false` before evaluation so a throwing predicate never grants access on the error response.
+- `RegExp` origins are cloned before testing to avoid `lastIndex` state from global/sticky flags.

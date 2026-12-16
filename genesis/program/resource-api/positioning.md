@@ -1,0 +1,24 @@
+# Fractional positioning
+
+Ordered lists (boards, playlists) need stable, user-controlled ordering where moving one item does not rewrite the others. The positioning plugin stores a fractional-index string per row and computes it from the item's neighbours on each single write. It is not re-exported from `index.js`; applications import it from its plugin file.
+
+## Sources
+
+- Main: `plugins/core/rest-api-positioning-plugin.js`
+- `plugins/core/lib/fractional-positioning.js`
+- `plugins/core/lib/storage/storage-adapter.js`
+
+## Public contract
+
+- `PositioningPlugin` (name `positioning`) depends on `rest-api` and either `rest-api-knex` or `rest-api-anyapi-knex`; throws without Knex storage. Requires the `fractional-indexing` peer package.
+- Options: `field` (default `position`), `filters` (group fields; positions are independent per group), `excludeResources` (default `system_migrations`, `system_logs`), `beforeIdField` (default `beforeId`), `defaultPosition` (`'first'` or `'last'`, default last), `strategy` (only `'fractional'`), `autoIndex` (default true). `rebalanceThreshold` is rejected.
+- Install creates the `json_rest_api_positioning_locks` table. Every non-excluded resource must declare a string position field without a setter; unknown group fields throw. With `autoIndex`, table resources get `idx_<table>_positioning` on group columns plus position (failures only warn).
+- Writes: the client's position value is ignored; `beforeId` (an id, `'FIRST'`, or null for the end) chooses placement. A row write first takes a per-resource lock row for its transaction. Updates that neither move the row nor change its group keep the current position. The target named by `beforeId` must be readable through the resource's `get`; a missing one places the row at the end.
+- Failures: invalid stored keys among neighbours, or a new key longer than the field allows (`RestApiValidationError`); `postMany`, and `patchMany` touching position or `beforeId`, throw `RestApiBulkWriteUnsupportedError`.
+- Queries with no explicit sort are sorted by the position field. Comparisons use byte-order collation per dialect.
+- `api.positioning.getConfig()` and `isEnabled(scopeName)`.
+
+## Implementation map
+
+- `calculateAndSetPosition` runs on `beforeDataCallPost/Put/Patch`, locks group rows, finds the target and its predecessor, and calls `calculatePosition`.
+- `process-beforeid` (`beforeSchemaValidate`) moves `beforeId` into the context and strips position input.

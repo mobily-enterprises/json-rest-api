@@ -1,0 +1,36 @@
+# REST API plugin installation
+
+RestApiPlugin turns a hooked-api instance into a resource API: it compiles every resource's schema and relationships when the resource is added, registers the resource methods every other plugin builds on, and declares the HTTP routes that transport plugins mount. Storage is left to a separate storage plugin.
+
+## Sources
+
+- Main: `plugins/core/rest-api-plugin.js`
+- `plugins/core/rest-api-plugin-hooks/compile-resource-schemas.js`
+- `plugins/core/rest-api-plugin-hooks/validate-include-configurations.js`
+- `plugins/core/rest-api-plugin-hooks/turn-scope-init-into-vars.js`
+- `plugins/core/rest-api-plugin-hooks/register-scope-routes.js`
+- `plugins/core/rest-api-plugin-hooks/register-relationship-routes.js`
+- `plugins/core/rest-api-plugin-methods/add-route.js`
+- `plugins/core/rest-api-plugin-methods/check-permissions.js`
+- `plugins/core/rest-api-plugin-methods/release.js`
+- `plugins/core/lib/querying-writing/compile-schemas.js`
+- `plugins/core/lib/querying-writing/scope-validations.js`
+- `plugins/core/lib/querying-writing/response-options.js`
+- `plugins/core/lib/querying-writing/default-data-helpers.js`
+- `lib/error-context.js`
+
+## Public contract
+
+- Plugin options (API-wide defaults): `queryDefaultLimit`, `queryMaxLimit`, `includeDepthLimit`, `enablePaginationCounts` (default true), `format` (`'plain'` default or `'jsonapi'`), `returning` (`'full'` default, `'minimal'`, `'none'`), `idProperty` (default `'id'`) and `normalizeId`. Each may be overridden per resource in its scope options. Removed options (`inputRecord`, `simplified`, `returnFullRecord`, `isTransport` and similar) throw `RestApiValidationError`.
+- On `resource:added`, in order: polymorphic relationships are validated (`validateRelationships`); the schema is compiled into `vars.schemaInfo` (computed fields, search schema, query fields, relationships, storage mapping, `versionField`, field types), running the `schema:enrich`, `searchSchema:enrich`, `computedSchema:enrich` and `schema:compiled` hooks; scope options become resource vars, and `queryDefaultLimit > queryMaxLimit` throws. Misconfiguration (missing `as` on `belongsTo`, a computed field without a type, a bad include `limit`/`orderBy`) throws at registration, not at request time.
+- Routes, declared through `api.addRoute` for each resource: `GET/POST /{scope}`, `GET/PUT/PATCH/DELETE /{scope}/:id`, and `GET /{scope}/:id/{rel}` plus `GET/POST/PATCH/DELETE /{scope}/:id/relationships/{rel}`, under `vars.transport.mountPath`. Handlers parse the query string with the connectors query parser and always call methods with `format: 'jsonapi'` and, for writes, `document: body` and `returning: 'full'`; a transaction or write precondition comes only from the connector.
+- `api.addRoute({ method, path, handler, routeMeta })` requires method, path and handler (else `RestApiValidationError`), runs the `addRoute` hook (transports listen to it) and returns `{ registered: true, method, path }`.
+- API methods: `api.transaction(callback)` opens a managed transaction, passes it to the callback and commits it; `api.release()` runs the `release` hook.
+- Resource methods: reads (`query`, `get`, `aggregate`, `getRelated`, `getRelationship`, `queryAll`, `scopedQuery`, `distinctValues`, `lockByIds`, `lockWhere`, `claim`), writes (`post`, `put`, `patch`, `delete`, the relationship writes, and the many-row writes), and the internal `enrichAttributes`, `checkPermissions` and `applyQueryFilters`. Every method takes `(params, context)`; a context still in use by an open transaction is refused.
+- `scope.checkPermissions({ method, originalContext })` runs the `checkPermissions` hook with those two values; authorization plugins throw from it to deny.
+- Until a storage plugin is installed, the `data*` helpers throw "No storage implementation"; `helpers.getLocation` builds resource URLs.
+
+## Implementation map
+
+- Write methods are wrapped by `withWriteOutcome` (resets transaction state on the context, rolls back an owned transaction and wraps the error); reads by `withAvailableContext`.
+- `compileSchemas` snapshots raw configuration so later mutation of scope options does not change the published `schemaInfo`.

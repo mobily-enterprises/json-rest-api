@@ -4,7 +4,7 @@ import { databaseFamily } from '../querying-writing/database-capabilities.js'
 
 const NUMERIC_TYPES = new Set(['number', 'integer', 'epochMilliseconds', 'epochSeconds'])
 const ORDERED_TYPES = new Set([...NUMERIC_TYPES, 'string', 'email', 'uuid', 'xid8', 'date', 'dateTime', 'time'])
-const SCALAR_TYPES = new Set([...ORDERED_TYPES, 'boolean', 'id'])
+export const SCALAR_TYPES = new Set([...ORDERED_TYPES, 'boolean', 'id'])
 // Measure functions and the field types each accepts.
 const MEASURES = {
   count: SCALAR_TYPES,

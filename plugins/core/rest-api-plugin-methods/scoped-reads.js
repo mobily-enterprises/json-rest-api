@@ -2,13 +2,16 @@
 // reads in cursor pages, and row locks inside a transaction.
 import { RestApiBulkWriteUnsupportedError, RestApiRecordsNotFoundError, RestApiRowLimitError, RestApiValidationError } from '../../../lib/rest-api-errors.js'
 import { readOnlyQueryBuilder } from '../lib/querying/read-only-query.js'
-import { normalizeRecordAttributes } from '../lib/querying-writing/database-value-normalizers.js'
 import { filterResponseFields, getResourceFieldset } from '../lib/querying-writing/field-utils.js'
 import { getRequestedComputedFields, validateRequestedFieldsets } from '../lib/querying-writing/knex-field-helpers.js'
 import { resolveFormat } from '../lib/querying-writing/response-options.js'
 import { transformJsonApiToSimplified } from '../lib/querying-writing/simplified-helpers.js'
 import { normalizeResourceId, requireExistingResourceId } from '../lib/querying-writing/resource-id-normalization.js'
 import { chunk } from '../lib/storage/many-row-data-helpers.js'
+import { SCALAR_TYPES } from '../lib/querying/aggregate-query.js'
+import { databaseFamily } from '../lib/querying-writing/database-capabilities.js'
+import { ANY_OWNER, writeConditions } from '../lib/querying/query-constraint.js'
+import { applyDatabaseReadOptions, normalizeRecordAttributes, normalizeStoredFieldValue } from '../lib/querying-writing/database-value-normalizers.js'
 import { assertBlobReads, columnsWithoutBlobs } from '../lib/querying-writing/blob-fields.js'
 import { filterToOneResponseLinkage, snapshotReadRecord } from './common.js'
 import { refuseDuplicateIds, requireLockTransaction, resolveLockMode, resolveMissing, validateFilters } from './many-row-common.js'
@@ -81,6 +84,100 @@ export async function scopedQueryMethod ({ params, context, vars, helpers, scope
     : columnsWithoutBlobs(context.schemaInfo, storageAdapter, name)
   const derived = (transaction || api.knex.instance).from(query.select(selected).as(name))
   return { query: readOnlyQueryBuilder(derived, { resourceType: scopeName }) }
+}
+
+/**
+ * The field a distinctValues read lists: a stored scalar field whose stored
+ * values are its public values, so the database orders what clients see.
+ * @param {unknown} field
+ * @param {any} schemaInfo
+ * @param {string} scopeName
+ */
+function distinctField (field, schemaInfo, scopeName) {
+  const schema = schemaInfo.schemaStructure || {}
+  const definition = typeof field === 'string' && Object.hasOwn(schema, field) ? schema[field] : undefined
+  if (!definition) throw invalid('field', `'${String(field)}' is not a field of ${scopeName}`)
+  if (definition.type === 'blob') throw invalid('field', `'${field}' is a blob: a scoped read reads no blob`)
+  if (definition.virtual || definition.computed || definition.belongsToPolymorphic || definition.hidden === true) {
+    throw invalid('field', `'${field}' is not a stored field of ${scopeName}`)
+  }
+  if (!SCALAR_TYPES.has(definition.type)) throw invalid('field', `'${field}' has type '${definition.type}', which has no distinct values to list`)
+  if (typeof definition.getter === 'function' || definition.storage?.serialize) {
+    throw invalid('field', `'${field}' transforms its stored values, so its distinct values cannot be listed`)
+  }
+  return definition
+}
+
+/**
+ * The distinct non-null values of one stored field among the visible rows the
+ * filters select, ascending, after `after`, at most `limit` of them, and whether
+ * there are more. One statement whose every step is one jump along the field's
+ * index, so its cost follows the values returned, not the rows stored: on
+ * PostgreSQL and SQLite a recursive query, each step the first value after the
+ * last one; on MySQL and MariaDB a GROUP BY the field (a loose index scan). Each
+ * step reads the resource through the scoped builder (ownership, row policy
+ * and filters), so no step sees a row the caller may not query. The jump needs
+ * an index whose columns are the equality filters' fields, then this field.
+ * @param {any} args
+ */
+export async function distinctValuesMethod ({ params, context, vars, helpers, scope, scopes, runHooks, scopeName, api }) {
+  const { field, after, limit = vars.queryDefaultLimit, filters, transaction, ...unknown } = params
+  if (Object.keys(unknown).length) throw invalid(Object.keys(unknown)[0], `Unknown distinctValues options: ${Object.keys(unknown).join(', ')}`)
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > vars.queryMaxLimit) {
+    throw invalid('limit', `limit must be an integer from 1 to ${vars.queryMaxLimit}`)
+  }
+  if (after !== undefined && !['string', 'number', 'boolean'].includes(typeof after)) {
+    throw invalid('after', 'after must be the last value of the previous page')
+  }
+  if (typeof helpers.dataScopedQuery !== 'function') {
+    throw new RestApiBulkWriteUnsupportedError({ resourceType: scopeName, operation: 'distinctValues', reason: 'its storage plugin provides no scoped builder' })
+  }
+  context.method = 'distinctValues'
+  context.scopeName = scopeName
+  context.schemaInfo = scopes[scopeName].vars.schemaInfo
+  context.transaction = transaction
+  context.db = transaction
+  const definition = distinctField(field, context.schemaInfo, scopeName)
+  context.queryParams = { filters: validateFilters({ filters, scopeName, schemaInfo: context.schemaInfo, vars }) || {} }
+  await scope.checkPermissions({ method: 'query', originalContext: { ...context, method: 'query', distinctValues: true } })
+  const { query, alias } = await helpers.dataScopedQuery({ scopeName, context, runHooks, purpose: 'report', filters: context.queryParams.filters })
+
+  const db = transaction || api.knex.instance
+  const storageAdapter = helpers.getStorageAdapter(scopeName)
+  // The ownership columns the scope pins to one owner: grouping by them too
+  // keeps the groups and lets MySQL and MariaDB read the index they lead as a
+  // loose index scan. Shared rows (NULL owner) would add a second value.
+  const shared = new Set((context.schemaInfo.autofilter?.filters || []).filter(filter => filter.shared).map(filter => filter.field))
+  const pinned = Object.entries(context[writeConditions]?.[scopeName] || {})
+    .filter(([owner, value]) => value !== null && value !== ANY_OWNER && !shared.has(owner) && owner !== field)
+    .map(([owner], index) => ({ name: `o${index}`, column: `${alias}.${storageAdapter.translateColumn(owner)}` }))
+  // The scoped rows as a derived table, so a step's condition cannot widen the
+  // scope; the database merges it into each step, which then reads the index.
+  const source = query.clearSelect().clearOrder().select({
+    v: `${alias}.${storageAdapter.translateColumn(field)}`,
+    ...Object.fromEntries(pinned.map(({ name, column }) => [name, column]))
+  })
+  const scoped = () => db.from(source.clone().as('__jra_scoped'))
+  const start = after === undefined
+    ? scoped().whereNotNull('__jra_scoped.v')
+    : scoped().where('__jra_scoped.v', '>', storageAdapter.translateFilterValue(field, after))
+  let rows
+  if (databaseFamily(db) === 'mysql') {
+    const groups = [...pinned.map(({ name }) => `__jra_scoped.${name}`), '__jra_scoped.v']
+    rows = await applyDatabaseReadOptions(start.select('__jra_scoped.v').groupBy(groups).orderBy(groups).limit(limit + 1))
+  } else {
+    const step = from => from.select('__jra_scoped.v').orderBy('__jra_scoped.v').limit(1)
+    const next = step(scoped().where('__jra_scoped.v', '>', db.ref('__jra_distinct.v')))
+    // n counts the steps, so the recursion stops after limit + 1 values.
+    const recursive = db.raw('select ?, 1 union all select ?, ?? + 1 from ?? where ?? is not null and ?? <= ?',
+      [step(start), next, '__jra_distinct.n', '__jra_distinct', '__jra_distinct.v', '__jra_distinct.n', limit])
+    rows = await applyDatabaseReadOptions(db.withRecursive('__jra_distinct', ['v', 'n'], recursive)
+      .select('v').from('__jra_distinct').whereNotNull('v').orderBy('n'))
+  }
+  const values = rows.map(row => normalizeStoredFieldValue(row.v, definition, { fieldName: field, resourceType: scopeName }))
+  const more = values.length > limit
+  if (more) values.pop()
+  return { values, more }
 }
 
 /**
