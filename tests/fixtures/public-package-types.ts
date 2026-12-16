@@ -1,6 +1,6 @@
 import {
   JsonRestApi, RestApiError, RestApiPlugin, RestApiKnexPlugin, AutoFilterPlugin, FastifyPlugin,
-  LocalStorage, RestApiWriteError, RestApiVersionConflictError,
+  LocalStorage, RestApiWriteError, RestApiVersionConflictError, RestApiUniqueViolationError,
   getUrlPrefix, REST_API_INCLUDE_ERROR_CODE, AnyapiRegistry, ensureAnyApiSchema, readOnlyQueryBuilder
 } from 'json-rest-api'
 import type {
@@ -19,6 +19,7 @@ const prefix: string = getUrlPrefix({}, { vars: { transport: { mountPath: '/api'
 const code: 'REST_API_INCLUDE_INVALID' = REST_API_INCLUDE_ERROR_CODE
 const writeError = new RestApiWriteError('Failed', { transactionOutcome: 'rolledBack', cause: new Error('Database') })
 const conflict: Error = new RestApiVersionConflictError({ resourceType: 'books', resourceId: 1 })
+const taken: 'REST_API_UNIQUE_VIOLATION' = new RestApiUniqueViolationError({ resourceType: 'books', field: 'isbn', value: '978' }).code
 interface Book { title: string }
 declare const books: ResourceCoreMethods<Book>
 declare const api: TransactionMethods
@@ -61,7 +62,7 @@ const totals = await books.aggregate({
   queryParams: { filters: { genre: 'fiction' }, sort: ['-pages'], page: { size: 10, number: 2 } }
 })
 const hasMore: boolean | undefined = totals.meta?.page.hasMore
-void [options, plugins, storage, prefix, code, writeError, conflict, title, filters, policies, importedTitle, jsonPlain, tenantOptions, version, hasMore]
+void [options, plugins, storage, prefix, code, writeError, conflict, taken, title, filters, policies, importedTitle, jsonPlain, tenantOptions, version, hasMore]
 // @ts-expect-error A measure names one aggregate function.
 await books.aggregate({ measures: { pages: { median: 'pages' } } })
 // @ts-expect-error Aggregates page by number, not cursor.

@@ -64,6 +64,14 @@ export class RestApiVersionConflictError extends RestApiResourceError {
   subtype: 'conflict'
 }
 
+export class RestApiUniqueViolationError extends RestApiResourceError {
+  constructor(options?: ResourceErrorOptions & { field?: string; value?: unknown })
+  code: 'REST_API_UNIQUE_VIOLATION'
+  type: 'rest_api_unique_violation'
+  subtype: 'conflict'
+  details: ResourceErrorOptions & { field?: string; value?: unknown }
+}
+
 export class RestApiPreconditionFailedError extends RestApiResourceError {
   constructor(options?: ResourceErrorOptions)
   code: 'REST_API_PRECONDITION_FAILED'

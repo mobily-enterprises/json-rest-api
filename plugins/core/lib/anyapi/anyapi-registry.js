@@ -2,9 +2,11 @@ import { createKnexTransaction, readCommittedTransaction } from '../../../../lib
 import { applyInsertReturning, getDatabaseCapabilities } from '../querying-writing/database-capabilities.js'
 import { DEFAULT_CANONICAL_CONFIG, INDEXED_STRING_LENGTH, TYPE_TO_POOL, ensureAnyApiSchema, readSlotPools } from './schema-utils.js'
 import { toStoredJson } from './stored-definition.js'
+import { validateUniqueDeclarations } from './unique-declaration.js'
+import { UNIQUE_KEY_COUNT, UNIQUE_SCOPE_SLOTS, findDuplicateValue, uniqueKeyColumn, violatedUniqueKey } from './unique-keys.js'
 import { beginWriteTransaction, commitTransaction, endWriteOperation, getOperationDiagnosticContext, rollbackAfterError, wrapUnexpectedError, wrapWriteError } from '../../../../lib/error-context.js'
 import { createEnhancedLogger } from '../../../../lib/enhanced-logger.js'
-import { RestApiResourceError } from '../../../../lib/rest-api-errors.js'
+import { RestApiResourceError, RestApiUniqueViolationError, RestApiValidationError } from '../../../../lib/rest-api-errors.js'
 import { assertFieldName, assertFieldNameMap } from '../querying-writing/field-utils.js'
 import { validateRelationshipFieldNames, validateSchemaFieldNames } from '../querying-writing/scope-validations.js'
 
@@ -54,6 +56,18 @@ const BELONGS_TO_ID_PATTERN = /^rel_(\d+)_id$/
 const slotsExhausted = (pool, indexed) => Object.assign(new Error(indexed
   ? `No available indexed ${pool} slots remaining; add them with ensureAnyApiSchema(knex, { indexedSlots: { ${pool}: count } })`
   : `No available ${pool} slots remaining`), { slotsExhausted: true })
+
+// A refused declaration reaches the caller as the validation error it is, before any write.
+const DECLARATION_RULES = new Set(['unique_declaration', 'indexed_change'])
+const isDeclarationRefusal = error => error instanceof RestApiValidationError &&
+  error.details.violations.some(violation => DECLARATION_RULES.has(violation.rule))
+
+// A stored field's slot never moves, so whether it is indexed is fixed when it is first stored.
+const indexedChange = (resource, fieldName, indexed) => {
+  const message = `Field '${resource}.${fieldName}' is stored in ${indexed ? 'an indexed' : 'an unindexed'} slot, so it cannot ${indexed ? 'drop' : 'add'} indexed: ` +
+    `copy it into a new field with migrateField({ from: '${fieldName}', to: { name, ...definition } }) instead`
+  return new RestApiValidationError(message, { fields: [fieldName], violations: [{ field: fieldName, rule: 'indexed_change', message }] })
+}
 
 const slotPoolFor = (fieldDef = {}) => {
   if (fieldDef.belongsTo) return 'belongsTo'
@@ -208,6 +222,7 @@ export class AnyapiRegistry {
       if (!options.transaction) this.#rememberDescriptor(descriptor)
       return { descriptor: clone(descriptor), changed }
     } catch (error) {
+      if (isDeclarationRefusal(error)) throw error
       throw wrapWriteError(error, context, context.transaction || options.transaction)
     } finally {
       endWriteOperation(context)
@@ -251,6 +266,10 @@ export class AnyapiRegistry {
       assertFieldNameMap(searchSchema, `added search schema in '${resource}'`)
       return params
     }, async ({ trx, resourceRow, descriptor }, { fields, searchSchema }) => {
+      validateUniqueDeclarations({
+        ...descriptor.schema,
+        ...Object.fromEntries(Object.entries(fields).map(([fieldName, { definition }]) => [fieldName, definition]))
+      }, descriptor.resource)
       const plan = await this.#withSlotPools(trx, pools => this.#planAllocation(descriptor, fields, pools))
 
       for (const row of plan.fieldRows) {
@@ -320,6 +339,7 @@ export class AnyapiRegistry {
       const values = await change({ trx, resourceRow, descriptor }, params)
       await this.#bumpVersion(trx, resourceRow, { ...values, updated_at: this.knex.fn.now() })
       const updated = await this.#loadDescriptor(tenant, resource, trx)
+      await this.#syncUniqueKeys(trx, updated)
       if (managed) {
         await commitTransaction(trx, context)
         this.#rememberDescriptor(updated)
@@ -329,6 +349,7 @@ export class AnyapiRegistry {
       if (managed) {
         await this.#handleWriteFailure(error, trx || context.transaction, context)
       }
+      if (isDeclarationRefusal(error)) throw error
       throw wrapWriteError(error, context, context.transaction || options.transaction)
     } finally {
       endWriteOperation(context)
@@ -456,6 +477,55 @@ export class AnyapiRegistry {
     return version + 1
   }
 
+  /**
+   * Makes any_unique_keys match the resource's unique fields, under the lock
+   * on its config row. A field keeps its key column while it stays unique.
+   * Each key whose mapping changed is recomputed on every row of the resource
+   * in one UPDATE, which the trigger fills.
+   */
+  async #syncUniqueKeys (trx, descriptor) {
+    const { tenant, resource, fields } = descriptor
+    const retired = new Set(descriptor.definition?.retired || [])
+    const live = Object.fromEntries(Object.entries(descriptor.schema || {}).filter(([name]) => !retired.has(name)))
+    const declarations = Object.entries(validateUniqueDeclarations(live, resource))
+    const existing = await trx('any_unique_keys').where({ tenant_id: tenant, resource })
+    if (!declarations.length && !existing.length) return
+    // A field keeps its key column; a new one takes the lowest free.
+    const kept = new Map(existing.map(row => [row.field_name, Number(row.key_index)]))
+    const taken = new Set(declarations.map(([name]) => kept.get(name)).filter(Boolean))
+    const free = Array.from({ length: UNIQUE_KEY_COUNT }, (_, index) => index + 1).filter(index => !taken.has(index))
+    const wanted = declarations.map(([name, { scope, ignoreCase, liveWhenNull }]) => ({
+      tenant_id: tenant,
+      resource,
+      key_index: kept.get(name) ?? free.shift(),
+      field_name: name,
+      value_slot: fields[name].slot,
+      ignore_case: ignoreCase,
+      ...Object.fromEntries(Array.from({ length: UNIQUE_SCOPE_SLOTS }, (_, index) => [`scope_slot_${index + 1}`, scope[index] ? fields[scope[index]].slot : null])),
+      live_slot: liveWhenNull ? fields[liveWhenNull].slot : null
+    }))
+    const signature = row => JSON.stringify([Number(row.key_index), row.field_name, row.value_slot, Boolean(row.ignore_case),
+      ...Array.from({ length: UNIQUE_SCOPE_SLOTS }, (_, index) => row[`scope_slot_${index + 1}`] ?? null), row.live_slot ?? null])
+    const stale = existing.filter(row => !wanted.some(entry => signature(entry) === signature(row)))
+    const added = wanted.filter(entry => !existing.some(row => signature(row) === signature(entry)))
+    if (!stale.length && !added.length) return
+    if (stale.length) await trx('any_unique_keys').whereIn('id', stale.map(row => row.id)).delete()
+    if (added.length) await trx('any_unique_keys').insert(added)
+    const changed = [...new Set([...stale, ...added].map(row => Number(row.key_index)))]
+    try {
+      // In a savepoint, so the transaction can still find the shared value after PostgreSQL refuses the backfill.
+      await trx.transaction(savepoint => savepoint(descriptor.canonical.tableName)
+        .where(descriptor.canonical.tenantColumn, tenant)
+        .where(descriptor.canonical.resourceColumn, resource)
+        .update(Object.fromEntries(changed.map(index => [uniqueKeyColumn(index), null]))))
+    } catch (error) {
+      const keyIndex = violatedUniqueKey(error)
+      const mapping = keyIndex && added.find(row => row.key_index === keyIndex)
+      if (!mapping) throw error
+      throw new RestApiUniqueViolationError({ resourceType: resource, field: mapping.field_name, value: await findDuplicateValue(trx, mapping) })
+    }
+  }
+
   async #hasRecords (trx, descriptor) {
     const { canonical } = descriptor
     return Boolean(await trx(canonical.tableName)
@@ -544,6 +614,7 @@ export class AnyapiRegistry {
       throw new Error('AnyapiRegistry.registerResource requires a schema object')
     }
     validateSchemaFieldNames(schema, resource)
+    validateUniqueDeclarations(schema, resource)
     validateRelationshipFieldNames(definition.relationships, resource)
     assertFieldNameMap(definition.canonicalFieldMap, `canonical fields in '${resource}'`)
   }
@@ -598,6 +669,8 @@ export class AnyapiRegistry {
         rowsSignature(previous.fieldRows, FIELD_ROW_COLUMNS) === rowsSignature(plan.fieldRows, FIELD_ROW_COLUMNS) &&
         rowsSignature(previous.relationshipRows, RELATIONSHIP_ROW_COLUMNS) === rowsSignature(plan.relationshipRows, RELATIONSHIP_ROW_COLUMNS)
       if (unchanged) {
+        // A declaration stored before unique keys existed gains its keys here.
+        if (Object.values(previousDescriptor.schema || {}).some(definition => definition?.unique)) await this.#syncUniqueKeys(trx, previousDescriptor)
         if (managed) await commitTransaction(trx, context)
         return { descriptor: previousDescriptor, changed: false }
       }
@@ -633,6 +706,7 @@ export class AnyapiRegistry {
       }
 
       const descriptor = await this.#loadDescriptor(tenant, resource, trx, { idProperty })
+      await this.#syncUniqueKeys(trx, descriptor)
       const changedField = Object.keys(previousDescriptor?.fields || {}).find(fieldName => {
         const previousField = previousDescriptor.fields[fieldName]
         const current = descriptor.fields[fieldName]
@@ -754,8 +828,10 @@ export class AnyapiRegistry {
     for (const entry of entries) {
       const previous = previousDescriptor?.fields?.[entry.fieldName]
       if (entry.override || !previous || previous.slotType !== slotPoolFor(entry.fieldDef)) continue
+      if (previous.slotType !== 'belongsTo' && isIndexedSlot(previous.slot) !== (entry.fieldDef.indexed === true)) {
+        throw indexedChange(resource, entry.fieldName, isIndexedSlot(previous.slot))
+      }
       const columns = previous.slotType === 'belongsTo' ? belongsToColumns(previous.slotIndex) : [previous.slot]
-      // A field keeps its slot even when its `indexed` declaration changed.
       const available = previous.slotType === 'belongsTo'
         ? pools.belongsTo.includes(previous.slotIndex)
         : slotColumnsOf(pools, previous.slotType, isIndexedSlot(previous.slot)).includes(previous.slot)

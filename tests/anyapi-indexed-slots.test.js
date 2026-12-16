@@ -10,11 +10,8 @@ import { listKnexTableIndexes } from '../plugins/core/lib/dbIntrospection.js'
 
 const tenant = 'field_evolution'
 const native = databaseClient !== 'better-sqlite3'
-const DEFAULT_INDEXED = [
-  ...[1, 2, 3, 4, 5].map(index => `indexed_string_${index}`),
-  ...[1, 2, 3].map(index => `indexed_number_${index}`),
-  ...[1, 2].map(index => `indexed_date_${index}`)
-]
+const upTo = (count, name) => Array.from({ length: count }, (_, index) => `${name}_${index + 1}`)
+const DEFAULT_INDEXED = [...upTo(20, 'indexed_string'), ...upTo(10, 'indexed_number'), ...upTo(5, 'indexed_date')]
 const RELATIONSHIP_SLOTS = [1, 2, 3, 4, 5].map(index => `rel_${index}_id`)
 
 // Each case owns a database, because the cases change the table layout.
@@ -83,9 +80,9 @@ layoutCase('new tables carry indexed slots and tenant-scoped indexes', async (kn
   const links = await listKnexTableIndexes(knex, 'any_links')
   assert.ok(links.has('any_links_tenant_left_id_idx') && links.has('any_links_tenant_right_id_idx'))
 
-  await ensureAnyApiSchema(knex, { indexedSlots: { string: 6, boolean: 1 } })
+  await ensureAnyApiSchema(knex, { indexedSlots: { string: 21, boolean: 1 } })
   const indexes = await recordIndexNames(knex)
-  for (const column of ['indexed_string_6', 'indexed_boolean_1']) assert.ok(indexes.includes(`any_records_${column}_idx`), column)
+  for (const column of ['indexed_string_21', 'indexed_boolean_1']) assert.ok(indexes.includes(`any_records_${column}_idx`), column)
   await assert.rejects(ensureAnyApiSchema(knex, { indexedSlots: { json: 1 } }), /Unknown AnyAPI indexed slot pool 'json'/)
 })
 
@@ -110,18 +107,7 @@ layoutCase('indexed fields take indexed slots and keep them', async (knex) => {
   const first = await post(api, { name: 'First', code: 'a', rank: 3, seenAt, note: 'n' })
   assert.equal(Date.parse(first.data.attributes.seenAt), Date.parse(seenAt))
 
-  // Changing `indexed` moves nothing: data only moves through migrateField.
-  const warnings = []
-  const changed = await server(knex, {
-    fields: { ...fields, code: { type: 'string', nullable: true, search: true }, note: { type: 'string', nullable: true, indexed: true } },
-    logger: { warn: (...args) => warnings.push(args) }
-  })
-  assert.deepEqual(await slotsOf(knex), slots)
-  const warning = warnings.find(([message]) => /declares indexed fields stored in unindexed slots/.test(String(message)))
-  assert.ok(warning, JSON.stringify(warnings))
-  assert.match(JSON.stringify(warning), /note/)
-  assert.doesNotMatch(JSON.stringify(warning), /code/)
-  const found = await changed.resources.items.query({ queryParams: { filters: { code: 'a' } } })
+  const found = await api.resources.items.query({ queryParams: { filters: { code: 'a' } } })
   assert.deepEqual(found.data.map(record => record.attributes.rank), [3])
   assert.equal(Date.parse(found.data[0].attributes.seenAt), Date.parse(seenAt))
 })
@@ -132,7 +118,7 @@ layoutCase('indexed pools refuse what they cannot hold', async (knex) => {
   const register = schema => registry.registerResource({ tenant, resource: 'items', schema: { id: { type: 'id' }, ...schema } })
   const strings = count => Object.fromEntries(Array.from({ length: count }, (_, index) => [`code${index}`, { type: 'string', indexed: true }]))
 
-  await assert.rejects(register(strings(6)), /No available indexed string slots remaining; add them with ensureAnyApiSchema/)
+  await assert.rejects(register(strings(21)), /No available indexed string slots remaining; add them with ensureAnyApiSchema/)
   await assert.rejects(register({ done: { type: 'boolean', indexed: true } }), /No available indexed boolean slots remaining/)
   await assert.rejects(register({ tags: { type: 'array', indexed: true } }), /json slots cannot be indexed/)
   await assert.rejects(register({ code: { type: 'string', indexed: true, max: 300 } }), /allows 300 characters, but indexed string slots hold at most 255/)
@@ -142,11 +128,11 @@ layoutCase('indexed pools refuse what they cannot hold', async (knex) => {
   assert.deepEqual(await slotsOf(knex), { code: 'string_1' })
 
   // An exhausted pool rereads the layout, so a migration that adds slots needs no restart.
-  await ensureAnyApiSchema(knex, { indexedSlots: { string: 6, boolean: 1 } })
+  await ensureAnyApiSchema(knex, { indexedSlots: { string: 21, boolean: 1 } })
   const descriptor = await registry.registerResource({
-    tenant, resource: 'others', schema: { id: { type: 'id' }, ...strings(6), done: { type: 'boolean', indexed: true } }
+    tenant, resource: 'others', schema: { id: { type: 'id' }, ...strings(21), done: { type: 'boolean', indexed: true } }
   })
-  assert.equal(descriptor.fields.code5.slot, 'indexed_string_6')
+  assert.equal(descriptor.fields.code20.slot, 'indexed_string_21')
   assert.equal(descriptor.fields.done.slot, 'indexed_boolean_1')
 })
 

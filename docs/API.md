@@ -1308,7 +1308,9 @@ The guides have the details:
 [many-row writes](GUIDE/27-many-row-writes.md) and
 [scoped reads, locks and system work](GUIDE/34-scoped-reads-and-locks.md).
 Many-row writes work on table and AnyAPI storage; on AnyAPI, `onConflict` takes
-only `keys: ['id']`. Row locks and claims need table storage
+only `keys: ['id']`, and on MySQL and MariaDB a resource with
+[unique fields](GUIDE/21-schema-and-migrations.md#anyapi-unique-fields) refuses
+it. Row locks and claims need table storage
 (`RestApiKnexPlugin`); AnyAPI resources refuse them with
 `RestApiBulkWriteUnsupportedError`. `queryAll` and
 `scopedQuery` work on both storages; on AnyAPI the scoped builder reads the
@@ -2592,6 +2594,18 @@ alone. Only stored attributes can be retired, not belongs-to fields. AnyAPI
 resources can retire fields at run time with
 [`retireKnexFields`](GUIDE/21-schema-and-migrations.md#retiring-and-migrating-anyapi-fields).
 
+#### Unique Fields
+
+On table storage `unique: true` gives the column a one-column unique index; use
+`indexes: [{ columns: [...], unique: true }]` for anything wider. On AnyAPI
+storage `unique: true` refuses a value another live record of the tenant's
+resource holds, and the object form `unique: { scope, ignoreCase, liveWhenNull }`
+narrows it to records sharing up to 3 `scope` fields, compares text case-folded,
+or frees the value while the `liveWhenNull` field is set. Empty strings and nulls
+never count; a resource has at most 5 unique fields. A clash fails with
+`RestApiUniqueViolationError` (409). See
+[AnyAPI unique fields](GUIDE/21-schema-and-migrations.md#anyapi-unique-fields).
+
 #### Field Transformations
 
 Getters and setters receive a value and an injected context. Computed fields
@@ -2645,6 +2659,7 @@ For example, a resource not-found error maps to:
 | `RestApiPayloadError` | 400, or 413 for a size rejection |
 | `REST_API_FIELDSET_INVALID`, `REST_API_INCLUDE_INVALID` | 400 |
 | `REST_API_VERSION_CONFLICT` | 409 |
+| `RestApiUniqueViolationError` / `REST_API_UNIQUE_VIOLATION` (subtype `conflict`) | 409, title `Already Used`, `source.pointer` at the field |
 | `REST_API_PRECONDITION_FAILED` | 412 |
 | `RestApiRecordsNotFoundError` (subtype `not_found`) | 404 |
 | `RestApiBulkWriteUnsupportedError` / `REST_API_BULK_WRITE_UNSUPPORTED` | 422 |

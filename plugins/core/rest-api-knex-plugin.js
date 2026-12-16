@@ -11,6 +11,7 @@ import { getDatabaseCapabilities, observingCapabilities } from './lib/querying-w
 import { createStorageAdapterLookup } from './lib/storage/storage-adapter.js'
 import { assertWritableKnexColumns } from './lib/storage/storage-mapping.js'
 import { assertFieldNameMap } from './lib/querying-writing/field-utils.js'
+import { assertTableUniqueOptions } from './lib/anyapi/unique-declaration.js'
 
 export const RestApiKnexPlugin = {
   name: 'rest-api-knex',
@@ -43,6 +44,7 @@ export const RestApiKnexPlugin = {
 
     addHook('resource:added', 'validate-knex-storage-columns', { afterFunction: 'compileResourceSchemas' }, ({ context }) => {
       assertWritableKnexColumns(context.vars.schemaInfo.storageInfo)
+      assertTableUniqueOptions(context.vars.schemaInfo.schemaStructure, context.scopeName)
     })
 
     const buildScopeTableSchema = (vars = {}) => {

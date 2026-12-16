@@ -51,6 +51,18 @@ await api.addResource('invalidSchema', { schema: { title: { type: 'strnig' } } }
 // @ts-expect-error Misspelled optional field settings must not silently enter inferred schemas.
 await api.addResource('invalidFieldOption', { schema: { title: { type: 'string', requird: true } } })
 
+// AnyAPI unique fields take scope, case folding and a put-away field.
+await api.addResource('contacts', {
+  schema: {
+    whose: { type: 'string' },
+    obsolete_at: { type: 'dateTime', nullable: true },
+    email: { type: 'email', unique: { scope: ['whose'], ignoreCase: true, liveWhenNull: 'obsolete_at' } },
+    code: { type: 'string', unique: true }
+  }
+})
+// @ts-expect-error Unique options are spelled exactly.
+await api.addResource('invalidUnique', { schema: { email: { type: 'email', unique: { ignorecase: true } } } })
+
 const configured = await api.addResource('configured', {
   schema: { title: { type: 'string' } },
   format: 'jsonapi', returning: 'minimal'

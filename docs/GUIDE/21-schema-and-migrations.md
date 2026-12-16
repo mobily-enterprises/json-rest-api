@@ -517,7 +517,8 @@ await api.addResource('contacts', {
 })
 ```
 
-New tables get 5 string, 3 number and 2 date indexed slots, and no boolean ones.
+New tables get 20 string, 10 number and 5 date indexed slots, and no boolean ones;
+existing tables gain the missing ones on the next `ensureAnyApiSchema`.
 `ensureAnyApiSchema(knex, { indexedSlots: { string: 8, boolean: 2 } })`, or the
 plugin's `indexedSlots` option, adds more; JSON slots cannot be indexed. When a
 resource has no free indexed slot of a type, registration and `addKnexFields`
@@ -530,10 +531,11 @@ Indexed string slots are `VARCHAR(255)`, so MySQL can index them whole. A field
 whose `max` is larger cannot take one, and longer values fail validation with a
 `storage_range` violation on every database. Lengths count characters, not bytes.
 
-Slots never move on their own. A field keeps its slot when a declaration adds or
-drops `indexed`, and a server whose declaration marks a field indexed that is
-stored in a plain slot logs a warning. To index such a field, copy it into a new
-indexed field:
+Slots never move on their own, so whether a field is indexed is fixed when it is
+first stored. A declaration that adds or drops `indexed` on a stored field is
+refused at registration with a `RestApiValidationError` (rule `indexed_change`)
+that points at `migrateField`. To index such a field, copy it into a new indexed
+field:
 
 ```js
 await api.resources.contacts.migrateField({
@@ -553,6 +555,102 @@ PostgreSQL pool with a single connection builds without `CONCURRENTLY`, which
 blocks writes. Either way the build reads the whole table, so for a large
 `any_records` run `ensureAnyApiSchema` from a migration before deploying. An
 interrupted concurrent build leaves an invalid index, which the next run rebuilds.
+
+### AnyAPI unique fields
+
+A stored field declared `unique` refuses a value another live record of the same
+tenant's resource already holds. `unique: true` compares the whole resource; the
+object form narrows it:
+
+```js
+await api.addResource('contacts', {
+  schema: {
+    obsolete_at: { type: 'dateTime', nullable: true },
+    email: { type: 'email', unique: { ignoreCase: true, liveWhenNull: 'obsolete_at' } }
+  }
+})
+
+await api.addResource('labels', {
+  schema: {
+    whose: { type: 'string', required: true },
+    name: { type: 'string', unique: { scope: ['whose'] } }
+  }
+})
+```
+
+- `scope` lists up to 3 other stored scalar fields (such as the owner); the value
+  must be unique only among records sharing them. A null scope value is a scope of
+  its own.
+- `ignoreCase` (text fields only) compares through the database's `LOWER`; SQLite
+  folds ASCII letters only.
+- `liveWhenNull` names another stored field; while it is set (here, a put-away
+  timestamp) the record's value is free for others. Clearing it again fails if
+  another record took the value meanwhile.
+
+Empty strings and nulls never count. Numbers and dates compare as stored. String,
+number, integer, date, dateTime and belongsTo fields can be unique (a unique
+belongsTo field makes the link one-to-one, as a `hasOne` on the parent expects);
+JSON, boolean, polymorphic, computed and virtual fields, and fields with a getter
+or `storage.serialize`, cannot. A resource has at most 5 unique fields. A
+`unique: true` an AnyAPI resource declared before this release, which stored
+nothing, is enforced from the next start: if two live records already share the
+value, the resource refuses to register, naming it. Table (Knex) storage keeps
+`unique: true` as a one-column unique index and refuses the object form; declare
+`indexes: [{ columns: [...], unique: true }]` there instead.
+
+`any_records` holds the keys in `unique_key_1` to `unique_key_5`, each with a
+unique index on `(tenant_id, resource, unique_key_N)`. The `any_unique_keys` table
+maps each unique field to its key, and a trigger (a PostgreSQL function, MySQL and
+MariaDB `BEFORE` triggers, SQLite `AFTER` triggers) computes the keys from the row,
+so a server holding an out-of-date definition still writes them. The trigger takes
+a shared lock on the resource's `any_resource_configs` row, so a schema change
+waits for writes in flight. `ensureAnyApiSchema` adds the columns, indexes, table
+and triggers to existing tables. With binary logging on, MySQL may need
+`log_bin_trust_function_creators` or the `TRIGGER` privilege to create triggers.
+Registration expects the default READ COMMITTED isolation.
+
+Registration, `addKnexFields`, `migrateField` and field retirement keep the
+mapping in sync. Making a populated field unique, or changing its options,
+recomputes its keys in the same transaction; if two live records share a value
+it fails with `RestApiUniqueViolationError` naming the field and one shared value,
+and changes nothing. Clear the duplicates and register again. Removing `unique`,
+or retiring the field, frees its key.
+
+Every write method (`post`, `put`, `patch`, `postMany`, `patchMany`,
+`patchWhereIds`, `patchWhere`, ...) refuses a clash with
+`RestApiUniqueViolationError`, wrapped in a `RestApiWriteError` that copies its
+`code`, `subtype` and `details`. It is never retried:
+
+```js
+try {
+  await api.resources.contacts.patch({ id: '7', data: { email: 'Ann@Example.com' } })
+} catch (error) {
+  error.code    // 'REST_API_UNIQUE_VIOLATION'
+  error.subtype // 'conflict'
+  error.details // { resourceType: 'contacts', resourceId: '7', field: 'email', value: 'Ann@Example.com' }
+}
+```
+
+`value` is the value the write gave the field: for a many-row write, only when
+exactly one row names the field; for a write that does not name it, such as
+clearing `obsolete_at`, the stored value; otherwise null. HTTP connectors answer
+409:
+
+```json
+{
+  "errors": [{
+    "status": "409",
+    "code": "REST_API_UNIQUE_VIOLATION",
+    "title": "Already Used",
+    "detail": "'email' of contacts already holds this value in another record",
+    "source": { "pointer": "/data/attributes/email" }
+  }]
+}
+```
+
+On MySQL and MariaDB, `postMany` with `onConflict` on a resource with unique
+fields is refused with `RestApiBulkWriteUnsupportedError`, because an upsert
+there acts on every unique index.
 
 ## Live Table Snapshots
 

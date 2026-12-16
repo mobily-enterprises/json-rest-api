@@ -1,4 +1,5 @@
 import { hasKnexTableIndex, listKnexTableColumns, listKnexTableIndexes } from '../dbIntrospection.js'
+import { UNIQUE_KEY_COLUMNS, UNIQUE_KEY_LENGTH, defineUniqueKeyTable, ensureUniqueKeyTriggers, uniqueKeyIndexName } from './unique-keys.js'
 
 // Default layout of any_records. The registry reads the actual columns, so a
 // migration that adds slots raises the limits for every server.
@@ -14,10 +15,10 @@ export const SLOT_LIMITS = Object.freeze({
 // Indexed slots carry a (tenant_id, resource, slot) index. Fields declared
 // `indexed: true` take them; every index costs each write to any_records.
 export const INDEXED_SLOT_LIMITS = Object.freeze({
-  string: 5,
-  number: 3,
+  string: 20,
+  number: 10,
   boolean: 0,
-  date: 2,
+  date: 5,
 })
 
 // Indexed string slots are VARCHAR so MySQL can index them whole.
@@ -35,6 +36,7 @@ const SLOT_COLUMNS = {
 export const indexedSlotColumn = (pool, index) => `indexed_${pool}_${index}`
 
 const addSlotColumn = (table, column) => {
+  if (UNIQUE_KEY_COLUMNS.includes(column)) return table.string(column, UNIQUE_KEY_LENGTH)
   const [, indexed, pool] = /^(indexed_)?([a-z]+)_/.exec(column)
   if (pool === 'number') table.double(column)
   else if (pool === 'boolean') table.boolean(column)
@@ -58,7 +60,8 @@ const resolveSlotCounts = (slots = {}, limits = SLOT_LIMITS, { label = 'slot', m
 
 const layoutColumns = (counts, indexedCounts) => [
   ...Object.entries(counts).flatMap(([pool, count]) => Array.from({ length: count }, (_, index) => SLOT_COLUMNS[pool](index + 1)).flat()),
-  ...Object.entries(indexedCounts).flatMap(([pool, count]) => Array.from({ length: count }, (_, index) => indexedSlotColumn(pool, index + 1)))
+  ...Object.entries(indexedCounts).flatMap(([pool, count]) => Array.from({ length: count }, (_, index) => indexedSlotColumn(pool, index + 1))),
+  ...UNIQUE_KEY_COLUMNS
 ]
 
 const slotIndexName = column => `any_records_${column}_idx`
@@ -86,7 +89,7 @@ const tolerateConcurrentDdl = async (run, done) => {
   }
 }
 
-const CANONICAL_TABLES = ['any_records', 'any_links', 'any_resource_configs', 'any_field_configs', 'any_relationship_configs']
+const CANONICAL_TABLES = ['any_records', 'any_links', 'any_resource_configs', 'any_field_configs', 'any_relationship_configs', 'any_unique_keys']
 
 // The canonical tables' columns, read with one statement, and read again only
 // after a change to them: each check would otherwise be a catalog query.
@@ -150,7 +153,7 @@ const ensureIndexes = async (knex, tableName, indexes, { online }) => {
       // One statement adds them all: MySQL then reads the table once, not once per index.
       await tolerateConcurrentDdl(
         () => knex.raw(
-          `alter table ?? ${pending.map(({ columns }) => `add index ?? (${columnList(columns)})`).join(', ')}${online ? ', algorithm=inplace, lock=none' : ''}`,
+          `alter table ?? ${pending.map(({ columns, unique }) => `add ${unique ? 'unique ' : ''}index ?? (${columnList(columns)})`).join(', ')}${online ? ', algorithm=inplace, lock=none' : ''}`,
           [tableName, ...pending.flatMap(({ name, columns }) => [name, ...columns])]
         ),
         async () => {
@@ -160,10 +163,10 @@ const ensureIndexes = async (knex, tableName, indexes, { online }) => {
       )
       return
     }
-    for (const { name, columns, invalid } of pending) {
+    for (const { name, columns, invalid, unique } of pending) {
       if (invalid) await knex.raw(`drop index ${concurrently ? 'concurrently ' : ''}if exists ??`, [name])
       await tolerateConcurrentDdl(
-        () => knex.raw(`create index ${concurrently ? 'concurrently ' : ''}if not exists ?? on ?? (${columnList(columns)})`, [name, tableName, ...columns]),
+        () => knex.raw(`create ${unique ? 'unique ' : ''}index ${concurrently ? 'concurrently ' : ''}if not exists ?? on ?? (${columnList(columns)})`, [name, tableName, ...columns]),
         async () => (await listKnexTableIndexes(knex, tableName)).has(name)
       )
     }
@@ -294,7 +297,9 @@ export const ensureAnyApiSchema = async (knex, { slots, indexedSlots } = {}) => 
   const recordIndexes = [...recordColumns.keys()]
     .filter(column => /^(indexed_[a-z]+_\d+|rel_\d+_id)$/.test(column))
     .map(column => ({ name: slotIndexName(column), columns: ['tenant_id', 'resource', column] }))
-  await ensureIndexes(knex, 'any_records', recordIndexes, { online: !created })
+  // A unique field's key is unique within its tenant's resource.
+  const keyIndexes = UNIQUE_KEY_COLUMNS.map(column => ({ name: uniqueKeyIndexName(column), columns: ['tenant_id', 'resource', column], unique: true }))
+  await ensureIndexes(knex, 'any_records', [...recordIndexes, ...keyIndexes], { online: !created })
   await ensureIndexes(knex, 'any_links', [
     { name: 'any_links_tenant_left_id_idx', columns: ['tenant_id', 'left_id'] },
     { name: 'any_links_tenant_right_id_idx', columns: ['tenant_id', 'right_id'] }
@@ -375,6 +380,9 @@ export const ensureAnyApiSchema = async (knex, { slots, indexedSlots } = {}) => 
     table.unique(['resource_config_id', 'relationship_name'], 'any_relationship_configs_resource_relationship_unique')
     table.index(['resource_config_id'])
   })
+
+  await ensureTable(knex, layout, 'any_unique_keys', defineUniqueKeyTable)
+  await ensureUniqueKeyTriggers(knex, recordColumns.keys())
 }
 
 // The default unindexed layout, for migrations written against it.

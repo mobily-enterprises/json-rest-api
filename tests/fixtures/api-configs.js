@@ -705,6 +705,48 @@ export async function createAnyApiFieldEvolutionApi (knex, {
   return api
 }
 
+// One `items` resource whose fields declare `unique`, on either storage.
+export async function createUniqueDeclarationApi (knex, { storage, fields = {} }) {
+  const api = new JsonRestApi({ name: 'unique-declaration' })
+  await api.use(RestApiPlugin, { format: 'jsonapi', returning: 'full' })
+  await useStoragePlugin(api, knex, { storage, tenantId: 'unique_declaration' })
+  await api.addResource('items', { schema: { id: { type: 'id' }, name: { type: 'string' }, ...fields } })
+  return api
+}
+
+// AnyAPI resources with unique fields, shaped like mercbot's tables: a shared
+// contacts table and per-person notes, both put away through obsolete_at.
+const UNIQUE_FIELD_RESOURCES = {
+  contacts: {
+    email: { type: 'email', nullable: true, unique: { ignoreCase: true, liveWhenNull: 'obsolete_at' } },
+    badge: { type: 'integer', nullable: true, unique: true },
+    phone: { type: 'string', nullable: true, search: true },
+    obsolete_at: { type: 'dateTime', nullable: true }
+  },
+  // One badge per contact (a one-to-one link), each label once per contact.
+  badges: {
+    contact_id: { type: 'id', belongsTo: 'contacts', as: 'contact', nullable: true, unique: true },
+    label: { type: 'string', nullable: true, unique: { scope: ['contact_id'] } }
+  },
+  notes: {
+    title: { type: 'string', nullable: true, unique: { scope: ['whose'], ignoreCase: true, liveWhenNull: 'obsolete_at' } },
+    whose: { type: 'string', nullable: true, indexed: true, search: true },
+    obsolete_at: { type: 'dateTime', nullable: true }
+  }
+}
+
+export async function createUniqueFieldsApi (knex, { tenantId = 'unique_fields', unique = true, includeExpress = false } = {}) {
+  const api = new JsonRestApi({ name: `unique-fields-${tenantId}` })
+  await api.use(RestApiPlugin, { format: 'jsonapi', returning: 'full' })
+  await useStoragePlugin(api, knex, { storage: 'anyapi', tenantId })
+  if (includeExpress) await api.use(ExpressPlugin, { mountPath: '/api' })
+  const withoutUnique = fields => Object.fromEntries(Object.entries(fields).map(([name, { unique: _unique, ...definition }]) => [name, definition]))
+  for (const [name, fields] of Object.entries(UNIQUE_FIELD_RESOURCES)) {
+    await api.addResource(name, { schema: { id: { type: 'id' }, ...(unique ? fields : withoutUnique(fields)) } })
+  }
+  return api
+}
+
 export async function createSchemaEnrichmentApi (knex, {
   storage = storageMode.mode, hooks = {}, fields = {}, searchSchema, resourceOptions = {},
   app, connector = 'express', label = false, projections = false, resourceName = 'items',

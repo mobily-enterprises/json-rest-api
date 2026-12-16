@@ -206,6 +206,15 @@ export function mapRestApiErrorToHttp (error) {
   } else if (error.code === 'REST_API_PRECONDITION_FAILED') {
     status = 412
     errors = [{ status: '412', code: error.code, title: 'Precondition Failed', detail: error.message }]
+  } else if (error.code === 'REST_API_UNIQUE_VIOLATION') {
+    status = 409
+    errors = [{
+      status: '409',
+      code: error.code,
+      title: 'Already Used',
+      detail: error.message,
+      ...(error.details?.field ? { source: { pointer: `/data/attributes/${error.details.field}` } } : {})
+    }]
   } else if (error.code === 'REST_API_VERSION_CONFLICT') {
     status = 409
     errors = [{ status: '409', code: error.code, title: 'Version Conflict', detail: error.message }]

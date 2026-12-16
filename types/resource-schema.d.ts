@@ -42,7 +42,8 @@ export interface ResourceFieldOptions {
   scale?: number
   temporalPrecision?: number
   indexed?: boolean
-  unique?: boolean
+  // The object form is AnyAPI-only; table storage takes `unique: true` or `indexes`.
+  unique?: boolean | { scope?: readonly string[]; ignoreCase?: boolean; liveWhenNull?: string }
   primary?: boolean
   comment?: string
   hidden?: boolean

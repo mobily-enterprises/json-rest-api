@@ -7,7 +7,9 @@ import { createEnhancedLogger } from '../../lib/enhanced-logger.js'
 import { ensureAnyApiSchema } from './lib/anyapi/schema-utils.js'
 import { AnyapiRegistry } from './lib/anyapi/anyapi-registry.js'
 import { composeResourceOptions, relatedResources } from './lib/anyapi/stored-definition.js'
-import { RestApiResourceError, RestApiValidationError } from '../../lib/rest-api-errors.js'
+import { validateUniqueDeclarations } from './lib/anyapi/unique-declaration.js'
+import { violatedUniqueKey } from './lib/anyapi/unique-keys.js'
+import { RestApiBulkWriteUnsupportedError, RestApiResourceError, RestApiUniqueViolationError, RestApiValidationError, RestApiWriteError } from '../../lib/rest-api-errors.js'
 import { compileSchemas } from './lib/querying-writing/compile-schemas.js'
 import { snapshotResourceConfiguration } from './lib/querying-writing/schema-helpers.js'
 import { assertFieldNameMap } from './lib/querying-writing/field-utils.js'
@@ -15,7 +17,7 @@ import { polymorphicFiltersHook, crossTableFiltersHook, basicFiltersHook } from 
 import { createStorageAdapterLookup } from './lib/storage/storage-adapter.js'
 import { translateCanonicalAttributesForStorage } from './lib/storage/canonical-storage-mapping.js'
 import { applyDatabaseReadOptions, normalizeStoredFieldValue } from './lib/querying-writing/database-value-normalizers.js'
-import { observingCapabilities } from './lib/querying-writing/database-capabilities.js'
+import { databaseFamily, observingCapabilities } from './lib/querying-writing/database-capabilities.js'
 import { inverseVersionsChanged } from './lib/writing/resource-version.js'
 
 const DEFAULT_TENANT = 'default'
@@ -213,22 +215,65 @@ export const RestApiAnyapiKnexPlugin = {
       return checks.get(scopeName)
     }
 
-    const watchSchema = (scope) => {
+    // A write that broke a unique key fails with RestApiUniqueViolationError,
+    // naming the field and the value the write gave it. A PostgreSQL caller
+    // transaction is aborted by then, so the field is read outside it.
+    const asUniqueViolation = async (error, scopeName, params) => {
+      const keyIndex = violatedUniqueKey(error)
+      if (!keyIndex) return error
+      const db = params?.transaction && databaseFamily(knex) !== 'pg' ? params.transaction : knex
+      const where = { tenant_id: tenantId, resource: scopeName }
+      const mapping = await db('any_unique_keys').where({ ...where, key_index: keyIndex }).first('field_name', 'value_slot').catch(() => null)
+      const field = mapping?.field_name
+      const input = params?.document?.data ?? params?.data
+      const given = (Array.isArray(input) ? input : input ? [input] : [])
+        .map(entry => entry?.attributes ?? entry)
+        .filter(attributes => attributes && typeof attributes === 'object' && field !== undefined && Object.hasOwn(attributes, field))
+      let value = given.length === 1 ? given[0][field] : null
+      // A write that did not name the field (bringing a record back) clashes with its stored value.
+      if (!given.length && mapping && params?.id !== undefined && !Array.isArray(input)) {
+        const row = await db('any_records').where({ ...where, logical_id: String(params.id) }).first(mapping.value_slot).catch(() => null)
+        value = row?.[mapping.value_slot] ?? null
+      }
+      const violation = new RestApiUniqueViolationError({ resourceType: scopeName, resourceId: params?.id, field, value })
+      if (!(error instanceof RestApiWriteError)) return violation
+      return new RestApiWriteError(violation.message, { cause: violation, transactionOutcome: error.transactionOutcome })
+    }
+
+    // Every write method reports a broken unique key as such; with
+    // schemaCheckInterval, requests also reread a schema another server changed.
+    const wrapMethods = (scope) => {
       for (const name of REQUEST_METHODS) {
         const method = scope[name]
         if (typeof method !== 'function') continue
+        const call = async (self, params, context) => {
+          try {
+            return await method.call(self, params, context)
+          } catch (error) {
+            throw await asUniqueViolation(error, scope.name, params)
+          }
+        }
         scope[name] = async function (params = {}, context = {}) {
+          // MySQL's upserts act on every unique index, so one could update the record another field clashes with.
+          if (name === 'postMany' && params?.onConflict !== undefined && databaseFamily(knex) === 'mysql' &&
+            Object.values(scope.vars.schemaInfo?.schemaStructure || {}).some(definition => definition?.unique)) {
+            throw new RestApiBulkWriteUnsupportedError({
+              resourceType: scope.name,
+              operation: 'postMany with onConflict',
+              reason: 'on MySQL and MariaDB an upsert acts on every unique key, and this AnyAPI resource has unique fields'
+            })
+          }
           // A caller transaction may hold uncommitted metadata; never publish from it.
-          if (params?.transaction) return method.call(this, params, context)
+          if (schemaCheckInterval === undefined || params?.transaction) return call(this, params, context)
           await ensureFresh(scope.name, schemaCheckInterval)
           try {
-            return await method.call(this, params, context)
+            return await call(this, params, context)
           } catch (error) {
             if (!isStaleSchemaRejection(error)) throw error
             let reloaded = false
             try { reloaded = await ensureFresh(scope.name, 0) } catch { throw error }
             if (!reloaded) throw error
-            return method.call(this, params, context)
+            return call(this, params, context)
           }
         }
       }
@@ -360,7 +405,7 @@ export const RestApiAnyapiKnexPlugin = {
         }))
       }
       await publish(scopeName, descriptor)
-      if (schemaCheckInterval !== undefined) watchSchema(scope)
+      wrapMethods(scope)
       if (changed) await notifySchemaChanged(scopeName, descriptor.schemaVersion)
     })
 
@@ -382,6 +427,8 @@ export const RestApiAnyapiKnexPlugin = {
         searchSchema: { ...current.searchSchema, ...searchSchema }
       })
       const schemaInfo = await compileOptions(scopeName, candidate)
+      // Refuse here, outside the write transaction that would wrap the refusal.
+      validateUniqueDeclarations({ ...schemaInfo.schemaStructure, ...schemaInfo.computed }, scopeName)
       const allocation = {
         tenant: tenantId,
         resource: scopeName,
@@ -503,7 +550,12 @@ export const RestApiAnyapiKnexPlugin = {
             if (error?.type === 'rest_api_validation') throw rejected(error.message)
             throw error
           }
-          await transaction(canonical.tableName).where('id', row.id).update({ [target]: stored[target] ?? null })
+          try {
+            await transaction(canonical.tableName).where('id', row.id).update({ [target]: stored[target] ?? null })
+          } catch (error) {
+            if (!violatedUniqueKey(error)) throw error
+            throw new RestApiUniqueViolationError({ resourceType: descriptor.resource, resourceId: String(row[idColumn]), field: to, value: validatedObject[to] ?? null })
+          }
         }
       }
     }

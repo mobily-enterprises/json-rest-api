@@ -1,7 +1,7 @@
 import { spawn, execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { openSync, closeSync } from 'node:fs'
-import { access, constants, mkdtemp, mkdir, readdir, readFile, rm, statfs } from 'node:fs/promises'
+import { access, constants, mkdtemp, mkdir, readdir, readFile, realpath, rm, statfs } from 'node:fs/promises'
 import { availableParallelism, tmpdir } from 'node:os'
 import path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -9,7 +9,8 @@ import knexLib from 'knex'
 
 const exec = promisify(execFile)
 const [selected = 'all', ...requestedFiles] = process.argv.slice(2)
-const clients = selected === 'all' ? ['better-sqlite3', 'pg', 'mysql2'] : [selected]
+// One client, all, or a comma-separated list (pg,mariadb).
+const clients = selected === 'all' ? ['better-sqlite3', 'pg', 'mysql2'] : selected.split(',')
 const storageModes = process.env.JSON_REST_API_RUNNER_STORAGE
   ? [process.env.JSON_REST_API_RUNNER_STORAGE]
   : ['knex', 'anyapi']
@@ -17,7 +18,7 @@ if (storageModes.some(storage => !['knex', 'anyapi'].includes(storage))) {
   throw new Error('JSON_REST_API_RUNNER_STORAGE must be knex or anyapi')
 }
 if (clients.some(client => !['better-sqlite3', 'pg', 'mysql2', 'mariadb', 'redis'].includes(client))) {
-  throw new Error('Usage: node scripts/test-databases.js [all|better-sqlite3|pg|mysql2|mariadb|redis] [test files...]')
+  throw new Error('Usage: node scripts/test-databases.js [all|better-sqlite3|pg|mysql2|mariadb|redis, or a comma-separated list] [test files...]')
 }
 // Test files run side by side, each in databases of its own: by default as many
 // as half the machine's CPUs, at least two, leaving the rest to the database server.
@@ -46,7 +47,14 @@ const files = requestedFiles.length
         'tests/anyapi-descriptor-failures.test.js',
         'tests/anyapi-schema-sync.test.js',
         'tests/anyapi-field-migration.test.js',
-        'tests/anyapi-indexed-slots.test.js'
+        'tests/anyapi-indexed-slots.test.js',
+        'tests/anyapi-unique-declaration.test.js',
+        'tests/anyapi-unique-trigger.test.js',
+        'tests/anyapi-indexed-change.test.js',
+        'tests/anyapi-unique-slots.test.js',
+        'tests/anyapi-unique-errors.test.js',
+        'tests/anyapi-unique-migration.test.js',
+        'tests/anyapi-unique-concurrency.test.js'
       ]
 const jobs = new Set()
 let interrupted
@@ -162,6 +170,35 @@ const NO_FLUSH = {
   mysql: ['--skip-log-bin', '--innodb-flush-log-at-trx-commit=0', '--innodb-doublewrite=OFF', '--innodb-flush-method=nosync']
 }
 
+// A program on PATH, or null.
+async function findOnPath (name) {
+  for (const directory of (process.env.PATH || '').split(path.delimiter).filter(Boolean)) {
+    const file = path.join(directory, name)
+    try {
+      await access(file, constants.X_OK)
+      return file
+    } catch {}
+  }
+  return null
+}
+
+// The folder holding PostgreSQL's initdb and postgres: the variable, pg_config's answer, or postgres on PATH.
+async function postgresBin () {
+  if (process.env.JSON_REST_API_POSTGRES_BIN) return process.env.JSON_REST_API_POSTGRES_BIN
+  try { return (await exec('pg_config', ['--bindir'], { timeout: 5000 })).stdout.trim() } catch {}
+  const postgres = await findOnPath('postgres')
+  if (!postgres) throw new Error('PostgreSQL verification needs postgres on PATH, pg_config, or JSON_REST_API_POSTGRES_BIN')
+  return path.dirname(postgres)
+}
+
+// A MariaDB installation: the variable, or the one whose bin holds the mariadbd on PATH.
+async function mariadbBase () {
+  if (process.env.JSON_REST_API_MARIADB_BASE) return process.env.JSON_REST_API_MARIADB_BASE
+  const server = await findOnPath('mariadbd')
+  if (!server) throw new Error('MariaDB verification needs mariadbd on PATH or JSON_REST_API_MARIADB_BASE (an unpacked MariaDB release)')
+  return path.dirname(path.dirname(await realpath(server)))
+}
+
 async function startDatabase (client, directory) {
   if (client === 'redis') return startRedis(directory)
   await mkdir(directory, { mode: 0o700 })
@@ -169,15 +206,16 @@ async function startDatabase (client, directory) {
   const log = path.join(directory, 'server.log')
   let server, connection
   if (client === 'pg') {
-    const bin = process.env.JSON_REST_API_POSTGRES_BIN || (await exec('pg_config', ['--bindir'], { timeout: 5000 })).stdout.trim()
+    const bin = await postgresBin()
     await run(path.join(bin, 'initdb'), ['-D', data, '--username=jra_test', '--auth-local=trust', '--auth-host=reject', '--encoding=UTF8', '--locale=C', '--no-instructions'], { log })
     server = launch(path.join(bin, 'postgres'), ['-D', data, '-k', directory, '-c', 'listen_addresses=', '-c', 'unix_socket_permissions=0700', ...NO_FLUSH.pg], { log })
     connection = { host: directory, user: 'jra_test', database: 'postgres', connectionTimeoutMillis: 1000 }
   } else if (client === 'mariadb') {
-    // An unpacked MariaDB release: JSON_REST_API_MARIADB_BASE holds bin/mariadbd and scripts/mariadb-install-db.
-    const base = process.env.JSON_REST_API_MARIADB_BASE
-    if (!base) throw new Error('MariaDB verification needs JSON_REST_API_MARIADB_BASE (an unpacked MariaDB release)')
-    await run(path.join(base, 'scripts', 'mariadb-install-db'), ['--no-defaults', `--basedir=${base}`, `--datadir=${data}`, '--auth-root-authentication-method=normal', '--skip-test-db'], { log })
+    const base = await mariadbBase()
+    // A release keeps the installer in scripts/, a packaged server in bin/.
+    const scripts = path.join(base, 'scripts', 'mariadb-install-db')
+    const installer = await access(scripts, constants.X_OK).then(() => scripts, () => path.join(base, 'bin', 'mariadb-install-db'))
+    await run(installer, ['--no-defaults', `--basedir=${base}`, `--datadir=${data}`, '--auth-root-authentication-method=normal', '--skip-test-db'], { log })
     const socketPath = path.join(directory, 'mysql.sock')
     server = launch(path.join(base, 'bin', 'mariadbd'), ['--no-defaults', `--basedir=${base}`, `--datadir=${data}`, `--socket=${socketPath}`, `--pid-file=${path.join(directory, 'mysql.pid')}`, '--skip-networking', '--default-time-zone=+00:00', ...NO_FLUSH.mysql], { log })
     connection = { socketPath, user: 'root', connectTimeout: 1000, timezone: 'Z' }

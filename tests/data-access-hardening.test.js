@@ -15,7 +15,7 @@ import { readOnlyQueryBuilder } from '../plugins/core/lib/querying/read-only-que
 import { storageMode } from './helpers/storage-mode.js'
 import { databaseClient } from './helpers/test-database.js'
 import { cleanTables } from './helpers/test-utils.js'
-import { createDataAccessFixture, seedLedger, workspaceA, workspaceB } from './fixtures/data-access-api.js'
+import { DATA_ACCESS_TABLES, createDataAccessFixture, seedLedger, workspaceA, workspaceB } from './fixtures/data-access-api.js'
 
 // Regression tests for the security review of many-row writes, scoped reads and locks.
 const cause = error => error?.cause ?? error
@@ -25,7 +25,8 @@ const tableOnly = storageMode.isAnyApi() && 'needs table storage'
 // A caller whose workspace does not resolve: optional owner filters stay open.
 const anonymous = () => ({ visibility: { groups: ['g1'] } })
 const EXTRA_TABLES = ['da_tag_items', 'da_tags', 'da_notes', 'da_assets', 'da_merge_hooked', 'da_ranked', 'da_docs', 'da_flags', 'da_stock']
-const UNPOSITIONED = ['da_accounts', 'da_entries', 'da_labels', 'da_entry_labels', 'da_jobs', ...EXTRA_TABLES.filter(table => table !== 'da_ranked')]
+// Every fixture table but da_ranked, so a table the shared fixture gains is left unpositioned too.
+const UNPOSITIONED = [...Object.values(DATA_ACCESS_TABLES), ...EXTRA_TABLES.filter(table => table !== 'da_ranked')]
 
 describe(`Data-access hardening (${storageMode.mode})`, () => {
   let fixture

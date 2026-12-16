@@ -4,3 +4,5 @@ gem "github-pages", group: :jekyll_plugins
 gem "jekyll-relative-links"
 gem "jekyll-seo-tag"
 gem "webrick", "~> 1.9"
+# Ruby 3.4 no longer bundles csv as a default gem, and Jekyll 3.9 loads it.
+gem "csv"

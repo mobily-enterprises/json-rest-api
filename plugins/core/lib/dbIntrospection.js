@@ -51,7 +51,7 @@ function detectDialect (knex) {
   throw new Error(`Unsupported knex client "${clientName || 'unknown'}" for introspectKnexTableSnapshot.`)
 }
 
-function normalizeRows (rawResult) {
+export function normalizeRows (rawResult) {
   if (Array.isArray(rawResult)) {
     if (rawResult.length > 0 && Array.isArray(rawResult[0])) {
       return rawResult[0]

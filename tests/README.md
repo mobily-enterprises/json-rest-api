@@ -30,6 +30,7 @@ prerequisites, including Ruby/Bundler for documentation.
 | `npm run test:query-budgets` | Enforced query-count and behavior budgets; elapsed time and heap readings are informational |
 | `npm run test:stress` | Bounded repeated authorized relationship reads and owned/managed commit/rollback workloads in both SQLite storage modes; per-operation SQL ceilings, result/completion checks and observational timing/memory reports; see [stress configuration](../docs/contributing.md#resource-stress-checks) |
 | `npm run test:databases` | Disposable SQLite, PostgreSQL and MySQL integration selections in both modes |
+| `npm run test:databases:proven` | The declared native check: PostgreSQL and MariaDB in both modes. MySQL is not proven yet: the test environment has no MySQL server, and the MySQL job refuses MariaDB by design |
 | `npm run test:redis` | Separate real Redis/Socket.IO integration selection |
 | `npm run lint` | Maintained runtime, tests and scripts |
 | `npm run docs` | Build the documentation site |

@@ -1,0 +1,105 @@
+import { after, before, beforeEach, describe, it } from 'node:test'
+import assert from 'node:assert/strict'
+import { createServer } from 'node:http'
+import { once } from 'node:events'
+import express from 'express'
+import { createTestDatabase, databaseClient } from './helpers/test-database.js'
+import { createJsonApiDocument } from './helpers/test-utils.js'
+import { storageMode } from './helpers/storage-mode.js'
+import { createUniqueFieldsApi } from './fixtures/api-configs.js'
+import { RestApiBulkWriteUnsupportedError, RestApiUniqueViolationError } from '../index.js'
+
+const cause = error => error?.cause ?? error
+// The refusal however many write errors wrap it; each copies its code and details.
+const innermost = error => error?.cause ? innermost(error.cause) : error
+const violation = (field, value) => error => {
+  const refusal = innermost(error)
+  assert.equal(error.details?.field, field)
+  assert.ok(refusal instanceof RestApiUniqueViolationError, `${error?.name}: ${error?.message}`)
+  assert.equal(error.code, 'REST_API_UNIQUE_VIOLATION')
+  assert.equal(refusal.subtype, 'conflict')
+  assert.equal(refusal.details.resourceType, 'contacts')
+  assert.equal(refusal.details.field, field)
+  assert.deepEqual(refusal.details.value, value)
+  return true
+}
+
+describe(`AnyAPI unique violations (${databaseClient})`, () => {
+  let database, knex, api
+  const post = attributes => api.resources.contacts.post({ document: createJsonApiDocument('contacts', attributes) })
+  // Statements that write any_records while the work runs.
+  const writes = async work => {
+    const sql = []
+    const listener = query => { if (/^\s*(insert|update)\b/i.test(query.sql) && /any_records/.test(query.sql)) sql.push(query.sql) }
+    knex.on('query', listener)
+    try { await work() } finally { knex.off('query', listener) }
+    return sql.length
+  }
+
+  before(async () => {
+    database = await createTestDatabase()
+    knex = database.knex
+    api = await createUniqueFieldsApi(knex, { includeExpress: true })
+  })
+  after(async () => {
+    try { await database?.close() } finally { if (database) storageMode.clearRegistry(database.knex) }
+  })
+  beforeEach(async () => { await knex('any_records').delete() })
+
+  it('names the field and the value, once, without retrying', async () => {
+    await post({ email: 'ann@example.com', badge: 7 })
+    assert.equal(await writes(() => assert.rejects(post({ email: 'ANN@example.com' }), violation('email', 'ANN@example.com'))), 1)
+    await assert.rejects(post({ badge: 7 }), violation('badge', 7))
+
+    // Bringing a record back clashes with its stored value.
+    const old = await post({ email: 'cy@example.com', obsolete_at: '2026-01-01T00:00:00.000Z' })
+    await post({ email: 'cy@example.com' })
+    await assert.rejects(api.resources.contacts.patch({
+      id: old.data.id, document: { data: { type: 'contacts', id: old.data.id, attributes: { obsolete_at: null } } }
+    }), violation('email', 'cy@example.com'))
+
+    // Many rows: the value when one row names the field, otherwise none.
+    await assert.rejects(api.resources.contacts.postMany({ data: [{ phone: '1' }, { email: 'ann@example.com' }] }), violation('email', 'ann@example.com'))
+    await assert.rejects(api.resources.contacts.postMany({ data: [{ email: 'd@example.com' }, { email: 'D@example.com' }] }), violation('email', null))
+
+    // Inside a caller's transaction too.
+    await assert.rejects(api.transaction(async transaction => api.resources.contacts.post({
+      transaction, document: createJsonApiDocument('contacts', { badge: 7 })
+    })), violation('badge', 7))
+  })
+
+  it('answers 409 with the field over HTTP', async () => {
+    await post({ email: 'ann@example.com' })
+    const app = express()
+    api.http.express.mount(app)
+    const server = createServer(app)
+    server.listen(0)
+    await once(server, 'listening')
+    try {
+      const response = await fetch(`http://127.0.0.1:${server.address().port}/api/contacts`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/vnd.api+json' },
+        body: JSON.stringify(createJsonApiDocument('contacts', { email: 'Ann@example.com' }))
+      })
+      assert.equal(response.status, 409)
+      const [error] = (await response.json()).errors
+      assert.equal(error.code, 'REST_API_UNIQUE_VIOLATION')
+      assert.equal(error.source.pointer, '/data/attributes/email')
+    } finally {
+      server.close()
+      await once(server, 'close')
+    }
+  })
+
+  it('refuses upserts on MySQL and MariaDB, and reports a clash inside one elsewhere', async () => {
+    const upsert = () => api.resources.contacts.postMany({
+      data: [{ id: '900', email: 'ann@example.com' }], onConflict: { keys: ['id'], action: 'merge', merge: ['email'] }
+    })
+    await post({ email: 'ann@example.com' })
+    if (databaseClient === 'mysql2') {
+      assert.equal(await writes(() => assert.rejects(upsert(), error => cause(error) instanceof RestApiBulkWriteUnsupportedError)), 0)
+    } else {
+      await assert.rejects(upsert(), violation('email', 'ann@example.com'))
+    }
+  })
+})

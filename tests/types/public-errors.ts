@@ -2,10 +2,14 @@ import {
   RestApiWriteError, RestApiValidationError, RestApiResourceError,
   RestApiVersionConflictError, RestApiPreconditionFailedError,
   RestApiPayloadError, RestApiFieldsetError, RestApiIncludeError,
-  RestApiTemporalDataError
+  RestApiTemporalDataError, RestApiUniqueViolationError
 } from '../../types/errors.js'
 
 const stale: RestApiResourceError = new RestApiVersionConflictError({ resourceType: 'items', resourceId: '1' })
+const taken: RestApiResourceError = new RestApiUniqueViolationError({ resourceType: 'contacts', resourceId: '7', field: 'email', value: 'ann@example.com' })
+const takenCode: 'REST_API_UNIQUE_VIOLATION' = new RestApiUniqueViolationError().code
+const takenField: string | undefined = new RestApiUniqueViolationError({ field: 'email' }).details.field
+void [taken, takenCode, takenField]
 const http: RestApiResourceError = new RestApiPreconditionFailedError({ resourceId: 1 })
 const wrapped = new RestApiWriteError('Write failed', { cause: stale, transactionOutcome: 'rolledBack' })
 const validation = new RestApiValidationError('Invalid', { violations: [{ field: 'name', rule: 'required', message: 'Required' }] })
