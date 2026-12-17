@@ -1,0 +1,81 @@
+name: Publish
+
+# npm trusted publishing: this job publishes json-rest-api through its GitHub Actions OIDC identity, with provenance,
+# and no npm token exists in or is read by this workflow. The package's trusted publisher on npmjs.com names this
+# repository, this file (publish.yml) and the npm-publish environment. Run it from main once the release commit (the
+# version in package.json and package-lock.json, and the CHANGELOG) is pushed.
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Pack and check without publishing
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+# One publish at a time; a second waits rather than cancelling one mid-upload.
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    # A release is published from main only.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    # The environment the npm trusted publisher names: only a job in it can publish, and its protection rules
+    # (required reviewers, say) gate every release.
+    environment: npm-publish
+    permissions:
+      contents: read
+      # npm exchanges this job's OIDC token for a one-time publish credential.
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      # No registry-url: its .npmrc would read NODE_AUTH_TOKEN, and trusted publishing uses none.
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: '24.6.0'
+      # Trusted publishing needs npm 11.5.1 or later.
+      - run: npm install --global npm@11
+      - name: Refuse a version npm already has
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(node -p "require('./package.json').version")
+          if npm view "json-rest-api@${version}" version >/dev/null 2>&1; then
+            echo "json-rest-api ${version} is already on npm: bump the version in a release commit first" >&2
+            exit 1
+          fi
+          echo "Publishing json-rest-api ${version}"
+      - name: Publish
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${{ inputs.dry_run }}" == "true" ]]; then
+            npm publish --dry-run --access public
+          else
+            npm publish --provenance --access public
+          fi
+      - name: Check the registry has it
+        if: ${{ inputs.dry_run != true }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(node -p "require('./package.json').version")
+          for attempt in 1 2 3 4 5 6; do
+            if [[ "$(npm view "json-rest-api@${version}" version 2>/dev/null)" == "${version}" ]]; then
+              echo "json-rest-api ${version} is on npm"
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "json-rest-api ${version} did not appear on npm" >&2
+          exit 1

@@ -179,7 +179,13 @@ The CI workflow documents its disposable binary setup and database matrix.
 3. Run the agreed verification scope and inspect failures, cancellations and skips.
 4. Inspect the tarball contents and confirm that `old/`, tests, local configuration
    and development dependencies are absent from the installed runtime package.
-5. Commit the release changes. Publishing and tagging are explicit maintainer actions.
+5. Commit the release changes and push them to main.
+6. Publish by starting the **Publish** workflow (`.github/workflows/publish.yml`) on main, from GitHub's
+   Actions tab or `gh workflow run publish.yml --ref main`. It publishes through npm trusted publishing with
+   provenance, holds no npm token, refuses a version npm already has, and checks the registry afterwards.
+   Run it with `dry_run` to pack and check without publishing. It needs the package's trusted publisher on
+   npmjs.com to name this repository, `publish.yml` and the `npm-publish` environment. Tagging stays a
+   maintainer action.
 
 Keep secrets in ignored local configuration. Record release evidence in the release
 or pull request; do not add another execution ledger or TODO document to the active tree.
