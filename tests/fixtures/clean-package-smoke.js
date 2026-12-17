@@ -7,7 +7,19 @@ const require = createRequire(import.meta.url)
 for (const peer of ['express', 'socket.io', 'redis', 'formidable', 'busboy', 'fractional-indexing']) {
   assert.throws(() => require.resolve(peer), { code: 'MODULE_NOT_FOUND' })
 }
-assert.equal(Object.keys(library).length, 39)
+// The package's runtime exports, by name: a new one is added here on purpose, never by accident.
+assert.deepEqual(Object.keys(library).sort(), [
+  'AnyapiRegistry', 'AutoFilterPlugin', 'CorsPlugin', 'ExpressPlugin', 'FastifyPlugin', 'FileHandlingPlugin',
+  'JsonRestApi', 'LabelPlugin', 'LocalStorage', 'QueryProjectionsPlugin', 'REST_API_FIELDSET_ERROR_CODE',
+  'REST_API_INCLUDE_ERROR_CODE', 'REST_API_TEMPORAL_DATA_ERROR_CODE', 'RestApiAnyapiKnexPlugin',
+  'RestApiBulkInsertIdsError', 'RestApiBulkWriteUnsupportedError', 'RestApiError', 'RestApiFieldsetError',
+  'RestApiIncludeError', 'RestApiKnexPlugin', 'RestApiLockOutsideTransactionError', 'RestApiPayloadError',
+  'RestApiPlugin', 'RestApiPreconditionFailedError', 'RestApiRecordsNotFoundError', 'RestApiResourceError',
+  'RestApiRowLimitError', 'RestApiScopedQueryReadOnlyError', 'RestApiTemporalDataError',
+  'RestApiUniqueViolationError', 'RestApiValidationError', 'RestApiVersionConflictError',
+  'RestApiWriteError', 'RowPolicyPlugin', 'SocketIOPlugin', 'createSystemContext', 'ensureAnyApiSchema',
+  'getUrlPrefix', 'isSystemContext', 'moveAnyApiFieldSlot', 'readOnlyQueryBuilder'
+])
 assert.equal((await import('json-rest-api/plugins/core/connectors/express-plugin.js')).ExpressPlugin, library.ExpressPlugin)
 assert.equal((await import('json-rest-api/plugins/storage/local-storage.js')).LocalStorage, library.LocalStorage)
 
