@@ -6,12 +6,20 @@
 
 - `moveAnyApiFieldSlot(knex, { tenant, resource, field, indexed })` (also `AnyapiRegistry#moveFieldSlot`):
   moves a stored AnyAPI field into a free indexed or plain slot, so its `indexed` setting can change.
-  One transaction moves its values with one `UPDATE` over the resource's records, clears the old slot,
-  and updates the field's configuration, the unique keys that read it and the stored declaration. It
-  refuses, changing nothing, when no slot of that kind is free, when a value is too long for an
-  indexed string slot, or for a relationship field; a field already in that kind is left alone. Run it
-  from a migration before the servers that declare the new setting start. Proven on SQLite,
-  PostgreSQL and MariaDB; MySQL is not proven yet.
+  One transaction copies its values with one `UPDATE` over the resource's records and updates the
+  field's configuration, the unique keys that read it and the stored declaration. String fields that
+  hold another record's id (such as an app's link fields) move like any string field; a `belongsTo`
+  field is refused, its slot being always indexed. It also refuses, changing nothing, when no slot of
+  that kind is free or a value is too long for an indexed string slot; a field already in that kind
+  is left alone. Run it from a migration. Proven on SQLite, PostgreSQL and MariaDB; MySQL is not
+  proven yet.
+- Writers with a definition older than a move cannot lose a value: the old slot keeps its values for
+  their reads, and the `any_records` trigger refuses any write that sets or changes it (listed in the
+  new `any_moved_slots` table). This version reloads the definition and retries the write once, so
+  the value lands in the new slot; inside a caller's transaction, and from older versions, the write
+  fails with an error starting `AnyAPI slot moved`. New fields take a moved slot last, which then
+  stops refusing writes and is cleared. Existing tables gain `any_moved_slots` and the updated
+  trigger on the next `ensureAnyApiSchema`.
 
 ### Changed
 

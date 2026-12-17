@@ -181,14 +181,41 @@ export class AnyapiRegistry {
     return this.#once('slots', () => readSlotPools(db))
   }
 
-  async #withSlotPools (db, plan) {
+  // Plans with the current slot layout, leaving `moved` slots (see moveFieldSlot)
+  // to the last: their old values serve readers whose definition predates a move.
+  async #withSlotPools (db, plan, moved = new Set()) {
     try {
-      return plan(await this.getSlotPools({ db }))
+      return plan(await this.getSlotPools({ db }), moved)
     } catch (error) {
-      // A migration may have added slot columns since the layout was read.
       if (!error?.slotsExhausted) throw error
-      return plan(await this.getSlotPools({ db, refresh: true }))
     }
+    try {
+      // A migration may have added slot columns since the layout was read.
+      return plan(await this.getSlotPools({ db, refresh: true }), moved)
+    } catch (error) {
+      if (!error?.slotsExhausted || !moved.size) throw error
+    }
+    return plan(await this.getSlotPools({ db }), new Set())
+  }
+
+  // The slots fields of the resource moved out of.
+  async #movedSlots (trx, tenant, resource) {
+    return new Set((await trx('any_moved_slots').where({ tenant_id: tenant, resource }).select('slot')).map(row => row.slot))
+  }
+
+  /**
+   * A moved slot that a field took again stops being moved: its old values
+   * are cleared, so the new field starts empty on every record.
+   */
+  async #reclaimMovedSlots (trx, descriptor) {
+    const { tenant, resource, canonical } = descriptor
+    const taken = new Set(Object.values(descriptor.fields).map(info => info.slot))
+    for (const info of Object.values(descriptor.belongsTo)) taken.add(info.idColumn).add(info.typeColumn)
+    const reclaimed = [...await this.#movedSlots(trx, tenant, resource)].filter(slot => taken.has(slot))
+    if (!reclaimed.length) return
+    await trx('any_moved_slots').where({ tenant_id: tenant, resource }).whereIn('slot', reclaimed).delete()
+    await trx(canonical.tableName).where(canonical.tenantColumn, tenant).where(canonical.resourceColumn, resource)
+      .update(Object.fromEntries(reclaimed.map(slot => [slot, null])))
   }
 
   #key (tenant, resource) {
@@ -275,7 +302,8 @@ export class AnyapiRegistry {
         ...descriptor.schema,
         ...Object.fromEntries(Object.entries(fields).map(([fieldName, { definition }]) => [fieldName, definition]))
       }, descriptor.resource)
-      const plan = await this.#withSlotPools(trx, pools => this.#planAllocation(descriptor, fields, pools))
+      const moved = await this.#movedSlots(trx, descriptor.tenant, descriptor.resource)
+      const plan = await this.#withSlotPools(trx, (pools, avoid) => this.#planAllocation(descriptor, fields, pools, avoid), moved)
 
       for (const row of plan.fieldRows) {
         await trx('any_field_configs').insert({ resource_config_id: resourceRow.id, ...row })
@@ -330,7 +358,9 @@ export class AnyapiRegistry {
    * Moves a stored field into a free slot of the other kind, indexed or plain,
    * in one transaction: its values (one UPDATE over the resource's rows), its
    * field config, the unique-key mappings that read it and its stored
-   * declaration. The old slot is cleared and free. A field already in a slot
+   * declaration. The old slot keeps its values and is listed in
+   * any_moved_slots, where the trigger refuses writes to it, until another
+   * field takes it (moved slots are taken last). A field already in a slot
    * of the asked kind is left as it is. A write in flight finishes first: the
    * move waits on the resource's config row, which every write locks.
    */
@@ -353,7 +383,9 @@ export class AnyapiRegistry {
       const used = new Set(Object.values(descriptor.fields).map(info => info.slot))
       for (const info of Object.values(descriptor.belongsTo)) used.add(info.idColumn).add(info.typeColumn)
       const columns = slotColumnsOf(pools, pool, indexed)
-      const target = columns.find(column => !used.has(column))
+      const moved = await this.#movedSlots(trx, descriptor.tenant, resource)
+      const free = columns.filter(column => !used.has(column))
+      const target = free.find(column => !moved.has(column)) ?? free[0]
       if (!target) {
         throw slotMoveRefusal(resource, field, indexed
           ? `no free indexed ${pool} slot is left; add them with ensureAnyApiSchema(knex, { indexedSlots: { ${pool}: count } })`
@@ -374,7 +406,12 @@ export class AnyapiRegistry {
       for (const column of ['value_slot', ...Array.from({ length: UNIQUE_SCOPE_SLOTS }, (_, index) => `scope_slot_${index + 1}`), 'live_slot']) {
         await trx('any_unique_keys').where({ ...where, [column]: current.slot }).update({ [column]: target })
       }
-      await rows().whereNotNull(current.slot).update({ [target]: trx.ref(current.slot), [current.slot]: null })
+      // A moved slot taken again stops refusing writes; every record's old value there is replaced.
+      await trx('any_moved_slots').where({ tenant_id: descriptor.tenant, resource, slot: target }).delete()
+      await rows().update({ [target]: trx.ref(current.slot) })
+      // The old slot keeps its values for readers whose definition predates the move, and the
+      // trigger refuses writes to it, so a writer with that definition cannot lose a value there.
+      await trx('any_moved_slots').insert({ tenant_id: descriptor.tenant, resource, slot: current.slot, field_name: field })
 
       // The stored declaration says what the slot is, so the next registration with it is unchanged.
       const flag = definition => {
@@ -417,6 +454,7 @@ export class AnyapiRegistry {
       const values = await change({ trx, resourceRow, descriptor }, params)
       if (values) await this.#bumpVersion(trx, resourceRow, { ...values, updated_at: this.knex.fn.now() })
       const updated = values ? await this.#loadDescriptor(tenant, resource, trx) : descriptor
+      if (values) await this.#reclaimMovedSlots(trx, updated)
       if (values) await this.#syncUniqueKeys(trx, updated)
       if (managed) {
         await commitTransaction(trx, context)
@@ -434,9 +472,9 @@ export class AnyapiRegistry {
     }
   }
 
-  #planAllocation (descriptor, fields, pools) {
+  #planAllocation (descriptor, fields, pools, avoid = new Set()) {
     const { resource } = descriptor
-    const used = new Set(Object.values(descriptor.fields).map(info => info.slot))
+    const used = new Set([...avoid, ...Object.values(descriptor.fields).map(info => info.slot)])
     for (const info of Object.values(descriptor.belongsTo)) {
       used.add(info.idColumn)
       used.add(info.typeColumn)
@@ -727,9 +765,10 @@ export class AnyapiRegistry {
       }
       const storageSchema = { ...schema, ...retained }
 
-      const plan = await this.#withSlotPools(trx, pools => this.#planRegistration({
-        tenant, resource, schema, storageSchema, relationships, canonicalFieldMap, idProperty, previousDescriptor, pools
-      }))
+      const moved = previousDescriptor ? await this.#movedSlots(trx, tenant, resource) : new Set()
+      const plan = await this.#withSlotPools(trx, (pools, avoid) => this.#planRegistration({
+        tenant, resource, schema, storageSchema, relationships, canonicalFieldMap, idProperty, previousDescriptor, pools, avoid
+      }), moved)
       const declaration = toStoredJson(definition.declaration ?? { schema, relationships })
       const row = {
         schema_json: JSON.stringify(storageSchema),
@@ -784,6 +823,7 @@ export class AnyapiRegistry {
       }
 
       const descriptor = await this.#loadDescriptor(tenant, resource, trx, { idProperty })
+      if (previousDescriptor) await this.#reclaimMovedSlots(trx, descriptor)
       await this.#syncUniqueKeys(trx, descriptor)
       const changedField = Object.keys(previousDescriptor?.fields || {}).find(fieldName => {
         const previousField = previousDescriptor.fields[fieldName]
@@ -809,8 +849,8 @@ export class AnyapiRegistry {
     }
   }
 
-  #planRegistration ({ tenant, resource, schema, storageSchema, relationships, canonicalFieldMap, idProperty, previousDescriptor, pools }) {
-    const used = new Set()
+  #planRegistration ({ tenant, resource, schema, storageSchema, relationships, canonicalFieldMap, idProperty, previousDescriptor, pools, avoid = new Set() }) {
+    const used = new Set(avoid)
     const canonicalOverrides = canonicalFieldMap ? new Map(Object.entries(canonicalFieldMap)) : null
     const entries = []
     const fieldRows = []

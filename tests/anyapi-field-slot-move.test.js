@@ -62,6 +62,7 @@ describe(`AnyAPI field slot moves (${databaseClient})`, () => {
   beforeEach(async () => {
     await knex('any_records').delete()
     await knex('any_unique_keys').delete()
+    await knex('any_moved_slots').delete()
     await knex('any_resource_configs').where({ tenant_id: tenant }).delete()
   })
 
@@ -73,9 +74,12 @@ describe(`AnyAPI field slot moves (${databaseClient})`, () => {
     const plainSlot = await slotOf()
     assert.match(plainSlot, /^string_\d+$/)
 
+    // Mercbot's case: a link field stored in a plain slot that the app now declares indexed.
+    await assert.rejects(server(indexed), error => cause(error)?.details?.violations?.some(violation => violation.rule === 'indexed_change'))
     const toIndexed = await statements(() => move(true))
     assert.match(await slotOf(), /^indexed_string_\d+$/)
-    assert.equal(await knex('any_records').whereNotNull(plainSlot).first('id'), undefined, 'the old slot is cleared')
+    // The old slot keeps its values for readers whose definition predates the move.
+    assert.equal((await knex('any_records').whereNotNull(plainSlot).count({ n: '*' }))[0].n * 1, values.length)
 
     // The new declaration registers, reads every value, and filters through the slot's index.
     const moved = await server(indexed)
@@ -94,6 +98,54 @@ describe(`AnyAPI field slot moves (${databaseClient})`, () => {
     assert.equal((await links(back)).length, values.length * 2 + 1)
     assert.equal(await statements(() => move(true)), toIndexed, 'twice the rows, the same statements')
     assert.equal((await links(await server(indexed))).length, values.length * 2 + 1)
+  })
+
+  it('keeps the write of a server whose definition predates the move: it reloads and writes the new slot', async () => {
+    const stale = await server(plain)
+    const kept = await post(stale, { link: 'before' })
+    await move(true)
+    // `stale` still holds the definition with the plain slot.
+    await post(stale, { link: 'late' })
+    await stale.resources.items.patch({ id: kept.data.id, document: { data: { type: 'items', id: kept.data.id, attributes: { link: null } } } })
+    const fresh = await server(indexed)
+    assert.deepEqual(await links(fresh), ['late', null].sort())
+    assert.deepEqual((await fresh.resources.items.query({ queryParams: { filters: { link: 'late' } } })).data.length, 1)
+  })
+
+  it('refuses, loudly, a write to the old slot from a writer that cannot reload, and changes nothing', async () => {
+    const api = await server(plain)
+    await post(api, { link: 'before' })
+    const plainSlot = await slotOf()
+    await move(true)
+    const refusal = error => /AnyAPI slot moved/.test(`${error?.message} ${error?.cause?.message ?? ''}`)
+    // An older library version writes the slot it knows, with its own SQL.
+    const config = { tenant_id: tenant, resource: 'items' }
+    await assert.rejects(knex('any_records').where(config).update({ [plainSlot]: 'stale' }), refusal)
+    await assert.rejects(knex('any_records').insert({ ...config, logical_id: 'raw', [plainSlot]: 'stale' }), refusal)
+    // A write inside the caller's own transaction is not retried: it fails, naming the cause.
+    const stale = await server(indexed)
+    await move(false)
+    await assert.rejects(stale.transaction(transaction => post(stale, { link: 'in a transaction' }, transaction)), refusal)
+    assert.deepEqual(await links(await server(plain)), ['before'])
+  })
+
+  it('takes a moved slot last, and clears it when a new field takes it', async () => {
+    const api = await server(plain)
+    await post(api, { link: 'old' })
+    const plainSlot = await slotOf()
+    await move(true)
+    const moved = await server(indexed)
+    const add = async names => moved.resources.items.addKnexFields({ fields: Object.fromEntries(names.map(name => [name, { type: 'string', nullable: true }])) })
+    // The default layout has 10 plain string slots: name takes one, the moved slot is another.
+    await add(Array.from({ length: 8 }, (_, index) => `extra${index}`))
+    for (let index = 0; index < 8; index++) assert.notEqual(await slotOf(`extra${index}`), plainSlot)
+    await add(['last'])
+    assert.equal(await slotOf('last'), plainSlot)
+    const [record] = (await moved.resources.items.queryAll({})).data
+    assert.equal(record.attributes.last, null, 'the new field starts empty')
+    assert.equal(record.attributes.link, 'old')
+    await moved.resources.items.patch({ id: record.id, document: { data: { type: 'items', id: record.id, attributes: { last: 'written' } } } })
+    assert.equal((await moved.resources.items.get({ id: record.id })).data.attributes.last, 'written')
   })
 
   it('refuses, changing nothing, when no indexed slot of the kind is free', async () => {

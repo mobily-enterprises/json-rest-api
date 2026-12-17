@@ -1,5 +1,5 @@
 import { hasKnexTableIndex, listKnexTableColumns, listKnexTableIndexes } from '../dbIntrospection.js'
-import { UNIQUE_KEY_COLUMNS, UNIQUE_KEY_LENGTH, defineUniqueKeyTable, ensureUniqueKeyTriggers, uniqueKeyIndexName } from './unique-keys.js'
+import { UNIQUE_KEY_COLUMNS, UNIQUE_KEY_LENGTH, defineMovedSlotTable, defineUniqueKeyTable, ensureUniqueKeyTriggers, uniqueKeyIndexName } from './unique-keys.js'
 
 // Default layout of any_records. The registry reads the actual columns, so a
 // migration that adds slots raises the limits for every server.
@@ -89,7 +89,7 @@ const tolerateConcurrentDdl = async (run, done) => {
   }
 }
 
-const CANONICAL_TABLES = ['any_records', 'any_links', 'any_resource_configs', 'any_field_configs', 'any_relationship_configs', 'any_unique_keys']
+const CANONICAL_TABLES = ['any_records', 'any_links', 'any_resource_configs', 'any_field_configs', 'any_relationship_configs', 'any_unique_keys', 'any_moved_slots']
 
 // The canonical tables' columns, read with one statement, and read again only
 // after a change to them: each check would otherwise be a catalog query.
@@ -382,6 +382,7 @@ export const ensureAnyApiSchema = async (knex, { slots, indexedSlots } = {}) => 
   })
 
   await ensureTable(knex, layout, 'any_unique_keys', defineUniqueKeyTable)
+  await ensureTable(knex, layout, 'any_moved_slots', defineMovedSlotTable)
   await ensureUniqueKeyTriggers(knex, recordColumns.keys())
 }
 
