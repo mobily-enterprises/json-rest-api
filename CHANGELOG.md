@@ -1,5 +1,22 @@
 # Changelog
 
+## 3.6.0
+
+### Added
+
+- `moveAnyApiFieldSlot(knex, { tenant, resource, field, indexed })` (also `AnyapiRegistry#moveFieldSlot`):
+  moves a stored AnyAPI field into a free indexed or plain slot, so its `indexed` setting can change.
+  One transaction moves its values with one `UPDATE` over the resource's records, clears the old slot,
+  and updates the field's configuration, the unique keys that read it and the stored declaration. It
+  refuses, changing nothing, when no slot of that kind is free, when a value is too long for an
+  indexed string slot, or for a relationship field; a field already in that kind is left alone. Run it
+  from a migration before the servers that declare the new setting start. Proven on SQLite,
+  PostgreSQL and MariaDB; MySQL is not proven yet.
+
+### Changed
+
+- The `indexed_change` refusal now names `moveAnyApiFieldSlot` as the fix.
+
 ## 3.5.0
 
 ### Added

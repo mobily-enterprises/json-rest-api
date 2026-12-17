@@ -1,5 +1,5 @@
 import { createKnexTransaction, readCommittedTransaction } from '../../../../lib/knex-transaction.js'
-import { applyInsertReturning, getDatabaseCapabilities } from '../querying-writing/database-capabilities.js'
+import { applyInsertReturning, databaseFamily, getDatabaseCapabilities } from '../querying-writing/database-capabilities.js'
 import { DEFAULT_CANONICAL_CONFIG, INDEXED_STRING_LENGTH, TYPE_TO_POOL, ensureAnyApiSchema, readSlotPools } from './schema-utils.js'
 import { toStoredJson } from './stored-definition.js'
 import { validateUniqueDeclarations } from './unique-declaration.js'
@@ -58,15 +58,20 @@ const slotsExhausted = (pool, indexed) => Object.assign(new Error(indexed
   : `No available ${pool} slots remaining`), { slotsExhausted: true })
 
 // A refused declaration reaches the caller as the validation error it is, before any write.
-const DECLARATION_RULES = new Set(['unique_declaration', 'indexed_change'])
+const DECLARATION_RULES = new Set(['unique_declaration', 'indexed_change', 'slot_move'])
 const isDeclarationRefusal = error => error instanceof RestApiValidationError &&
   error.details.violations.some(violation => DECLARATION_RULES.has(violation.rule))
 
 // A stored field's slot never moves, so whether it is indexed is fixed when it is first stored.
 const indexedChange = (resource, fieldName, indexed) => {
   const message = `Field '${resource}.${fieldName}' is stored in ${indexed ? 'an indexed' : 'an unindexed'} slot, so it cannot ${indexed ? 'drop' : 'add'} indexed: ` +
-    `copy it into a new field with migrateField({ from: '${fieldName}', to: { name, ...definition } }) instead`
+    `move its values first with moveAnyApiFieldSlot(knex, { tenant, resource: '${resource}', field: '${fieldName}', indexed: ${!indexed} }), from a migration`
   return new RestApiValidationError(message, { fields: [fieldName], violations: [{ field: fieldName, rule: 'indexed_change', message }] })
+}
+
+const slotMoveRefusal = (resource, fieldName, reason) => {
+  const message = `Field '${resource}.${fieldName}' cannot move: ${reason}`
+  return new RestApiValidationError(message, { fields: [fieldName], violations: [{ field: fieldName, rule: 'slot_move', message }] })
 }
 
 const slotPoolFor = (fieldDef = {}) => {
@@ -321,8 +326,81 @@ export class AnyapiRegistry {
     })
   }
 
+  /**
+   * Moves a stored field into a free slot of the other kind, indexed or plain,
+   * in one transaction: its values (one UPDATE over the resource's rows), its
+   * field config, the unique-key mappings that read it and its stored
+   * declaration. The old slot is cleared and free. A field already in a slot
+   * of the asked kind is left as it is. A write in flight finishes first: the
+   * move waits on the resource's config row, which every write locks.
+   */
+  async moveFieldSlot (params, options = {}) {
+    return this.#changeResource(options, 'moveFieldSlot', () => {
+      const { tenant, resource, field, indexed } = params || {}
+      if (!tenant || !resource || typeof field !== 'string' || typeof indexed !== 'boolean') {
+        throw new Error('moveFieldSlot requires tenant, resource, field and indexed (a boolean)')
+      }
+      return { tenant, resource, field, indexed }
+    }, async ({ trx, resourceRow, descriptor }, { field, indexed }) => {
+      const { resource } = descriptor
+      const current = descriptor.fields[field]
+      if (!current) throw slotMoveRefusal(resource, field, 'it has no stored slot')
+      if (current.slotType === 'belongsTo') throw slotMoveRefusal(resource, field, 'relationship slots are always indexed')
+      if (isIndexedSlot(current.slot) === indexed) return null
+      const pool = current.slotType
+      const pools = await this.getSlotPools({ db: trx, refresh: true })
+      if (indexed && !pools.indexed?.[pool]?.length) throw slotMoveRefusal(resource, field, `AnyAPI ${pool} slots cannot be indexed`)
+      const used = new Set(Object.values(descriptor.fields).map(info => info.slot))
+      for (const info of Object.values(descriptor.belongsTo)) used.add(info.idColumn).add(info.typeColumn)
+      const columns = slotColumnsOf(pools, pool, indexed)
+      const target = columns.find(column => !used.has(column))
+      if (!target) {
+        throw slotMoveRefusal(resource, field, indexed
+          ? `no free indexed ${pool} slot is left; add them with ensureAnyApiSchema(knex, { indexedSlots: { ${pool}: count } })`
+          : `no free ${pool} slot is left; add them with ensureAnyApiSchema(knex, { slots: { ${pool}: count } })`)
+      }
+      const { canonical } = descriptor
+      const rows = () => trx(canonical.tableName).where(canonical.tenantColumn, descriptor.tenant).where(canonical.resourceColumn, resource)
+      if (pool === 'string' && indexed) {
+        const length = databaseFamily(trx) === 'sqlite' ? 'length' : 'char_length'
+        const long = await rows().whereRaw(`${length}(??) > ?`, [current.slot, INDEXED_STRING_LENGTH]).first(canonical.logicalIdColumn)
+        if (long) throw slotMoveRefusal(resource, field, `record '${long[canonical.logicalIdColumn]}' holds more than ${INDEXED_STRING_LENGTH} characters, which indexed string slots cannot`)
+      }
+
+      await trx('any_field_configs').where({ resource_config_id: resourceRow.id, field_name: field })
+        .update({ slot_column: target, slot_index: columns.indexOf(target) + 1 })
+      // Mappings first, so the trigger computes each key from the moved value, which is the same.
+      const where = { tenant_id: descriptor.tenant, resource }
+      for (const column of ['value_slot', ...Array.from({ length: UNIQUE_SCOPE_SLOTS }, (_, index) => `scope_slot_${index + 1}`), 'live_slot']) {
+        await trx('any_unique_keys').where({ ...where, [column]: current.slot }).update({ [column]: target })
+      }
+      await rows().whereNotNull(current.slot).update({ [target]: trx.ref(current.slot), [current.slot]: null })
+
+      // The stored declaration says what the slot is, so the next registration with it is unchanged.
+      const flag = definition => {
+        if (!definition || typeof definition !== 'object') return definition
+        const { indexed: _indexed, ...rest } = definition
+        return indexed ? { ...rest, indexed: true } : rest
+      }
+      const stored = descriptor.definition || null
+      const withFlag = schema => schema && Object.hasOwn(schema, field) ? { ...schema, [field]: flag(schema[field]) } : schema
+      return {
+        schema_json: JSON.stringify(withFlag(descriptor.schema)),
+        ...(stored
+          ? {
+              definition_json: JSON.stringify({
+                ...stored,
+                ...(stored.options ? { options: { ...stored.options, schema: withFlag(stored.options.schema) } } : {}),
+                ...(stored.runtime ? { runtime: { ...stored.runtime, schema: withFlag(stored.runtime.schema) } } : {})
+              })
+            }
+          : {})
+      }
+    })
+  }
+
   // Run one schema change under the resource's row lock and bump its version once.
-  // `change` returns the any_resource_configs values to write.
+  // `change` returns the any_resource_configs values to write, or null for no change.
   async #changeResource (options, method, readParams, change) {
     const context = { method, [readCommittedTransaction]: true }
     let trx; let managed = false
@@ -337,9 +415,9 @@ export class AnyapiRegistry {
       const descriptor = resourceRow && await this.#loadDescriptor(tenant, resource, trx)
       if (!descriptor) throw new Error(`Resource '${resource}' not registered for tenant '${tenant}'`)
       const values = await change({ trx, resourceRow, descriptor }, params)
-      await this.#bumpVersion(trx, resourceRow, { ...values, updated_at: this.knex.fn.now() })
-      const updated = await this.#loadDescriptor(tenant, resource, trx)
-      await this.#syncUniqueKeys(trx, updated)
+      if (values) await this.#bumpVersion(trx, resourceRow, { ...values, updated_at: this.knex.fn.now() })
+      const updated = values ? await this.#loadDescriptor(tenant, resource, trx) : descriptor
+      if (values) await this.#syncUniqueKeys(trx, updated)
       if (managed) {
         await commitTransaction(trx, context)
         this.#rememberDescriptor(updated)
@@ -1137,3 +1215,13 @@ export class AnyapiRegistry {
     }
   }
 }
+
+/**
+ * Moves a stored AnyAPI field's values into a free slot of the other kind, so
+ * its `indexed` declaration can change; run it from a migration, before the
+ * servers that declare the new setting register. See AnyapiRegistry#moveFieldSlot.
+ * @param {import('knex').Knex} knex
+ * @param {{ tenant: string, resource: string, field: string, indexed: boolean }} params
+ * @param {{ transaction?: import('knex').Knex.Transaction }} [options]
+ */
+export const moveAnyApiFieldSlot = (knex, params, options) => new AnyapiRegistry({ knex }).moveFieldSlot(params, options)

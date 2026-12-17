@@ -17,7 +17,7 @@ const indexedChange = field => error => {
   const refusal = cause(error)
   return refusal?.type === 'rest_api_validation' &&
     refusal.details.violations.some(violation => violation.field === field && violation.rule === 'indexed_change') &&
-    /migrateField/.test(refusal.message)
+    /moveAnyApiFieldSlot/.test(refusal.message)
 }
 
 describe(`AnyAPI indexed declarations are fixed once stored (${databaseClient})`, () => {

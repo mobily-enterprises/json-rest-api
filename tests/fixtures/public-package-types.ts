@@ -1,7 +1,7 @@
 import {
   JsonRestApi, RestApiError, RestApiPlugin, RestApiKnexPlugin, AutoFilterPlugin, FastifyPlugin,
   LocalStorage, RestApiWriteError, RestApiVersionConflictError, RestApiUniqueViolationError,
-  getUrlPrefix, REST_API_INCLUDE_ERROR_CODE, AnyapiRegistry, ensureAnyApiSchema, readOnlyQueryBuilder
+  getUrlPrefix, REST_API_INCLUDE_ERROR_CODE, AnyapiRegistry, ensureAnyApiSchema, moveAnyApiFieldSlot, readOnlyQueryBuilder
 } from 'json-rest-api'
 import type {
   ResourceCoreMethods, TransactionMethods, RestApiPluginOptions,
@@ -37,6 +37,9 @@ const filters: AutoFilterPluginOptions = { resolvers: { workspace: () => 'w1' } 
 const policies: RowPolicyPluginOptions = { policies: { denied: () => false } }
 declare const knex: RestApiAnyapiKnexPluginOptions['knex']
 await ensureAnyApiSchema(knex, { slots: { string: 30 }, indexedSlots: { string: 8, boolean: 1 } })
+await moveAnyApiFieldSlot(knex, { tenant: 'default', resource: 'contacts', field: 'phone', indexed: true })
+// @ts-expect-error indexed says which kind of slot to move to.
+await moveAnyApiFieldSlot(knex, { tenant: 'default', resource: 'contacts', field: 'phone' })
 // @ts-expect-error JSON slots cannot be indexed.
 await ensureAnyApiSchema(knex, { indexedSlots: { json: 1 } })
 const registry = new AnyapiRegistry({ knex, cacheSize: 1000 })

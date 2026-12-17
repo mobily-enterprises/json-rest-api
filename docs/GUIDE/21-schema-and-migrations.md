@@ -534,8 +534,32 @@ whose `max` is larger cannot take one, and longer values fail validation with a
 Slots never move on their own, so whether a field is indexed is fixed when it is
 first stored. A declaration that adds or drops `indexed` on a stored field is
 refused at registration with a `RestApiValidationError` (rule `indexed_change`)
-that points at `migrateField`. To index such a field, copy it into a new indexed
-field:
+that names `moveAnyApiFieldSlot`. Run it from a migration, like
+`ensureAnyApiSchema`, before the servers that declare the new setting start:
+
+```js
+import { moveAnyApiFieldSlot } from 'json-rest-api'
+
+await moveAnyApiFieldSlot(knex, { tenant: 'default', resource: 'contacts', field: 'phone', indexed: true })
+```
+
+In one transaction it moves the field's values into the first free slot of the
+other kind (one `UPDATE` over the resource's records), clears the old slot,
+updates the field's stored configuration and the unique keys that read it, and
+bumps the resource's schema version. `indexed: false` moves it back. A field
+already in a slot of that kind is left alone, so a migration can run it again.
+It refuses with a `RestApiValidationError` (rule `slot_move`), changing nothing,
+when no slot of that kind is free (add slots with `ensureAnyApiSchema` first),
+when a stored value is longer than an indexed string slot holds, and for a
+relationship field. A write in flight finishes first: the move waits on the
+resource's configuration row, which every write locks. A server whose cached
+definition predates the move writes the old slot until it reloads the
+definition (each request with `schemaCheckInterval`, or on restart), so run the
+move before deploying the servers that read the new setting, while no writes
+reach that field.
+
+To copy a field into a new one instead, for example to change its type, use
+`migrateField`:
 
 ```js
 await api.resources.contacts.migrateField({

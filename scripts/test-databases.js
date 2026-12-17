@@ -54,7 +54,8 @@ const files = requestedFiles.length
         'tests/anyapi-unique-slots.test.js',
         'tests/anyapi-unique-errors.test.js',
         'tests/anyapi-unique-migration.test.js',
-        'tests/anyapi-unique-concurrency.test.js'
+        'tests/anyapi-unique-concurrency.test.js',
+        'tests/anyapi-field-slot-move.test.js'
       ]
 const jobs = new Set()
 let interrupted
