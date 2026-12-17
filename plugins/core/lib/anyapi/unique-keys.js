@@ -3,9 +3,6 @@
 // a unique index on (tenant_id, resource, unique_key_N). A trigger fills the
 // key columns from the row and the resource's mapping in any_unique_keys, so a
 // writer whose cached definition predates the mapping writes the keys anyway.
-// The same trigger refuses a write to a slot a field moved out of (listed in
-// any_moved_slots), so a writer whose definition predates the move cannot put
-// a value where no reader looks.
 
 import { normalizeRows } from '../dbIntrospection.js'
 import { databaseFamily } from '../querying-writing/database-capabilities.js'
@@ -49,24 +46,6 @@ export const defineUniqueKeyTable = (table) => {
   table.unique(['tenant_id', 'resource', 'field_name'], 'any_unique_keys_resource_field_unique')
 }
 
-/**
- * The slots fields moved out of: each keeps the values it held at the move,
- * for readers whose definition predates it, and refuses writes until a field
- * takes it again.
- * @param {import('knex').Knex.CreateTableBuilder} table
- */
-export const defineMovedSlotTable = (table) => {
-  table.increments('id').primary()
-  table.string('tenant_id').notNullable()
-  table.string('resource').notNullable()
-  table.string('slot', 64).notNullable()
-  table.string('field_name').notNullable()
-  table.unique(['tenant_id', 'resource', 'slot'], 'any_moved_slots_resource_slot_unique')
-}
-
-// The text the trigger's refusal starts with, which the storage plugin recognises.
-export const MOVED_SLOT_MESSAGE = 'AnyAPI slot moved'
-
 // PostgreSQL reads any slot by name from the row as JSON, so its function
 // never changes with the layout.
 const PG_FUNCTION_BODY = `
@@ -78,12 +57,6 @@ DECLARE
   part text;
 BEGIN
   PERFORM 1 FROM any_resource_configs WHERE tenant_id = NEW.tenant_id AND resource = NEW.resource FOR KEY SHARE;
-  FOR m IN SELECT slot, field_name FROM any_moved_slots WHERE tenant_id = NEW.tenant_id AND resource = NEW.resource LOOP
-    doc := coalesce(doc, to_jsonb(NEW));
-    IF (TG_OP = 'INSERT' AND doc ->> m.slot IS NOT NULL) OR (TG_OP = 'UPDATE' AND (doc -> m.slot) IS DISTINCT FROM (to_jsonb(OLD) -> m.slot)) THEN
-      RAISE EXCEPTION '${MOVED_SLOT_MESSAGE}: %.% moved to another slot; reload the resource''s definition', NEW.resource, m.field_name USING ERRCODE = '55000';
-    END IF;
-  END LOOP;
 ${keyIndexes.map(index => `  NEW.unique_key_${index} := NULL;`).join('\n')}
   FOR m IN SELECT * FROM any_unique_keys WHERE tenant_id = NEW.tenant_id AND resource = NEW.resource LOOP
     doc := coalesce(doc, to_jsonb(NEW));
@@ -107,18 +80,12 @@ ${keyIndexes.map(index => `      WHEN ${index} THEN NEW.unique_key_${index} := v
 END
 `
 
-// A slot of the new (or old) row, by the name a variable holds, as text.
-const slotText = (columns, name, cast, row = 'NEW') => `CASE ${name}${readableSlots(columns)
-  .map(column => ` WHEN '${column}' THEN ${TEXT_SLOT.test(column) ? `${row}.${column}` : cast(`${row}.${column}`)}`).join('')} END`
+// A slot of the new row, by the name a variable holds, as text.
+const slotText = (columns, name, cast) => `CASE ${name}${readableSlots(columns)
+  .map(column => ` WHEN '${column}' THEN ${TEXT_SLOT.test(column) ? `NEW.${column}` : cast(`NEW.${column}`)}`).join('')} END`
 
-// A write that sets (insert) or changes (update) the slot named by `name`.
-const writesSlot = (columns, name, cast, event, same) => event === 'insert'
-  ? `(${slotText(columns, name, cast)}) IS NOT NULL`
-  : `NOT (${same(slotText(columns, name, cast), slotText(columns, name, cast, 'OLD'))})`
-
-const mysqlTriggerBody = (columns, event) => {
+const mysqlTriggerBody = columns => {
   const text = name => slotText(columns, name, value => `CAST(${value} AS CHAR)`)
-  const moved = writesSlot(columns, 'ms.slot', value => `CAST(${value} AS CHAR)`, event, (a, b) => `(${a}) <=> (${b})`)
   return `BEGIN
   DECLARE done INT DEFAULT 0;
   DECLARE locked INT;
@@ -126,16 +93,10 @@ const mysqlTriggerBody = (columns, event) => {
   DECLARE ic TINYINT;
   DECLARE vs, ls, s1, s2, s3 VARCHAR(64);
   DECLARE v, s, part LONGTEXT;
-  DECLARE mf VARCHAR(255);
   DECLARE c CURSOR FOR SELECT key_index, value_slot, ignore_case, scope_slot_1, scope_slot_2, scope_slot_3, live_slot
     FROM any_unique_keys WHERE tenant_id = NEW.tenant_id AND resource = NEW.resource LOCK IN SHARE MODE;
   DECLARE CONTINUE HANDLER FOR NOT FOUND SET done = 1;
   SELECT COUNT(*) INTO locked FROM any_resource_configs WHERE tenant_id = NEW.tenant_id AND resource = NEW.resource LOCK IN SHARE MODE;
-  SET mf = (SELECT ms.field_name FROM any_moved_slots ms WHERE ms.tenant_id = NEW.tenant_id AND ms.resource = NEW.resource AND ${moved} LIMIT 1);
-  IF mf IS NOT NULL THEN
-    SET mf = CONCAT('${MOVED_SLOT_MESSAGE}: ', NEW.resource, '.', mf, ' moved to another slot; reload the resource''s definition');
-    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = mf;
-  END IF;
 ${keyIndexes.map(index => `  SET NEW.unique_key_${index} = NULL;`).join('\n')}
   OPEN c;
   each_key: LOOP
@@ -182,15 +143,6 @@ BEGIN
 END`
 }
 
-// SQLite refuses the write before it happens, in a trigger of its own.
-const sqliteMovedSlotSql = (columns, event) => `CREATE TRIGGER any_records_moved_slots_${event} BEFORE ${event.toUpperCase()} ON any_records FOR EACH ROW
-WHEN EXISTS (SELECT 1 FROM any_moved_slots WHERE tenant_id = NEW.tenant_id AND resource = NEW.resource)
-BEGIN
-  SELECT RAISE(ABORT, '${MOVED_SLOT_MESSAGE}: a field of this resource moved to another slot; reload the resource''s definition')
-  FROM any_moved_slots ms WHERE ms.tenant_id = NEW.tenant_id AND ms.resource = NEW.resource
-    AND ${writesSlot(columns, 'ms.slot', value => `CAST(${value} AS TEXT)`, event, (a, b) => `(${a}) IS (${b})`)};
-END`
-
 const ensurePgTrigger = async (knex) => {
   const [installed] = normalizeRows(await knex.raw(`select p.prosrc as body,
       exists (select 1 from pg_trigger t join pg_class c on c.oid = t.tgrelid
@@ -206,11 +158,11 @@ const ensurePgTrigger = async (knex) => {
 }
 
 const ensureMysqlTriggers = async (knex, columns) => {
-  const body = event => mysqlTriggerBody(columns, event)
+  const body = mysqlTriggerBody(columns)
   const installed = normalizeRows(await knex.raw(`select trigger_name as name, action_statement as body from information_schema.triggers
     where event_object_schema = database() and event_object_table = 'any_records' and trigger_name like 'any_records_unique_keys_%'`))
   const current = name => installed.find(row => (row.name ?? row.NAME) === name)?.body
-  const pending = ['insert', 'update'].filter(event => current(`any_records_unique_keys_${event}`) !== body(event))
+  const pending = ['insert', 'update'].filter(event => current(`any_records_unique_keys_${event}`) !== body)
   if (!pending.length) return
   // A write between DROP and CREATE would skip its keys, so the table is locked meanwhile.
   const connection = await knex.client.acquireConnection()
@@ -220,7 +172,7 @@ const ensureMysqlTriggers = async (knex, columns) => {
     try {
       for (const event of pending) {
         await run(`drop trigger if exists any_records_unique_keys_${event}`)
-        await run(`create trigger any_records_unique_keys_${event} before ${event} on any_records for each row ${body(event)}`)
+        await run(`create trigger any_records_unique_keys_${event} before ${event} on any_records for each row ${body}`)
       }
     } finally {
       await run('unlock tables')
@@ -233,10 +185,7 @@ const ensureMysqlTriggers = async (knex, columns) => {
 const ensureSqliteTriggers = async (knex, columns) => {
   const installed = normalizeRows(await knex.raw("select name, sql from sqlite_master where type = 'trigger' and tbl_name = 'any_records'"))
   const pending = ['insert', 'update']
-    .flatMap(event => [
-      { name: `any_records_unique_keys_${event}`, sql: sqliteTriggerSql(columns, event) },
-      { name: `any_records_moved_slots_${event}`, sql: sqliteMovedSlotSql(columns, event) }
-    ])
+    .map(event => ({ name: `any_records_unique_keys_${event}`, sql: sqliteTriggerSql(columns, event) }))
     .filter(({ name, sql }) => installed.find(row => row.name === name)?.sql !== sql)
   if (!pending.length) return
   await knex.transaction(async (trx) => {
@@ -302,16 +251,4 @@ export const findDuplicateValue = async (db, mapping) => {
   if (text) query.where(value, '<>', '')
   if (mapping.live_slot) query.whereNull(mapping.live_slot)
   return (await query)?.value ?? null
-}
-
-/**
- * Whether an error, anywhere in its cause chain, is the trigger refusing a
- * write to a slot a field moved out of.
- * @param {any} error
- */
-export const isMovedSlotRefusal = (error) => {
-  for (let current = error, depth = 0; current && depth < 10; current = current.cause, depth++) {
-    if (String(current.message ?? '').includes(MOVED_SLOT_MESSAGE)) return true
-  }
-  return false
 }

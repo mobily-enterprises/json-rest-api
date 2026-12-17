@@ -543,27 +543,22 @@ import { moveAnyApiFieldSlot } from 'json-rest-api'
 await moveAnyApiFieldSlot(knex, { tenant: 'default', resource: 'contacts', field: 'phone', indexed: true })
 ```
 
-In one transaction it copies the field's values into the first free slot of the
-other kind (one `UPDATE` over the resource's records), updates the field's
-stored configuration and the unique keys that read it, and bumps the resource's
-schema version. `indexed: false` moves it back. A field already in a slot of
-that kind is left alone, so a migration can run it again. It refuses with a
-`RestApiValidationError` (rule `slot_move`), changing nothing, when no slot of
-that kind is free (add slots with `ensureAnyApiSchema` first), when a stored
-value is longer than an indexed string slot holds, and for a `belongsTo` field,
-whose slot is always indexed. A string field that holds another record's id is
-an ordinary string field and moves like any other.
+In one transaction it moves the field's values into the first free slot of the
+other kind (one `UPDATE` over the resource's records), clears the old slot,
+updates the field's stored configuration and the unique keys that read it, and
+bumps the resource's schema version. `indexed: false` moves it back. A field
+already in a slot of that kind is left alone, so a migration can run it again.
+It refuses with a `RestApiValidationError` (rule `slot_move`), changing nothing,
+when no slot of that kind is free (add slots with `ensureAnyApiSchema` first),
+when a stored value is longer than an indexed string slot holds, and for a
+relationship field. A write in flight finishes first: the move waits on the
+resource's configuration row, which every write locks.
 
-A write in flight finishes first: the move waits on the resource's
-configuration row, which every write locks. The old slot keeps the values it
-held, for servers whose cached definition predates the move, and the database
-refuses any write that sets or changes it (`any_moved_slots`, read by the same
-trigger as unique keys). A server running this version reloads the definition
-and retries the write once, so its value lands in the new slot; inside a caller's
-transaction, and from older versions, the write fails with an error starting
-`AnyAPI slot moved`. Nothing is written where no reader looks. New fields take
-a moved slot only when no other slot of its kind is free; the slot then stops
-refusing writes and its old values are cleared.
+**Stop every server that writes the resource before the move.** A server whose
+cached definition predates it still writes, and reads, the old slot, which the
+move has emptied: whatever it writes there is lost. So: stop those servers, run
+the migration with the move, then start servers whose declaration has the new
+`indexed` setting.
 
 To copy a field into a new one instead, for example to change its type, use
 `migrateField`:

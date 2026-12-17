@@ -8,7 +8,7 @@ import { ensureAnyApiSchema } from './lib/anyapi/schema-utils.js'
 import { AnyapiRegistry } from './lib/anyapi/anyapi-registry.js'
 import { composeResourceOptions, relatedResources } from './lib/anyapi/stored-definition.js'
 import { validateUniqueDeclarations } from './lib/anyapi/unique-declaration.js'
-import { isMovedSlotRefusal, violatedUniqueKey } from './lib/anyapi/unique-keys.js'
+import { violatedUniqueKey } from './lib/anyapi/unique-keys.js'
 import { RestApiBulkWriteUnsupportedError, RestApiResourceError, RestApiUniqueViolationError, RestApiValidationError, RestApiWriteError } from '../../lib/rest-api-errors.js'
 import { compileSchemas } from './lib/querying-writing/compile-schemas.js'
 import { snapshotResourceConfiguration } from './lib/querying-writing/schema-helpers.js'
@@ -264,15 +264,12 @@ export const RestApiAnyapiKnexPlugin = {
             })
           }
           // A caller transaction may hold uncommitted metadata; never publish from it.
-          if (params?.transaction) return call(this, params, context)
-          if (schemaCheckInterval !== undefined) await ensureFresh(scope.name, schemaCheckInterval)
+          if (schemaCheckInterval === undefined || params?.transaction) return call(this, params, context)
+          await ensureFresh(scope.name, schemaCheckInterval)
           try {
             return await call(this, params, context)
           } catch (error) {
-            // A field moved slot since this server read its definition: the database refused the
-            // write, which changed nothing, so it runs again with the definition as stored now.
-            const moved = isMovedSlotRefusal(error) && !['committed', 'unknown'].includes(error.transactionOutcome)
-            if (!moved && (schemaCheckInterval === undefined || !isStaleSchemaRejection(error))) throw error
+            if (!isStaleSchemaRejection(error)) throw error
             let reloaded = false
             try { reloaded = await ensureFresh(scope.name, 0) } catch { throw error }
             if (!reloaded) throw error

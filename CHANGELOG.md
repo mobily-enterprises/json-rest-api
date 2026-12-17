@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- Reverts 3.6.0's moved-slot guard: `any_moved_slots`, the trigger's refusal of writes to a moved
+  slot, and the storage plugin's reload-and-retry. `moveAnyApiFieldSlot` stays and again empties the
+  old slot. It is a migration step with a precondition: stop every server that writes the resource,
+  run the move, then start servers with the new `indexed` declaration; a server with the pre-move
+  definition reads and writes the emptied slot, and what it writes there is lost. The `indexed_change`
+  refusal says so.
+- On the next `ensureAnyApiSchema`, a database that ran 3.6.0 clears the old values of every slot
+  listed in `any_moved_slots` (so a new field taking the slot starts empty), drops SQLite's triggers
+  that read it and drops the table; PostgreSQL's and MySQL/MariaDB's triggers are replaced.
+
 ## 3.6.0
 
 ### Added

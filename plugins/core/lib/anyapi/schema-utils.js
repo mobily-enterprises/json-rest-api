@@ -1,5 +1,5 @@
 import { hasKnexTableIndex, listKnexTableColumns, listKnexTableIndexes } from '../dbIntrospection.js'
-import { UNIQUE_KEY_COLUMNS, UNIQUE_KEY_LENGTH, defineMovedSlotTable, defineUniqueKeyTable, ensureUniqueKeyTriggers, uniqueKeyIndexName } from './unique-keys.js'
+import { UNIQUE_KEY_COLUMNS, UNIQUE_KEY_LENGTH, defineUniqueKeyTable, ensureUniqueKeyTriggers, uniqueKeyIndexName } from './unique-keys.js'
 
 // Default layout of any_records. The registry reads the actual columns, so a
 // migration that adds slots raises the limits for every server.
@@ -382,8 +382,31 @@ export const ensureAnyApiSchema = async (knex, { slots, indexedSlots } = {}) => 
   })
 
   await ensureTable(knex, layout, 'any_unique_keys', defineUniqueKeyTable)
-  await ensureTable(knex, layout, 'any_moved_slots', defineMovedSlotTable)
+  // 3.6.0's triggers refuse writes to moved slots, so they are replaced before the cleanup clears them.
   await ensureUniqueKeyTriggers(knex, recordColumns.keys())
+  await dropMovedSlots(knex, layout)
+}
+
+/**
+ * 3.6.0 kept a moved field's old slot full and refused writes to it, listed
+ * in any_moved_slots. Without that guard the slot is free again, so its old
+ * values are cleared, before a new field can take it, and the list and
+ * SQLite's refusing triggers go (the others' trigger bodies are replaced).
+ */
+const dropMovedSlots = async (knex, layout) => {
+  if (!await layout.columns('any_moved_slots')) return
+  try {
+    await knex.transaction(async (trx) => {
+      // SQLite's own triggers would refuse the clearing below.
+      if (['sqlite3', 'better-sqlite3'].includes(knex.client.config.client)) {
+        for (const event of ['insert', 'update']) await trx.raw(`drop trigger if exists any_records_moved_slots_${event}`)
+      }
+      for (const { tenant_id: tenant, resource, slot } of await trx('any_moved_slots').select('tenant_id', 'resource', 'slot')) {
+        await trx('any_records').where({ tenant_id: tenant, resource }).update({ [slot]: null })
+      }
+      await trx.schema.dropTable('any_moved_slots')
+    })
+  } finally { layout.changed() }
 }
 
 // The default unindexed layout, for migrations written against it.

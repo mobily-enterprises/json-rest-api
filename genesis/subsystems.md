@@ -120,9 +120,7 @@ store for relationships, and `ensureAnyApiSchema`, which creates the store's
 tables. It also owns unique fields: the declaration rules, the
 `any_unique_keys` mapping it keeps in step with each resource's definition,
 and the database trigger that fills `any_records`' key columns on every write,
-whoever writes. The same trigger refuses writes to a slot a field moved out of
-(`moveAnyApiFieldSlot`, `any_moved_slots`), so a writer with an older
-definition cannot put a value where no reader looks. The AnyAPI storage plugin in `resource-api` reads and writes
+whoever writes. The AnyAPI storage plugin in `resource-api` reads and writes
 through it, and turns a broken key into the library's unique-violation error.
 These tables live in the application's database, which the Stack declares no
 resource for, so they are recorded here rather than as owned data.
