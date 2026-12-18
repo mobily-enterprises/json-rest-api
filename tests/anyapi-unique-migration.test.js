@@ -100,6 +100,13 @@ describe(`AnyAPI unique fields on populated resources (${databaseClient})`, () =
     await assert.rejects(post(restarted, { code: 'same' }), error => error.code === 'REST_API_UNIQUE_VIOLATION')
   })
 
+  it('names the smallest shared value when several are shared', async () => {
+    const api = await server()
+    // Grouped by owner first, u1's 'Z' comes before u2's 'A'.
+    for (const [code, owner] of [['Z', 'u1'], ['Z', 'u1'], ['A', 'u2'], ['A', 'u2']]) await post(api, { code, owner })
+    await assert.rejects(server({ code: { ...base.code, unique: { scope: ['owner'] } } }), sharedValue('code', 'A'))
+  })
+
   it('frees the key of a retired field, and migrateField refuses to copy shared values into a unique field', async () => {
     const api = await server({ note: { type: 'string', nullable: true } })
     await post(api, { code: 'x', note: 'same' })

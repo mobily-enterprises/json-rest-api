@@ -1,5 +1,15 @@
 # Changelog
 
+## 3.7.1
+
+### Fixed
+
+- Making a populated AnyAPI field unique, when several values are shared, now names the smallest
+  shared value on every database. MySQL returned whichever group it read first, so the value named
+  could differ between databases and runs.
+- Releases are published by the new Publish workflow (`.github/workflows/publish.yml`) through npm
+  trusted publishing with provenance; see the contributing guide.
+
 ## 3.7.0
 
 ### Changed

@@ -638,7 +638,7 @@ Registration expects the default READ COMMITTED isolation.
 Registration, `addKnexFields`, `migrateField` and field retirement keep the
 mapping in sync. Making a populated field unique, or changing its options,
 recomputes its keys in the same transaction; if two live records share a value
-it fails with `RestApiUniqueViolationError` naming the field and one shared value,
+it fails with `RestApiUniqueViolationError` naming the field and the smallest shared value,
 and changes nothing. Clear the duplicates and register again. Removing `unique`,
 or retiring the field, frees its key.
 

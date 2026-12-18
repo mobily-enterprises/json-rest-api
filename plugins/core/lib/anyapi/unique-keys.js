@@ -228,7 +228,7 @@ export const violatedUniqueKey = (error) => {
 }
 
 /**
- * One value that two live rows of the resource share under a key mapping
+ * The smallest value that two live rows of the resource share under a key mapping
  * (`any_unique_keys` row), found with a plain query: the value a key backfill
  * stopped at, for the error that names it.
  * @param {import('knex').Knex | import('knex').Knex.Transaction} db
@@ -247,6 +247,8 @@ export const findDuplicateValue = async (db, mapping) => {
     .select(db.raw('min(??) as value', [value]))
     .groupByRaw([...scope.map(() => exact('??')), exact(mapping.ignore_case ? 'lower(??)' : '??')].join(', '), [...scope, value])
     .havingRaw('count(*) > 1')
+    // Several values can be shared; the smallest is named, the same on every database.
+    .orderBy('value')
     .first()
   if (text) query.where(value, '<>', '')
   if (mapping.live_slot) query.whereNull(mapping.live_slot)
