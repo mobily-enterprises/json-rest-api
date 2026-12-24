@@ -21,3 +21,4 @@ Some visibility rules cannot be expressed as an owner column equality. Row polic
 
 - `compileRowPolicy` stores the resolved policy on `scope.vars.rowPolicy`; inline functions are named `<inline>`.
 - `assertGenuineSystemFlag` rejects forged system flags before a policy runs.
+- Lock reads: a set-operation member SELECT takes no lock clause (PostgreSQL refuses one), only the SELECTs nested in it; on MySQL/MariaDB a member's own rows come from the snapshot. Documented as a limit in guide 34.

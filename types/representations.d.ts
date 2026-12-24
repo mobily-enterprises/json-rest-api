@@ -33,7 +33,8 @@ export interface JsonApiDocument<Data = JsonApiResource | JsonApiResource[] | nu
 }
 
 // Supply relationship properties in Fields too; sparse fieldsets can omit either.
-export type PlainResource<Fields extends object = Record<string, unknown>> = { id: string } & Partial<Fields>
+// _relationshipMeta names each to-many list the read cut at its include limit.
+export type PlainResource<Fields extends object = Record<string, unknown>> = { id: string; _relationshipMeta?: Record<string, { hasMore: true; limit: number }> } & Partial<Fields>
 export interface PlainCollection<Fields extends object = Record<string, unknown>> {
   data: PlainResource<Fields>[]
   links?: JsonApiLinks

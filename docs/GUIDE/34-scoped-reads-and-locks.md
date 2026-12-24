@@ -638,6 +638,17 @@ subquery that joins (`onExists`, an `onIn` over a subquery, one inside an `on`
 group, a raw clause's bound subquery) and its joined derived tables. Existing
 policies need no change.
 
+One shape is left out: the members of a set operation. A subquery written as
+`union`, `unionAll`, `intersect` or `except` cannot take a lock clause on
+PostgreSQL, so each member SELECT stays a plain read; the SELECTs nested inside
+a member still lock. On PostgreSQL a plain SELECT in a locking read's
+conditions already reads the latest committed rows at READ COMMITTED. On MySQL
+and MariaDB under REPEATABLE READ a member's own rows are read from the
+transaction's snapshot and are not kept locked, so a deciding row a member reads
+directly can change before commit. Where that matters there, write the policy
+as separate `whereExists`/`whereIn` subqueries joined with `orWhere` instead of
+a `union`.
+
 ```js
 // The policy is unchanged. In a lock its subquery takes FOR SHARE (LOCK IN SHARE MODE on MySQL and MariaDB).
 await api.use(RowPolicyPlugin, {

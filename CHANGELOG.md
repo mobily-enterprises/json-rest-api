@@ -6,6 +6,13 @@
 
 These change behaviour an application may rely on; each was a defect or an unenforced rule.
 
+- Default to-many linkage (reads without an include of the relationship) lists at most the relationship's include
+  limit per parent: `include.limit`, else the target's `queryDefaultLimit` (20 by default) capped by `queryMaxLimit`
+  and 1,000; `limit: null` or `false` keeps every child. The listed children are the first by id. A cut list carries
+  `meta: { hasMore: true, limit }` and `links` in JSON:API, and plain records name it in `_relationshipMeta`.
+  `getRelationship` still returns every identifier. Clients that read complete child lists without `include` (such as
+  Mercbot) should check `meta.hasMore` / `_relationshipMeta`, then follow `getRelationship` or page `getRelated`, or
+  set `include.limit: null` on the relationship. Before, every child of every listed parent was read.
 - Express and Fastify: `context.request.ip` and `context.request.protocol` come from the framework (`req.ip`,
   `req.secure` / `request.ip`, `request.protocol`), so `X-Forwarded-For`, `X-Real-IP`, `CF-Connecting-IP` and
   `X-Forwarded-Proto` count only when the host trusts its proxy (Express `trust proxy`, Fastify `trustProxy`). Hosts
@@ -135,7 +142,8 @@ These change behaviour an application may rely on; each was a defect or an unenf
   and is executed by `npm run test:quickstart`; the v3 migration guide covers 3.5.0's AnyAPI refusals; the guides name
   the databases actually proven (SQLite, PostgreSQL, MariaDB); API reference examples corrected; guide 30 states that
   AnyAPI and SQLite keep `time` values with more than 6 fractional digits that native columns refuse; making a field
-  unique on AnyAPI makes writes to that resource wait while its keys are recomputed.
+  unique on AnyAPI makes writes to that resource wait while its keys are recomputed; guide 34 states that in a lock
+  read a row policy's `union` members read from the snapshot on MySQL/MariaDB.
 - `npm run test:public-types` checks that every `json-rest-api/<path>` import in the packed docs names a shipped file.
 - The native database runner runs every test that opens a database; CI runs the native job on MariaDB 11.4 too and an
   `examples` job for every documentation and example check; the Publish workflow refuses a commit whose Verify run has

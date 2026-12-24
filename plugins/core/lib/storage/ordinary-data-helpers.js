@@ -258,7 +258,7 @@ export function createOrdinaryDataHelpers ({ api, scopes, knex, log, getScopeSto
     }
 
     const records = [record]
-    await loadRelationshipIdentifiers(records, scopeName, scopes, db, context)
+    await loadRelationshipIdentifiers(records, scopeName, scopes, db, context, { capabilities: api.knex?.capabilities })
 
     const included = await processIncludes(scope, records, {
       log,
@@ -574,7 +574,7 @@ export function createOrdinaryDataHelpers ({ api, scopes, knex, log, getScopeSto
         if (resultColumn) delete record[resultColumn]
       }
     }
-    await loadRelationshipIdentifiers(records, scopeName, scopes, db, context)
+    await loadRelationshipIdentifiers(records, scopeName, scopes, db, context, { capabilities: api.knex?.capabilities })
 
     const included = await processIncludes(scope, records, {
       log,

@@ -2370,6 +2370,18 @@ target's `queryDefaultLimit` rows, capped by its `queryMaxLimit` and 1000. Windo
 database window functions (`api.knex.capabilities.windowFunctions`). See
 [window includes](GUIDE/34-scoped-reads-and-locks.md#window-includes).
 
+#### Default To-Many Linkage
+
+Without an include, a read lists each `hasMany` and `manyToMany` relationship's
+identifiers, at most that same include limit per parent (whatever the
+strategy; `limit: null` or `false` lists all), first by id. It reads them in one
+query per relationship with a per-parent `ROW_NUMBER` window. A database without
+window functions reads every row instead and the list is cut the same way. A
+cut list keeps `links` and gets `meta: { hasMore: true, limit }`; in the plain
+format the record gets `_relationshipMeta: { <relationship>: { hasMore: true, limit } }`.
+`getRelationship` is never cut. `hasOne` linkage is unchanged. See
+[has-many linkage](GUIDE/06-has-many.md).
+
 ## Configuration Options
 
 ### Plugin Configuration

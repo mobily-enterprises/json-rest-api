@@ -156,70 +156,108 @@ describe(`Every-row page costs (${storageMode.mode})`, () => {
   })
 })
 
-// Without include or a sparse fieldset, a page names every child of its parents
-// as to-many linkage: one statement per relationship however many children
-// there are, but every child's identifier is read.
-describe(`Default to-many linkage costs (${storageMode.mode})`, () => {
-  let fixture
-  before(async () => {
-    fixture = await createConformanceFixture({
-      createApi: createIdConformanceApi,
-      tables: { memberships: 'conformance_memberships', items: 'conformance_items', groups: 'conformance_groups' }
+// Without include, a page lists each parent's to-many children as linkage: at
+// most the relationship's include limit per parent, in one statement per
+// relationship that reads one row more than the limit to tell a cut list.
+for (const { label, include, cap } of [
+  { label: 'include limit 3', include: { limit: 3 }, cap: 3 },
+  { label: 'default include limit', include: undefined, cap: 20 },
+  { label: 'unbounded include', include: { limit: null }, cap: null }
+]) {
+  describe(`Default to-many linkage with ${label} (${storageMode.mode})`, () => {
+    let fixture
+    before(async () => {
+      fixture = await createConformanceFixture({
+        createApi: createIdConformanceApi,
+        apiOptions: { collectionInclude: include, manyToManyInclude: include, inverseMembership: true },
+        tables: { memberships: 'conformance_memberships', items: 'conformance_items', groups: 'conformance_groups' }
+      })
+    })
+    after(async () => { await fixture?.close() })
+
+    // Two groups, each the parent (groupId), the subject (mentions) and a member group of `children` items.
+    async function seedChildren (children) {
+      await fixture.reset()
+      const { knex, api } = fixture
+      await seedStorageAdapterRecords(knex, api.resources.groups.vars.schemaInfo, [{ id: '1', name: 'Group 1' }, { id: '2', name: 'Group 2' }])
+      const items = Array.from({ length: children * 2 }, (_, index) => {
+        const group = String(index % 2 + 1)
+        return { id: String(index + 1), name: `Item ${index + 1}`, groupId: group, subjectType: 'groups', subjectId: group, active: true, score: 0 }
+      })
+      for (let offset = 0; offset < items.length; offset += 100) {
+        await seedStorageAdapterRecords(knex, api.resources.items.vars.schemaInfo, items.slice(offset, offset + 100))
+      }
+      for (const group of ['1', '2']) {
+        await api.resources.groups.postRelationship({ id: group, relationshipName: 'members', relationshipData: items.filter(item => item.groupId === group).map(({ id }) => ({ type: 'items', id })) })
+      }
+    }
+
+    // The to-many relationships only: a hasOne's linkage is outside this cap.
+    const fields = { groups: 'name,items,mentions,members' }
+    async function readPage (format = 'jsonapi') {
+      let statements = 0
+      let rows = 0
+      const count = () => { statements++ }
+      const read = (response) => { if (Array.isArray(response)) rows += response.length }
+      fixture.knex.on('query', count)
+      fixture.knex.on('query-response', read)
+      try {
+        const result = await fixture.api.resources.groups.query({ queryParams: { sort: ['id'], fields }, format })
+        return { result, statements, rows }
+      } finally {
+        fixture.knex.removeListener('query', count)
+        fixture.knex.removeListener('query-response', read)
+      }
+    }
+    const listed = children => cap === null ? children : Math.min(children, cap)
+    const relationships = ['items', 'mentions', 'members']
+
+    it('costs the same statements at 5 and 500 children per parent, and reads rows that follow the cap', async () => {
+      await seedChildren(5)
+      const small = await readPage()
+      await seedChildren(500)
+      const large = await readPage()
+      for (const relationship of relationships) {
+        assert.deepEqual(small.result.data.map(group => group.relationships[relationship].data.length), [listed(5), listed(5)], relationship)
+        assert.deepEqual(large.result.data.map(group => group.relationships[relationship].data.length), [listed(500), listed(500)], relationship)
+      }
+      // Unbounded AnyAPI many-to-many linkage pages its link rows, 101 a statement, by design.
+      if (cap !== null || !storageMode.isAnyApi()) assert.equal(large.statements, small.statements)
+      if (cap === 3) assert.equal(large.rows, small.rows, `rows read: ${small.rows} at 5 children per parent, ${large.rows} at 500`)
+      // Two groups, and per relationship and parent at most one row past the cap.
+      else if (cap !== null) assert.ok(large.rows <= 2 + relationships.length * 2 * (cap + 1), `${large.rows} rows read at 500 children per parent`)
+      else assert.ok(large.rows >= relationships.length * 1000, 'an unbounded include limit lists every child')
+    })
+
+    it('marks a cut list with meta.hasMore and links, and leaves a whole list unmarked', async () => {
+      await seedChildren(cap ?? 30)
+      const whole = await readPage()
+      for (const group of whole.result.data) {
+        for (const relationship of relationships) assert.equal(group.relationships[relationship].meta, undefined, `${relationship} lists every child`)
+      }
+      const plainWhole = await readPage('plain')
+      assert.ok(plainWhole.result.data.every(group => group._relationshipMeta === undefined))
+      if (cap === null) return
+
+      await seedChildren(cap + 1)
+      const { result } = await readPage()
+      const [first, second] = result.data
+      for (const relationship of relationships) {
+        const linkage = first.relationships[relationship]
+        assert.deepEqual(linkage.meta, { hasMore: true, limit: cap }, relationship)
+        assert.match(linkage.links.related, new RegExp(`/groups/1/${relationship}$`), relationship)
+        // The first `cap` children in the include's order (id), as the related collection's first page lists them.
+        const page = await fixture.api.resources.groups.getRelated({ id: '1', relationshipName: relationship, queryParams: { sort: ['id'], page: { size: cap } } })
+        assert.deepEqual(linkage.data.map(item => item.id), page.data.map(item => item.id), relationship)
+        assert.equal(second.relationships[relationship].data.length, cap)
+      }
+      const plain = await readPage('plain')
+      assert.deepEqual(plain.result.data[0]._relationshipMeta, Object.fromEntries(relationships.map(name => [name, { hasMore: true, limit: cap }])))
+      assert.equal(plain.result.data[0].items.length, cap)
+
+      // The relationship endpoint lists every child.
+      const all = await fixture.api.resources.groups.getRelationship({ id: '1', relationshipName: 'items' })
+      assert.equal(all.data.length, cap + 1)
     })
   })
-  after(async () => { await fixture?.close() })
-
-  // Two groups, each the parent (groupId) and the subject (mentions) of `children` items.
-  async function seedChildren (children) {
-    await fixture.reset()
-    const { knex, api } = fixture
-    await seedStorageAdapterRecords(knex, api.resources.groups.vars.schemaInfo, [{ id: '1', name: 'Group 1' }, { id: '2', name: 'Group 2' }])
-    const items = Array.from({ length: children * 2 }, (_, index) => {
-      const group = String(index % 2 + 1)
-      return { id: String(index + 1), name: `Item ${index + 1}`, groupId: group, subjectType: 'groups', subjectId: group, active: true, score: 0 }
-    })
-    for (let offset = 0; offset < items.length; offset += 100) {
-      await seedStorageAdapterRecords(knex, api.resources.items.vars.schemaInfo, items.slice(offset, offset + 100))
-    }
-  }
-
-  async function readPage () {
-    let statements = 0
-    let rows = 0
-    const count = () => { statements++ }
-    const read = (response) => { if (Array.isArray(response)) rows += response.length }
-    fixture.knex.on('query', count)
-    fixture.knex.on('query-response', read)
-    try {
-      const result = await fixture.api.resources.groups.query({ queryParams: { sort: ['id'] } })
-      return { result, statements, rows }
-    } finally {
-      fixture.knex.removeListener('query', count)
-      fixture.knex.removeListener('query-response', read)
-    }
-  }
-
-  const linked = (result, relationship) => result.data.map(group => group.relationships[relationship].data.length)
-
-  it('default linkage on a page costs the same statements at 5 and 500 children per parent', async () => {
-    await seedChildren(5)
-    const small = await readPage()
-    await seedChildren(500)
-    const large = await readPage()
-    assert.deepEqual(linked(small.result, 'items'), [5, 5])
-    assert.deepEqual(linked(large.result, 'items'), [500, 500])
-    assert.deepEqual(linked(large.result, 'mentions'), [500, 500])
-    assert.equal(large.statements, small.statements)
-  })
-
-  // Open question L2.2 (Review pass): default to-many linkage has no per-parent
-  // bound, so the rows a page reads follow the children stored. The guide only
-  // says the linkage "has a query cost"; bounding it changes documented output.
-  it('default linkage on a page reads at most the include limit per parent', { todo: 'L2.2: bounding default to-many linkage awaits a product decision' }, async () => {
-    await seedChildren(5)
-    const small = await readPage()
-    await seedChildren(500)
-    const large = await readPage()
-    assert.equal(large.rows, small.rows, `rows read: ${small.rows} at 5 children per parent, ${large.rows} at 500`)
-  })
-})
+}

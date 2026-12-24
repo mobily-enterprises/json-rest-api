@@ -101,7 +101,30 @@ Without includes, plain `authors` contains `{ id }` objects for Victor and Émil
 With includes it contains their selected attributes too. JSON:API retains
 identifier linkage in `data.relationships.authors.data` and puts full child
 records in `included`. An empty to-many relationship is an empty array.
-Discovering child identifiers has a query cost even without fetching attributes.
+
+Without an include, each to-many relationship lists at most its include limit
+of identifiers per parent: `include.limit` when the relationship sets one,
+otherwise the target's `queryDefaultLimit` (20 by default) capped by its
+`queryMaxLimit` and 1,000; `limit: null` or `false` lists every child. The
+listed children come first by id. All parents' identifiers are read in one
+query per relationship, which reads one row more per parent than it lists, so
+its cost follows the page and the limit rather than the stored children. A
+list that was cut says so. In JSON:API the relationship object carries
+`meta: { hasMore: true, limit }` and `links` (`related` pages the children,
+`self` is the relationship endpoint):
+
+```json
+"authors": {
+  "data": [{ "type": "authors", "id": "1" }, { "type": "authors", "id": "2" }],
+  "meta": { "hasMore": true, "limit": 2 },
+  "links": { "self": "/api/publishers/1/relationships/authors", "related": "/api/publishers/1/authors" }
+}
+```
+
+A plain record lists the same identifiers and names each cut relationship in
+`_relationshipMeta`, for example `_relationshipMeta: { authors: { hasMore: true, limit: 2 } }`;
+the key is absent when every list is whole. `getRelationship` (the relationship
+endpoint) always returns every identifier, and `getRelated` pages the children.
 
 ## Page related records and select fields
 

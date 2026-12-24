@@ -4,6 +4,44 @@ import { prepareReferenceSortColumns } from './knex-query-helpers.js'
 import { buildEffectiveSortList, parseSortEntry, resolveSortField } from './query-field-sort-helpers.js'
 import { applyDatabaseReadOptions, databaseIdentityExpression } from '../querying-writing/database-value-normalizers.js'
 
+/**
+ * The rows an include of a relationship reads (per parent with the window
+ * strategy), and the identifiers its default linkage lists per parent: the
+ * configured `include.limit`, or the target's query default capped by its
+ * queryMaxLimit and 1,000; null when `limit` is null or false (unbounded).
+ * @param {string} scopeName - The relationship's target resource
+ * @param {Record<string, any>} scopes
+ * @param {{ limit?: number | null | false }} [includeConfig]
+ * @returns {number | null}
+ */
+export function includeLimitFor (scopeName, scopes, includeConfig = {}) {
+  const vars = scopes[scopeName].vars
+  const requested = includeConfig?.limit
+  // A configured limit was validated against the declaring resource's queryMaxLimit when it
+  // was compiled; capping it again here would return fewer rows than configured, silently.
+  const limit = requested === null || requested === false
+    ? null
+    : requested ?? Math.min(vars.queryDefaultLimit ?? DEFAULT_QUERY_LIMIT,
+      vars.queryMaxLimit ?? DEFAULT_MAX_QUERY_LIMIT, DEFAULT_MAX_INCLUDE_LIMIT)
+  if (limit !== null && (!Number.isInteger(limit) || limit < 0)) throw new Error(`Invalid include limit for ${scopeName}: expected a non-negative integer or null`)
+  return limit
+}
+
+/**
+ * Up to `limit` rows per parent, first by `orderColumn`, in one statement: a
+ * ROW_NUMBER window over each parent. Without window functions it is every row
+ * in that order, and the caller keeps the first `limit` of each parent.
+ * @param {any} query - A filtered SELECT whose rows name their parent
+ * @param {{ db: any, columns: string[], parentColumn: string, orderColumn: string, limit: number, windowFunctions?: boolean }} options
+ *   columns: the result columns `query` selects, which the limited rows keep
+ */
+export function limitRowsPerParent (query, { db, columns, parentColumn, orderColumn, limit, windowFunctions }) {
+  if (windowFunctions === false) return query.orderBy(orderColumn)
+  query.select(db.raw('ROW_NUMBER() OVER (PARTITION BY ?? ORDER BY ?? ASC) as ??', [parentColumn, orderColumn, ROW_NUMBER_KEY]))
+  return db.select(columns.map(column => `_limited_per_parent.${column}`)).from(query.as('_limited_per_parent'))
+    .where(`_limited_per_parent.${ROW_NUMBER_KEY}`, '<=', limit).orderBy(`_limited_per_parent.${ROW_NUMBER_KEY}`)
+}
+
 // Apply ordering and limits after target/pivot visibility has constrained the query.
 export async function applyIncludeQueryConfig ({ query, scopeName, tableName, parentColumn, includeConfig = {}, context = {}, capabilities, queryFieldRuntimeByField = new Map() }, dependencies) {
   const { scopes, knex, getStorageAdapter } = dependencies
@@ -46,14 +84,7 @@ export async function applyIncludeQueryConfig ({ query, scopeName, tableName, pa
   })
   const orderSql = ordering.map(order => order.sql).join(', ')
   const orderBindings = ordering.flatMap(order => order.bindings)
-  const requested = includeConfig.limit
-  // A configured limit was validated against the declaring resource's queryMaxLimit when it
-  // was compiled; capping it again here would return fewer rows than configured, silently.
-  const limit = requested === null || requested === false
-    ? null
-    : requested ?? Math.min(vars.queryDefaultLimit ?? DEFAULT_QUERY_LIMIT,
-      vars.queryMaxLimit ?? DEFAULT_MAX_QUERY_LIMIT, DEFAULT_MAX_INCLUDE_LIMIT)
-  if (limit !== null && (!Number.isInteger(limit) || limit < 0)) throw new Error(`Invalid include limit for ${scopeName}: expected a non-negative integer or null`)
+  const limit = includeLimitFor(scopeName, scopes, includeConfig)
 
   if (includeConfig.strategy === 'window' && limit !== null) {
     if (capabilities?.windowFunctions === false) throw new RestApiResourceError('Per-parent include limits require window function support', { subtype: 'unsupported_operation' })

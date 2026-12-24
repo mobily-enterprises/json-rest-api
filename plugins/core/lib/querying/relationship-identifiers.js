@@ -3,6 +3,8 @@ import { RELATIONSHIPS_KEY } from '../querying-writing/knex-constants.js'
 import { databaseIdentityExpression } from '../querying-writing/database-value-normalizers.js'
 import { getResourceFieldset, parseFieldset } from '../querying-writing/field-utils.js'
 import { linkageOf } from './query-constraint.js'
+import { includeLimitFor, limitRowsPerParent } from './knex-window-queries.js'
+import { buildRelationshipUrl } from './url-helpers.js'
 import {
   getIdColumnForScope,
   getFieldValueForScope,
@@ -10,6 +12,27 @@ import {
   applyScopeFiltersToIncludeQuery,
   parseIncludeTree,
 } from './include-query-helpers.js'
+/**
+ * The relationship object of default to-many linkage read with up to `limit` + 1
+ * rows per parent: a cut list keeps `limit` identifiers, says so in `meta`, and
+ * links to the rest (the related collection pages it; the relationship endpoint
+ * lists it all).
+ * @param {Array<{ type: string, id: string }>} linkage
+ * @param {number | null} limit
+ * @param {{ context: any, scope: any, scopeName: string, id: string, relationshipName: string }} parent
+ * @returns {{ data: Array<{ type: string, id: string }>, meta?: { hasMore: true, limit: number }, links?: { self: string, related: string } }}
+ */
+export const cappedLinkage = (linkage, limit, { context, scope, scopeName, id, relationshipName }) => limit !== null && linkage.length > limit
+  ? {
+      data: linkage.slice(0, limit),
+      meta: { hasMore: true, limit },
+      links: {
+        self: buildRelationshipUrl(context, scope, scopeName, id, relationshipName, true),
+        related: buildRelationshipUrl(context, scope, scopeName, id, relationshipName, false)
+      }
+    }
+  : { data: linkage }
+
 /**
  * Loads relationship identifiers for all hasMany, hasOne and manyToMany relationships without fetching full related records.
  *
@@ -32,6 +55,8 @@ import {
  *
  * ## What it does
  * - Runs ONE query per relationship type (not per record) to fetch all related IDs
+ * - Lists at most the relationship's include limit per parent (includeLimitFor), first by id,
+ *   reading one row more to tell a cut list (meta.hasMore); getRelationship (linkageOf) reads all
  * - Populates the relationship data with resource identifiers: `{ type: 'resource', id: '123' }`
  * - Handles all relationship types: one-to-many, many-to-many, and polymorphic
  * - Works for both JSON:API and simplified modes (transformation happens elsewhere)
@@ -45,9 +70,10 @@ import {
  * @param {Object} scopes - All available scopes with their schemas
  * @param {Object} knex - Knex instance for database queries
  * @param {import('../storage/storage-types.js').DataReadContext | null} [requestContext]
+ * @param {{ capabilities?: { windowFunctions?: boolean } }} [options] - The database's capabilities (api.knex.capabilities)
  * @returns {Promise<void>} Modifies records in place by adding relationship data
  */
-export const loadRelationshipIdentifiers = async (records, scopeName, scopes, knex, requestContext = null) => {
+export const loadRelationshipIdentifiers = async (records, scopeName, scopes, knex, requestContext = null, { capabilities } = {}) => {
   if (!records.length) return
 
   const schemaInfo = scopes[scopeName]?.vars?.schemaInfo
@@ -58,6 +84,14 @@ export const loadRelationshipIdentifiers = async (records, scopeName, scopes, kn
   const requestedFields = parseFieldset(getResourceFieldset(requestContext?.queryParams?.fields, scopeName))
   const includeTree = parseIncludeTree(requestContext?.queryParams?.include)
   const only = requestContext?.[linkageOf]
+  // Default to-many linkage reads limit + 1 rows per parent, first by id, in
+  // the same one statement (a ROW_NUMBER window); getRelationship, which
+  // answers with the whole list, reads every row.
+  const capped = ({ query, columns, relDef, targetScopeName, parentColumn, orderColumn }) => {
+    const limit = only === undefined && relDef.type !== 'hasOne' ? includeLimitFor(targetScopeName, scopes, relDef.include) : null
+    if (limit === null) return { query, limit }
+    return { query: limitRowsPerParent(query, { db: knex, columns, parentColumn, orderColumn, limit: limit + 1, windowFunctions: capabilities?.windowFunctions }), limit }
+  }
 
   // Process each reverse relationship
   for (const [relName, relDef] of Object.entries(relationships)) {
@@ -66,6 +100,7 @@ export const loadRelationshipIdentifiers = async (records, scopeName, scopes, kn
     if (Object.hasOwn(includeTree, relName)) continue
     if (only !== undefined && relName !== only) continue
     const idsMap = Object.create(null)
+    let limit = null
 
     if (reverse && !relDef.via) {
       // Regular one-to-many
@@ -93,7 +128,7 @@ export const loadRelationshipIdentifiers = async (records, scopeName, scopes, kn
         tableName: targetTable,
         queryPurpose: 'relationship-identifiers'
       })
-      query = scopedQueryState.query
+      ;({ query, limit } = capped({ query: scopedQueryState.query, columns: ['id', foreignKeyColumn], relDef, targetScopeName: relDef.target, parentColumn: `${targetTable}.${foreignKeyColumn}`, orderColumn: `${targetTable}.${targetIdColumn}` }))
 
       const results = await query
 
@@ -137,7 +172,7 @@ export const loadRelationshipIdentifiers = async (records, scopeName, scopes, kn
       const pivotState = await applyScopeFiltersToIncludeQuery({
         query: scopedQueryState.query, scopes, scopeName: through, requestContext, db: knex, tableName: 'pivot', queryPurpose: 'relationship-identifiers'
       })
-      query = pivotState.query
+      ;({ query, limit } = capped({ query: pivotState.query, columns: ['__parent_id', 'id'], relDef, targetScopeName, parentColumn: `pivot.${fk}`, orderColumn: `${targetTable}.${targetIdColumn}` }))
 
       const results = await query
 
@@ -179,7 +214,7 @@ export const loadRelationshipIdentifiers = async (records, scopeName, scopes, kn
         tableName: targetTable,
         queryPurpose: 'relationship-identifiers'
       })
-      query = scopedQueryState.query
+      ;({ query, limit } = capped({ query: scopedQueryState.query, columns: ['id', idColumn], relDef, targetScopeName: targetScope, parentColumn: `${targetTable}.${idColumn}`, orderColumn: `${targetTable}.${targetIdColumn}` }))
 
       const results = await query
 
@@ -202,7 +237,13 @@ export const loadRelationshipIdentifiers = async (records, scopeName, scopes, kn
 
         const linkage = ids.map(id => ({ type: targetType, id }))
         // Several rows for a hasOne parent: the last one wins, as in the hasOne include and AnyAPI storage.
-        record[RELATIONSHIPS_KEY][relName] = { data: relDef.type === 'hasOne' ? (linkage.at(-1) || null) : linkage }
+        if (relDef.type === 'hasOne') {
+          record[RELATIONSHIPS_KEY][relName] = { data: linkage.at(-1) || null }
+          return
+        }
+        record[RELATIONSHIPS_KEY][relName] = cappedLinkage(linkage, limit, {
+          context: requestContext || {}, scope: scopes[scopeName], scopeName, id: String(getFieldValueForScope(scopes, scopeName, record, 'id')), relationshipName: relName
+        })
       })
     }
   }

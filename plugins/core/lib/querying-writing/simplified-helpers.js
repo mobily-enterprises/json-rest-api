@@ -244,6 +244,8 @@ export const transformSingleJsonApiToSimplified = (scope, deps, ancestors = new 
       return nested
     }
     simplified[name] = Array.isArray(relationship.data) ? relationship.data.map(convert) : convert(relationship.data)
+    // A list the response cut (default to-many linkage past its limit) says so.
+    if (relationship.meta?.hasMore) (simplified._relationshipMeta ||= {})[name] = relationship.meta
   }
   return simplified
 }

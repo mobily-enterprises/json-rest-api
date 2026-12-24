@@ -13,7 +13,8 @@ import {
 } from '../storage/canonical-storage-mapping.js'
 import { buildEffectiveSortList } from '../querying/query-field-sort-helpers.js'
 import { unwrapQueryBuilderState } from '../querying/query-builder-utils.js'
-import { applyIncludeQueryConfig } from '../querying/knex-window-queries.js'
+import { applyIncludeQueryConfig, includeLimitFor, limitRowsPerParent } from '../querying/knex-window-queries.js'
+import { cappedLinkage } from '../querying/relationship-identifiers.js'
 
 export const decorateResourceLinks = ({ resource, scope, scopeName, context }) => {
   if (!resource || !scope || !scopeName || !context) return
@@ -450,6 +451,19 @@ export function createCanonicalRelationshipReader ({ api, knex, getDescriptor, g
     return [...includes].filter(([key]) => !primary.has(key)).map(([, resource]) => resource)
   }
 
+  // Default to-many linkage reads limit + 1 rows per parent, first by id, in
+  // its one statement (a ROW_NUMBER window), as table storage does;
+  // getRelationship (`only`) reads every row.
+  const linkageLimit = ({ descriptor, relName, relType, targetDescriptor, only }) => only === undefined && relType !== 'hasOne'
+    ? includeLimitFor(targetDescriptor.resource, api.resources, api.resources[descriptor.resource].vars.schemaInfo.schemaRelationships[relName]?.include)
+    : null
+  const capLinkageQuery = ({ query, columns, descriptor, relName, relType, targetDescriptor, parentColumn, only, db }) => {
+    const limit = linkageLimit({ descriptor, relName, relType, targetDescriptor, only })
+    if (limit === null) return { query, limit }
+    const orderColumn = `${targetDescriptor.canonical.tableName}.${getScopeStorageAdapter(targetDescriptor.resource).getIdColumn()}`
+    return { query: limitRowsPerParent(query, { db, columns, parentColumn, orderColumn, limit: limit + 1, windowFunctions: api.knex.capabilities?.windowFunctions }), limit }
+  }
+
   const attachReverseRelationships = async ({ resources, descriptor, context, includeTree = parseIncludeTree(context.queryParams?.include), only }) => {
     if (!resources || resources.length === 0) return
     const requestedFields = parseFieldset(getResourceFieldset(context.queryParams?.fields, descriptor.resource))
@@ -475,7 +489,7 @@ export function createCanonicalRelationshipReader ({ api, knex, getDescriptor, g
         if (!foreignField?.slot) throw new Error(`Reverse relationship '${descriptor.resource}.${relName}' requires field '${relDef.target}.${relDef.foreignKey}'`)
         const column = foreignField.slot
 
-        let query = db(targetDescriptor.canonical.tableName)
+        const query = db(targetDescriptor.canonical.tableName)
           .where(targetDescriptor.canonical.tenantColumn, targetDescriptor.tenant)
           .where(targetDescriptor.canonical.resourceColumn, targetDescriptor.resource)
           .modify(whereInIdentifiers, column, normalizedParentIds)
@@ -487,8 +501,10 @@ export function createCanonicalRelationshipReader ({ api, knex, getDescriptor, g
           context,
           queryPurpose: 'relationship-identifiers'
         })
-        query = scopedQueryState.query
-        const rows = await applyDatabaseReadOptions(query)
+        const { query: capped, limit } = capLinkageQuery({
+          query: scopedQueryState.query, columns: ['id', getCanonicalResourceIdColumn(targetDescriptor), column], descriptor, relName, relType: relDef.type, targetDescriptor, parentColumn: `${targetDescriptor.canonical.tableName}.${column}`, only, db
+        })
+        const rows = await applyDatabaseReadOptions(capped)
 
         const grouped = rows.reduce((acc, row) => {
           const parentId = row[column]
@@ -502,7 +518,7 @@ export function createCanonicalRelationshipReader ({ api, knex, getDescriptor, g
         for (const resource of pendingResources) {
           resource.relationships = resource.relationships || {}
           const related = grouped[String(resource.id)] || []
-          resource.relationships[relName] = { data: relDef.type === 'hasOne' ? (related.at(-1) || null) : related }
+          resource.relationships[relName] = relDef.type === 'hasOne' ? { data: related.at(-1) || null } : cappedLinkage(related, limit, { context, scope: api.resources[descriptor.resource], scopeName: descriptor.resource, id: String(resource.id), relationshipName: relName })
         }
 
         continue
@@ -524,7 +540,7 @@ export function createCanonicalRelationshipReader ({ api, knex, getDescriptor, g
             .filter((value) => value !== null),
         ]))
 
-        let query = db(targetDescriptor.canonical.tableName)
+        const query = db(targetDescriptor.canonical.tableName)
           .where(targetDescriptor.canonical.tenantColumn, targetDescriptor.tenant)
           .where(targetDescriptor.canonical.resourceColumn, targetDescriptor.resource)
           .where(polyInfo.typeColumn, descriptor.resource)
@@ -537,8 +553,10 @@ export function createCanonicalRelationshipReader ({ api, knex, getDescriptor, g
           context,
           queryPurpose: 'relationship-identifiers'
         })
-        query = scopedQueryState.query
-        const rows = await applyDatabaseReadOptions(query)
+        const { query: capped, limit } = capLinkageQuery({
+          query: scopedQueryState.query, columns: ['id', getCanonicalResourceIdColumn(targetDescriptor), polyInfo.idColumn], descriptor, relName, relType: relDef.type, targetDescriptor, parentColumn: `${targetDescriptor.canonical.tableName}.${polyInfo.idColumn}`, only, db
+        })
+        const rows = await applyDatabaseReadOptions(capped)
 
         const grouped = rows.reduce((acc, row) => {
           const parentId = row[polyInfo.idColumn]
@@ -552,7 +570,7 @@ export function createCanonicalRelationshipReader ({ api, knex, getDescriptor, g
         for (const resource of pendingResources) {
           resource.relationships = resource.relationships || {}
           const related = grouped[String(resource.id)] || []
-          resource.relationships[relName] = { data: relDef.type === 'hasOne' ? (related.at(-1) || null) : related }
+          resource.relationships[relName] = relDef.type === 'hasOne' ? { data: related.at(-1) || null } : cappedLinkage(related, limit, { context, scope: api.resources[descriptor.resource], scopeName: descriptor.resource, id: String(resource.id), relationshipName: relName })
         }
       }
     }
@@ -575,6 +593,29 @@ export function createCanonicalRelationshipReader ({ api, knex, getDescriptor, g
       const parentIds = pendingResources.map(resource => resource.id)
       const info = getManyToManyInfo(descriptor.resource, relName)
       if (!info) continue
+      const targetDescriptor = getDescriptor(info.relInfo.target)
+      if (linkageLimit({ descriptor, relName, relType: 'manyToMany', targetDescriptor, only }) !== null) {
+        const storageAdapter = getScopeStorageAdapter(targetDescriptor.resource)
+        const tableName = targetDescriptor.canonical.tableName
+        // A capped list joins the visible targets to the parents' links, as a window include does.
+        const linked = storageAdapter.buildBaseQuery({ transaction: db })
+          .join(buildRelatedLinkQuery({ ...info, parentIds, db }).as('pivot'), `${tableName}.${storageAdapter.getIdColumn()}`, 'pivot.childId')
+          .select({ __jra_link_parent: 'pivot.parentId', __jra_link_child: `${tableName}.${storageAdapter.getIdColumn()}` })
+        const filtered = await applyTargetScopeFilters({ query: linked, resourceName: targetDescriptor.resource, tableName, context, queryPurpose: 'relationship-identifiers' })
+        const { query: capped, limit } = capLinkageQuery({
+          query: filtered.query, columns: ['__jra_link_parent', '__jra_link_child'], descriptor, relName, relType: 'manyToMany', targetDescriptor, parentColumn: 'pivot.parentId', only, db
+        })
+        const grouped = Object.create(null)
+        for (const row of await applyDatabaseReadOptions(capped)) {
+          const key = String(row.__jra_link_parent)
+          ;(grouped[key] ||= []).push({ type: targetDescriptor.resource, id: String(row.__jra_link_child) })
+        }
+        for (const resource of pendingResources) {
+          resource.relationships = resource.relationships || {}
+          resource.relationships[relName] = cappedLinkage(grouped[String(resource.id)] || [], limit, { context, scope: api.resources[descriptor.resource], scopeName: descriptor.resource, id: String(resource.id), relationshipName: relName })
+        }
+        continue
+      }
       const visibleTargets = await buildVisibleLinkTargets({ ...info, parentIds: null, db, context })
       const rows = await fetchLinksForParents({
         descriptor: info.descriptor,

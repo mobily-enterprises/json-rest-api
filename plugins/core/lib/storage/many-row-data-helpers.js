@@ -646,7 +646,7 @@ export function createManyRowDataHelpers ({ api, getScopeStorageAdapter, scopes,
       query, scope, fieldSelectionInfo, tableName, useTablePrefix: true, storageAdapter, db, context, scopeName
     })
     const rows = await applyDatabaseReadOptions(selected)
-    await loadRelationshipIdentifiers(rows, scopeName, scopes, db, context)
+    await loadRelationshipIdentifiers(rows, scopeName, scopes, db, context, { capabilities: api.knex?.capabilities })
     return buildJsonApiResponse(scope, rows, [], false, scopeName, context)
   }
 
