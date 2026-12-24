@@ -42,8 +42,17 @@ describe('Many-row writes on related resources', () => {
 
   it('checks belongsTo targets for the whole batch', async () => {
     await assert.rejects(api.resources.publishers.postMany({
-      document: { data: [{ type: 'publishers', attributes: { name: 'Orphan' }, relationships: country('999') }] }
-    }))
+      document: {
+        data: [
+          { type: 'publishers', attributes: { name: 'Linked' }, relationships: country(countryId) },
+          { type: 'publishers', attributes: { name: 'Orphan' }, relationships: country('999') }
+        ]
+      }
+    }), error => {
+      assert.equal(cause(error).code, 'REST_API_RESOURCE')
+      assert.equal(cause(error).subtype, 'not_found')
+      return true
+    })
     assert.equal(await countRecords(knex, 'basic_publishers'), 0)
   })
 

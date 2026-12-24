@@ -129,6 +129,10 @@ The declared `country` filter selects two French publishers, `countryCode`
 selects UK Books Ltd., and null selects Global Publishing. `actualField` maps
 these public filter names to the ID field or the related resource's code.
 Cross-table filtering requires the related code field to declare `indexed: true`.
+Each path segment names a resource, so a resource that reaches the next one
+through two relationships or foreign keys (say `author_id` and `editor_id`,
+both `belongsTo: 'people'`) cannot use `people.name`: the filter is refused as
+ambiguous rather than joined through either one.
 Filtering does not automatically include the related record's attributes.
 
 ## Change or clear the relationship

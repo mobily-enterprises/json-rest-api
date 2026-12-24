@@ -19,6 +19,8 @@ import {
   validateJsonApiStructure,
 } from './helpers/test-utils.js'
 
+// A fixed-backend fixture: column mapping is a table-storage feature, checked here against raw SQLite rows, so the
+// AnyAPI and native runs repeat the same SQLite run.
 const knex = knexLib({
   client: 'better-sqlite3',
   connection: {

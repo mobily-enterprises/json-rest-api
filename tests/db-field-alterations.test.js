@@ -85,7 +85,13 @@ describe(`Direct field alterations (${databaseClient}, regular storage)`, () => 
   it('preserves all column definitions and data after an incompatible enum change', async () => {
     await db(tableName).where({ record_key: 1 }).update({ role: 'Owner' })
     const initial = await snapshot()
-    await assert.rejects(items.alterKnexFields({ fields: { role: { ...role, enum: ['Admin', 'Member'], defaultTo: 'Admin' } } }))
+    // SQLite refuses before any change; PostgreSQL's new check and MySQL's narrower enum reject the stored 'Owner'.
+    const refusal = {
+      'better-sqlite3': /Skipping enum alteration for column 'role'/,
+      pg: /is violated by some row/,
+      mysql2: /Data truncated for column 'role'/
+    }[databaseClient]
+    await assert.rejects(items.alterKnexFields({ fields: { role: { ...role, enum: ['Admin', 'Member'], defaultTo: 'Admin' } } }), refusal)
     assert.deepEqual(await snapshot(), initial)
     assert.equal((await db(tableName).first()).role, 'Owner')
     await assert.rejects(db(tableName).insert({ role: 'Admin' }))
@@ -98,7 +104,7 @@ describe(`Direct field alterations (${databaseClient}, regular storage)`, () => 
         role: { ...role, defaultTo: 'Owner' },
         optionalNote: { type: 'string', required: true }
       }
-    }))
+    }), /not.null/i)
     assert.deepEqual(await snapshot(), initial)
     await db(tableName).insert({ record_key: 2 })
     assert.deepEqual((await db(tableName).orderBy('record_key')).map(row => row.role), ['Member', 'Member'])
@@ -111,7 +117,7 @@ describe(`Direct field alterations (${databaseClient}, regular storage)`, () => 
         role: { ...role, defaultTo: 'Owner' },
         missing: { type: 'string' }
       }
-    }))
+    }), databaseClient === 'mysql2' ? /Unknown column 'missing'/ : /Cannot alter missing column 'missing' in 'schema_records'/)
     assert.deepEqual(await snapshot(), initial)
   })
 

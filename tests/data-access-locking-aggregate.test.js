@@ -91,6 +91,8 @@ describe(`Locking aggregate (${storageMode.mode})`, () => {
         assert.deepEqual(await totals(transaction, workspaceB()), { rows: 3, total: 240, open: 3 })
         assert.deepEqual(await totals(transaction, workspaceA(), { queryParams: { filters: { status: 'open' } } }), { rows: 2, total: 40, open: 2 })
         assert.deepEqual(await totals(transaction, workspaceA(), { queryParams: { filters: { status: 'none' } } }), { rows: 0, total: null, open: 0 })
+        // A product reads each factor's column, also inside PostgreSQL's locked derived table.
+        assert.deepEqual(await totals(transaction, workspaceA(), { measures: { squares: { sum: { multiply: ['amount', 'amount'] } } } }), { squares: 1400 })
         for (const lockMode of ['update', 'noKeyUpdate']) {
           assert.deepEqual(await totals(transaction, workspaceA(), { lockMode }), { rows: 3, total: 60, open: 2 })
         }

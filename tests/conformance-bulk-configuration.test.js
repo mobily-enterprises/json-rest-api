@@ -1,12 +1,14 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
+import express from 'express'
+import request from 'supertest'
 import { createConformanceFixture } from './fixtures/conformance.js'
 import { createIdConformanceApi } from './fixtures/api-configs.js'
 import { storageMode } from './helpers/storage-mode.js'
 
-const create = bulk => createConformanceFixture({
+const create = (bulk, connectorOptions = {}) => createConformanceFixture({
   createApi: createIdConformanceApi,
-  apiOptions: { bulk },
+  apiOptions: { bulk, ...connectorOptions },
   tables: { memberships: 'conformance_memberships', items: 'conformance_items', groups: 'conformance_groups' }
 })
 
@@ -34,10 +36,22 @@ describe(`Bulk configuration (${storageMode.mode})`, () => {
     }
   }
 
-  it('installs with a custom limit', async () => {
-    const fixture = await create({ maxBulkOperations: 2 })
+  it('installs with a custom limit and refuses a bulk request over it before writing', async () => {
+    const app = express()
+    const fixture = await create({ maxBulkOperations: 2 }, { connector: 'express', app })
     try {
-      assert.ok(fixture.api.resources.items)
+      const rows = count => ({ data: Array.from({ length: count }, (_, index) => ({ type: 'items', id: String(index + 1), attributes: { name: `Row ${index + 1}` } })) })
+      const post = body => request(app).post('/api/items/bulk')
+        .set({ accept: 'application/vnd.api+json', 'content-type': 'application/vnd.api+json' }).send(body)
+
+      const refused = await post(rows(3))
+      assert.equal(refused.status, 422, JSON.stringify(refused.body))
+      assert.deepEqual(refused.body.errors.map(error => [error.detail, error.source?.pointer]), [['Cannot process more than 2 entries at once', '/data']])
+      assert.equal(await fixture.count('items'), 0)
+
+      const accepted = await post(rows(2))
+      assert.equal(accepted.status, 201, JSON.stringify(accepted.body))
+      assert.equal(await fixture.count('items'), 2)
     } finally { await fixture.close() }
   })
 })

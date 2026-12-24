@@ -10,6 +10,8 @@ import {
   validateRelationshipRoutePayload
 } from './common.js'
 import { requireExistingResourceId } from '../lib/querying-writing/resource-id-normalization.js'
+import { findRelationshipDefinition } from '../lib/querying-writing/relationship-contracts.js'
+import { RestApiResourceError } from '../../../lib/rest-api-errors.js'
 
 /**
  * Replace the selected relationship with params.relationshipData.
@@ -36,6 +38,13 @@ export default async function patchRelationshipMethod ({ params, context: caller
   const context = /** @type {WriteRelationshipContext} */ (callerContext)
 
   try {
+    if (!findRelationshipDefinition(context.schemaInfo, context.relationshipName)) {
+      throw new RestApiResourceError(
+        `Relationship '${context.relationshipName}' not found on resource '${scopeName}'`,
+        { subtype: 'relationship_not_found' }
+      )
+    }
+
     // Check permissions
     await runHooks('checkPermissions')
     await runHooks('checkPermissionsPatchRelationship')

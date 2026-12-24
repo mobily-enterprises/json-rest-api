@@ -11,7 +11,7 @@ import { getEffectiveSortableFields } from '../lib/querying/query-field-sort-hel
 import { transformJsonApiToSimplified } from '../lib/querying-writing/simplified-helpers.js'
 import { getRequestContracts, validateRequestContractOrThrow } from '../lib/querying-writing/request-contracts.js'
 import { validateRequestedIncludes, filterToOneResponseLinkage, snapshotReadRecord } from './common.js'
-import { queryConstraint } from '../lib/querying/query-constraint.js'
+import { queryConstraint, readsLockedRows } from '../lib/querying/query-constraint.js'
 import { RestApiValidationError } from '../../../lib/rest-api-errors.js'
 import { assertBlobReads } from '../lib/querying-writing/blob-fields.js'
 import { effectivePageSize } from '../lib/querying/knex-pagination-helpers.js'
@@ -58,7 +58,8 @@ export default async function queryMethod ({
   callerContext.simplified = callerContext.format === 'plain'
 
   callerContext.schemaInfo = scope.vars.schemaInfo // This is the object variable created by compileSchemas
-  callerContext.queryParams = params.queryParams || {}
+  // A copy: the defaults below must not land on an object the caller may reuse.
+  callerContext.queryParams = { ...params.queryParams }
 
   callerContext.queryParams.fields = params.queryParams?.fields ?? {}
   if (callerContext.queryParams.include == null) delete callerContext.queryParams.include
@@ -76,7 +77,7 @@ export default async function queryMethod ({
 
   context.sortableFields = getEffectiveSortableFields(vars)
   if (context.queryParams.sort.length === 0 && vars.defaultSort) {
-    context.queryParams.sort = Array.isArray(vars.defaultSort) ? vars.defaultSort : [vars.defaultSort]
+    context.queryParams.sort = Array.isArray(vars.defaultSort) ? [...vars.defaultSort] : [vars.defaultSort]
   }
 
   const requestContracts = getRequestContracts({
@@ -132,7 +133,8 @@ export default async function queryMethod ({
 
   await runHooks('finish')
   await runHooks('finishQuery')
-  await filterToOneResponseLinkage(context, scopes, hookNames)
+  // Rows read as locked (a many-row write's read-back) have their links checked as locked too.
+  await filterToOneResponseLinkage(context, scopes, hookNames, { locked: readsLockedRows(context, scopeName, context.db) })
 
   // Enrichers and finish hooks run after the database pass and may introduce
   // native values. Reassert the public temporal contract at the return boundary.

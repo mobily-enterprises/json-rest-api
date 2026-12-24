@@ -1,3 +1,4 @@
+// Historical (old/): superseded by the root AGENTS.md and createConformanceFixture in tests/fixtures/conformance.js. Do not copy this template.
 import { describe, it, before, after, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
 import knexLib from 'knex'

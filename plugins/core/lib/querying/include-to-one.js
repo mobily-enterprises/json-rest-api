@@ -324,6 +324,8 @@ export const loadHasOne = async (scope, deps) => {
     relatedByParentId[parentId] = related
   }
 
+  const relatedRecordsToProcess = new Set()
+
   // Process each parent record
   for (const record of records) {
     const recordId = getFieldValueForScope(scopes, scopeName, record, 'id')
@@ -355,14 +357,7 @@ export const loadHasOne = async (scope, deps) => {
         included.set(key, transformed)
       }
 
-      // Process nested includes if any
-      if (subIncludes && Object.keys(subIncludes).length > 0) {
-        const newPath = `${currentPath}.${includeName}`
-        await deps.loadNestedIncludes(
-          { records: [relatedRecord], scopeName: targetScope, includeTree: subIncludes, included, processedPaths, currentPath: newPath, fields },
-          { context: { scopes, log, knex, capabilities, requestContext } }
-        )
-      }
+      if (subIncludes && Object.keys(subIncludes).length > 0) relatedRecordsToProcess.add(relatedRecord)
     } else {
       // No related record found
       record[RELATIONSHIPS_KEY][includeName] = {
@@ -370,6 +365,14 @@ export const loadHasOne = async (scope, deps) => {
         links: buildRelationshipLinks(scopes, scopeName, record, includeName)
       }
     }
+  }
+
+  // One nested load for every target, so nested collection limits span the whole set.
+  if (relatedRecordsToProcess.size > 0) {
+    await deps.loadNestedIncludes(
+      { records: [...relatedRecordsToProcess], scopeName: targetScope, includeTree: subIncludes, included, processedPaths, currentPath: `${currentPath}.${includeName}`, fields },
+      { context: { scopes, log, knex, capabilities, requestContext } }
+    )
   }
 }
 

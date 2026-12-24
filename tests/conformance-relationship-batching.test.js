@@ -1,7 +1,7 @@
 import { after, before, beforeEach, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { createConformanceFixture } from './fixtures/conformance.js'
-import { createIdConformanceApi } from './fixtures/api-configs.js'
+import { createIdConformanceApi, seedStorageAdapterRecords } from './fixtures/api-configs.js'
 import { databaseClient } from './helpers/test-database.js'
 import { storageMode } from './helpers/storage-mode.js'
 import { assertWriteFailure } from './helpers/test-utils.js'
@@ -143,12 +143,70 @@ describe('Relationship locks with database ID equality', () => {
     fixture = await createConformanceFixture({
       storage: 'knex',
       createApi: createIdConformanceApi,
-      apiOptions: { idType: 'string', idCaseInsensitive: true },
+      apiOptions: { idType: 'string', idCaseInsensitive: true, pivotCaseInsensitive: true },
       tables: { memberships: 'conformance_memberships', items: 'conformance_items', groups: 'conformance_groups' }
     })
   })
   beforeEach(async () => { await fixture.reset() })
   after(async () => { await fixture?.close() })
+
+  const counted = async work => {
+    let statements = 0
+    const count = () => { statements++ }
+    fixture.knex.on('query', count)
+    try { await work() } finally { fixture.knex.off('query', count) }
+    return statements
+  }
+  const seedRows = (type, records) => seedStorageAdapterRecords(fixture.knex, fixture.api.resources[type].vars.schemaInfo, records)
+  const spelled = (type, size, prefix) => Array.from({ length: size }, (_, index) => ({ type, id: `${prefix}${index}` }))
+
+  // Each size against the same stored rows, given in the other case.
+  const atTwoSizes = async (seed, work) => {
+    const statements = []
+    for (const size of [2, 40]) {
+      await fixture.reset()
+      await seed(size)
+      statements.push(await counted(() => work(size)))
+    }
+    return statements
+  }
+
+  it('locks 2 and 40 targets given in another spelling with the same statements', async () => {
+    const statements = await atTwoSizes(
+      size => seedRows('groups', spelled('groups', size, 'g').map(({ id }) => ({ id, name: id }))),
+      async size => {
+        const transaction = await fixture.knex.transaction()
+        try {
+          const targets = await lockRelationshipTargets(fixture.api, transaction, spelled('groups', size, 'G'))
+          assert.deepEqual(targets, spelled('groups', size, 'G'))
+        } finally { await transaction.rollback() }
+      })
+    assert.equal(statements[1], statements[0])
+  })
+
+  it('validates and keeps 2 and 40 existing links given in another spelling with the same statements', async () => {
+    const statements = await atTwoSizes(async size => {
+      await seedRows('items', [{ id: 'owner', name: 'Owner' }])
+      await seedRows('groups', spelled('groups', size, 'g').map(({ id }) => ({ id, name: id })))
+      await seedRows('memberships', spelled('groups', size, 'g').map(({ id }) => ({ itemId: 'owner', groupId: id })))
+    }, async size => {
+      await fixture.api.resources.items.postRelationship({ id: 'owner', relationshipName: 'groups', relationshipData: spelled('groups', size, 'G') })
+      assert.equal(await fixture.count('memberships'), size, 'no link is added twice')
+    })
+    assert.equal(statements[1], statements[0])
+  })
+
+  it('keeps 2 and 40 existing hasMany children given in another spelling with the same statements', async () => {
+    const statements = await atTwoSizes(async size => {
+      await seedRows('groups', [{ id: 'owner', name: 'Owner' }])
+      await seedRows('items', spelled('items', size, 'i').map(({ id }) => ({ id, name: id, groupId: 'owner' })))
+    }, async size => {
+      await fixture.api.resources.groups.postRelationship({ id: 'owner', relationshipName: 'items', relationshipData: spelled('items', size, 'I') })
+      const linked = (await fixture.api.resources.groups.getRelationship({ id: 'owner', relationshipName: 'items' })).data
+      assert.equal(linked.length, size)
+    })
+    assert.equal(statements[1], statements[0])
+  })
 
   it('accepts differently spelled IDs that match the actual column collation', async () => {
     await fixture.api.resources.items.post({ document: { data: { type: 'items', id: 'alpha', attributes: { name: 'Item' } } } })

@@ -38,7 +38,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        database: [pg, mysql2, redis]
+        database: [pg, mysql2, mariadb, redis]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -49,6 +49,7 @@ jobs:
           cache: npm
       - run: npm ci
       - name: Extract native server binaries
+        if: matrix.database != 'mariadb'
         shell: bash
         run: |
           sudo apt-get update
@@ -66,6 +67,24 @@ jobs:
             echo "JSON_REST_API_REDIS_BIN=$JRA_TEST_BINARIES/root/usr/bin/redis-server"
             echo "LD_LIBRARY_PATH=$JRA_TEST_BINARIES/root/usr/lib/x86_64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
           } >> "$GITHUB_ENV"
+      # MariaDB is half of the declared native check (test:databases:proven); its official release, checked by digest.
+      - name: Unpack the MariaDB release
+        if: matrix.database == 'mariadb'
+        shell: bash
+        env:
+          MARIADB_VERSION: 11.4.13
+          MARIADB_SHA256: 3cebf63914df3154b7cb6d548337eb2be42c773aeb641110446b72e2746cfed7
+        run: |
+          set -euo pipefail
+          JRA_MARIADB=$(mktemp -d)
+          archive="$JRA_MARIADB/mariadb.tar.gz"
+          curl -fsSL --retry 3 -o "$archive" \
+            "https://archive.mariadb.org/mariadb-${MARIADB_VERSION}/bintar-linux-systemd-x86_64/mariadb-${MARIADB_VERSION}-linux-systemd-x86_64.tar.gz"
+          echo "${MARIADB_SHA256}  ${archive}" | sha256sum --check --strict
+          mkdir "$JRA_MARIADB/base"
+          tar -xzf "$archive" -C "$JRA_MARIADB/base" --strip-components=1 --exclude='*/mariadb-test' --exclude='*/sql-bench'
+          rm "$archive"
+          echo "JSON_REST_API_MARIADB_BASE=$JRA_MARIADB/base" >> "$GITHUB_ENV"
       - name: Verify both storage modes on the real server
         env:
           JRA_TEST_DATABASE: ${{ matrix.database }}
@@ -74,6 +93,30 @@ jobs:
         env:
           JSON_REST_API_RUNNER_DATABASE: ${{ matrix.database }}
         run: node --test tests/database-runner.test.js
+
+  examples:
+    name: Documentation examples / Node 24
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: '24.6.0'
+          cache: npm
+      - run: npm ci
+      - run: npm run test:api-reference
+      - run: npm run test:quickstart
+      - run: npm run test:setup-guide
+      - run: npm run test:relationship-guides
+      - run: npm run test:tutorial-guides
+      - run: npm run test:server-examples
+      - run: npm run test:migration-guide
+      - run: npm run test:migration-guide:package
+      - run: npm run test:socket-guide
+      - run: npm run test:file-guide
 
   package:
     name: Clean package / Node 24
@@ -93,16 +136,18 @@ jobs:
   verification:
     name: Verification
     if: ${{ always() }}
-    needs: [library, databases, package]
+    needs: [library, databases, examples, package]
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
-      - name: Require every library and database job
+      - name: Require every library, database, example and package job
         env:
           LIBRARY_RESULT: ${{ needs.library.result }}
           DATABASE_RESULT: ${{ needs.databases.result }}
+          EXAMPLES_RESULT: ${{ needs.examples.result }}
           PACKAGE_RESULT: ${{ needs.package.result }}
         run: |
           test "$LIBRARY_RESULT" = success
           test "$DATABASE_RESULT" = success
+          test "$EXAMPLES_RESULT" = success
           test "$PACKAGE_RESULT" = success

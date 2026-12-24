@@ -5,6 +5,7 @@ import { storageMode } from './helpers/storage-mode.js'
 import { cleanTables } from './helpers/test-utils.js'
 import { createPositioningApi } from './fixtures/api-configs.js'
 import { PositioningPlugin } from '../plugins/core/rest-api-positioning-plugin.js'
+import { RestApiBulkWriteUnsupportedError } from '../lib/rest-api-errors.js'
 
 let database, knex
 
@@ -268,9 +269,10 @@ describe('Multi-Filter Positioning Tests', { timeout: 30000 }, () => {
 
       assert.equal(p1ArchivedItems.length, 1)
       assert.equal(p1ArchivedItems[0].name, 'Item 3')
-      // Position should be maintained when moving to new filter group
-      // (the plugin doesn't know where to position it in the new group)
-      assert(p1ArchivedItems[0].position) // Just verify it has a position
+      // A group change without beforeId places the row at the destination's default end: the first position of
+      // the empty archived group, not the position it held in the active group.
+      assert.notEqual(item3.position, 'a0')
+      assert.equal(p1ArchivedItems[0].position, 'a0')
     })
   })
 
@@ -387,7 +389,7 @@ describe('Multi-Filter Positioning Tests', { timeout: 30000 }, () => {
       assert(p1ActiveItems[0].position < p1ActiveItems[1].position)
     })
 
-    it('should handle filter changes during bulk operations', async () => {
+    it('should keep groups ordered under concurrent single-row group moves', async () => {
       // Plugin already installed with filters in before hook
 
       const project1 = await api.resources.projects.post({ format: 'plain', data: { name: 'Project 1' } })
@@ -463,6 +465,32 @@ describe('Multi-Filter Positioning Tests', { timeout: 30000 }, () => {
           }
         }
       }
+    })
+  })
+
+  describe('Many-row patches', () => {
+    it('refuses a many-row patch that moves rows to another group, and keeps one that changes no group', async () => {
+      const project1 = await api.resources.projects.post({ format: 'plain', data: { name: 'Project 1' } })
+      const project2 = await api.resources.projects.post({ format: 'plain', data: { name: 'Project 2' } })
+      const item = await api.resources.items.post({ format: 'plain', data: { name: 'Mover', project: project1.id, status: 'active' } })
+      const refused = error => {
+        const refusal = error?.cause ?? error
+        return refusal instanceof RestApiBulkWriteUnsupportedError && /positioned/.test(refusal.details.reason)
+      }
+      const moves = {
+        'a relationship group in plain input': () => api.resources.items.patchMany({ format: 'plain', data: [{ id: item.id, project: project2.id }] }),
+        'a relationship group in a document': () => api.resources.items.patchMany({
+          document: { data: [{ type: 'items', id: String(item.id), relationships: { project: { data: { type: 'projects', id: String(project2.id) } } } }] }
+        }),
+        'an attribute group': () => api.resources.items.patchMany({ format: 'plain', data: [{ id: item.id, status: 'archived' }] }),
+        'a raw group value': () => api.resources.items.patchMany({ format: 'plain', data: [{ id: item.id, status: knex.raw('?', ['archived']) }] }),
+        patchWhereIds: () => api.resources.items.patchWhereIds({ format: 'plain', ids: [item.id], data: { project: project2.id } }),
+        patchWhere: () => api.resources.items.patchWhere({ format: 'plain', all: true, data: { status: 'archived' } })
+      }
+      for (const [name, move] of Object.entries(moves)) await assert.rejects(move(), refused, name)
+      await api.resources.items.patchMany({ format: 'plain', data: [{ id: item.id, name: 'Renamed' }] })
+      const { data: stored } = await api.resources.items.get({ id: item.id, format: 'jsonapi' })
+      assert.deepEqual([stored.attributes.name, stored.relationships.project.data.id, stored.attributes.status, stored.attributes.position], ['Renamed', String(project1.id), 'active', item.position])
     })
   })
 

@@ -141,6 +141,10 @@ await api.use(AutoFilterPlugin, {
 })
 ```
 
+Install `AutoFilterPlugin` before adding resources that declare `autofilter`:
+installing it after such a resource throws, naming the resource, because that
+resource's scoping would never be compiled.
+
 ## Storage Backends
 
 `AutoFilterPlugin` works with either database storage plugin:
@@ -430,6 +434,19 @@ await api.resources.tasks.post({
   subject: { id: 101 }
 })
 ```
+
+### Many-to-Many Pivots
+
+On table storage, the pivot resource of a `manyToMany` relationship (its
+`through`) cannot have ownership fields; registering one, before or after the
+resources that link through it, throws. Link writes insert pivot rows with the
+two keys only, so the owner value would be missing, and the pivot's own filter
+would then hide those links from relationship reads and includes. Put
+`autofilter` on the two linked resources instead: relationship reads and writes
+check the linked records through their own filters, so a caller cannot link or
+see a record outside its scope. A pivot with `autofilter: 'public'` (no
+filters) is allowed. Canonical (AnyAPI) storage keeps links outside the pivot
+and is not affected.
 
 ## Missing Scope Values
 

@@ -1,7 +1,7 @@
 import type { JsonApiDocument, JsonApiLinks, JsonApiRelationship, JsonApiResource } from '../../../../types/representations.js'
 import type { SelectionParams } from '../../../../types/resource-methods.js'
 import { RELATIONSHIPS_KEY } from '../querying-writing/knex-constants.js'
-import { queryConstraint } from '../querying/query-constraint.js'
+import { linkageOf, queryConstraint } from '../querying/query-constraint.js'
 import type { TransactionContext } from '../../../../lib/transaction-types.js'
 import type { Knex } from 'knex'
 
@@ -263,6 +263,7 @@ export interface DataStorageRow extends StorageRow {
 export interface DataReadContext extends TransactionContext, StorageContext {
   scopeName: string
   [queryConstraint]?: MandatoryQueryConstraint
+  [linkageOf]?: string
   db: StorageDatabase
   schemaInfo: DataOperationSchema
   storageAdapter?: StorageAdapter
@@ -357,8 +358,10 @@ export interface AggregatePlan {
     timezone?: { kind: 'utc' } | { kind: 'offset'; minutes: number } | { kind: 'named'; name: string }
   }>
   // where: the conditions of a conditional measure, ANDed inside a CASE.
+  // multiply: the factors of a sum or avg of a product; field is then null.
   measures: Array<{
-    name: string; fn: 'count' | 'countDistinct' | 'sum' | 'avg' | 'min' | 'max'; field: string; definition: StorageFieldDefinition | null; alias: string
+    name: string; fn: 'count' | 'countDistinct' | 'sum' | 'avg' | 'min' | 'max'; field: string | null; definition: StorageFieldDefinition | null; alias: string
+    multiply?: Array<{ field: string; definition: StorageFieldDefinition }>
     where: Array<{ field: string; definition: StorageFieldDefinition; operator: 'eq' | 'ne' | 'gt' | 'gte' | 'lt' | 'lte' | 'in' | 'notIn'; value: unknown }> | null
   }>
   sort: Array<{ alias: string; direction: 'asc' | 'desc' }>
@@ -552,8 +555,8 @@ export interface CanonicalDataDependencies {
     deleteResourceLinks(request: { descriptor: CanonicalDescriptor, scopeName: string, ids: Array<string | number>, db: StorageDatabase }): Promise<void>
   }
   buildIncludes(request: { parentResources: DataResource[], descriptor: CanonicalDescriptor, context: DataReadContext }): Promise<DataResource[]>
-  attachReverseRelationships(request: { resources: DataResource[], descriptor: CanonicalDescriptor, context: DataReadContext }): Promise<void>
-  attachManyToManyRelationships(request: { resources: DataResource[], descriptor: CanonicalDescriptor, context: DataReadContext }): Promise<void>
+  attachReverseRelationships(request: { resources: DataResource[], descriptor: CanonicalDescriptor, context: DataReadContext, only?: string }): Promise<void>
+  attachManyToManyRelationships(request: { resources: DataResource[], descriptor: CanonicalDescriptor, context: DataReadContext, only?: string }): Promise<void>
   applyBuiltInAnyApiQueryFilters(context: DataReadContext): Promise<void>
 }
 

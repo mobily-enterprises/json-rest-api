@@ -231,8 +231,8 @@ await api.resources.memberships.alterKnexFields({
 
 Important:
 
-- these helpers are field-only
-- they reject top-level `indexes`, `foreignKeys`, and `checkConstraints`
+- these helpers are field-only: they reject top-level `indexes`, `foreignKeys`
+  and `checkConstraints` passed beside `fields`, before changing the table
 - use `createKnexTable()`, `generateKnexMigration()`, or `generateKnexMigrationDiff()` for table metadata
 
 Both regular-table helpers use the resource's `storage.naming` setting and each
@@ -607,8 +607,16 @@ await api.addResource('labels', {
 - `scope` lists up to 3 other stored scalar fields (such as the owner); the value
   must be unique only among records sharing them. A null scope value is a scope of
   its own.
-- `ignoreCase` (text fields only) compares through the database's `LOWER`; SQLite
-  folds ASCII letters only.
+- `ignoreCase` (text fields only) compares through `LOWER`. PostgreSQL folds
+  through the builtin `pg_c_utf8` collation (PostgreSQL 17+), else ICU's
+  `und-x-icu`, whatever the database's locale; a server with neither uses plain
+  `lower()`, which follows the database's `LC_CTYPE` and in a `C`-locale database
+  folds A-Z only. MySQL and MariaDB fold by the string slots' character set
+  (utf8mb4 folds every letter). SQLite folds ASCII letters only, so there "Crème"
+  and "CRÈME" differ. When an upgrade gives PostgreSQL a different fold,
+  `ensureAnyApiSchema` recomputes the keys of case-insensitive fields, reading
+  those resources' rows once; if two live records now share a value it fails with
+  `RestApiUniqueViolationError` naming it and changes nothing.
 - `liveWhenNull` names another stored field; while it is set (here, a put-away
   timestamp) the record's value is free for others. Clearing it again fails if
   another record took the value meanwhile.
@@ -639,8 +647,9 @@ Registration, `addKnexFields`, `migrateField` and field retirement keep the
 mapping in sync. Making a populated field unique, or changing its options,
 recomputes its keys in the same transaction; if two live records share a value
 it fails with `RestApiUniqueViolationError` naming the field and the smallest shared value,
-and changes nothing. Clear the duplicates and register again. Removing `unique`,
-or retiring the field, frees its key.
+and changes nothing. Clear the duplicates and register again. Writes to that
+resource wait while its keys are recomputed, so on a large resource make the
+change in a deploy step. Removing `unique`, or retiring the field, frees its key.
 
 Every write method (`post`, `put`, `patch`, `postMany`, `patchMany`,
 `patchWhereIds`, `patchWhere`, ...) refuses a clash with
@@ -719,9 +728,9 @@ Column entries are normalized and include information such as:
 Current live introspection support:
 
 - SQLite
-- PostgreSQL via `pg` (verified on PostgreSQL 16)
-- MySQL via `mysql2` (verified on MySQL 8)
+- PostgreSQL via `pg` (verified on PostgreSQL 16 and 18)
 - MariaDB via `mysql2` (verified on MariaDB 11.4)
+- MySQL via `mysql2` (runs in CI on MySQL 8; not proven yet, no MySQL server in the test environment)
 
 MariaDB reports column defaults as SQL (a quoted literal, the word `NULL` for no
 default) and stores a `json` column as `longtext` with a `json_valid` column
@@ -833,6 +842,12 @@ const diff = await api.resources.memberships.generateKnexMigrationDiff({
   }
 })
 ```
+
+A resource declared with `timestamps: true` diffs with the `created_at` and
+`updated_at` columns `createKnexTable()` adds: they are neither reported as
+undeclared nor dropped. The lower-level `generateKnexMigrationDiff(tableName,
+snapshot, schema, options)` takes the same `timestamps` option. When one of them
+is missing, the diff warns instead of adding a not-null column to existing rows.
 
 Enable only the removals you have reviewed. These flags cover every omitted item
 of that kind in this table, so review each planned removal. A changed definition

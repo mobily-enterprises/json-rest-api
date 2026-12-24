@@ -7,8 +7,9 @@ chapter_label: "10"
 # 10. PUT and PATCH
 
 PATCH changes supplied values. PUT describes a replacement and requires explicit
-values for persisted attributes and belongs-to relationships that already have
-values. PUT does not silently clear those stored values by omission.
+values for persisted attributes and belongs-to relationships (polymorphic ones
+included) that already have values. PUT does not silently clear those stored
+values by omission.
 
 Relationship collections have an additional PUT rule: supplying a JSON:API
 `data.relationships` object makes omitted declared collections part of the

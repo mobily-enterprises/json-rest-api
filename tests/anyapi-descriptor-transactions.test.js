@@ -8,7 +8,7 @@ const tables = { memberships: 'conformance_memberships', items: 'conformance_ite
 const identifier = ({ type, id }) => ({ type, id })
 const rollbackRequested = new Error('Roll back cold descriptor writes')
 
-describe(`Cold canonical descriptors on one connection (${databaseClient})`, () => {
+describe(`Published canonical descriptors after the registry cache is cleared, on one connection (${databaseClient})`, () => {
   let fixture, registry, tenant, group, item, other, transaction, failFinish
   let recording = false
   let metadataStatements = 0
@@ -66,7 +66,7 @@ describe(`Cold canonical descriptors on one connection (${databaseClient})`, () 
   for (const format of ['jsonapi', 'plain']) {
     for (const method of ['post', 'put', 'patch', 'delete', 'postRelationship', 'patchRelationship', 'deleteRelationship']) {
       for (const managed of [false, true]) {
-        it(`${method} ${format} succeeds cold with a ${managed ? 'callback-owned' : 'method-owned'} transaction`, async () => {
+        it(`${method} ${format} succeeds from published descriptors with a ${managed ? 'callback-owned' : 'method-owned'} transaction`, async () => {
           const beforeState = await snapshot()
           invalidate()
           const context = {}
@@ -126,7 +126,7 @@ describe(`Cold canonical descriptors on one connection (${databaseClient})`, () 
       { resource: 'groups', method: 'getRelated', relationshipName: 'members', include: ['groups'] },
       { resource: 'groups', method: 'getRelationship', relationshipName: 'members' }
     ]) {
-      it(`${scenario.resource}.${scenario.method} ${scenario.relationshipName || ''} ${format} loads root and related cold descriptors inside the borrowed transaction`, async () => {
+      it(`${scenario.resource}.${scenario.method} ${scenario.relationshipName || ''} ${format} uses published root and related descriptors inside the borrowed transaction`, async () => {
         const read = transaction => fixture.api.resources[scenario.resource][scenario.method]({
           id: scenario.resource === 'items' ? item.id : group.id,
           format,
@@ -144,7 +144,7 @@ describe(`Cold canonical descriptors on one connection (${databaseClient})`, () 
     }
   }
 
-  it('paginates uncommitted records with cold descriptors without reading configuration tables', async () => {
+  it('paginates uncommitted records from published descriptors without reading configuration tables', async () => {
     invalidate()
     await assert.rejects(fixture.api.transaction(async transaction => {
       const query = () => fixture.api.resources.items.query({
@@ -175,7 +175,7 @@ describe(`Cold canonical descriptors on one connection (${databaseClient})`, () 
 
   for (const returning of ['full', 'none']) {
     for (const managed of [false, true]) {
-      it(`PUT-create ${returning} handles a cold existence lookup (${managed ? 'managed' : 'owned'})`, async () => {
+      it(`PUT-create ${returning} handles an existence lookup from published descriptors (${managed ? 'managed' : 'owned'})`, async () => {
         const beforeState = await snapshot()
         invalidate()
         const check = async transaction => {
@@ -206,7 +206,7 @@ describe(`Cold canonical descriptors on one connection (${databaseClient})`, () 
   }
 
   for (const managed of [false, true]) {
-    it(`preserves ${managed ? 'callback ownership' : 'owned rollback'} when finish fails after cold descriptor reads`, async () => {
+    it(`preserves ${managed ? 'callback ownership' : 'owned rollback'} when finish fails after a write from published descriptors`, async () => {
       const beforeState = await snapshot()
       invalidate()
       failFinish = new Error('Failure after cold write')

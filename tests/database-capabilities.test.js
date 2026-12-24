@@ -1,10 +1,15 @@
 import { after, before, beforeEach, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import { applyInsertReturning, getDatabaseCapabilities, getDatabaseInfo, getInsertResultMode, getSchemaCapabilities, getTemporalStorageCapabilities, supportsWindowFunctions } from '../plugins/core/lib/querying-writing/database-capabilities.js'
+import { applyInsertReturning, checkWhenSettled, getDatabaseCapabilities, getDatabaseInfo, observeCapabilitiesAgain, getInsertResultMode, getSchemaCapabilities, getTemporalStorageCapabilities, supportsWindowFunctions } from '../plugins/core/lib/querying-writing/database-capabilities.js'
 import { createConformanceFixture } from './fixtures/conformance.js'
-import { createConformanceApi } from './fixtures/api-configs.js'
+import { createConformanceApi, installStorageOnKnex } from './fixtures/api-configs.js'
 import { storageMode } from './helpers/storage-mode.js'
 import { getRelationshipCardinality } from '../plugins/core/lib/querying-writing/relationship-contracts.js'
+import knexLib from 'knex'
+import BetterSqliteClient from 'knex/lib/dialects/better-sqlite3/index.js'
+import { advanceResourceVersion } from '../plugins/core/lib/writing/resource-version.js'
+import { applyWhereForOperator } from '../plugins/core/lib/querying/knex-query-helpers.js'
+import { assertBlobFields } from '../plugins/core/lib/querying-writing/blob-fields.js'
 
 // Version replies are injected here; real version queries are covered by driver suites.
 function versionDatabase (client, version) {
@@ -250,5 +255,103 @@ describe('Insert result query forms', () => {
       assert.equal(applyInsertReturning(query, columns), query)
       assert.deepEqual(calls, mode === 'insert-id' ? [] : [columns])
     })
+  }
+})
+
+// Knex keeps `client` as configured, and 'postgresql' is its alias of 'pg'.
+describe('PostgreSQL under either client name', () => {
+  for (const client of ['pg', 'postgresql']) {
+    it(`compares revision tokens as UTF-8 bytes with client '${client}'`, async () => {
+      const predicates = []
+      const query = {
+        where () { return this },
+        whereRaw (sql, bindings) { predicates.push([sql, bindings]); return this },
+        update: async () => 1
+      }
+      const adapter = { translateColumn: field => field, getIdColumn: () => 'id', translateFilterValue: (field, value) => value, buildBaseQuery: () => query }
+      const context = { id: '1', schemaInfo: { versionField: 'revision' }, transaction: { client: { config: { client } } } }
+      const next = await advanceResourceVersion({ scopeName: 'items', context, helpers: { getStorageAdapter: () => adapter }, expectedVersion: 'token', nextVersion: 'next' })
+      assert.equal(next, 'next')
+      assert.deepEqual(predicates, [["convert_to(??, 'UTF8') = convert_to(?, 'UTF8')", ['revision', 'token']]])
+    })
+
+    it(`casts a column to text for a text search with client '${client}'`, async () => {
+      const knex = knexLib({ client })
+      try {
+        const builder = knex('items')
+        applyWhereForOperator({ builder, columnRef: 'items.rank', operator: 'contains', value: '4', knex })
+        assert.match(builder.toString(), /cast\("items"\."rank" as text\) like '%4%'/)
+      } finally { await knex.destroy() }
+    })
+  }
+})
+
+// Registration checks a blob's size against max_allowed_packet only once it is known;
+// an API that started before its database answered checks it when capabilities settle.
+describe('Checks waiting for provisional capabilities', () => {
+  const MiB = 1024 * 1024
+  const database = () => {
+    let away = true
+    let observations = 0
+    return {
+      client: { config: { client: 'mysql2' } },
+      raw: () => 'version expression',
+      first: async () => {
+        observations++
+        if (away) throw new Error('connect ECONNREFUSED')
+        return { version: '8.0.46', maxAllowedPacket: 4 * MiB }
+      },
+      arrive () { away = false },
+      get observations () { return observations }
+    }
+  }
+  const schemaInfo = { schemaStructure: { scan: { type: 'blob', maxBytes: 16 * MiB } } }
+  const blobCheck = settled => assertBlobFields(schemaInfo, 'scans', { anyapi: false, maxAllowedPacket: settled.dbInfo.maxAllowedPacket })
+
+  it('refuses every later call once settled capabilities fail a registration check', async () => {
+    const db = database()
+    const capabilities = await getDatabaseCapabilities(db, { warn () {} })
+    assert.equal(capabilities.dbInfo.maxAllowedPacket, undefined)
+    checkWhenSettled(capabilities, 'scans', blobCheck)
+    // Still away: the call goes on, and the check waits.
+    await observeCapabilitiesAgain(capabilities)
+    assert.equal(capabilities.dbInfo.version, 'unknown')
+    db.arrive()
+    await assert.rejects(observeCapabilitiesAgain(capabilities), /max_allowed_packet \(4194304\)/)
+    const seen = db.observations
+    await assert.rejects(observeCapabilitiesAgain(capabilities), /max_allowed_packet \(4194304\)/)
+    assert.equal(db.observations, seen, 'a refusal is kept, not observed again')
+  })
+
+  it('settles as before when every check passes, and checks nothing once settled', async () => {
+    const db = database()
+    const capabilities = await getDatabaseCapabilities(db, { warn () {} })
+    let checked = 0
+    checkWhenSettled(capabilities, 'scans', () => { checked++ })
+    db.arrive()
+    await observeCapabilitiesAgain(capabilities)
+    assert.equal(checked, 1)
+    assert.equal(capabilities.dbInfo.maxAllowedPacket, 4 * MiB)
+    assert.equal(observeCapabilitiesAgain(capabilities), undefined)
+    checkWhenSettled(capabilities, 'later', () => { checked++ })
+    assert.equal(checked, 1)
+  })
+})
+
+describe('Knex client names the storage plugins accept', () => {
+  for (const storage of ['knex', 'anyapi']) {
+    for (const [label, config, message] of [
+      ["'postgres'", { client: 'postgres', connection: { host: '127.0.0.1', port: 1 } }, /Knex client 'postgres' is not supported.*'pg'/],
+      ['a client class', { client: BetterSqliteClient, connection: { filename: ':memory:' }, useNullAsDefault: true }, /Knex client must be named by a string/]
+    ]) {
+      it(`${storage} storage refuses ${label} at install`, async () => {
+        const knex = knexLib(config)
+        try {
+          await assert.rejects(installStorageOnKnex(knex, storage), { message })
+        } finally {
+          await knex.destroy()
+        }
+      })
+    }
   }
 })

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import express from 'express'
 import request from 'supertest'
 import { createConformanceFixture } from './fixtures/conformance.js'
-import { createRowPolicyApi, seedStorageAdapterRecords } from './fixtures/api-configs.js'
+import { createIdConformanceApi, createRowPolicyApi, seedStorageAdapterRecords } from './fixtures/api-configs.js'
 import { storageMode } from './helpers/storage-mode.js'
 import { RestApiValidationError } from '../lib/rest-api-errors.js'
 
@@ -153,5 +153,73 @@ describe(`Every-row page costs (${storageMode.mode})`, () => {
       assert.equal(response.body.meta.pagination.pageSize, 100, query)
       assert.equal(response.body.meta.pagination.hasMore, true, query)
     }
+  })
+})
+
+// Without include or a sparse fieldset, a page names every child of its parents
+// as to-many linkage: one statement per relationship however many children
+// there are, but every child's identifier is read.
+describe(`Default to-many linkage costs (${storageMode.mode})`, () => {
+  let fixture
+  before(async () => {
+    fixture = await createConformanceFixture({
+      createApi: createIdConformanceApi,
+      tables: { memberships: 'conformance_memberships', items: 'conformance_items', groups: 'conformance_groups' }
+    })
+  })
+  after(async () => { await fixture?.close() })
+
+  // Two groups, each the parent (groupId) and the subject (mentions) of `children` items.
+  async function seedChildren (children) {
+    await fixture.reset()
+    const { knex, api } = fixture
+    await seedStorageAdapterRecords(knex, api.resources.groups.vars.schemaInfo, [{ id: '1', name: 'Group 1' }, { id: '2', name: 'Group 2' }])
+    const items = Array.from({ length: children * 2 }, (_, index) => {
+      const group = String(index % 2 + 1)
+      return { id: String(index + 1), name: `Item ${index + 1}`, groupId: group, subjectType: 'groups', subjectId: group, active: true, score: 0 }
+    })
+    for (let offset = 0; offset < items.length; offset += 100) {
+      await seedStorageAdapterRecords(knex, api.resources.items.vars.schemaInfo, items.slice(offset, offset + 100))
+    }
+  }
+
+  async function readPage () {
+    let statements = 0
+    let rows = 0
+    const count = () => { statements++ }
+    const read = (response) => { if (Array.isArray(response)) rows += response.length }
+    fixture.knex.on('query', count)
+    fixture.knex.on('query-response', read)
+    try {
+      const result = await fixture.api.resources.groups.query({ queryParams: { sort: ['id'] } })
+      return { result, statements, rows }
+    } finally {
+      fixture.knex.removeListener('query', count)
+      fixture.knex.removeListener('query-response', read)
+    }
+  }
+
+  const linked = (result, relationship) => result.data.map(group => group.relationships[relationship].data.length)
+
+  it('default linkage on a page costs the same statements at 5 and 500 children per parent', async () => {
+    await seedChildren(5)
+    const small = await readPage()
+    await seedChildren(500)
+    const large = await readPage()
+    assert.deepEqual(linked(small.result, 'items'), [5, 5])
+    assert.deepEqual(linked(large.result, 'items'), [500, 500])
+    assert.deepEqual(linked(large.result, 'mentions'), [500, 500])
+    assert.equal(large.statements, small.statements)
+  })
+
+  // Open question L2.2 (Review pass): default to-many linkage has no per-parent
+  // bound, so the rows a page reads follow the children stored. The guide only
+  // says the linkage "has a query cost"; bounding it changes documented output.
+  it('default linkage on a page reads at most the include limit per parent', { todo: 'L2.2: bounding default to-many linkage awaits a product decision' }, async () => {
+    await seedChildren(5)
+    const small = await readPage()
+    await seedChildren(500)
+    const large = await readPage()
+    assert.equal(large.rows, small.rows, `rows read: ${small.rows} at 5 children per parent, ${large.rows} at 500`)
   })
 })

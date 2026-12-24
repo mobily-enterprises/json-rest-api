@@ -32,7 +32,9 @@ export const toStoredJson = (value) => {
   return { json: visit(value, []), callbacks }
 }
 
-const targetsOf = definition => definition?.oneOf || [definition?.actualField].filter(Boolean)
+// The fields a filter reads, defaulting to its own name as compilation does.
+const targetsOf = (name, definition) => definition?.oneOf ||
+  (typeof definition?.applyFilter === 'function' || definition?.polymorphicField ? [] : [definition?.actualField || name])
 
 /**
  * Combine a resource's declaration with the fields other servers added at run
@@ -76,7 +78,7 @@ export const composeResourceOptions = ({ declaration = {}, stored = null, local 
     if (Object.hasOwn(schema, name)) schema[name] = { ...schema[name], retired: true }
   }
   for (const [name, definition] of Object.entries(searchSchema)) {
-    if (hiddenFilters.has(name) || targetsOf(definition).some(target => hidden.has(target))) {
+    if (hiddenFilters.has(name) || targetsOf(name, definition).some(target => hidden.has(target))) {
       hiddenFilters.add(name)
       delete searchSchema[name]
     }
@@ -103,7 +105,7 @@ export const relatedResources = (options = {}) => {
   }
   for (const [name, definition] of Object.entries(options.relationships || {})) {
     for (const type of definition?.belongsToPolymorphic?.types || []) before.add(type)
-    if (definition?.type === 'hasMany' || definition?.type === 'manyToMany' || definition?.hasMany) {
+    if (['hasOne', 'hasMany', 'manyToMany'].includes(definition?.type) || definition?.hasMany) {
       after.add(definition.target || definition.hasMany || name)
     }
     if (definition?.through) after.add(definition.through)

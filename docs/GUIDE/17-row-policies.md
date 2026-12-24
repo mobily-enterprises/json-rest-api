@@ -81,7 +81,7 @@ The page size and count now describe the visible dataset.
 
 ## Installation
 
-Install the REST plugin, one supported Knex storage plugin, and then the row-policy plugin. Install `RowPolicyPlugin` before adding resources that declare `rowPolicy`.
+Install the REST plugin, one supported Knex storage plugin, and then the row-policy plugin. Install `RowPolicyPlugin` before adding resources that declare `rowPolicy`; installing it after such a resource throws, naming the resource. Resources without `rowPolicy` may be added before it.
 
 The following example starts with an `api` that already has `RestApiPlugin` and
 one of `RestApiKnexPlugin` or `RestApiAnyapiKnexPlugin` installed, as described in
@@ -214,7 +214,7 @@ column('id', { scopeName: 'users', alias: 'visible_users' })
 column('status', { alias: null }) // translated but deliberately unqualified
 ```
 
-The active resource's default qualifier and storage adapter are fixed when the policy hook begins. Calling `column()` later from a Knex grouping callback therefore still targets the table or alias of that query, even after the surrounding hook has returned. This applies to normal Knex and AnyAPI queries. A `scopeName` option resolves that target resource through the storage registry; use the explicit `alias` option only when the policy itself introduces another query alias.
+The active resource's default qualifier and storage adapter are fixed when the policy hook begins. Calling `column()` later from a Knex grouping callback therefore still targets the table or alias of that query, even after the surrounding hook has returned. This applies to normal Knex and AnyAPI queries. A `scopeName` option translates the field through that resource's storage adapter, and qualifies the column with the scope name, not that resource's table (its `tableName`, or `any_records` on AnyAPI storage). When the policy reads another resource in a subquery, give that subquery the scope name as its alias, or pass the alias it uses with the `alias` option.
 
 `value()` accepts the same `scopeName` option:
 
@@ -390,7 +390,7 @@ The policy does not stamp or validate new `POST` attributes. Use schema validati
 The target resource's policy is used when the framework loads:
 
 - included belongs-to, has-one, has-many, many-to-many, and polymorphic targets
-- has-many and many-to-many relationship identifiers
+- has-many, has-one and many-to-many relationship identifiers
 - nested includes
 - per-parent windowed include queries
 - a relationship target during write validation

@@ -151,6 +151,10 @@ meaning when a search filter with the same name points elsewhere. A distinct
 sortable search alias can target a scalar stored field. Cursor values and
 relationship include `orderBy` follow the same field-resolution rules.
 
+A resource's `sortableFields` list the fields callers may sort by; `id` is
+always sortable, listed or not, because every sort ends with it and server
+reads such as `queryAll` and many-row `returning: 'full'` responses sort by it.
+
 ## Derived and structured values
 
 Use [query projections](15-query-projections.md) when a derived SQL value

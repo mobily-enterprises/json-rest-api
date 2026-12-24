@@ -6,8 +6,8 @@ chapter_label: "22"
 
 # 22. Version-field migrations
 
-This explicit schema/data procedure is verified on SQLite, PostgreSQL and MySQL
-in both storage modes. The library implements revision conditions, membership
+This explicit schema/data procedure is verified on SQLite, PostgreSQL and MariaDB
+in both storage modes (MySQL runs in CI but is not proven yet). The library implements revision conditions, membership
 invalidation and optional HTTP validators. Stored revisions and HTTP
 representation validators have different scopes; see the
 [API migration guide](33-migrating-to-v2.md) for their contracts. Apply this
@@ -195,12 +195,14 @@ are preserved; deleting a book's author links does not delete its authors.
 Explicit ordinary SQL foreign keys retain their configured behavior: `RESTRICT`
 can reject deletion, leaving both membership and revisions unchanged; `CASCADE`
 can remove the pivot, with the surviving parent's revision updated by the public
-delete transaction. These two rules are tested on SQLite, PostgreSQL and MySQL.
+delete transaction. These two rules are tested on SQLite, PostgreSQL and MariaDB
+(MySQL in CI).
 
 ## Verification
 
-The executable example and allocation/restart workflow pass six checks in each
-of six database/storage combinations (36 total), with no failures or skips.
+The executable example and allocation/restart workflow run six checks in each
+storage mode on every database `npm run test:databases` selects (SQLite,
+PostgreSQL and MariaDB proven; MySQL in CI).
 Tests cover 103 rows across multiple pages, distinct initialization tokens,
 preservation of existing tokens, retry, rollback after late invalid data,
 caller-owned rollback, filtered records, overlapping canonical tenants/resources,

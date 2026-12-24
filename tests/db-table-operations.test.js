@@ -101,6 +101,7 @@ describe('dbTablesOperations.createKnexTable', () => {
   })
 
   it('handles foreign key references', async () => {
+    await db.raw('PRAGMA foreign_keys = ON')
     const userSchema = makeTableSchema({
       username: { type: 'string', unique: true }
     })
@@ -127,6 +128,16 @@ describe('dbTablesOperations.createKnexTable', () => {
     assert.equal(posts.length, 1)
     assert.equal(posts[0].title, 'Test Post')
     assert.equal(posts[0].username, 'testuser')
+
+    // The field's `references` is a real constraint: it refuses an orphan and cascades a delete.
+    const snapshot = await introspectKnexTableSnapshot(db, { tableName: 'posts', idColumn: 'id' })
+    assert.deepEqual(
+      snapshot.foreignKeys.map(foreignKey => [foreignKey.referencedTableName, foreignKey.deleteRule, foreignKey.columns.map(entry => [entry.name, entry.referencedName])]),
+      [['users', 'CASCADE', [['user_id', 'id']]]]
+    )
+    await assert.rejects(db('posts').insert({ title: 'Orphan', user_id: 999 }), /FOREIGN KEY constraint failed/)
+    await db('users').where('id', user.id).delete()
+    assert.deepEqual(await db('posts').select('title'), [])
   })
 
   it('respects a primary key defined in the schema', async () => {
@@ -852,5 +863,26 @@ describe('RestApiKnexPlugin migration scope methods', () => {
     assert.equal(diff.plan.alterColumns.length, 0)
     assert.equal(diff.plan.addIndexes.length, 0)
     assert.equal(diff.plan.addCheckConstraints.length, 0)
+  })
+
+  it('refuses table metadata given to the resource addKnexFields and alterKnexFields, leaving the table as it was', async () => {
+    const before = await db('scope_memberships').columnInfo()
+    for (const [method, fields] of [
+      ['addKnexFields', { note: { type: 'string', nullable: true } }],
+      ['alterKnexFields', { role: { type: 'string', enum: ['owner', 'member', 'guest'], required: true, defaultTo: 'member' } }]
+    ]) {
+      for (const [key, value] of [
+        ['indexes', [{ name: 'idx_scope_memberships_role', columns: ['role'] }]],
+        ['foreignKeys', [{ columns: ['workspaceId'], referencedTableName: 'workspaces', referencedColumns: ['id'] }]],
+        ['checkConstraints', [{ name: 'chk_scope_memberships_role', clause: "role <> ''" }]]
+      ]) {
+        await assert.rejects(
+          api.resources.memberships[method]({ fields, [key]: value }),
+          { message: new RegExp(`^${method} does not accept top-level ${key}\\.`) },
+          `${method} ${key}`
+        )
+      }
+    }
+    assert.deepEqual(await db('scope_memberships').columnInfo(), before)
   })
 })

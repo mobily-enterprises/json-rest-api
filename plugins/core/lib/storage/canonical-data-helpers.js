@@ -4,10 +4,10 @@ import { prepareReferenceSortColumns } from '../querying/knex-query-helpers.js'
 import { applySortDescriptorOrder, buildEffectiveSortList, parseSortEntry, resolveSortField } from '../querying/query-field-sort-helpers.js'
 import { normalizeId, resolveFieldInfo } from '../anyapi/utils/descriptor-helpers.js'
 import { decorateResourceLinks, getAllowedQueryFieldNames } from '../anyapi/canonical-relationship-reader.js'
-import { applyQueryConstraint, readsLockedRows } from '../querying/query-constraint.js'
+import { applyQueryConstraint, linkageOf, readsLockedRows } from '../querying/query-constraint.js'
 import { runAggregateQuery } from '../querying/aggregate-query.js'
 import { calculatePaginationMeta, generatePaginationLinks, generateCursorPaginationLinks, buildCursorMeta, applyPaginationToQuery } from '../querying/knex-pagination-helpers.js'
-import { getUrlPrefix, buildJsonApiLink } from '../querying/url-helpers.js'
+import { getUrlPrefix, buildJsonApiLink, buildCollectionUrl } from '../querying/url-helpers.js'
 import { applyFieldSelectionToQuery, buildFieldSelection } from '../querying-writing/knex-field-helpers.js'
 import { applyDatabaseReadOptions } from '../querying-writing/database-value-normalizers.js'
 import { translateCanonicalAttributesForStorage, getCanonicalResourceId, getCanonicalResourceIdColumn, translateCanonicalRecordFromStorage } from '../storage/canonical-storage-mapping.js'
@@ -27,6 +27,20 @@ function requireCanonicalResourceId (row, descriptor) {
 }
 
 /** @param {CanonicalDataDependencies} dependencies */
+/**
+ * The value one slot holds for a record of a canonical resource, or null.
+ * @param {import('knex').Knex | import('knex').Knex.Transaction} db
+ * @param {Record<string, any>} descriptor
+ * @param {{ id: string, slot: string }} read
+ */
+export async function readCanonicalSlotValue (db, descriptor, { id, slot }) {
+  const { canonical } = descriptor
+  const row = await db(canonical.tableName)
+    .where({ [canonical.tenantColumn]: descriptor.tenant, [canonical.resourceColumn]: descriptor.resource, [canonical.logicalIdColumn]: id })
+    .first(slot)
+  return row?.[slot] ?? null
+}
+
 export function createCanonicalDataHelpers ({
   api, knex, getScopeStorageAdapter, getDescriptor, linkStore,
   buildIncludes, attachReverseRelationships, attachManyToManyRelationships,
@@ -163,28 +177,37 @@ export function createCanonicalDataHelpers ({
     row[canonical.tenantColumn] = descriptor.tenant
     row[canonical.resourceColumn] = descriptor.resource
 
-    const result = await applyInsertReturning(context.db(canonical.tableName).insert(row), 'id')
-
-    const inserted = Array.isArray(result) ? result[0] : result
-    const insertedRowId = inserted && typeof inserted === 'object' && 'id' in inserted
-      ? inserted.id
-      : inserted
+    const insert = async () => {
+      const result = await applyInsertReturning(context.db(canonical.tableName).insert(row), 'id')
+      const inserted = Array.isArray(result) ? result[0] : result
+      return inserted && typeof inserted === 'object' && 'id' in inserted ? inserted.id : inserted
+    }
+    let insertedRowId = await insert()
 
     if (explicitId !== undefined && explicitId !== null) {
       return explicitId
     }
 
-    if (insertedRowId === undefined || insertedRowId === null) {
-      return insertedRowId
+    // The row number is the generated ID, unless a client already chose it as
+    // an ID: then the row is written again, under the next row number.
+    for (;;) {
+      if (insertedRowId === undefined || insertedRowId === null) {
+        return insertedRowId
+      }
+      const generatedLogicalId = String(insertedRowId)
+      const taken = context.db(canonical.tableName).select('id')
+        .where({ [canonical.tenantColumn]: descriptor.tenant, [canonical.resourceColumn]: descriptor.resource, [logicalIdColumn]: generatedLogicalId })
+        // A limited derived table, so MySQL reads it before the update.
+        .limit(1)
+        .as('taken')
+      const updated = await context.db(canonical.tableName)
+        .where({ id: insertedRowId })
+        .whereNotExists(function () { this.select('id').from(taken) })
+        .update({ [logicalIdColumn]: generatedLogicalId })
+      if (Number(updated) === 1) return generatedLogicalId
+      await context.db(canonical.tableName).where({ id: insertedRowId }).delete()
+      insertedRowId = await insert()
     }
-
-    const generatedLogicalId = String(insertedRowId)
-
-    await context.db(canonical.tableName)
-      .where({ id: insertedRowId })
-      .update({ [logicalIdColumn]: generatedLogicalId })
-
-    return generatedLogicalId
   }
 
   /** @type {CanonicalDataWriteHelpers['dataPut']} */
@@ -465,12 +488,14 @@ export function createCanonicalDataHelpers ({
       resources: [data],
       descriptor,
       context,
+      only: context[linkageOf],
     })
 
     await attachManyToManyRelationships({
       resources: [data],
       descriptor,
       context,
+      only: context[linkageOf],
     })
 
     const included = await buildIncludes({
@@ -734,9 +759,8 @@ export function createCanonicalDataHelpers ({
     if (context.returnMeta.paginationLinks) {
       response.links = context.returnMeta.paginationLinks
     } else {
-      const urlPrefix = getUrlPrefix(context, scope)
       response.links = {
-        self: `${urlPrefix}/${scopeName}${context.returnMeta.queryString || ''}`,
+        self: buildCollectionUrl(context, scope, scopeName, context.returnMeta.queryString || ''),
       }
     }
 

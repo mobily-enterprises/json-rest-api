@@ -1,7 +1,7 @@
 import { after, before, beforeEach, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import { setTimeout as delay } from 'node:timers/promises'
 import { createTestDatabase, databaseClient } from './helpers/test-database.js'
+import { waitForLockedStatement } from './helpers/lock-wait.js'
 import { createJsonApiDocument } from './helpers/test-utils.js'
 import { storageMode } from './helpers/storage-mode.js'
 import { createAnyApiFieldEvolutionApi } from './fixtures/api-configs.js'
@@ -26,6 +26,7 @@ describe(`AnyAPI field slot moves (${databaseClient})`, () => {
     return (await knex('any_field_configs').where({ resource_config_id: config.id, field_name: field }).first()).slot_column
   }
   const links = async api => (await api.resources.items.queryAll({ pageSize: 100 })).data.map(record => record.attributes.link).sort()
+  const version = async () => Number((await knex('any_resource_configs').where({ tenant_id: tenant, resource: 'items' }).first()).schema_version)
   const statements = async work => {
     const sql = []
     const listener = query => sql.push(query.sql)
@@ -84,7 +85,9 @@ describe(`AnyAPI field slot moves (${databaseClient})`, () => {
     assert.match(await planOf(moved, { link: 'link-7' }), new RegExp(`any_records_${await slotOf()}_idx`))
     assert.deepEqual((await moved.resources.items.query({ queryParams: { filters: { link: 'link-7' } } })).data.map(record => record.attributes.link), ['link-7'])
     // Moving again to the same kind changes nothing.
+    const unmoved = { version: await version(), slot: await slotOf(), links: await links(moved) }
     assert.equal(await statements(() => move(true)) < toIndexed, true)
+    assert.deepEqual({ version: await version(), slot: await slotOf(), links: await links(moved) }, unmoved)
 
     // And back, then forward again over twice the rows: the same statements.
     for (const link of values) await post(moved, { link: `more-${link}` })
@@ -157,8 +160,28 @@ describe(`AnyAPI field slot moves (${databaseClient})`, () => {
   it('refuses a value too long for an indexed string slot, changing nothing', async () => {
     const api = await server(plain)
     await post(api, { link: 'x'.repeat(300) })
+    const before = await version()
     await assert.rejects(move(true), refused(/more than 255 characters/))
     assert.match(await slotOf(), /^string_\d+$/)
+    assert.equal(await version(), before)
+    assert.deepEqual(await links(api), ['x'.repeat(300)])
+  })
+
+  it('refuses relationship fields and kinds with no indexed slot, changing nothing', async () => {
+    const api = await server({
+      ...plain,
+      groupId: { type: 'id', belongsTo: 'groups', as: 'group', nullable: true },
+      flag: { type: 'boolean', nullable: true },
+      extra: { type: 'object', nullable: true }
+    })
+    await post(api, { link: 'kept', flag: true, extra: { a: 1 } })
+    const before = { version: await version(), slots: [await slotOf('groupId'), await slotOf('flag'), await slotOf('extra')] }
+    await assert.rejects(move(false, 'groupId'), refused(/relationship slots are always indexed/))
+    // The default layout has no indexed boolean slot, which a migration can add.
+    await assert.rejects(move(true, 'flag'), refused(/ensureAnyApiSchema\(knex, \{ indexedSlots: \{ boolean: count \} \}\)/))
+    await assert.rejects(move(true, 'extra'), refused(/json slots cannot be indexed/))
+    assert.deepEqual({ version: await version(), slots: [await slotOf('groupId'), await slotOf('flag'), await slotOf('extra')] }, before)
+    assert.deepEqual(await links(api), ['kept'])
   })
 
   it('keeps a unique field unique through the move', async () => {
@@ -191,15 +214,7 @@ describe(`AnyAPI field slot moves (${databaseClient})`, () => {
       moving = move(true)
       moving.catch(() => {})
       // The move waits for the write's lock on the resource's config row.
-      const sql = databaseClient === 'pg'
-        ? "select count(*) as waiting from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'"
-        : "select count(*) as waiting from information_schema.processlist where db = database() and command = 'Query' and info like '%any_resource_configs%for update%'"
-      let waited = false
-      for (const deadline = Date.now() + 10000; !waited && Date.now() < deadline; await delay(10)) {
-        const result = await knex.raw(sql)
-        waited = Number((result.rows ?? result[0])[0].waiting) > 0
-      }
-      assert.ok(waited, 'the move never waited for the open write')
+      await waitForLockedStatement(knex, 'any_resource_configs', 'the move never waited for the open write')
     } finally {
       finish()
       await writing

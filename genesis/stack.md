@@ -38,6 +38,9 @@
 ## Test files
 
 - Files of `node tests`: `node` `--test`
+- Files of `express 4 connectors`: `node` `--import=./tests/helpers/select-express4.js` `--test`
+- Files of `anyapi tests`: `node` `--import=./tests/helpers/select-anyapi.js` `--test`
+- Files of `native databases: PostgreSQL and MariaDB (MySQL not proven yet, no MySQL server)`, listed with `--list`: `npm` `run` `test:databases:proven`
 
 ## Workspace setup
 

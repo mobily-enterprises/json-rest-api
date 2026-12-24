@@ -89,13 +89,11 @@ export const transformSimplifiedToJsonApi = (scope, deps) => {
       const value = tempInput[relName]
       delete tempInput[relName] // Remove from tempInput once processed
 
-      if ((relConfig.type === 'hasMany' || relConfig.type === 'manyToMany') && Array.isArray(value)) {
-        // Determine the target type based on relationship type:
-        // - For manyToMany: the targetType is the relationship name itself
-        // - For hasMany/hasOne: the targetType is specified in the target property
-        const targetType = relConfig.type === 'manyToMany' ? relName : relConfig.target
+      if (relConfig.type === 'hasMany' || relConfig.type === 'manyToMany') {
+        // A value that is not a list stays as given, for the contract to refuse.
+        const targetType = relConfig.target || relName
         relationshipsData[relName] = {
-          data: value.map(relId => ({ type: targetType, id: relId }))
+          data: Array.isArray(value) ? value.map(relId => ({ type: targetType, id: relId })) : value
         }
       } else if (relConfig.type === 'hasOne' && value !== undefined) {
         relationshipsData[relName] = {

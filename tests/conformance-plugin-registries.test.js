@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { createConformanceFixture } from './fixtures/conformance.js'
 import { createSchemaEnrichmentApi } from './fixtures/api-configs.js'
 import { storageMode } from './helpers/storage-mode.js'
+import { RestApiValidationError } from '../lib/rest-api-errors.js'
 
 const tables = { items: 'schema_enrichment_items' }
 const createFixture = apiOptions => createConformanceFixture({ createApi: createSchemaEnrichmentApi, tables, apiOptions })
@@ -13,6 +14,17 @@ async function rejectConfiguration (options, expected) {
     await assert.rejects(async () => { fixture = await createFixture(options) }, expected)
   } finally { await fixture?.close() }
 }
+
+describe(`Resource query limits (${storageMode.mode})`, () => {
+  it('rejects a default limit above the maximum at registration', async () => {
+    await rejectConfiguration({ resourceOptions: { queryDefaultLimit: 10, queryMaxLimit: 5 } }, error => {
+      assert.ok(error instanceof RestApiValidationError, `${error?.name}: ${error?.message}`)
+      assert.deepEqual(error.details.fields, ['queryDefaultLimit', 'queryMaxLimit'])
+      assert.match(error.message, /queryDefaultLimit \(10\) cannot exceed queryMaxLimit \(5\)/)
+      return true
+    })
+  })
+})
 
 for (const name of ['constructor', 'toString', '__proto__', 'hasOwnProperty']) {
   describe(`Unregistered plugin name ${name} (${storageMode.mode})`, () => {
@@ -139,6 +151,7 @@ if (storageMode.mode === 'anyapi') {
     it('rejects invalid candidate filter metadata before replacing the resource', async () => {
       const resource = fixture.api.resources.items
       const original = resource.vars.schemaInfo
+      const aliasInEffect = resource.vars.schemaInfo.autofilter.filters[0].fieldDef.as
       removeField = true
       try {
         await assert.rejects(resource.addKnexFields({ fields: { rejected: { type: 'string', nullable: true } } }), /Autofilter field 'ownerId' does not exist/)
@@ -147,7 +160,9 @@ if (storageMode.mode === 'anyapi') {
       const descriptor = await fixture.api.anyapi.registry.getDescriptor(fixture.api.anyapi.tenantId, 'items')
       assert.equal(Object.hasOwn(descriptor.fields, 'rejected'), false)
       await fixture.seed('items', { name: 'Still valid' })
-      assert.ok(observed.every(value => value === 'currentOwner'))
+      assert.equal(resource.vars.schemaInfo.autofilter.filters[0].fieldDef.as, aliasInEffect)
+      assert.ok(observed.length > 0)
+      assert.ok(observed.every(value => value === aliasInEffect), JSON.stringify(observed))
     })
   })
 }

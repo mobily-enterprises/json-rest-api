@@ -82,4 +82,32 @@ describe(`Disposable database (${databaseClient}, ${storageMode.mode})`, () => {
       assert.equal((await database.knex('any_records').count('* as count').first()).count.toString(), '1')
     } finally { await database.close() }
   })
+
+  it('reads the same database outside a held transaction whatever maxConnections asks for', async () => {
+    const database = await createTestDatabase(undefined, { maxConnections: 2 })
+    try {
+      const { knex } = database
+      await knex.schema.createTable('pool_probe', table => { table.integer('id') })
+      let held, release
+      const holding = new Promise(resolve => { held = resolve })
+      const released = new Promise(resolve => { release = resolve })
+      const writing = knex.transaction(async transaction => {
+        await transaction('pool_probe').insert({ id: 1 })
+        held()
+        await released
+      })
+      let reading
+      try {
+        await holding
+        reading = knex('pool_probe').count('* as count').first().then(row => row)
+        reading.catch(() => {})
+      } finally { release() }
+      await writing
+      assert.equal(typeof Number((await reading).count), 'number')
+      if (databaseClient === 'better-sqlite3') {
+        // Each connection to ':memory:' opens an empty database, so there is only one, and it is never reaped.
+        assert.deepEqual([knex.client.pool.min, knex.client.pool.max], [1, 1])
+      }
+    } finally { await database.close() }
+  })
 })

@@ -45,6 +45,17 @@ function assertStoredTypeError (error) {
   return true
 }
 
+// The include of `relationshipName` fails naming that relationship, for the
+// reverse field it could not find: not for some other reason on the way.
+const missingReverseMetadata = (relationshipName, missing) => error => {
+  const chain = []
+  for (let current = error; current && !chain.includes(current); current = current.cause) chain.push(current)
+  const described = chain.map(current => `${current.name}: ${current.message} ${JSON.stringify(current.context)}`).join(' <- ')
+  assert.ok(chain.some(current => current.context?.phase === 'include' && current.context.includeName === relationshipName), described)
+  assert.ok(chain.some(current => current.message.includes(missing)), described)
+  return true
+}
+
 describe(`Stored relationship metadata (${storageMode.mode})`, () => {
   let fixture, records, corruptWrite, corruptions
   before(async () => {
@@ -79,7 +90,7 @@ describe(`Stored relationship metadata (${storageMode.mode})`, () => {
             if (published) published[field] = missing
             await assert.rejects(fixture.api.resources.groups[method]({
               id: records.group.id, format, queryParams: { include: [relationshipName] }
-            }))
+            }), missingReverseMetadata(relationshipName, missing))
           } finally {
             definition[field] = original
             if (published) published[field] = originalPublished

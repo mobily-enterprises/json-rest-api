@@ -139,10 +139,9 @@ maybeDescribe('AnyAPI Cursor Pagination', () => {
       format: 'jsonapi',
     })
 
-    const secondIds = secondPage.data.map((book) => book.id)
-    const previousIds = previousPage.data.map((book) => book.id)
-    assert(!previousIds.some((id) => secondIds.includes(id)), 'Page[before] should return different records')
     const firstIds = firstPage.data.map((book) => book.id)
-    assert(previousIds.every((id) => firstIds.includes(id)), 'Page[before] should return earlier records')
+    const previousIds = previousPage.data.map((book) => book.id)
+    assert.equal(firstIds.length, 2)
+    assert.deepEqual(previousIds, firstIds, 'page[before] the second page returns the first page, in order')
   })
 })

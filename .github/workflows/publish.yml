@@ -32,6 +32,8 @@ jobs:
     environment: npm-publish
     permissions:
       contents: read
+      # Reads the Verify runs of the commit being published.
+      actions: read
       # npm exchanges this job's OIDC token for a one-time publish credential.
       id-token: write
     steps:
@@ -55,6 +57,22 @@ jobs:
             exit 1
           fi
           echo "Publishing json-rest-api ${version}"
+      # Publishes only a commit whose Verify workflow passed: every library, database and package job.
+      - name: Require a passing Verify run for this commit
+        if: ${{ inputs.dry_run != true }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          passed=$(gh api "repos/${REPOSITORY}/actions/workflows/verify.yml/runs?head_sha=${SHA}&status=success&per_page=1" --jq '.total_count')
+          if [[ "${passed}" == "0" ]]; then
+            echo "Verify has not passed on ${SHA}: publish once its Verify run succeeds" >&2
+            exit 1
+          fi
+          echo "Verify passed on ${SHA}"
       - name: Publish
         shell: bash
         run: |

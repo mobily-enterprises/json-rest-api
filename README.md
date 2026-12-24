@@ -35,7 +35,8 @@ import express from 'express';
 // Create a Knex instance connected to SQLite in-memory database
 const knex = knexLib({
   client: 'better-sqlite3',
-  connection: {filename: ':memory:' }
+  connection: { filename: ':memory:' },
+  useNullAsDefault: true
 });
 
 // Create API instance

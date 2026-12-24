@@ -1,4 +1,5 @@
 import { hasKnexTableIndex, listKnexTableColumns, listKnexTableIndexes } from '../dbIntrospection.js'
+import { databaseFamily } from '../querying-writing/database-capabilities.js'
 import { UNIQUE_KEY_COLUMNS, UNIQUE_KEY_LENGTH, defineUniqueKeyTable, ensureUniqueKeyTriggers, uniqueKeyIndexName } from './unique-keys.js'
 
 // Default layout of any_records. The registry reads the actual columns, so a
@@ -112,12 +113,14 @@ const ensureTable = async (knex, layout, tableName, tableBuilder) => {
   return true
 }
 
+// Resolves true when it added the column.
 const ensureColumn = async (knex, layout, tableName, columnName, columnBuilder) => {
   const columns = await layout.columns(tableName)
-  if (!columns || columns.has(columnName)) return
+  if (!columns || columns.has(columnName)) return false
   try {
     await tolerateConcurrentDdl(() => knex.schema.table(tableName, columnBuilder), () => knex.schema.hasColumn(tableName, columnName))
   } finally { layout.changed() }
+  return true
 }
 
 const ensureUniqueIndex = async (knex, layout, tableName, columns, indexName) => {
@@ -250,7 +253,7 @@ export const ensureAnyApiSchema = async (knex, { slots, indexedSlots } = {}) => 
     }
   }
 
-  await ensureColumn(knex, layout, 'any_records', 'logical_id', (table) => {
+  const addedLogicalId = await ensureColumn(knex, layout, 'any_records', 'logical_id', (table) => {
     table.string('logical_id')
   })
   await ensureUniqueIndex(
@@ -261,14 +264,11 @@ export const ensureAnyApiSchema = async (knex, { slots, indexedSlots } = {}) => 
     'any_records_tenant_resource_logical_id_unique'
   )
 
-  const rowsMissingLogicalId = await knex('any_records')
-    .select('id')
-    .whereNull('logical_id')
-
-  for (const row of rowsMissingLogicalId) {
-    await knex('any_records')
-      .where({ id: row.id })
-      .update({ logical_id: String(row.id) })
+  // Writes always set logical_id, so only rows from before the column lack one:
+  // they take their row number, in one statement, when the column is added.
+  if (addedLogicalId) {
+    const text = { mysql: 'char', pg: 'varchar' }[databaseFamily(knex)] || 'text'
+    await knex('any_records').whereNull('logical_id').update({ logical_id: knex.raw(`cast(?? as ${text})`, ['id']) })
   }
 
   const linksCreated = await ensureTable(knex, layout, 'any_links', (table) => {

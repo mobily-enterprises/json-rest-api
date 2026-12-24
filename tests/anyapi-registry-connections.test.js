@@ -10,7 +10,7 @@ for (const operation of ['register', 'allocate']) {
       const fixture = await createConformanceFixture({ storage: 'anyapi', createApi: createAnyApiFieldEvolutionApi, databaseOptions: { concurrent: true, maxConnections: 1 } })
       const registry = fixture.api.anyapi.registry
       const originalTransaction = fixture.knex.transaction.bind(fixture.knex)
-      let completion, borrowing, borrowed
+      let completion, borrowing, borrowed, pendingAtCommit
       registry.knex = new Proxy(fixture.knex, {
         get (target, key) {
           if (key !== 'transaction') return Reflect.get(target, key)
@@ -21,7 +21,8 @@ for (const operation of ['register', 'allocate']) {
             transaction.commit = async (...values) => {
               borrowing = fixture.knex.client.acquireConnection()
               borrowing.catch(() => {})
-              assert.equal(fixture.knex.client.pool.numPendingAcquires(), 1)
+              // Recorded, not asserted here: a throw would reach the registry as the commit's own failure.
+              pendingAtCommit = fixture.knex.client.pool.numPendingAcquires()
               return commit.apply(transaction, values)
             }
             return transaction
@@ -33,6 +34,8 @@ for (const operation of ['register', 'allocate']) {
           ? registry.registerResource({ tenant: 'field_evolution', resource: 'new_items', schema: { id: { type: 'id' }, name: { type: 'string' } } })
           : registry.allocateField({ tenant: 'field_evolution', resource: 'items', fieldName: 'nickname', definition: { type: 'string' } })
         await assert.rejects(result, error => error.transactionOutcome === 'unknown')
+        assert.equal(pendingAtCommit, 1, 'another acquire waits for the only connection while COMMIT runs')
+        assert.ok(completion.connection, 'the COMMIT was sent')
         borrowed = await borrowing
         borrowing = null
         assert.notEqual(borrowed, completion.connection, 'registry must not recycle unfinished metadata transactions')

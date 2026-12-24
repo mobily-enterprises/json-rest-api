@@ -409,8 +409,9 @@ for (const connector of ['express', 'fastify']) {
         const body = method === 'DELETE' ? undefined : { data: { type: 'items', id: parent.id, attributes: { name: 'Recreated' } } }
         const result = await send(method, `/api/items/${parent.id}`, body, { 'if-match': '*', 'x-delete-after-read': 'yes' })
         if (databaseClient === 'better-sqlite3') {
+          // SQLite refuses the second connection's delete while the write holds the lock.
           assert.equal(result.status, 500)
-          assert.match(result.text, /database is locked/)
+          assert.equal(JSON.parse(result.text).errors[0].detail, 'An unexpected error occurred')
         } else assert.equal(result.status, method === 'PUT' ? 412 : 404)
         await assert.rejects(fixture.api.resources.items.get({ id: parent.id }), error => error.subtype === 'not_found')
       })
@@ -420,6 +421,7 @@ for (const connector of ['express', 'fastify']) {
         const result = await send(method, `/api/items/${parent.id}`, body, { 'if-match': '*', 'x-fail-write': 'yes' })
         assert.equal(result.status, 500)
         assert.equal(JSON.parse(result.text).errors[0].meta.transactionOutcome, 'rolledBack')
+        assert.equal(JSON.parse(result.text).errors[0].detail, 'An unexpected error occurred')
         assert.deepEqual(await fixture.api.resources.items.get({ id: parent.id }), original)
       })
       it(`accepts wildcard ${method} only for an existing resource`, async () => {
@@ -466,6 +468,7 @@ for (const connector of ['express', 'fastify']) {
         const result = await send(method, url, body, { 'if-match': current.headers.etag, 'x-fail-write': 'yes' })
         assert.equal(result.status, 500)
         assert.equal(JSON.parse(result.text).errors[0].meta.transactionOutcome, 'rolledBack')
+        assert.equal(JSON.parse(result.text).errors[0].detail, 'An unexpected error occurred')
         assert.equal((await fixture.api.resources.items.get({ id: parent.id })).data.attributes.name, 'Parent')
       })
       it(`rejects weak, empty and changed response-hook conditions on ${method}`, async () => {
@@ -494,7 +497,7 @@ for (const connector of ['express', 'fastify']) {
         assert.equal((await fixture.api.resources.items.get({ id: parent.id })).data.attributes.name, 'Parent')
       })
     }
-    it('allows only one concurrent PATCH using the same strong representation', async () => {
+    it('allows only one concurrent PATCH using the same strong representation, and answers the other 412', async () => {
       const url = `/api/items/${parent.id}?include=children`
       const current = await send('GET', url)
       const barrier = Promise.withResolvers()
@@ -509,9 +512,12 @@ for (const connector of ['express', 'fastify']) {
       const outcomes = await Promise.all([change('First client'), change('Second client')])
       assert.equal(arrivals, 2)
       const accepted = outcomes.filter(outcome => outcome.status === 200)
-      const rejected = outcomes.filter(outcome => outcome.status === 500)
-      assert.equal(accepted.length, 1)
-      assert.equal(rejected.length, 1)
+      // The loser's tag is no longer current: the 412 a stale tag gets, whichever database refused it.
+      const rejected = outcomes.filter(outcome => outcome.status === 412)
+      assert.equal(accepted.length, 1, outcomes.map(outcome => `${outcome.status} ${outcome.text}`).join('\n'))
+      assert.equal(rejected.length, 1, outcomes.map(outcome => `${outcome.status} ${outcome.text}`).join('\n'))
+      assert.equal(JSON.parse(rejected[0].text).errors[0].code, 'REST_API_PRECONDITION_FAILED')
+      assert.equal(JSON.parse(rejected[0].text).errors[0].meta.transactionOutcome, 'rolledBack')
       const final = await send('GET', url)
       assert.equal(JSON.parse(final.text).data.attributes.name, JSON.parse(accepted[0].text).data.attributes.name)
       assert.notEqual(final.headers.etag, current.headers.etag)

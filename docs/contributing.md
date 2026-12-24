@@ -57,7 +57,8 @@ and executed in the other; inspect both results before calling it untested.
 `npm run test:clean-package` installs the actual tarball in a fresh temporary
 consumer and checks optional dependencies plus ordinary/canonical CRUD.
 The `test:*guide`, `test:quickstart`, `test:api-reference` and `test:server-examples`
-commands execute maintained documentation examples. Run those when their code changes.
+commands execute maintained documentation examples. CI's `examples` job runs all of them on every
+push and pull request; run them locally when a change touches what they show.
 `npm run test:migration-guide:package` executes the migration guide's selected
 examples against an extracted tarball and reports its hash. It reuses local test
 dependencies; the separate clean-package check verifies fresh installation.
@@ -126,6 +127,7 @@ The driver-aware fixture also supports native checks through the existing runner
 
 ```sh
 node scripts/test-databases.js pg scripts/stress-resources.js
+node scripts/test-databases.js mariadb scripts/stress-resources.js
 node scripts/test-databases.js mysql2 scripts/stress-resources.js
 ```
 
@@ -135,18 +137,25 @@ The database runner starts disposable servers and creates isolated test database
 The servers never wait for a disk flush, and keep their data in `/dev/shm` when it
 has 2 GiB free (otherwise, and in a run with MySQL, whose system `mysqld` profile
 may refuse `/dev/shm`, in the temporary directory); nothing they hold outlives
-the run. Supply PostgreSQL's `initdb`/`postgres` and MySQL's `mysqld`, then run:
+the run. The declared native check is PostgreSQL and MariaDB in both storage
+modes; supply PostgreSQL's `initdb`/`postgres` and a MariaDB installation, then run:
 
 ```sh
-npm run test:databases:pg
-npm run test:databases:mysql
+npm run test:databases:proven
 npm run test:redis
 ```
 
-`JSON_REST_API_POSTGRES_BIN` selects the PostgreSQL executable directory; otherwise
-the runner uses `pg_config --bindir`. `JSON_REST_API_MYSQL_BIN` selects the MySQL
-executable; otherwise it uses `mysqld` on PATH. MariaDB does not replace this MySQL
-check. `JSON_REST_API_REDIS_BIN` selects Redis; otherwise the runner uses PATH.
+`npm run test:databases:pg` and `npm run test:databases:mariadb` run one server
+each. `JSON_REST_API_POSTGRES_BIN` selects the PostgreSQL executable directory;
+otherwise the runner uses `pg_config --bindir`. `JSON_REST_API_MARIADB_BASE`
+selects an unpacked MariaDB release; otherwise the runner uses the installation
+whose `bin` holds the `mariadbd` on PATH. `JSON_REST_API_REDIS_BIN` selects
+Redis; otherwise the runner uses PATH.
+
+MySQL is not proven yet: the CI workflow runs the `mysql2` selection against
+MySQL 8; locally, `npm run test:databases:mysql` needs MySQL's `mysqld`
+(`JSON_REST_API_MYSQL_BIN`, otherwise `mysqld` on PATH). MariaDB does not
+replace this MySQL check: the MySQL job refuses a MariaDB server.
 
 For an affected subset, pass test paths directly:
 
@@ -170,11 +179,13 @@ test files retain a 15-minute limit. Both limits terminate the owned process gro
 and dispose of the database. They do not retry tests or relax assertions.
 
 See [backend capabilities](GUIDE/30-backend-capabilities.md) for supported semantics.
-The CI workflow documents its disposable binary setup and database matrix.
+The CI workflow documents its disposable binary setup and database matrix: PostgreSQL 16,
+MySQL 8 and Redis from Ubuntu's packages, and MariaDB 11.4 from its official release.
 
 ## Releases
 
-1. Review the public API and update the [migration guide](GUIDE/33-migrating-to-v2.md).
+1. Review the public API and update the migration guide of the current major version
+   (for 3.x, [migrating to v3](GUIDE/35-migrating-to-v3.md)).
 2. Use a new major version for breaking changes. Keep the manifest and lock aligned.
 3. Run the agreed verification scope and inspect failures, cancellations and skips.
 4. Inspect the tarball contents and confirm that `old/`, tests, local configuration
@@ -182,7 +193,8 @@ The CI workflow documents its disposable binary setup and database matrix.
 5. Commit the release changes and push them to main.
 6. Publish by starting the **Publish** workflow (`.github/workflows/publish.yml`) on main, from GitHub's
    Actions tab or `gh workflow run publish.yml --ref main`. It publishes through npm trusted publishing with
-   provenance, holds no npm token, refuses a version npm already has, and checks the registry afterwards.
+   provenance, holds no npm token, refuses a version npm already has, refuses a commit whose **Verify**
+   workflow has not passed, and checks the registry afterwards.
    Run it with `dry_run` to pack and check without publishing. It needs the package's trusted publisher on
    npmjs.com to name this repository, `publish.yml` and the `npm-publish` environment. Tagging stays a
    maintainer action.

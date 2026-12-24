@@ -103,6 +103,10 @@ export function compileAggregateRequest ({ params, schemaInfo, scopeName, defaul
     }
     const [fn, field] = entries[0]
     const condition = where === undefined ? null : compileWhere(where, { parameter: `${parameter}.where`, fieldDefinition })
+    if (isPlainObject(field)) {
+      if (fn !== 'sum' && fn !== 'avg') invalid(parameter, `Only sum and avg multiply fields; ${fn} takes one field`)
+      return { name, fn, field: null, definition: null, multiply: compileProduct(field, { parameter, fieldDefinition }), alias: `m${index}`, where: condition }
+    }
     if (field === '*') {
       if (fn !== 'count') invalid(parameter, "Only count accepts '*'")
       return { name, fn, field, definition: null, alias: `m${index}`, where: condition }
@@ -141,6 +145,21 @@ export function compileAggregateRequest ({ params, schemaInfo, scopeName, defaul
   }
 
   return { groups, measures: measureList, sort, page, scopeName }
+}
+
+/**
+ * { multiply: [field, field, ...] }: two or more stored numeric fields, each
+ * checked as a summed field is, multiplied row by row inside sum or avg.
+ */
+function compileProduct (product, { parameter, fieldDefinition }) {
+  const { multiply, ...unknown } = product
+  if (Object.keys(unknown).length) invalid(parameter, 'A computed measure is { multiply: [field, field, ...] }')
+  if (!Array.isArray(multiply) || multiply.length < 2) invalid(`${parameter}.multiply`, 'multiply takes two or more fields')
+  return multiply.map((field, index) => {
+    const definition = fieldDefinition(field, `${parameter}.multiply.${index}`)
+    if (!NUMERIC_TYPES.has(definition.type)) invalid(`${parameter}.multiply.${index}`, `multiply cannot be applied to field '${field}' of type '${definition.type}'`)
+    return { field, definition }
+  })
 }
 
 /**
@@ -292,12 +311,28 @@ async function checkNamedZones ({ db, family, plan }) {
   }
 }
 
+// A product is exact, as a decimal is, when a factor is decimal and none is floating point.
+const isExactProduct = factors => factors.some(({ definition }) => isDecimal(definition)) &&
+  !factors.some(({ definition }) => definition.type === 'number' && !isDecimal(definition))
+
 const measureValue = (value, measure, resourceType) => {
   if (measure.fn === 'count' || measure.fn === 'countDistinct') return Number(value ?? 0)
   if (value == null) return null
   if (measure.fn === 'min' || measure.fn === 'max') return normalizeStoredFieldValue(value, measure.definition, { fieldName: measure.field, resourceType })
   // Drivers return numeric aggregates as strings; decimals keep theirs to avoid rounding.
-  return isDecimal(measure.definition) ? value : Number(value)
+  return (measure.multiply ? isExactProduct(measure.multiply) : isDecimal(measure.definition)) ? value : Number(value)
+}
+
+/**
+ * SQL of a product of columns. PostgreSQL multiplies integer columns as 32-bit
+ * integers and refuses a product past that range, so it multiplies them as bigint.
+ */
+function productSql (factors, { column, family }) {
+  const cast = ({ definition }) => family === 'pg' && definition.type === 'integer'
+  return {
+    sql: factors.map(factor => cast(factor) ? 'cast(?? as bigint)' : '??').join(' * '),
+    bindings: factors.map(({ field }) => column(field))
+  }
 }
 
 /**
@@ -333,15 +368,20 @@ export async function runAggregateQuery ({ source, sourceTable, storageAdapter, 
     }
   }
   for (const measure of plan.measures) {
-    if (!measure.where) {
+    if (!measure.where && !measure.multiply) {
       query[measure.fn]({ [measure.alias]: measure.field === '*' ? '*' : column(measure.field) })
       continue
     }
+    const value = measure.multiply
+      ? productSql(measure.multiply, { column, family })
+      : measure.field === '*' ? { sql: '1', bindings: [] } : { sql: '??', bindings: [column(measure.field)] }
     // Conditional measures aggregate a CASE that is NULL outside the condition.
-    const condition = whereSql(measure.where, { column, storageAdapter })
-    const value = measure.field === '*' ? { sql: '1', bindings: [] } : { sql: '??', bindings: [column(measure.field)] }
+    const condition = measure.where && whereSql(measure.where, { column, storageAdapter })
+    const argument = condition
+      ? { sql: `case when ${condition.sql} then ${value.sql} end`, bindings: [...condition.bindings, ...value.bindings] }
+      : value
     const fn = { countDistinct: 'count(distinct ', count: 'count(', sum: 'sum(', avg: 'avg(', min: 'min(', max: 'max(' }[measure.fn]
-    query.select(db.raw(`${fn}case when ${condition.sql} then ${value.sql} end) as ??`, [...condition.bindings, ...value.bindings, measure.alias]))
+    query.select(db.raw(`${fn}${argument.sql}) as ??`, [...argument.bindings, measure.alias]))
   }
   // NULL sorts as the lowest value, as MySQL and SQLite order it by default.
   const pg = family === 'pg'

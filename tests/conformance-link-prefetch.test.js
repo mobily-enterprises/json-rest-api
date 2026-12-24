@@ -82,9 +82,11 @@ for (const direction of ['unpaired', 'forward', 'inverse']) {
     }
     const fetch = (parentIds, transaction) => fixture.api.anyapi.links.fetchManyToManyRows({ scopeName: ownerType, relName: relationship, parentIds, context: { transaction } })
     const get = (params = {}, context) => fixture.api.resources[ownerType].get({ id: '100000', format: 'jsonapi', ...params }, context)
-    const measureVisible = async (operation, reads = []) => {
+    // With `detail`, each read is { rows, links }: links when its rows are link pairs, not target records.
+    const measureVisible = async (operation, reads = [], { detail = false } = {}) => {
       const capture = (rows, query) => {
-        if (Array.isArray(rows) && query.sql.includes('any_links') && (isPrefetch(query) || / as ["`]childId["`]/.test(query.sql))) reads.push(rows.length)
+        if (!Array.isArray(rows) || !query.sql.includes('any_links') || !(isPrefetch(query) || / as ["`]childId["`]/.test(query.sql))) return
+        reads.push(detail ? { rows: rows.length, links: rows.length === 0 || Object.hasOwn(rows[0], 'childId') } : rows.length)
       }
       fixture.knex.on('query-response', capture)
       try { return { value: await operation(), reads } } finally { fixture.knex.off('query-response', capture) }
@@ -233,25 +235,31 @@ for (const direction of ['unpaired', 'forward', 'inverse']) {
     for (const format of ['jsonapi', 'plain']) {
       for (const method of ['get', 'query']) {
         it(`${method} returns complete visible linkage and sparse includes (${format})`, async () => {
-          const { value, reads } = await measured(() => fixture.api.resources[ownerType][method]({
+          const { value: { value, reads: prefetches }, reads: statements } = await measureVisible(() => measured(() => fixture.api.resources[ownerType][method]({
             ...(method === 'get' ? { id: '100000' } : {}),
             format,
             queryParams: { ...(method === 'query' ? { filters: { name: 'Parent' }, sort: ['id'] } : {}), include: [relationship], fields: { [ownerType]: `name,${relationship}`, [targetType]: 'name' } }
-          }, { hideRows: true }))
+          }, { hideRows: true })), [], { detail: true })
           const parents = method === 'query' ? value.data : [format === 'jsonapi' ? value.data : value]
           assert.deepEqual(parents.map(parent => parent.id), method === 'get' ? ['100000'] : ['100000', '100001'])
+          let count = 0
           for (const parent of parents) {
             const links = format === 'jsonapi' ? parent.relationships[relationship].data : parent[relationship]
             const expected = parent.id === '100000' ? Array.from({ length: size }, (_, i) => String(i + 1)).filter(id => Number(id) % 100) : ['1']
             assert.deepEqual(links.map(row => row.id).sort(), expected.sort())
             if (format === 'plain') assert.ok(links.every(row => row.name === `Target ${row.id}` && row.active === undefined))
+            count += expected.length
           }
           if (format === 'jsonapi') {
             assert.equal(value.included.length, size - 2)
             assert.ok(value.included.every(row => row.type === targetType && Object.keys(row.attributes).join(',') === 'name'))
           }
-          assert.deepEqual(reads, [])
-          assert.ok(reads.every(read => read.rows <= 101), JSON.stringify(reads))
+          // The include reads its links in pages of at most 101 rows, never through the prefetch.
+          // (The read of the included targets themselves selects ids from the links in a subquery.)
+          assert.deepEqual(prefetches, [])
+          const reads = statements.filter(({ links }) => links).map(({ rows }) => rows)
+          assert.ok(reads.length > 0 && reads.every(rows => rows <= 101), JSON.stringify(reads))
+          assert.equal(reads.reduce((total, rows) => total + rows, 0), count, JSON.stringify(reads))
         })
       }
     }

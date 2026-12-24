@@ -86,10 +86,8 @@ describe(`Reverse linkage row width (${storageMode.mode})`, () => {
       const linkage = format === 'plain' ? resource[name] : resource.relationships[name].data
       assert.deepEqual(linkage.map(row => String(typeof row === 'object' ? row.id : row)).sort(), expected)
     }
-    if (storageMode.isAnyApi()) {
-      const first = format === 'plain' ? resource.firstItem : resource.relationships.firstItem.data
-      assert.equal(String(typeof first === 'object' ? first.id : first), '1')
-    }
+    const first = format === 'plain' ? resource.firstItem : resource.relationships.firstItem.data
+    assert.equal(String(typeof first === 'object' ? first.id : first), '1')
   }
 
   for (const format of ['jsonapi', 'plain']) {
@@ -98,7 +96,7 @@ describe(`Reverse linkage row width (${storageMode.mode})`, () => {
         const { value, results } = await measured(() => read(method, format))
         if (method === 'get' && format === 'jsonapi') t.diagnostic(JSON.stringify(results.map(({ rowCount, bytes, columns }) => ({ rowCount, bytes, columns: columns.length }))))
         check(value, method, format)
-        assert.equal(results.length, storageMode.isAnyApi() ? 3 : 2)
+        assert.equal(results.length, 3)
         assert.ok(results.every(result => result.rowCount > 0))
         assert.ok(results.every(result => result.columns.length <= (storageMode.isAnyApi() ? 3 : 2)), 'linkage reads must select only identity and reference columns')
         assert.ok(results.every(result => result.bytes < result.rowCount * 256), 'large attributes must not enter linkage result rows')

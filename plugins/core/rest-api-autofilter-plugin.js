@@ -335,6 +335,20 @@ async function enforceScopedInput ({ compiledConfig, context, scopeName, injectM
   if (injectMissing) refuseSharedResult({ compiledConfig, record: context.inputRecord?.data, scopeName })
 }
 
+// Table storage writes a link as a pivot row holding the two keys only, while
+// membership reads apply the pivot's own filters: an owned pivot would hide its links.
+function refuseOwnedPivots ({ scopeName, schemaInfo, scopes }) {
+  const infoOf = name => name === scopeName ? schemaInfo : scopes[name]?.vars?.schemaInfo
+  for (const owner of new Set([scopeName, ...Object.keys(scopes)])) {
+    for (const [relName, relDef] of Object.entries(infoOf(owner)?.schemaRelationships || {})) {
+      if (relDef?.type !== 'manyToMany' || (owner !== scopeName && relDef.through !== scopeName)) continue
+      const fields = infoOf(relDef.through)?.ownershipFields || []
+      if (fields.length === 0) continue
+      throw new Error(`Many-to-many relationship '${relName}' of '${owner}' goes through '${relDef.through}', which has autofilter ownership fields (${fields.join(', ')}): link writes do not fill them, so the pivot's own filter would hide the links they write. Leave the pivot unfiltered and scope '${owner}' and '${relDef.target || relName}' instead`)
+    }
+  }
+}
+
 export const AutoFilterPlugin = {
   name: 'autofilter',
   dependencies: ['rest-api', ['rest-api-knex', 'rest-api-anyapi-knex']],
@@ -342,6 +356,12 @@ export const AutoFilterPlugin = {
   install ({ api, addHook, vars, helpers, log, scopes, pluginOptions = {} }) {
     if (!api.knex?.instance) {
       throw new Error('AutoFilterPlugin requires a storage plugin with knex support (rest-api-knex or rest-api-anyapi-knex).')
+    }
+
+    // Resources added earlier never compile their autofilter: it would not apply.
+    const declared = Object.keys(scopes).filter(name => ![undefined, null, false].includes(scopes[name].scopeOptions?.autofilter))
+    if (declared.length) {
+      throw new Error(`AutoFilterPlugin must be installed before resources that declare autofilter: ${declared.join(', ')}`)
     }
 
     const state = {
@@ -368,6 +388,7 @@ export const AutoFilterPlugin = {
       })
       // Many-row writes refuse these fields and require them in upsert conflict keys.
       schemaInfo.ownershipFields = (schemaInfo.autofilter?.filters || []).map(filter => filter.field)
+      if (!api.anyapi) refuseOwnedPivots({ scopeName, schemaInfo, scopes })
     })
 
     addHook('knexQueryFiltering', 'autofilter-scope', {}, async ({ context }) => {

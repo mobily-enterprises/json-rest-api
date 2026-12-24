@@ -476,7 +476,7 @@ written ids in `context.ids`:
 
 | Method | Batch hooks |
 | --- | --- |
-| `postMany` | `beforeProcessingPostMany`, `beforeDataCallPostMany`, `afterDataCallPostMany` |
+| `postMany` | `beforeProcessingPostMany`, `beforeDataCallPostMany`, `beforeMergePostMany` (an upsert that merges rows, with their ids in `context.mergedIds`, before it updates them), `afterDataCallPostMany` |
 | `patchMany`, `patchWhereIds`, `patchWhere` | `beforeProcessingPatchMany`, `beforeDataCallPatchMany`, `afterDataCallPatchMany` |
 | `deleteMany`, `deleteWhere` | `beforeDataCallDeleteMany`, `afterDataCallDeleteMany` |
 
@@ -488,9 +488,17 @@ registered with `{ batch: true }`: a promise that a batch hook does its work, or
 that it does not apply to many-row writes.
 
 ```js
-api.addHook('finishPost', 'notify-owner', { batch: true }, notifyOne)
-api.addHook('afterDataCallPostMany', 'notify-owners', {}, ({ context }) => notifyMany(context.ids))
+await api.customize({
+  hooks: {
+    finishPost: { functionName: 'notify-owner', batch: true, handler: notifyOne },
+    afterDataCallPostMany: { functionName: 'notify-owners', handler: ({ context }) => notifyMany(context.ids) }
+  }
+})
 ```
+
+The `hooks` option of `api.addResource` takes the same definitions for one
+resource; inside a plugin's `install`, pass the option to its `addHook`
+argument: `addHook('finishPost', 'notify-owner', { batch: true }, notifyOne)`.
 
 Method and hook handlers receive `perRecordHooks(events, scope)`, which lists
 the `{ event, name }` of the handlers that would block a resource. See

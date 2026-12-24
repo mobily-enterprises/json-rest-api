@@ -6,7 +6,7 @@ import { JsonRestApi } from '../lib/runtime/json-rest-api.js'
 import { RestApiPlugin } from '../plugins/core/rest-api-plugin.js'
 import { ensureAnyApiSchema } from '../plugins/core/lib/anyapi/schema-utils.js'
 import { inListLimit } from '../plugins/core/lib/querying/in-lists.js'
-import { useStoragePlugin } from './fixtures/api-configs.js'
+import { registerBlobResource, useStoragePlugin } from './fixtures/api-configs.js'
 import { storageMode } from './helpers/storage-mode.js'
 import { createTestDatabase, databaseClient } from './helpers/test-database.js'
 
@@ -113,5 +113,34 @@ describe(`Capabilities a start could not observe (${storageMode.mode})`, {
     const result = await api.resources.groups.query({ queryParams: { include: ['items'] } })
     assert.deepEqual(result.included.map(item => item.attributes.name), ['Alpha'])
     assert.equal(observations.length, 1)
+  })
+})
+
+// Registration refuses blobs larger than max_allowed_packet holds; an API that
+// started before the server answered refuses them once its capabilities settle.
+describe(`Blob packet refusal after a provisional start (${storageMode.mode})`, {
+  skip: (!['mysql2', 'mysql', 'mariadb'].includes(databaseClient) && 'MySQL and MariaDB only') || (storageMode.isAnyApi() && 'AnyAPI storage keeps no blobs')
+}, () => {
+  let database, knex, target, live
+  before(async () => {
+    database = await createTestDatabase()
+    live = { ...JSON.parse(process.env.JSON_REST_API_TEST_CONNECTION), database: database.name }
+    target = { ...live, host: '127.0.0.1', port: await closedPort() }
+    delete target.socketPath
+    knex = knexLib({ client: databaseClient, connection: () => ({ ...target, expirationChecker: () => true }), pool: { min: 0, max: 4 }, acquireConnectionTimeout: 5000 })
+  })
+  after(async () => {
+    await knex?.destroy()
+    await database?.close()
+  })
+
+  it('refuses every call once the settled max_allowed_packet cannot hold the blobs', async () => {
+    const packet = Number(firstRow(await database.knex.raw('SELECT @@max_allowed_packet AS packet')).packet)
+    const api = await registerBlobResource(knex, { scan: { type: 'blob', maxBytes: packet } })
+    assert.equal(api.knex.capabilities.dbInfo.version, 'unknown')
+    target = live
+    for (let call = 0; call < 2; call++) {
+      await assert.rejects(api.resources.scans.query({}), error => /max_allowed_packet/.test(`${error?.message} ${error?.cause?.message}`))
+    }
   })
 })

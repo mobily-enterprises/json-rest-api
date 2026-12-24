@@ -1,3 +1,4 @@
+import { RestApiValidationError } from '../../../lib/rest-api-errors.js'
 import { snapshotResourceConfiguration } from '../lib/querying-writing/schema-helpers.js'
 import { rejectRemovedOptions, resolveFormat, resolveReturning } from '../lib/querying-writing/response-options.js'
 
@@ -28,9 +29,10 @@ export default async function turnScopeInitIntoVars ({ context, scopes, vars: ap
   // Add validation for query limits
   if (vars.queryDefaultLimit && vars.queryMaxLimit) {
     if (vars.queryDefaultLimit > vars.queryMaxLimit) {
-      throw new Error(
+      throw new RestApiValidationError(
         `Invalid scope '${context.scopeName}' configuration: ` +
-        `queryDefaultLimit (${vars.queryDefaultLimit}) cannot exceed queryMaxLimit (${vars.queryMaxLimit})`
+        `queryDefaultLimit (${vars.queryDefaultLimit}) cannot exceed queryMaxLimit (${vars.queryMaxLimit})`,
+        { fields: ['queryDefaultLimit', 'queryMaxLimit'] }
       )
     }
   }

@@ -12,6 +12,8 @@ JSON REST API generates JSON:API links and `Location` headers from explicit libr
 
 Request headers such as `Host`, `X-Forwarded-Host`, and `X-Forwarded-Proto` are not trusted for URL generation. This keeps links from reflecting attacker-controlled request headers.
 
+The client address and protocol that hooks read as `context.request.ip` and `context.request.protocol` come from the framework: Express `req.ip` and `req.secure`, Fastify `request.ip` and `request.protocol`. These read `X-Forwarded-For` and `X-Forwarded-Proto` only when the host trusts its proxy (Express `app.set('trust proxy', ...)`, Fastify `trustProxy`); otherwise they give the connecting socket's address and protocol.
+
 ## Default Relative Links
 
 For a standard Express or Fastify setup:

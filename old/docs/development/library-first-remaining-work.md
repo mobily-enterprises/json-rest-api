@@ -65,7 +65,7 @@ Relevant existing evidence includes the
 [input/context verification](../../api-input-context-review.md#verification),
 [native builders and custom filters](verification-progress.md#2026-09-11-applied-native-builders-and-custom-filter-helpers),
 [query and compiled-metadata measurements](query-measurements.md),
-[clean package and declaration follow-up](../../../last_todo.md#follow-up-useful-features-and-supported-boundaries),
+[clean package and declaration follow-up](../../last_todo.md#follow-up-useful-features-and-supported-boundaries),
 and [completed current verification](pending-jskit-ai/preparation-status.md#completed-verification-checkpoint).
 No tests were rerun solely to reconcile this ledger.
 

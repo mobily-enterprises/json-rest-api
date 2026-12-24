@@ -174,14 +174,9 @@ describe('Multi-field Cursor Pagination', () => {
         format: 'jsonapi'
       })
 
-      // First page should have vegetables (category DESC)
-      const firstPageCategories = firstPage.data.map(p => p.attributes.category)
-      assert(firstPageCategories.every(c => c === 'Vegetable'), 'First page should only have Vegetables')
-
-      // Second page should start with remaining vegetables or fruits
-      const secondPageNames = secondPage.data.map(p => p.attributes.name)
-      assert(secondPageNames.includes('Apple') || secondPageNames.includes('Banana'),
-        'Second page should include fruits that come after vegetables')
+      // Vegetables first (category DESC), each category by name ascending
+      assert.deepEqual(firstPage.data.map(p => p.attributes.name), ['Asparagus', 'Broccoli', 'Carrot'])
+      assert.deepEqual(secondPage.data.map(p => p.attributes.name), ['Apple', 'Banana', 'Cherry'])
     })
 
     it('should handle three-field sorting with multiple duplicate values', async () => {
@@ -266,11 +261,9 @@ describe('Multi-field Cursor Pagination', () => {
         format: 'jsonapi'
       })
 
-      // Verify prices are non-decreasing across pages
-      const lastPriceFirstPage = firstPage.data[firstPage.data.length - 1].attributes.price
-      const firstPriceSecondPage = secondPage.data[0].attributes.price
-      assert(firstPriceSecondPage >= lastPriceFirstPage,
-        'Prices should be non-decreasing across pages')
+      assert.deepEqual(firstPage.data.map(p => p.attributes.name), ['Carrot', 'Banana', 'Broccoli'])
+      assert.deepEqual(secondPage.data.map(p => [p.attributes.name, p.attributes.price]),
+        [['Apple', 2.5], ['Cherry', 3], ['Asparagus', 3.5]])
     })
 
     it('should advance when sorting by logical camelCase fields backed by snake_case storage columns', async () => {
@@ -402,11 +395,9 @@ describe('Multi-field Cursor Pagination', () => {
         format: 'jsonapi'
       })
 
-      // Verify we got different records going backwards
-      const secondPageIds = secondPage.data.map(p => p.id)
-      const previousPageIds = previousPage.data.map(p => p.id)
-      assert(!secondPageIds.some(id => previousPageIds.includes(id)),
-        'Previous page should have different records than second page')
+      assert.deepEqual(secondPage.data.map(p => p.attributes.name), ['Elderberry', 'Asparagus', 'Broccoli', 'Carrot'])
+      // The four records before Elderberry, in sort order
+      assert.deepEqual(previousPage.data.map(p => p.attributes.name), ['Apple', 'Banana', 'Cherry', 'Date'])
     })
   })
 
@@ -569,22 +560,22 @@ describe('Multi-field Cursor Pagination', () => {
       // Should use 'item_id' as the ID field in responses
       assert(result.data[0].id, 'Should have id field')
       assert(typeof result.data[0].id === 'string', 'ID should be a string')
+      assert.deepEqual(result.data.map(i => i.attributes.name), ['Apple', 'Apricot'])
 
       // Cursor should work with custom ID
-      if (result.meta.pagination.cursor?.next) {
-        const secondPage = await api.resources.items.query({
-          queryParams: {
-            page: {
-              size: 2,
-              after: result.meta.pagination.cursor.next
-            },
-            sort: ['category', 'name']
+      assert.ok(result.meta.pagination.cursor?.next, 'Four items in pages of two should give a next cursor')
+      const secondPage = await api.resources.items.query({
+        queryParams: {
+          page: {
+            size: 2,
+            after: result.meta.pagination.cursor.next
           },
-          format: 'jsonapi'
-        })
+          sort: ['category', 'name']
+        },
+        format: 'jsonapi'
+      })
 
-        assert(secondPage.data.length > 0, 'Should get results on second page')
-      }
+      assert.deepEqual(secondPage.data.map(i => i.attributes.name), ['Banana', 'Carrot'])
     })
 
     it('should handle the exact bug scenario - multiple fruits with same category', async () => {

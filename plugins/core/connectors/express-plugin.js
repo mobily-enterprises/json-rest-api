@@ -60,7 +60,7 @@ export const ExpressPlugin = {
     vars.transport = {
       type: 'express',
       matchAll: '*', // Express wildcard pattern for matching all routes
-      mountPath, // Transport-specific mount path
+      mountPath: basePath, // Resource routes start with it
       publicBaseUrl
     }
 
@@ -133,7 +133,12 @@ export const ExpressPlugin = {
       }
       return { context: req.context, transportData: req.transportData }
     }
-    const applyHeaders = (res, headers) => res.set(mergeResponseHeaders({ vary: res.getHeader('Vary') }, headers, { vary: 'Accept' }))
+    const connectorEtag = Symbol('connectorEtag')
+    const applyHeaders = (res, headers) => {
+      const merged = mergeResponseHeaders({ vary: res.getHeader('Vary') }, headers, { vary: 'Accept' })
+      if (merged.etag !== undefined) res[connectorEtag] = merged.etag
+      return res.set(merged)
+    }
     const sendResponse = async (req, res, status, body) => {
       const { context, transportData } = ensureContext(req, res)
       body = addWriteOutcomeToHttpErrors(body, context)
@@ -142,9 +147,13 @@ export const ExpressPlugin = {
       return res.status(status).type('application/vnd.api+json').json(body)
     }
     router.use((req, res, next) => next(isApiPath(req.path) ? undefined : 'router'))
+    if (expressOptions.middleware?.beforeAll) router.use(...expressOptions.middleware.beforeAll)
     router.use((req, res, next) => {
+      // If-None-Match is not implemented: Express must not answer 304 from its own check.
+      Object.defineProperty(req, 'fresh', { value: false, configurable: true })
       onHeaders(res, function () {
-        if (httpValidators && req.method === 'PUT') this.removeHeader('ETag')
+        // Only the connector's validator is sent, never Express's generated weak tag.
+        if ((httpValidators && req.method === 'PUT') || this.getHeader('ETag') !== res[connectorEtag]) this.removeHeader('ETag')
         if (String(this.getHeader('Content-Type')).split(';')[0] === 'application/vnd.api+json') {
           // Express adds a charset during JSON serialization; JSON:API forbids it.
           this.setHeader('Content-Type', 'application/vnd.api+json')
@@ -232,9 +241,6 @@ export const ExpressPlugin = {
     addHook('addRoute', 'expressRouteCreator', {}, async ({ context }) => {
       const { method, path, handler, routeMeta } = context
 
-      // Apply any global before middleware
-      const beforeMiddleware = expressOptions.middleware?.beforeAll || []
-
       try {
         const expressHandler = async (req, res) => {
           try {
@@ -248,7 +254,7 @@ export const ExpressPlugin = {
               queryString: extractQueryString(req.url),
               headers: req.headers,
               params: req.params,
-              body: isMultipartContentType(req.get('Content-Type')) && routeMeta?.kind === 'resource' && ['post', 'put', 'patch'].includes(routeMeta.operation)
+              body: allowsMultipart() && isMultipartContentType(req.get('Content-Type')) && routeMeta?.kind === 'resource' && ['post', 'put', 'patch'].includes(routeMeta.operation)
                 ? { data: { type: routeMeta.scopeName, attributes: {} } }
                 : req.body,
               context,
@@ -288,10 +294,10 @@ export const ExpressPlugin = {
               next()
             }
           }
-          router.use(...beforeMiddleware, methodSpecificMiddleware)
+          router.use(methodSpecificMiddleware)
         } else {
           // Resource routes already contain the mount path.
-          router[method.toLowerCase()](path, ...beforeMiddleware, expressHandler)
+          router[method.toLowerCase()](path, expressHandler)
         }
       } catch (routeError) {
         try {
@@ -314,11 +320,7 @@ export const ExpressPlugin = {
       log.trace(`Express route created: ${method} ${logPath}`)
     })
 
-    // Apply global middleware if configured
     const finalRouter = express.Router()
-    if (expressOptions.middleware?.beforeAll) {
-      finalRouter.use(...expressOptions.middleware.beforeAll)
-    }
     finalRouter.use(router)
     // Catch parser, request-hook and route-matching errors on Express 4 and 5.
     finalRouter.use((error, req, res, next) => {

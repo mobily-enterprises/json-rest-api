@@ -680,11 +680,42 @@ function parseSqliteForeignKeyEntry (entry = '') {
   }
 }
 
-function parseSqliteCheckEntry (entry = '') {
-  const checkIndex = entry.toUpperCase().indexOf('CHECK')
-  if (checkIndex < 0) return null
+// The `(` opening each CHECK clause of a table entry, skipping quoted
+// identifiers and string literals, so a column named `checksum` is no check.
+function findSqliteCheckOpenings (entry = '') {
+  const openings = []
+  const keyword = /CHECK\s*\(/iy
+  let quote = null
+  for (let index = 0; index < entry.length; index += 1) {
+    const char = entry[index]
+    if (quote) {
+      if (char === quote) {
+        if (entry[index + 1] === quote) index += 1
+        else quote = null
+      }
+      continue
+    }
+    if (char === "'" || char === '"' || char === '`') {
+      quote = char
+      continue
+    }
+    if (char === '[') {
+      quote = ']'
+      continue
+    }
+    keyword.lastIndex = index
+    if (!/[\w$]/.test(entry[index - 1] || '') && keyword.test(entry)) {
+      openings.push(keyword.lastIndex - 1)
+      index = keyword.lastIndex - 1
+    }
+  }
+  return openings
+}
 
-  const openIndex = entry.indexOf('(', checkIndex)
+function parseSqliteCheckEntry (entry = '') {
+  const [openIndex] = findSqliteCheckOpenings(entry)
+  if (openIndex === undefined) return null
+
   const clause = extractParenthesizedContent(entry, openIndex)
   if (!clause?.content) return null
 
@@ -699,16 +730,17 @@ function parseSqliteInlineEnumValues (entry = '', columnName = '') {
   if (!normalizedColumnName) return []
 
   const escapedColumnName = normalizedColumnName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  const pattern = new RegExp(
-    `check\\s*\\(\\s*(?:"${escapedColumnName}"|\`${escapedColumnName}\`|\\[${escapedColumnName}\\]|${escapedColumnName})\\s+in\\s*\\(([^)]*)\\)\\s*\\)`,
-    'i'
-  )
-  const match = String(entry).match(pattern)
-  if (!match?.[1]) {
-    return []
+  const head = new RegExp(`^\\s*(?:"${escapedColumnName}"|\`${escapedColumnName}\`|\\[${escapedColumnName}\\]|${escapedColumnName})\\s+in\\s*(?=\\()`, 'i')
+  const source = String(entry)
+  for (const openIndex of findSqliteCheckOpenings(source)) {
+    const clause = extractParenthesizedContent(source, openIndex)?.content || ''
+    const match = clause.match(head)
+    if (!match) continue
+    // The IN list is read quote-aware, so a value may hold a parenthesis.
+    const list = extractParenthesizedContent(clause, match[0].length)
+    if (list && !clause.slice(list.endIndex + 1).trim()) return parseEnumLikeValues(`enum(${list.content})`, 'enum')
   }
-
-  return parseEnumLikeValues(`enum(${match[1]})`, 'enum')
+  return []
 }
 
 function parseSqliteConstraintMetadata (entries = []) {
@@ -1400,7 +1432,7 @@ export async function listKnexUniqueKeyColumns (knex, tableName) {
       cross join lateral unnest(i.indkey) with ordinality as k(num, position)
       left join pg_attribute a on a.attrelid = t.oid and a.attnum = k.num
       where t.relname = ? and n.nspname = current_schema() and i.indisunique and i.indisvalid
-        and i.indpred is null and i.indexprs is null and k.position <= i.indnkeyatts
+        and i.indimmediate and i.indpred is null and i.indexprs is null and k.position <= i.indnkeyatts
       order by c.relname, k.position`, [tableName]))
   const byIndex = new Map()
   for (const row of rows) {

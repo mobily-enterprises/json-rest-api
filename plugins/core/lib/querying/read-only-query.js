@@ -148,6 +148,13 @@ export function readOnlyQueryBuilder (builder, { resourceType = 'query' } = {}) 
           return receiver
         }
       }
+      // Knex's modify runs the caller's callback inside the method; it runs here outside it.
+      if (property === 'modify') {
+        return (/** @type {(builder: Builder, ...args: unknown[]) => void} */ callback, /** @type {unknown[]} */ ...args) => {
+          callback.apply(receiver, [receiver, ...args])
+          return receiver
+        }
+      }
       if (property === 'client' && !insideBuilderMethod) refuse('client')
       const value = Reflect.get(target, property, receiver)
       if ((property === '_single' || property === '_statements') && !insideBuilderMethod) return stateCopy(value)

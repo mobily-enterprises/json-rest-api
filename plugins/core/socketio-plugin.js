@@ -57,6 +57,51 @@ async function matchesSubscription ({ subscription, scopeName, id, transaction, 
   }
 }
 
+// A key equal for subscriptions whose match query is the same: equal filters,
+// auth and context. Undefined when a value is not plain data (a function, a
+// class instance, a symbol key), which then runs its own query.
+function subscriptionSignature ({ filters, auth, context }) {
+  const ancestors = new Set()
+  const encode = value => {
+    if (value === undefined) return 'u'
+    if (value === null || typeof value === 'string' || typeof value === 'boolean') return JSON.stringify(value)
+    if (typeof value === 'number') return `n${value}`
+    if (typeof value === 'bigint') return `b${value}`
+    if (typeof value !== 'object' || ancestors.has(value)) return undefined
+    if (value instanceof Date) return `d${value.getTime()}`
+    const prototype = Object.getPrototypeOf(value)
+    const array = Array.isArray(value)
+    if (!array && prototype !== Object.prototype && prototype !== null) return undefined
+    const keys = Object.keys(value)
+    if (Reflect.ownKeys(value).length !== keys.length + (array ? 1 : 0)) return undefined
+    ancestors.add(value)
+    const parts = []
+    for (const key of array ? keys : keys.sort()) {
+      const part = encode(value[key])
+      if (part === undefined) return undefined
+      parts.push(`${JSON.stringify(key)}:${part}`)
+    }
+    ancestors.delete(value)
+    return array ? `[${parts.join(',')}]` : `{${parts.join(',')}}`
+  }
+  try {
+    return encode([filters, auth, context])
+  } catch {
+    return undefined
+  }
+}
+
+// One match per signature for the subscriptions of one write, before or after it.
+function sharedMatches () {
+  const results = new Map()
+  return (subscription, match) => {
+    const signature = subscriptionSignature(subscription)
+    if (signature === undefined) return match()
+    if (!results.has(signature)) results.set(signature, match())
+    return results.get(signature)
+  }
+}
+
 function buildConfig (pluginOptions = {}) {
   const authOptions = pluginOptions.auth || {}
   const subscriptionOptions = pluginOptions.subscriptions || {}
@@ -574,12 +619,13 @@ export const SocketIOPlugin = {
       if (!io || !['post', 'put', 'patch', 'delete', 'postRelationship', 'deleteRelationship'].includes(context.method)) return
       const { scopeName, id, transaction } = context
       const candidates = []
+      const shared = sharedMatches()
       const sockets = await io.in(`${scopeName}:updates`).fetchSockets()
       for (const socket of sockets) {
         for (const subscription of socket.data.subscriptions || []) {
           if (subscription.resource !== scopeName) continue
           const before = context.method !== 'post' && !(context.method === 'put' && context.isCreate) && id != null &&
-            await matchesSubscription({ subscription, scopeName, id, transaction, api, scopes, log })
+            await shared(subscription, () => matchesSubscription({ subscription, scopeName, id, transaction, api, scopes, log }))
           candidates.push({ socketId: socket.id, subscription, before })
         }
       }
@@ -594,8 +640,9 @@ export const SocketIOPlugin = {
       if (!io || id == null || id === '') return
       const method = ['postRelationship', 'deleteRelationship'].includes(context.method) ? 'patch' : context.method
       const recipients = []
+      const shared = sharedMatches()
       for (const { socketId, subscription, before } of candidates) {
-        const after = method !== 'delete' && await matchesSubscription({ subscription, scopeName, id, transaction, api, scopes, log })
+        const after = method !== 'delete' && await shared(subscription, () => matchesSubscription({ subscription, scopeName, id, transaction, api, scopes, log }))
         if (before || after) recipients.push({ socketId, subscriptionId: subscription.id, generation: subscription.generation })
       }
       if (recipients.length === 0) return
@@ -609,8 +656,9 @@ export const SocketIOPlugin = {
       }
     })
 
-    // Batch form: one subscription query per subscription and chunk of ids, before
-    // and after the write, then one notification per changed record after commit.
+    // Batch form: one subscription query per distinct subscription signature and
+    // chunk of ids, before and after the write, then one notification per changed
+    // record after commit.
     const subscriptionsOf = async scopeName => {
       const subscriptions = []
       for (const socket of await io.in(`${scopeName}:updates`).fetchSockets()) {
@@ -649,13 +697,23 @@ export const SocketIOPlugin = {
       pendingChanges.delete(context)
       if (!io) return
       const candidates = []
+      const shared = sharedMatches()
       for (const { socketId, subscription } of await subscriptionsOf(context.scopeName)) {
         const before = context.method === 'postMany'
           ? new Set()
-          : await matchingIds({ subscription, scopeName: context.scopeName, ids: context.ids, transaction: context.transaction })
+          : await shared(subscription, () => matchingIds({ subscription, scopeName: context.scopeName, ids: context.ids, transaction: context.transaction }))
         candidates.push({ socketId, subscription, before })
       }
       pendingChanges.set(context, candidates)
+    }
+    // An upsert's merged rows existed before it: they match or not like a patch's.
+    const captureBeforeMerge = async ({ context }) => {
+      const candidates = pendingChanges.get(context)
+      if (!candidates || !context.mergedIds?.length) return
+      for (const { subscription, before } of candidates) {
+        const matched = await matchingIds({ subscription, scopeName: context.scopeName, ids: context.mergedIds, transaction: context.transaction })
+        for (const id of matched) before.add(id)
+      }
     }
     const broadcastMany = async ({ context }) => {
       const candidates = pendingChanges.get(context)
@@ -665,15 +723,19 @@ export const SocketIOPlugin = {
       if (!io || !ids.length) return
       const { scopeName, transaction } = context
       const method = { postMany: 'post', deleteMany: 'delete', deleteWhere: 'delete' }[context.method] || 'patch'
+      const merged = new Set(context.method === 'postMany' ? context.mergedIds : [])
       const recipientsById = new Map(ids.map(id => [id, []]))
+      const shared = sharedMatches()
       for (const { socketId, subscription, before } of candidates) {
-        const after = method === 'delete' ? new Set() : await matchingIds({ subscription, scopeName, ids, transaction })
+        const after = method === 'delete' ? new Set() : await shared(subscription, () => matchingIds({ subscription, scopeName, ids, transaction }))
         for (const id of ids) {
           if (before.has(id) || after.has(id)) recipientsById.get(id).push({ socketId, subscriptionId: subscription.id, generation: subscription.generation })
         }
       }
       const changes = [...recipientsById].filter(([, recipients]) => recipients.length)
-        .map(([id, recipients]) => ({ method, scopeName, id, isCreate: method === 'post', recipients }))
+        .map(([id, recipients]) => merged.has(id)
+          ? { method: 'patch', scopeName, id, isCreate: false, recipients }
+          : { method, scopeName, id, isCreate: method === 'post', recipients })
       if (!changes.length) return
       if (!pendingBroadcasts.has(transaction)) pendingBroadcasts.set(transaction, [])
       pendingBroadcasts.get(transaction).push(...changes)
@@ -681,6 +743,7 @@ export const SocketIOPlugin = {
     addHook('beforeDataCallPostMany', 'socketio-capture-before-post-many', {}, captureBeforeMany)
     addHook('beforeDataCallPatchMany', 'socketio-capture-before-patch-many', {}, captureBeforeMany)
     addHook('beforeDataCallDeleteMany', 'socketio-capture-before-delete-many', {}, captureBeforeMany)
+    addHook('beforeMergePostMany', 'socketio-capture-before-merge', {}, captureBeforeMerge)
     addHook('afterDataCallPostMany', 'socketio-broadcast-post-many', {}, broadcastMany)
     addHook('afterDataCallPatchMany', 'socketio-broadcast-patch-many', {}, broadcastMany)
     addHook('afterDataCallDeleteMany', 'socketio-broadcast-delete-many', {}, broadcastMany)

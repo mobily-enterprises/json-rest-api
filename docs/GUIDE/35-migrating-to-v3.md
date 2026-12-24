@@ -28,8 +28,9 @@ bulk options are rejected with a message that names their replacement.
 - **System contexts:** `createSystemContext(reason)` for work across every
   owner; `isSystemContext(context)`; `readOnlyQueryBuilder(builder)`.
 - **Batch hooks:** `beforeProcessingPostMany`, `beforeDataCallPostMany`,
-  `afterDataCallPostMany` and the `PatchMany` and `DeleteMany` forms; hook
-  registrations take `{ batch: true }`.
+  `afterDataCallPostMany`, the same three `PatchMany` forms, and
+  `beforeDataCallDeleteMany` and `afterDataCallDeleteMany` (there is no
+  `beforeProcessingDeleteMany`); hook registrations take `{ batch: true }`.
 - **Aggregates:** measures take a `where` condition; `groupBy` takes date
   buckets (`day`, `week`, `month`, `year`) with a time zone; date fields with a
   storage serializer can be bucketed and take `min` and `max`. In a system
@@ -141,7 +142,7 @@ before writing in these cases; keep single writes for them:
 
 | Case | Single-write alternative |
 | --- | --- |
-| AnyAPI storage | single writes |
+| AnyAPI storage, in 3.0.x only: many-row writes work on AnyAPI since 3.1.0 (row locks and `claim` still need table storage) | upgrade to 3.1.0 or later; on 3.0.x, single writes |
 | a resource with a `versionField`, or whose writes advance another resource's version | single writes with `expectedVersion` |
 | rows that set many-to-many or has-many relationships | single writes or the relationship methods |
 | rows that set file fields | single writes with uploads |
@@ -165,12 +166,21 @@ are refused, naming the handler. For each one, either:
 
 ```js
 // Before (2.x): ran once for every bulk entry
-api.addHook('afterDataCallPost', 'audit', {}, auditOne)
+await api.customize({
+  hooks: { afterDataCallPost: { functionName: 'audit', handler: auditOne } }
+})
 
 // After (3.0)
-api.addHook('afterDataCallPost', 'audit', { batch: true }, auditOne)
-api.addHook('afterDataCallPostMany', 'audit-many', {}, ({ context }) => auditMany(context.ids))
+await api.customize({
+  hooks: {
+    afterDataCallPost: { functionName: 'audit', batch: true, handler: auditOne },
+    afterDataCallPostMany: { functionName: 'audit-many', handler: ({ context }) => auditMany(context.ids) }
+  }
+})
 ```
+
+A plugin passes `{ batch: true }` as the options of its `install` argument
+`addHook(event, name, options, handler)`.
 
 `context.bulkOperation` is gone. `checkPermissions` still runs once per row, with
 the row's position in `originalContext.bulkIndex`. `afterCommit` and
@@ -381,7 +391,9 @@ that sets a column any remembered check names (an ownership column such as
 rollback or release, or any other statement. A check that found no row is not
 remembered, the hooks that build a check's statement still run for every
 check, and nothing is remembered outside a transaction or from one transaction
-to the next. Installing a module (a form and a module, each with a version it
+to the next. Under AnyAPI storage every resource shares the `any_records`
+table, so any resource's write in the transaction forgets every remembered
+check; the figures below are for ordinary table storage. Installing a module (a form and a module, each with a version it
 publishes, every row naming its author and publisher) in one transaction sent
 55 statements and now sends 30; 32 modules in one transaction sent 1,698 and
 now send 836, of which 162 are checks instead of 1,024: the two users every row
@@ -569,7 +581,9 @@ MySQL and MariaDB no `is null` term in a descending sort.
 Upgrading: nothing to change. An API that starts before its database answers
 reads `dbInfo.version` as `'unknown'`, with `dbInfo.error`, until a call
 reaches the database. A blob resource registered while the capabilities were
-unknown was not checked against `max_allowed_packet`, and is not checked later.
+unknown is checked against `max_allowed_packet` once they settle: when its
+blobs do not fit, the settling call and every later one are refused with the
+registration message.
 
 ## Columns of a scoped read's derived table (3.4.0)
 
@@ -584,6 +598,26 @@ that is not a list is refused as a `RestApiValidationError` on `columns` or
 `columns.<index>` (rule `scoped_read`), before any statement. A caller that
 wrapped the builder to narrow its columns passes them instead and refers to
 the same `alias.column` names.
+
+## Unique and indexed AnyAPI fields (3.5.0)
+
+| 3.4.x | 3.5.0 |
+| --- | --- |
+| adding or dropping `indexed` on a stored AnyAPI field kept the field in its old slot, with a warning | registration is refused with a `RestApiValidationError` (rule `indexed_change`); move the field with `moveAnyApiFieldSlot` (3.6.0 and later) or copy it with `migrateField` |
+| AnyAPI storage accepted `unique: true` and ignored it | it is enforced, `belongsTo` fields included; a resource whose live records already share a value refuses to register with `RestApiUniqueViolationError`, naming the field and the smallest shared value. More than 5 unique fields, or `unique` on a JSON, boolean, polymorphic, computed or virtual field, is refused |
+| new tables had 5 string, 3 number and 2 date indexed slots | 20, 10 and 5; existing tables gain the missing ones |
+
+Upgrading: before deploying, clear duplicate values of every AnyAPI field
+declared `unique`, and keep each stored field's `indexed` setting (or move it
+with `moveAnyApiFieldSlot` from a migration, with the servers that write the
+resource stopped). Run `ensureAnyApiSchema` from a migration: it adds the new
+indexed slot columns, the unique key columns and indexes, the `any_unique_keys`
+table and its triggers, and reads the whole of a large `any_records`. With
+binary logging on, MySQL may need `log_bin_trust_function_creators` or the
+`TRIGGER` privilege to create the triggers. A database that ran 3.6.0 has its
+`any_moved_slots` table cleared and dropped by the first `ensureAnyApiSchema`
+of 3.7.0 or later. See [AnyAPI indexed fields](21-schema-and-migrations.md#anyapi-indexed-fields)
+and [AnyAPI unique fields](21-schema-and-migrations.md#anyapi-unique-fields).
 
 ## Custom storage plugins
 

@@ -67,14 +67,14 @@ export class LocalStorage {
     // Extract and validate extension
     const originalExt = path.extname(file.filename).toLowerCase()
     if (this.preserveExtension && originalExt) {
-      // Validate extension against whitelist if provided
-      if (this.allowedExtensions && !this.allowedExtensions.includes(originalExt)) {
-        throw new Error(`File extension '${originalExt}' is not allowed`)
-      }
       extension = originalExt
     } else {
       // Determine extension from MIME type for safety
       extension = this.getExtensionFromMimeType(file.mimetype)
+    }
+    // The whitelist covers the stored extension, wherever it came from.
+    if (this.allowedExtensions && !this.allowedExtensions.includes(extension)) {
+      throw new Error(`File extension '${extension}' is not allowed`)
     }
 
     // Generate basename based on strategy
@@ -92,7 +92,7 @@ export class LocalStorage {
       case 'original':
         // Sanitized original filename
         basename = this.sanitizeFilename(
-          path.basename(file.filename, originalExt)
+          path.basename(file.filename, path.extname(file.filename))
         )
         break
 

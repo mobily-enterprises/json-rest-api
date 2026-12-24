@@ -4,14 +4,17 @@ import { createKnexTransaction } from '../../lib/knex-transaction.js'
 import { createEnhancedLogger } from '../../lib/enhanced-logger.js'
 import { throwMissingPackage } from '../../lib/missing-package.js'
 import { createSchema } from 'json-rest-schema'
-import { createKnexTable, addKnexFields, alterKnexFields, generateKnexMigration, generateKnexMigrationDiff } from './lib/dbTablesOperations.js'
+import { assertNoTopLevelTableMetadata, createKnexTable, addKnexFields, alterKnexFields, generateKnexMigration, generateKnexMigrationDiff } from './lib/dbTablesOperations.js'
 import { introspectKnexTableSnapshot } from './lib/dbIntrospection.js'
 import { polymorphicFiltersHook, crossTableFiltersHook, basicFiltersHook } from './lib/querying/knex-query-helpers.js'
-import { getDatabaseCapabilities, observingCapabilities } from './lib/querying-writing/database-capabilities.js'
+import { assertSupportedKnexClient, getDatabaseCapabilities, observingCapabilities } from './lib/querying-writing/database-capabilities.js'
 import { createStorageAdapterLookup } from './lib/storage/storage-adapter.js'
 import { assertWritableKnexColumns } from './lib/storage/storage-mapping.js'
 import { assertFieldNameMap } from './lib/querying-writing/field-utils.js'
 import { assertTableUniqueOptions } from './lib/anyapi/unique-declaration.js'
+import { asUniqueViolationError, givenUniqueValue, violatedUniqueField } from './lib/storage/unique-violation.js'
+
+const UNIQUE_WRITE_METHODS = ['post', 'put', 'patch', 'postMany', 'patchMany', 'patchWhereIds', 'patchWhere']
 
 export const RestApiKnexPlugin = {
   name: 'rest-api-knex',
@@ -28,6 +31,7 @@ export const RestApiKnexPlugin = {
 
     const knexOptions = pluginOptions || {}
     const knex = knexOptions.knex
+    assertSupportedKnexClient(knex)
 
     api.knex = {
       instance: knex,
@@ -42,9 +46,28 @@ export const RestApiKnexPlugin = {
     api.knex.helpers.getStorageAdapter = getScopeStorageAdapter
     helpers.getStorageAdapter = getScopeStorageAdapter
 
+    // A write that broke the index of a declared unique field fails with
+    // RestApiUniqueViolationError naming the field, as on AnyAPI storage.
+    const reportUniqueViolations = scope => {
+      for (const name of UNIQUE_WRITE_METHODS) {
+        const method = scope[name]
+        if (typeof method !== 'function') continue
+        scope[name] = async function (params = {}, context = {}) {
+          try {
+            return await method.call(this, params, context)
+          } catch (error) {
+            const field = violatedUniqueField(error, scope.vars.schemaInfo, getScopeStorageAdapter(scope.name))
+            if (field === undefined) throw error
+            throw asUniqueViolationError(error, { resourceType: scope.name, resourceId: params?.id, field, value: givenUniqueValue(params, field).value })
+          }
+        }
+      }
+    }
+
     addHook('resource:added', 'validate-knex-storage-columns', { afterFunction: 'compileResourceSchemas' }, ({ context }) => {
       assertWritableKnexColumns(context.vars.schemaInfo.storageInfo)
       assertTableUniqueOptions(context.vars.schemaInfo.schemaStructure, context.scopeName)
+      reportUniqueViolations(api.resources[context.scopeName])
     })
 
     const buildScopeTableSchema = (vars = {}) => {
@@ -116,7 +139,7 @@ export const RestApiKnexPlugin = {
       )
     })
 
-    addResourceMethod('generateKnexMigrationDiff', async ({ vars, params }) => {
+    addResourceMethod('generateKnexMigrationDiff', async ({ vars, params, scopeOptions }) => {
       const snapshot = await introspectKnexTableSnapshot(api.knex.instance, {
         tableName: vars.schemaInfo.tableName,
         idColumn: vars.schemaInfo.idProperty
@@ -127,6 +150,8 @@ export const RestApiKnexPlugin = {
         snapshot,
         buildScopeTableSchema(vars),
         {
+          // The timestamp columns createKnexTable added for the resource.
+          timestamps: Boolean(scopeOptions?.timestamps),
           ...(params?.options || {}),
           idProperty: vars.schemaInfo.idProperty,
           dialect: snapshot.dialect || api.knex.instance?.client?.config?.client
@@ -135,6 +160,7 @@ export const RestApiKnexPlugin = {
     })
 
     addResourceMethod('alterKnexFields', async ({ vars, params }) => {
+      assertNoTopLevelTableMetadata(params, 'alterKnexFields')
       if (!params.fields || typeof params.fields !== 'object') {
         throw new Error('fields parameter is required for alterKnexFields')
       }
@@ -148,6 +174,7 @@ export const RestApiKnexPlugin = {
     })
 
     addResourceMethod('addKnexFields', async ({ vars, scopeName, params }) => {
+      assertNoTopLevelTableMetadata(params, 'addKnexFields')
       assertFieldNameMap(params.fields, `added fields in '${scopeName}'`)
       const partialTableSchema = createSchema(params.fields)
 

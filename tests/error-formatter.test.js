@@ -374,6 +374,17 @@ it('shares its traversal budget across sibling containers', () => {
   assert.match(JSON.stringify(formatted), /Truncated/)
 })
 
+it('keeps a thrown primitive as the message', () => {
+  assert.deepEqual(formatError('webhook down', { includeStack: false }), { name: 'Error', message: 'webhook down' })
+  assert.deepEqual(formatError('webhook down'), { name: 'Error', message: 'webhook down' })
+  assert.equal(formatError(42).message, '42')
+  assert.equal(formatError(10n).message, '10')
+  assert.equal(formatError(Symbol('failure')).message, 'Symbol(failure)')
+  assert.ok(formatError('x'.repeat(100000)).message.length < 100000)
+  assert.equal(formatErrorSummary('webhook down'), 'webhook down')
+  assert.equal(formatErrorSummary(42), '42')
+})
+
 it('bounds one-line summaries and avoids reading omitted violations', () => {
   const violations = Array.from({ length: 1000 }, () => ({ field: 'name', message: 'invalid'.repeat(1000) }))
   Object.defineProperty(violations, 900, { get () { assert.fail('Summary read omitted violation') } })

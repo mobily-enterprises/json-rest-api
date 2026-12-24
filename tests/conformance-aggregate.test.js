@@ -235,7 +235,17 @@ describe(`Resource aggregates (${storageMode.mode})`, () => {
       [{ groupBy: [{ field: 'closedAt', bucket: 'day', timezone: '+15:00' }], measures: { x: { count: '*' } } }, /not a UTC offset/],
       [{ groupBy: [{ field: 'closedOn', bucket: 'day', timezone: '+10:00' }], measures: { x: { count: '*' } } }, /no time of day/],
       [{ groupBy: [{ field: 'closedAt', bucket: 'day', every: 2 }], measures: { x: { count: '*' } } }, /Unknown bucket options/],
-      [{ groupBy: ['closedAt', { field: 'closedAt', bucket: 'day' }], measures: { x: { count: '*' } } }, /give the bucket another name/]
+      [{ groupBy: ['closedAt', { field: 'closedAt', bucket: 'day' }], measures: { x: { count: '*' } } }, /give the bucket another name/],
+      [{ measures: { x: { sum: { multiply: ['units'] } } } }, /two or more fields/],
+      [{ measures: { x: { sum: { multiply: 'units' } } } }, /two or more fields/],
+      [{ measures: { x: { avg: { multiply: ['units', 'amount'], divide: ['units'] } } } }, /\{ multiply: \[field, field, \.\.\.\] \}/],
+      [{ measures: { x: { sum: { multiply: ['units', 'salesperson'] } } } }, /multiply cannot be applied to field 'salesperson' of type 'string'/],
+      [{ measures: { x: { sum: { multiply: ['units', 'secret'] } } } }, /'secret' is not an attribute/],
+      [{ measures: { x: { sum: { multiply: ['units', 'cents'] } } } }, /transforms its stored values/],
+      [{ measures: { x: { sum: { multiply: ['units', '*'] } } } }, /'\*' is not an attribute/],
+      [{ measures: { x: { min: { multiply: ['units', 'amount'] } } } }, /Only sum and avg multiply fields/],
+      [{ measures: { x: { count: { multiply: ['units', 'amount'] } } } }, /Only sum and avg multiply fields/],
+      [{ measures: { x: { countDistinct: { multiply: ['units', 'amount'] } } } }, /Only sum and avg multiply fields/]
     ]
     for (const [params, message] of cases) {
       await assert.rejects(aggregate(params), error => error instanceof RestApiValidationError && message.test(error.message), JSON.stringify(params))
@@ -446,9 +456,15 @@ describe(`Resource aggregates (${storageMode.mode})`, () => {
       document: { data: Array.from({ length: count }, (_, index) => ({ type: 'sales', id: String(next++), attributes: { salesperson: `S${index % 7}`, amount: 1, units: 1, ...attributes(index) } })) }
     })
     // Planner statistics, as a live database keeps them; SQLite keeps none unless asked.
+    // On InnoDB, OPTIMIZE is a rebuild and an ANALYZE: the rebuild drops the index entries
+    // of deleted rows that purge has not removed yet, which a range read would count.
     const analyze = () => databaseClient === 'mysql2'
-      ? fixture.knex.raw('analyze table ??', [storageMode.isAnyApi() ? 'any_records' : tables.sales])
+      ? fixture.knex.raw('optimize table ??', [storageMode.isAnyApi() ? 'any_records' : tables.sales])
       : databaseClient === 'pg' && fixture.knex.raw('analyze')
+    // Rows of the same region that an earlier write added and a reset deleted: their index
+    // entries stay until the database purges them, and a read must not count them.
+    await write(2000, () => ({ region: 'west' }))
+    await fixture.reset()
     // 490 rows of one region beside 500 of others, then beside ten times as many.
     await write(490, () => ({ region: 'west' }))
     const report = { groupBy: ['salesperson'], measures: { rows: { count: '*' }, total: { sum: 'amount' } }, queryParams: { filters: { region: 'west' }, page: { size: 4 } } }
@@ -463,5 +479,73 @@ describe(`Resource aggregates (${storageMode.mode})`, () => {
     assert.deepEqual(few.result.data, [0, 1, 2, 3].map(index => ({ salesperson: `S${index}`, rows: 70, total: 70 })))
     const many = await readsBeside(4500)
     assert.deepEqual(many, few, `rows read beside 500 other rows: ${few.read}; beside 5,000: ${many.read}`)
+  })
+
+  // Every statement an operation sends.
+  const statementsDuring = async (run) => {
+    const sql = []
+    const listener = query => sql.push(query.sql)
+    fixture.knex.on('query', listener)
+    try { return { result: await run(), sql } } finally { fixture.knex.off('query', listener) }
+  }
+
+  it('totals a product of fields in one statement, however many rows it multiplies', async () => {
+    let next = 1000
+    const written = []
+    const write = (count) => {
+      const rows = Array.from({ length: count }, (_, offset) => {
+        const index = written.length + offset
+        return { region: 'west', units: index % 5 + 1, amount: 1.5, price: index % 4 === 3 ? null : 2.25, closed: index % 2 === 0 }
+      })
+      written.push(...rows)
+      return fixture.api.resources.sales.postMany({ returning: 'minimal', document: { data: rows.map(attributes => ({ type: 'sales', id: String(next++), attributes })) } })
+    }
+    const measures = {
+      value: { sum: { multiply: ['units', 'amount'] } },
+      mean: { avg: { multiply: ['units', 'amount'] } },
+      // A null factor leaves its row out, as SQL does.
+      priced: { sum: { multiply: ['units', 'price'] } },
+      closedValue: { sum: { multiply: ['units', 'amount'] }, where: { closed: true } }
+    }
+    // A product with a decimal factor keeps the database's exact value: a string where the column is DECIMAL or NUMERIC.
+    const exactDecimals = !storageMode.isAnyApi() && databaseClient !== 'better-sqlite3'
+    const measure = async () => {
+      const { result, sql } = await statementsDuring(() => aggregate({ measures, queryParams: { filters: { region: 'west' } } }))
+      const [{ priced, ...numbers }] = result.data
+      const closed = written.filter(row => row.closed)
+      const value = sum(written.map(row => row.units * row.amount))
+      assert.deepEqual(numbers, { value, mean: value / written.length, closedValue: sum(closed.map(row => row.units * row.amount)) })
+      assert.equal(typeof priced, exactDecimals ? 'string' : 'number')
+      assert.equal(Number(priced), sum(written.filter(row => row.price !== null).map(row => row.units * row.price)))
+      return sql
+    }
+    await write(20)
+    const small = await measure()
+    await write(1980)
+    const large = await measure()
+    assert.equal(large.length, small.length, `20 rows: ${small.join(' | ')}\n2,000 rows: ${large.join(' | ')}`)
+    assert.equal(large.filter(sql => / as ["`]m0["`]/.test(sql)).length, 1, large.join(' | '))
+  })
+
+  it('multiplies fields within groups and sorts by the product', async () => {
+    const result = await aggregate({
+      groupBy: ['salesperson'],
+      measures: { value: { sum: { multiply: ['units', 'amount'] } }, openValue: { sum: { multiply: ['amount', 'units', 'units'] }, where: { closed: false } } },
+      queryParams: { sort: ['-value'], page: { size: 4 } }
+    })
+    const expected = group(sales, ['salesperson']).map(rows => {
+      const open = rows.filter(row => !row.closed)
+      return {
+        salesperson: rows[0].salesperson,
+        value: sum(rows.map(row => row.units * row.amount)),
+        openValue: open.length ? sum(open.map(row => row.amount * row.units * row.units)) : null
+      }
+    }).sort((left, right) => right.value - left.value)
+    assert.deepEqual(result.data, expected)
+
+    // Integer products past 32 bits, which a 32-bit integer column cannot hold.
+    await fixture.seed('sales', { region: 'big', amount: 1, units: 100000 })
+    const big = await aggregate({ measures: { squares: { sum: { multiply: ['units', 'units'] } }, mean: { avg: { multiply: ['units', 'units'] } } }, queryParams: { filters: { region: 'big' } } })
+    assert.deepEqual(big.data, [{ squares: 1e10, mean: 1e10 }])
   })
 })

@@ -1,14 +1,14 @@
 # Repository Guidelines
 
 ## Project Structure & Module Organization
-- `index.js` re-exports the public plugins from `plugins/` (REST API core, access, CORS, file, connectors) so new features slot in there.
+- `index.js` re-exports the public plugins from `plugins/` (REST API core, autofilter, row policy, query projections, labels, CORS, file handling, Socket.IO, Knex and AnyAPI storage, Express and Fastify connectors), `LocalStorage`, the error classes and helpers, so new features slot in there.
 - Shared helpers and error types live in `lib/`; reuse or extend these modules before adding new utilities elsewhere.
 - Scenario walkthroughs are under `examples/`, long-form references stay in `docs/`, and development scripts reside in `scripts/`.
 - Tests sit in `tests/` with fixtures at `tests/fixtures/`, helpers in `tests/helpers/`, and `quickTest.js` provides a throwaway API for manual poking.
 
 ## Build, Test, and Development Commands
 - `npm test` runs `node --test tests/*.test.js` against the in-memory SQLite fixtures; run it before every push.
-- Use Node 24 (`nvm use`). `npm run verify` runs types, query budgets, both SQLite suite invocations, Express 4, lint and docs.
+- Use Node 24 (`nvm use`). `npm run verify` runs types, public package types, query budgets, both SQLite suite invocations, Express 4, lint and docs.
 - Run affected native checks separately with `npm run test:databases` and `npm run test:redis`; `npm run test:connectors` selects the full connector matrix. See `tests/README.md` for scope and prerequisites.
 - `node quickTest.js` spins up an in-memory API instance for experimenting with endpoints during development.
 - `npm run docs` rebuilds the static docs via `scripts/run-docs.js` whenever reference prose changes.

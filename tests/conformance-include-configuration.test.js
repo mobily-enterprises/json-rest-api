@@ -1,7 +1,7 @@
 import { after, before, beforeEach, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { createConformanceFixture } from './fixtures/conformance.js'
-import { createSchemaEnrichmentApi } from './fixtures/api-configs.js'
+import { createSchemaEnrichmentApi, seedStorageAdapterRecords } from './fixtures/api-configs.js'
 import { storageMode } from './helpers/storage-mode.js'
 
 const tables = { items: 'schema_enrichment_items' }
@@ -21,6 +21,22 @@ describe(`Compiled include configuration (${storageMode.mode})`, () => {
     config.resourceOptions.queryMaxLimit = 2000
     let fixture
     try { fixture = await create(config) } finally { await fixture?.close() }
+  })
+  it('returns every included record up to a validated limit above 1000', async () => {
+    const config = options({ limit: 1500 })
+    config.resourceOptions.queryMaxLimit = 2000
+    let fixture
+    try {
+      fixture = await create(config)
+      const seed = records => seedStorageAdapterRecords(fixture.knex, fixture.api.resources.items.vars.schemaInfo, records)
+      await seed([{ id: '1', name: 'Parent' }])
+      for (let offset = 0; offset < 1200; offset += 200) {
+        await seed(Array.from({ length: 200 }, (_, index) => ({ id: String(offset + index + 2), name: 'Child', parentId: '1' })))
+      }
+      const result = await fixture.api.resources.items.get({ id: '1', queryParams: { include: ['children'] } })
+      assert.equal(result.data.relationships.children.data.length, 1200)
+      assert.equal(result.included.length, 1200)
+    } finally { await fixture?.close() }
   })
   it('checks enriched limits against an explicit lower resource maximum', async () => {
     const config = options({ limit: 10 })

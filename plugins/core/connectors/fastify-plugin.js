@@ -69,7 +69,7 @@ export const FastifyPlugin = {
     }
     api.http.fastify = { app }
 
-    const mountPath = fastifyOptions.mountPath || ''
+    const mountPath = (fastifyOptions.mountPath || '').replace(/\/+$/, '')
     const publicBaseUrl = fastifyOptions.publicBaseUrl || ''
     const strictContentType = fastifyOptions.strictContentType !== false
 
@@ -85,7 +85,7 @@ export const FastifyPlugin = {
         const requestData = buildTransportRequestData({
           method: request.method,
           url: request.url,
-          path: request.url,
+          path: request.url.split('?')[0],
           headers: request.headers,
           body: request.body,
           params: request.params,
@@ -232,7 +232,7 @@ export const FastifyPlugin = {
             method: 'GET',
             handler: async ({ context }) => ({
               statusCode: 404,
-              body: getNotFoundErrorBody(context.transport.request.method, context.transport.request.path.split('?')[0])
+              body: getNotFoundErrorBody(context.transport.request.method, context.transport.request.path)
             })
           })
           fallback.setErrorHandler(route.errorHandler)
@@ -244,8 +244,10 @@ export const FastifyPlugin = {
     })
 
     addHook('addRoute', 'fastifyRouteCreator', {}, async ({ context }) => {
-      registerRoute(buildFastifyHandler(context))
-      log.trace(`Fastify route created: ${context.method} ${context.path}`)
+      // Fastify's '*' matches every path of the host; keep the wildcard under mountPath.
+      const paths = context.path === vars.transport.matchAll && mountPath ? [mountPath, `${mountPath}/*`] : [context.path]
+      for (const path of paths) registerRoute(buildFastifyHandler({ ...context, path }))
+      log.trace(`Fastify route created: ${context.method} ${paths.join(', ')}`)
     })
 
     log.info('Fastify plugin initialized successfully')

@@ -332,6 +332,13 @@ describe('CURL HTTP Abstraction Layer Tests', () => {
       // Check that headers were sent (visible in verbose output on stderr)
       assert(result.stderr.includes('X-Custom-Header: test-value'), 'Should send custom header')
       assert(result.stderr.includes('User-Agent: CURL-Test/1.0'), 'Should send custom user agent')
+
+      // The server answers the JSON:API Accept header with a JSON:API document (response lines start with '< ')
+      assert.match(result.stderr, /^< HTTP\/1\.1 200 /m)
+      assert.match(result.stderr, /^< content-type: application\/vnd\.api\+json(;|\r?$)/im)
+      const response = JSON.parse(result.stdout)
+      validateJsonApiStructure(response, false)
+      assert.deepEqual([response.data.type, response.data.id], ['countries', String(testData.country.id)])
     })
   })
 
@@ -439,6 +446,16 @@ describe('CURL HTTP Abstraction Layer Tests', () => {
     })
 
     it('should handle sorting using CURL', async () => {
+      for (const title of ['A', 'C', 'B']) {
+        await basicApi.resources.books.post({
+          document: createJsonApiDocument('books',
+            { title },
+            { country: createRelationship(resourceIdentifier('countries', testData.country.id)) }
+          ),
+          format: 'jsonapi'
+        })
+      }
+
       const result = await executeCurl(['-s', '-H', 'Accept: application/vnd.api+json', `${baseUrl}/api/books?sort=-title`])
 
       assert.equal(result.exitCode, 0, 'CURL should exit successfully')
@@ -447,9 +464,7 @@ describe('CURL HTTP Abstraction Layer Tests', () => {
       validateJsonApiStructure(response, true)
 
       // Books should be sorted by title descending
-      const titles = response.data.map(book => book.attributes.title)
-      const sortedTitles = [...titles].sort().reverse()
-      assert.deepEqual(titles, sortedTitles, 'Books should be sorted by title descending')
+      assert.deepEqual(response.data.map(book => book.attributes.title), ['Complex Book', 'C', 'B', 'A'])
     })
 
     it('should handle sparse fieldsets using CURL', async () => {

@@ -3137,13 +3137,13 @@ remain deferred; these ticks are not acceptance of that new source.
   query modules; public identifiers and result representations live in
   `types/representations.d.ts`, with schema declarations in
   `types/resource-schema.d.ts`. Existing negative-call fixtures and the
-  [last follow-up's type/package evidence](../last_todo.md) verify their use.
+  [last follow-up's type/package evidence](last_todo.md) verify their use.
   This does not close broader internal implementation or consumer type checking.
 - **A10-01/A10-02:** the API reference and numbered guides own input/output,
   hook context, serializers, managed transactions and outcomes. Tutorials link
   those owners; the migration guide starts with the common changes and links
   detailed before/after cases. The [release review](release-review.md) and
-  [later final verification](../last_todo.md) record runnable examples and
+  [later final verification](last_todo.md) record runnable examples and
   all 39 generated pages' link, anchor, asset and heading checks.
 - **A10-03:** the runtime, compiler, positioning and query cleanup replaced
   repeated implementation walkthroughs with ordinary functions and short

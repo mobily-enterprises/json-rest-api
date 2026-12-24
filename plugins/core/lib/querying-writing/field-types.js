@@ -93,8 +93,9 @@ export function installFieldTypes () {
 export function assertXid8Fields (schemaInfo, scopeName, postgres) {
   const fields = schemaInfo.schemaStructure || {}
   for (const [name, definition] of [...Object.entries(fields), ...Object.entries(schemaInfo.searchSchemaStructure || {})]) {
-    const target = definition?.actualField ? fields[definition.actualField] : undefined
-    if (definition?.type !== 'xid8' && target?.type !== 'xid8') continue
+    // A search field names its column by actualField, by oneOf, or by its own name.
+    const targets = [definition?.actualField ?? name, ...(Array.isArray(definition?.oneOf) ? definition.oneOf : [])]
+    if (definition?.type !== 'xid8' && !targets.some(target => fields[target]?.type === 'xid8')) continue
     if (!postgres) {
       throw new Error(`Field '${name}' in resource '${scopeName}' has type 'xid8', PostgreSQL's transaction id, which only Knex storage on PostgreSQL has`)
     }

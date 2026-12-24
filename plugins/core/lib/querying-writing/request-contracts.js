@@ -259,7 +259,9 @@ function installRequestContractSupport () {
         ? String(sortEntry).slice(1)
         : String(sortEntry)
 
-      if (!allowedFields.includes(normalizedField)) {
+      // The id is always sortable: every sort ends with it, and server reads
+      // (queryAll, many-row write responses) sort by it whatever the list says.
+      if (normalizedField !== 'id' && !allowedFields.includes(normalizedField)) {
         context.throwParamError(
           'UNSORTABLE_FIELD',
           `Field '${normalizedField}' is not sortable. Sortable fields are: ${allowedFields.join(', ')}.`
@@ -275,7 +277,7 @@ function installRequestContractSupport () {
       }
     }
 
-    const enumValues = allowedFields.flatMap((fieldName) => [fieldName, `-${fieldName}`])
+    const enumValues = [...new Set(['id', ...allowedFields])].flatMap((fieldName) => [fieldName, `-${fieldName}`])
     return {
       items: {
         type: 'string',

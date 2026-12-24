@@ -135,14 +135,35 @@ export function determineResponseStatus (method, result) {
   return 200
 }
 
+// Violation fields are dotted input paths: `data.…` and `document.…` name a
+// document member, the rest a query parameter.
+const QUERY_PARAMETERS = { filters: 'filter', fields: 'fields', include: 'include', page: 'page', sort: 'sort' }
+const escapePointerSegment = segment => segment.replaceAll('~', '~0').replaceAll('/', '~1')
+
+/** @param {unknown} field @returns {{ source?: { pointer: string } | { parameter: string } }} */
+function violationSource (field) {
+  if (typeof field !== 'string' || field === '') return {}
+  const segments = field.split('.')
+  if (segments[0] === 'queryParams') segments.shift()
+  if (segments[0] === 'data') return { source: { pointer: `/${segments.map(escapePointerSegment).join('/')}` } }
+  if (segments[0] === 'document') return { source: { pointer: segments.slice(1).map(segment => `/${escapePointerSegment(segment)}`).join('') } }
+  const parameter = Object.hasOwn(QUERY_PARAMETERS, segments[0]) ? QUERY_PARAMETERS[segments[0]] : undefined
+  return parameter ? { source: { parameter: `${parameter}${segments.slice(1).map(segment => `[${segment}]`).join('')}` } } : {}
+}
+
 export function mapRestApiErrorToHttp (error) {
   // Read hooks can reject with null or undefined.
   error ??= {}
   const statusHint = error.statusCode ?? error.status
   // Only the library's own errors carry messages meant for clients; a write
-  // error wraps what failed. Other messages, a database's above all, can
-  // repeat SQL and stored values.
-  const origin = isRestApiError(error) && error instanceof RestApiWriteError ? error.cause : error
+  // error wraps what failed, once per enclosing write. Other messages, a
+  // database's above all, can repeat SQL and stored values.
+  let origin = error
+  const seen = new Set()
+  while (isRestApiError(origin) && origin instanceof RestApiWriteError && !seen.has(origin)) {
+    seen.add(origin)
+    origin = origin.cause
+  }
   let status = 500
   let errors = [{
     status: '500',
@@ -190,7 +211,7 @@ export function mapRestApiErrorToHttp (error) {
         status: '422',
         title: 'Validation Error',
         detail: violation.message,
-        source: { pointer: violation.field }
+        ...violationSource(violation.field)
       }))
     } else {
       errors = [{
@@ -221,6 +242,7 @@ export function mapRestApiErrorToHttp (error) {
   } else if (error.code === 'REST_API_RESOURCE') {
     switch (error.subtype) {
       case 'not_found':
+      case 'relationship_not_found':
         status = 404
         errors = [{ status: '404', title: 'Not Found', detail: error.message }]
         break
@@ -248,7 +270,7 @@ export function mapRestApiErrorToHttp (error) {
     status = statusHint
     errors = [{
       status: String(status),
-      title: status === 415 ? 'Unsupported Media Type' : 'Bad Request',
+      title: status === 415 ? 'Unsupported Media Type' : status === 413 ? 'Content Too Large' : 'Bad Request',
       detail: error.message
     }]
   }

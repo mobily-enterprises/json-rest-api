@@ -75,6 +75,23 @@ const slotMoveRefusal = (resource, fieldName, reason) => {
   return new RestApiValidationError(message, { fields: [fieldName], violations: [{ field: fieldName, rule: 'slot_move', message }] })
 }
 
+// A live unique field keyed by a field's value must not lose it to retirement.
+const assertNoUniqueDependents = (descriptor, fields) => {
+  const { resource } = descriptor
+  const leaving = new Set([...fields, ...(descriptor.definition?.retired || [])])
+  for (const [name, definition] of Object.entries(descriptor.schema || {})) {
+    const unique = definition?.unique
+    if (leaving.has(name) || !unique || typeof unique !== 'object') continue
+    for (const [option, targets] of [['scope', unique.scope || []], ['liveWhenNull', [unique.liveWhenNull]]]) {
+      const used = targets.find(target => fields.includes(target))
+      if (used === undefined) continue
+      const message = `Field '${resource}.${used}' cannot be retired: unique field '${resource}.${name}' uses it as unique.${option}; ` +
+        'retire both together, or drop it from that declaration first'
+      throw new RestApiValidationError(message, { fields: [used], violations: [{ field: used, rule: 'unique_declaration', message }] })
+    }
+  }
+}
+
 const slotPoolFor = (fieldDef = {}) => {
   if (fieldDef.belongsTo) return 'belongsTo'
   return fieldDef.type === 'id' ? 'string' : TYPE_TO_POOL.get(fieldDef.type)
@@ -321,6 +338,7 @@ export class AnyapiRegistry {
         if (!field) throw new Error(`Field '${descriptor.resource}.${fieldName}' has no stored slot to retire`)
         if (field.slotType === 'belongsTo') throw new Error(`Field '${descriptor.resource}.${fieldName}' is a relationship and cannot be retired`)
       }
+      assertNoUniqueDependents(descriptor, fields)
       const stored = descriptor.definition || { options: null, callbacks: [] }
       const retired = [...new Set([...(stored.retired || []), ...fields])]
       return { definition_json: JSON.stringify({ ...stored, retired }) }
@@ -350,7 +368,8 @@ export class AnyapiRegistry {
       if (isIndexedSlot(current.slot) === indexed) return null
       const pool = current.slotType
       const pools = await this.getSlotPools({ db: trx, refresh: true })
-      if (indexed && !pools.indexed?.[pool]?.length) throw slotMoveRefusal(resource, field, `AnyAPI ${pool} slots cannot be indexed`)
+      // A pool with no indexed slot yet takes them from a migration, below.
+      if (indexed && !pools.indexed?.[pool]) throw slotMoveRefusal(resource, field, `AnyAPI ${pool} slots cannot be indexed`)
       const used = new Set(Object.values(descriptor.fields).map(info => info.slot))
       for (const info of Object.values(descriptor.belongsTo)) used.add(info.idColumn).add(info.typeColumn)
       const columns = slotColumnsOf(pools, pool, indexed)
@@ -1042,7 +1061,7 @@ export class AnyapiRegistry {
         const alias = row.alias || row.relationship_name
         belongsTo[alias] = {
           alias,
-          field: fields[row.relationship_name]?.field || row.relationship_name,
+          field: reverseAttributes[row.id_column] ?? row.relationship_name,
           target: row.target_resource,
           slotIndex: row.slot_index,
           idColumn: row.id_column,

@@ -36,6 +36,14 @@ export async function useStoragePlugin (api, knex, { tenantId, storage = storage
   }
 }
 
+// Installs only the REST and storage plugins on the given Knex, without creating AnyAPI tables.
+export async function installStorageOnKnex (knex, storage) {
+  const api = new JsonRestApi({ name: 'storage-install-probe' })
+  await api.use(RestApiPlugin)
+  await useStoragePlugin(api, knex, { storage, tenantId: 'storage_install_probe', pluginOptions: { ensureSchema: false } })
+  return api
+}
+
 export function mapTable (knex, api, tableName, resourceName) {
   if (api.anyapi) {
     storageMode.registerTable(knex, tableName, resourceName, api.anyapi?.tenantId)
@@ -85,6 +93,38 @@ export async function createConformanceApi (knex, { storage = storageMode.mode, 
   return api
 }
 
+// A resource added before the row-policy or autofilter plugin is installed.
+// declare puts that plugin's own option (rowPolicy or autofilter) on the resource.
+export async function createLatePolicyPluginApi (knex, { plugin, declare = false, tableName = 'late_policy_notes' }) {
+  const api = new JsonRestApi({ name: `late-${plugin}` })
+  await api.use(RestApiPlugin, { format: 'jsonapi', returning: 'full' })
+  await useStoragePlugin(api, knex, { tenantId: `late_${plugin.replace('-', '_')}` })
+  const declaration = plugin === 'row-policy' ? { rowPolicy: 'workspace' } : { autofilter: 'workspace' }
+  await api.addResource('late_notes', {
+    schema: { id: { type: 'id' }, title: { type: 'string', required: true }, workspace_id: { type: 'string', nullable: true } },
+    ...(declare ? declaration : {}),
+    tableName
+  })
+  await api.resources.late_notes.createKnexTable()
+  mapTable(knex, api, tableName, 'late_notes')
+  if (plugin === 'row-policy') {
+    await api.use(RowPolicyPlugin, {
+      policies: {
+        workspace: ({ query, context, column, value }) => {
+          query.where(column('workspace_id'), value('workspace_id', context.workspace))
+          return true
+        }
+      }
+    })
+  } else {
+    await api.use(AutoFilterPlugin, {
+      resolvers: { workspace: ({ context }) => context.workspace },
+      presets: { workspace: { filters: [{ field: 'workspace_id', resolver: 'workspace' }] } }
+    })
+  }
+  return api
+}
+
 export async function createAggregateApi (knex, { storage = storageMode.mode } = {}) {
   const api = new JsonRestApi({ name: 'aggregate' })
   await api.use(RestApiPlugin, { format: 'jsonapi', returning: 'full', queryDefaultLimit: 2, queryMaxLimit: 4 })
@@ -121,6 +161,8 @@ export async function createAggregateApi (knex, { storage = storageMode.mode } =
       region: { type: 'string', required: true, index: true, indexed: true, search: true },
       amount: { type: 'number', required: true },
       units: { type: 'integer', required: true },
+      // A decimal: a product with it keeps the database's exact value.
+      price: { type: 'number', precision: 12, scale: 2, nullable: true },
       closed: { type: 'boolean', defaultTo: false, search: true },
       closedOn: { type: 'date', nullable: true },
       closedAt: { type: 'dateTime', nullable: true },
@@ -339,7 +381,7 @@ export async function createQueryConformanceApi (knex, { storage = storageMode.m
 
 export async function createSearchPolicyApi (knex, { storage = storageMode.mode, app, connector, referenceSortDefaults = false, referenceSortCollisions = false } = {}) {
   const api = new JsonRestApi({ name: 'search-policy' })
-  await api.use(RestApiPlugin, { format: 'jsonapi', returning: 'full', sortableFields: ['id', 'name'], enablePaginationCounts: true })
+  await api.use(RestApiPlugin, { format: 'jsonapi', returning: 'full', enablePaginationCounts: true })
   await useStoragePlugin(api, knex, { storage, tenantId: 'search_policy' })
   if (referenceSortCollisions) await api.use(QueryProjectionsPlugin)
   if (connector) await api.use(connector === 'fastify' ? FastifyPlugin : ExpressPlugin, { ...(connector === 'fastify' ? { app } : {}), mountPath: '/api' })
@@ -448,9 +490,9 @@ export async function createManagedTransactionApi (knex, options = {}) {
   return createIdConformanceApi(knex, options)
 }
 
-export async function createIdConformanceApi (knex, { storage = storageMode.mode, idType = 'integer', idColumnType, generatedIds = false, mappedIds = true, idCaseInsensitive = false, app, connector, bulk = false, membershipPolicy, manyToManyInclude, referenceCollation, collectionInclude, reversePolymorphicInclude = collectionInclude, polymorphicTargets = ['groups'], resourcePolicy, includeProjection = false, projectionSelect, inverseMembership = false, pivotCaseInsensitive = false, fieldCallback, relationshipSetter, computedDependencies = ['name'], queryMaxLimit } = {}) {
+export async function createIdConformanceApi (knex, { storage = storageMode.mode, idType = 'integer', idColumnType, generatedIds = false, mappedIds = true, idCaseInsensitive = false, app, connector, bulk = false, membershipPolicy, manyToManyInclude, referenceCollation, collectionInclude, reversePolymorphicInclude = collectionInclude, polymorphicTargets = ['groups'], resourcePolicy, includeProjection = false, projectionSelect, inverseMembership = false, pivotCaseInsensitive = false, fieldCallback, relationshipSetter, computedDependencies = ['name'], queryMaxLimit, versioned = [] } = {}) {
   const api = new JsonRestApi({ name: 'id-conformance' })
-  await api.use(RestApiPlugin, { format: 'jsonapi', returning: 'full', sortableFields: ['id', 'name'], ...(queryMaxLimit === undefined ? {} : { queryMaxLimit }) })
+  await api.use(RestApiPlugin, { format: 'jsonapi', returning: 'full', ...(queryMaxLimit === undefined ? {} : { queryMaxLimit }) })
   await useStoragePlugin(api, knex, { storage, tenantId: 'conformance' })
   let referenceColumnType
   if (storage === 'knex' && (referenceCollation === 'case-insensitive' || idCaseInsensitive || pivotCaseInsensitive)) {
@@ -478,6 +520,7 @@ export async function createIdConformanceApi (knex, { storage = storageMode.mode
       tableName: `conformance_${type}`,
       ...(referenceCollation && type === 'items' ? { sortableFields: ['id', 'name', 'group', 'groupId'] } : {}),
       ...(resourcePolicy ? { rowPolicy: resourcePolicy } : {}),
+      ...(versioned.includes(type) ? { versionField: 'revision' } : {}),
       ...(includeProjection ? { queryFields: { displayName: { type: 'string', sortable: true, select: projectionSelect || (({ knex, column }) => knex.raw('upper(??)', [column('name')])) } } } : {}),
       schema: {
         id: { type: idType, required: !generatedIds, storage: { column: idProperty } },
@@ -493,6 +536,7 @@ export async function createIdConformanceApi (knex, { storage = storageMode.mode
               }
             : {})
         },
+        ...(versioned.includes(type) ? { revision: { type: 'string', required: true } } : {}),
         ...(fieldCallback
           ? {
               derivedName: {
@@ -533,6 +577,7 @@ export async function createIdConformanceApi (knex, { storage = storageMode.mode
         else if (idColumnType || idCaseInsensitive) table.specificType(idProperty, idColumnType || referenceColumnType).primary()
         else table[idType](idProperty).primary()
         table.string('display_name').notNullable()
+        if (versioned.includes(type)) table.string('revision').notNullable()
         if (type === 'items') {
           table.boolean('active')
           table.float('score')
@@ -592,14 +637,14 @@ export async function createFastifySchemaApi (app) {
   return api
 }
 
-export async function createConnectorParityApi (knex, { app, connector, returning = 'none', publicBaseUrl = '', transportHooks = true, logging }) {
+export async function createConnectorParityApi (knex, { app, connector, returning = 'none', publicBaseUrl = '', transportHooks = true, logging, connectorOptions = {}, mount = true }) {
   const api = new JsonRestApi({ name: `connector-${connector}-${returning}`, logger: logging?.logger })
   await api.use(RestApiPlugin, {
-    format: 'plain', returning, sortableFields: ['id', 'name', 'rank'], queryDefaultLimit: 2, queryMaxLimit: 5
+    format: 'plain', returning, queryDefaultLimit: 2, queryMaxLimit: 5
   })
   await useStoragePlugin(api, knex)
   await api.use(connector === 'fastify' ? FastifyPlugin : ExpressPlugin, {
-    ...(connector === 'fastify' ? { app } : {}), mountPath: '/api', publicBaseUrl, requestSizeLimit: 1024
+    ...(connector === 'fastify' ? { app } : {}), mountPath: '/api', publicBaseUrl, requestSizeLimit: 1024, ...connectorOptions
   })
   if (transportHooks) {
     await api.customize({
@@ -652,7 +697,7 @@ export async function createConnectorParityApi (knex, { app, connector, returnin
   })
   await api.resources.cities.createKnexTable()
   mapTable(knex, api, 'connector_cities', 'cities')
-  if (connector === 'express') api.http.express.mount(app)
+  if (connector === 'express' && mount) api.http.express.mount(app)
   return api
 }
 
@@ -679,8 +724,9 @@ export async function createRegularSchemaApi (knex, resourceOptions = {}) {
 }
 
 export async function createAnyApiFieldEvolutionApi (knex, {
-  fields = {}, canonicalFieldsMap, searchSchema, createTable = true, tenantId = 'field_evolution',
-  pluginOptions, declare = true, logger, includeExpress = false, codeOnlyResource = false
+  fields = {}, canonicalFieldsMap, searchSchema, sortableFields, createTable = true, tenantId = 'field_evolution',
+  pluginOptions, declare = true, logger, includeExpress = false, codeOnlyResource = false,
+  groupRelationships, related = false
 } = {}) {
   const api = new JsonRestApi({ name: 'field-evolution', logger })
   await api.use(RestApiPlugin, { format: 'jsonapi', returning: 'full' })
@@ -695,12 +741,38 @@ export async function createAnyApiFieldEvolutionApi (knex, {
   }
   // Undeclared instances load stored resources on demand.
   if (!declare) return api
-  await api.addResource('groups', { schema: { id: { type: 'id' }, name: { type: 'string', required: true } } })
+  await api.addResource('groups', {
+    schema: { id: { type: 'id' }, name: { type: 'string', required: true } },
+    ...(groupRelationships ? { relationships: groupRelationships } : {})
+  })
   await api.addResource('items', {
     schema: { id: { type: 'id' }, name: { type: 'string', required: true }, ...fields },
     ...(canonicalFieldsMap ? { canonicalFieldsMap } : {}),
-    ...(searchSchema ? { searchSchema } : {})
+    ...(searchSchema ? { searchSchema } : {}),
+    ...(sortableFields ? { sortableFields } : {}),
+    // Items reach tags through the item_tags pivot.
+    ...(related ? { relationships: { tags: { type: 'manyToMany', target: 'tags', through: 'item_tags', foreignKey: 'item_id', otherKey: 'tag_id' } } } : {})
   })
+  if (related) {
+    await api.addResource('tags', { schema: { id: { type: 'id' }, name: { type: 'string', required: true } } })
+    await api.addResource('item_tags', {
+      schema: {
+        id: { type: 'id' },
+        item_id: { type: 'id', belongsTo: 'items', as: 'item' },
+        tag_id: { type: 'id', belongsTo: 'tags', as: 'tag' }
+      }
+    })
+    // Notes point at an item or a group.
+    await api.addResource('notes', {
+      schema: {
+        id: { type: 'id' },
+        body: { type: 'string', required: true },
+        subject_type: { type: 'string', nullable: true },
+        subject_id: { type: 'id', nullable: true }
+      },
+      relationships: { subject: { belongsToPolymorphic: { types: ['items', 'groups'], typeField: 'subject_type', idField: 'subject_id' } } }
+    })
+  }
   if (createTable) await api.resources.items.createKnexTable()
   return api
 }
@@ -711,6 +783,15 @@ export async function createUniqueDeclarationApi (knex, { storage, fields = {} }
   await api.use(RestApiPlugin, { format: 'jsonapi', returning: 'full' })
   await useStoragePlugin(api, knex, { storage, tenantId: 'unique_declaration' })
   await api.addResource('items', { schema: { id: { type: 'id' }, name: { type: 'string' }, ...fields } })
+  return api
+}
+
+// One table-storage `items` resource whose `lock_version` field, declared as given, is its lockVersionField.
+export async function createLockVersionDeclarationApi (knex, { lockVersion }) {
+  const api = new JsonRestApi({ name: 'lock-version-declaration' })
+  await api.use(RestApiPlugin, { format: 'jsonapi', returning: 'full' })
+  await useStoragePlugin(api, knex, { storage: 'knex' })
+  await api.addResource('items', { schema: { id: { type: 'id' }, name: { type: 'string' }, lock_version: lockVersion }, lockVersionField: 'lock_version' })
   return api
 }
 
@@ -733,6 +814,28 @@ const UNIQUE_FIELD_RESOURCES = {
     whose: { type: 'string', nullable: true, indexed: true, search: true },
     obsolete_at: { type: 'dateTime', nullable: true }
   }
+}
+
+// Badges with two declared unique fields, `code` and `number` (stored in `badge_number`), and an undeclared `label`,
+// in either storage mode; `app` mounts the Express connector under /api.
+export async function createDeclaredUniqueApi (knex, { storage = storageMode.mode, app } = {}) {
+  const api = new JsonRestApi({ name: 'declared-unique' })
+  await api.use(RestApiPlugin, { format: 'jsonapi', returning: 'full' })
+  await useStoragePlugin(api, knex, { storage, tenantId: 'declared_unique' })
+  if (app) await api.use(ExpressPlugin, { mountPath: '/api' })
+  await api.addResource('badges', {
+    schema: {
+      id: { type: 'id' },
+      code: { type: 'string', required: true, max: 20, unique: true },
+      number: { type: 'integer', nullable: true, unique: true, storage: { column: 'badge_number' } },
+      label: { type: 'string', nullable: true, max: 40 }
+    },
+    tableName: 'declared_unique_badges'
+  })
+  await api.resources.badges.createKnexTable()
+  mapTable(knex, api, 'declared_unique_badges', 'badges')
+  if (app) api.http.express.mount(app)
+  return api
 }
 
 export async function createUniqueFieldsApi (knex, { tenantId = 'unique_fields', unique = true, includeExpress = false } = {}) {
@@ -983,7 +1086,6 @@ export async function createBasicApi (knex, pluginOptions = {}) {
   const restApiOptions = {
     format: 'jsonapi',
     returning: 'full',
-    sortableFields: ['id', 'title', 'country_id', 'publisher_id', 'name', 'code'],
     ...pluginOptions['rest-api']  // Merge any custom options for rest-api plugin
   }
 
@@ -1117,7 +1219,6 @@ export async function createReturnRecordApi (knex, pluginOptions = {}) {
   await api.use(RestApiPlugin, {
     format: 'jsonapi',
     returning: 'full',
-    sortableFields: ['id', 'name'],
     ...pluginOptions['rest-api']
   })
   await useStoragePlugin(api, knex, { tenantId })
@@ -1416,6 +1517,37 @@ export async function seedRelationshipIncludeStorageAdapterApi (knex) {
   })
 }
 
+// Cross-table filter paths: two foreign keys to the same resource, and an unindexed target field.
+export async function createCrossTableFilterApi (knex, { storage = storageMode.mode } = {}) {
+  const api = new JsonRestApi({ name: 'cross-table-filters' })
+  await api.use(RestApiPlugin, { format: 'jsonapi', returning: 'full' })
+  await useStoragePlugin(api, knex, { storage, tenantId: 'cross_table_filters' })
+  const definitions = {
+    people: { schema: { nickname: { type: 'string', nullable: true } } },
+    documents: {
+      schema: {
+        authorId: { type: 'id', belongsTo: 'people', as: 'author', nullable: true },
+        editorId: { type: 'id', belongsTo: 'people', as: 'editor', nullable: true }
+      },
+      searchSchema: { editorName: { type: 'string', actualField: 'people.name' } }
+    },
+    notes: {
+      schema: { personId: { type: 'id', belongsTo: 'people', as: 'person', nullable: true } },
+      searchSchema: { personNickname: { type: 'string', actualField: 'people.nickname' } }
+    }
+  }
+  for (const [name, definition] of Object.entries(definitions)) {
+    await api.addResource(name, {
+      ...definition,
+      schema: { id: { type: 'id' }, name: { type: 'string', required: true, indexed: true }, ...definition.schema },
+      tableName: `cross_table_${name}`
+    })
+    await api.resources[name].createKnexTable()
+    mapTable(knex, api, `cross_table_${name}`, name)
+  }
+  return api
+}
+
 export async function createIncludeTraversalApi (knex) {
   const api = new JsonRestApi({ name: 'include-traversal' })
   await api.use(RestApiPlugin, { format: 'jsonapi', includeDepthLimit: 5 })
@@ -1463,7 +1595,7 @@ export async function createIncludeTraversalApi (knex) {
   return api
 }
 
-export async function seedIncludeTraversalApi (api) {
+export async function seedIncludeTraversalApi (api, { count = 2 } = {}) {
   const post = async (type, name, relationships = {}) => {
     const result = await api.resources[type].post({
       format: 'jsonapi',
@@ -1472,7 +1604,7 @@ export async function seedIncludeTraversalApi (api) {
     return { type, id: result.data.id }
   }
   const branches = []
-  for (let i = 1; i <= 2; i++) {
+  for (let i = 1; i <= count; i++) {
     const country = await post('countries', `Country ${i}`)
     const publisher = await post('publishers', `Publisher ${i}`, { country: { data: country } })
     const writer = await post('writers', `Writer ${i}`, { publisher: { data: publisher } })
@@ -1675,8 +1807,7 @@ export async function createExtendedApi (knex) {
 
   await api.use(RestApiPlugin, {
     format: 'jsonapi',
-    returning: 'full',
-    sortableFields: ['id', 'title', 'country_id', 'publisher_id', 'price', 'language', 'population', 'name', 'code']
+    returning: 'full'
   })
   await withTenantContext(tenantId, async () => {
     await useStoragePlugin(api, knex, { tenantId })
@@ -1709,7 +1840,7 @@ export async function createExtendedApi (knex) {
         country_id: { type: 'number', nullable: true, belongsTo: 'countries', as: 'country' },
         founded_year: { type: 'number' },
         website: { type: 'string', max: 255 },
-        active: { type: 'boolean', default: true }
+        active: { type: 'boolean', defaultTo: true }
       },
       relationships: {
         books: { type: 'hasMany', target: 'books', foreignKey: 'publisher_id' },
@@ -1753,9 +1884,9 @@ export async function createExtendedApi (knex) {
         title: { type: 'string', required: true, max: 300, search: true },
         isbn: { type: 'string', max: 13 },
         pages: { type: 'number' },
-        price: { type: 'number', search: true }, // Store price as string for decimal precision
+        price: { type: 'number', search: true },
         published_date: { type: 'date' },
-        language: { type: 'string', max: 2, default: 'en', search: true },
+        language: { type: 'string', max: 2, defaultTo: 'en', search: true },
         country_id: { type: 'number', required: true, belongsTo: 'countries', as: 'country', search: true },
         publisher_id: { type: 'number', belongsTo: 'publishers', as: 'publisher', search: true }
       },
@@ -1802,7 +1933,7 @@ export async function createExtendedApi (knex) {
         content: { type: 'string', required: true, max: 5000 },
         reviewer_name: { type: 'string', required: true, max: 100 },
         review_date: { type: 'dateTime', temporalPrecision: 3, defaultTo: () => new Date().toISOString() },
-        helpful_count: { type: 'number', default: 0 },
+        helpful_count: { type: 'number', defaultTo: 0 },
         reviewable_type: { type: 'string', required: true },
         reviewable_id: { type: 'number', required: true }
       },
@@ -1838,7 +1969,6 @@ export async function createLimitedDepthApi (knex) {
   await api.use(RestApiPlugin, {
     format: 'jsonapi',
     returning: 'full',
-    sortableFields: ['id', 'title', 'country_id', 'publisher_id', 'name', 'code'],
     includeDepthLimit: 2  // Key difference: limit is 2 instead of default 3
   })
   await withTenantContext(tenantId, async () => {
@@ -1939,7 +2069,6 @@ export async function createPaginationApi (knex, options = {}) {
   const restApiOptions = {
     format: 'jsonapi',
     returning: 'full',
-    sortableFields: ['id', 'title', 'country_id', 'publisher_id', 'name', 'code'],
     ...options  // Allow overriding options likereturnBasePath, enablePaginationCounts
   }
 
@@ -2005,10 +2134,7 @@ export async function createWebSocketApi (knex, pluginOptions = {}) {
   const api = await createApi(knex, {
     ...apiOptions,
     tenantId: pluginOptions.tenantId || 'socketio_tenant',
-    includeExpress: true,
-    express: {
-      port: 0 // Let OS assign a port
-    }
+    includeExpress: true
   })
 
   const socketioOptions = { ...(pluginOptions['socketio'] || {}) }
@@ -2054,7 +2180,6 @@ export async function createWebSocketApi (knex, pluginOptions = {}) {
 
   // Create and start Express server
   const app = express()
-  api.http.express.app = app
 
   // Mount the API routes
   api.http.express.mount(app)
@@ -2109,7 +2234,6 @@ export async function closeWebSocketApi (api, server) {
       await closing
     })
   }
-  if (api?.helpers?.auth?.cleanup) await cleanup(() => api.helpers.auth.cleanup())
   if (errors.length) throw new AggregateError(errors, 'Socket fixture cleanup failed')
 }
 
@@ -2175,7 +2299,6 @@ export async function createComputedFieldsApi (knex, pluginOptions = {}) {
       tableName: 'test_products'
     })
     await api.resources.products.createKnexTable()
-    mapTable(knex, api, 'searchmerge_products', 'products')
     mapTable(knex, api, 'test_products', 'products')
 
     // Reviews resource with computed fields
@@ -2186,9 +2309,9 @@ export async function createComputedFieldsApi (knex, pluginOptions = {}) {
         reviewer_name: { type: 'string', required: true },
         rating: { type: 'number', required: true, min: 1, max: 5 },
         comment: { type: 'string', max: 1000 },
-        helpful_votes: { type: 'number', default: 0 },
-        total_votes: { type: 'number', default: 0 },
-        spam_score: { type: 'number', default: 0, normallyHidden: true },
+        helpful_votes: { type: 'number', defaultTo: 0 },
+        total_votes: { type: 'number', defaultTo: 0 },
+        spam_score: { type: 'number', defaultTo: 0, normallyHidden: true },
         helpfulness_score: {
           type: 'number',
           computed: true,
@@ -2236,6 +2359,20 @@ export async function createComputedFieldsApi (knex, pluginOptions = {}) {
       await api.resources[resource].createKnexTable()
       mapTable(knex, api, tableName, resource)
     }
+
+    const delayed = (milliseconds, value) => new Promise(resolve => setTimeout(() => resolve(value), milliseconds))
+    await api.addResource('async_products', {
+      schema: {
+        id: { type: 'id' },
+        name: { type: 'string', required: true },
+        external_id: { type: 'string' },
+        external_data: { type: 'string', computed: true, dependencies: ['external_id'], compute: ({ attributes }) => delayed(10, `fetched-${attributes.external_id}`) },
+        computed_name: { type: 'string', computed: true, dependencies: ['name'], compute: ({ attributes }) => delayed(5, attributes.name.toUpperCase()) }
+      },
+      tableName: 'test_async_products'
+    })
+    await api.resources.async_products.createKnexTable()
+    mapTable(knex, api, 'test_async_products', 'async_products')
   })
 
   return api
@@ -2313,7 +2450,6 @@ export async function createFieldGettersApi (knex, pluginOptions = {}) {
     tableName: 'getter_users'
   })
   await api.resources.users.createKnexTable()
-  mapTable(knex, api, 'searchmerge_users', 'users')
   mapTable(knex, api, 'getter_users', 'users')
 
   // Products resource with getters and computed fields
@@ -2459,6 +2595,7 @@ export async function createFieldGettersApi (knex, pluginOptions = {}) {
 export async function createProjectedFieldsApi (knex, pluginOptions = {}) {
   const api = new JsonRestApi({
     name: 'projected-fields-test-api',
+    logger: pluginOptions.logger
   })
 
   const tenantId = storageMode.isAnyApi() ? 'projected_fields_tenant' : storageMode.defaultTenant
@@ -2470,7 +2607,6 @@ export async function createProjectedFieldsApi (knex, pluginOptions = {}) {
   await api.use(RestApiPlugin, {
     format: 'jsonapi',
     returning: 'full',
-    sortableFields: ['id', 'first_name', 'last_name'],
     ...pluginOptions['rest-api']
   })
   await api.use(QueryProjectionsPlugin)
@@ -2775,8 +2911,7 @@ export async function createAutoFilterApi (knex, pluginOptions = {}) {
 
   await api.use(RestApiPlugin, {
     format: 'jsonapi',
-    returning: 'full',
-    sortableFields: ['id', 'title', 'name', 'workspace_id', 'user_id']
+    returning: 'full'
   })
 
   await useStoragePlugin(api, knex, { tenantId })
@@ -2906,6 +3041,45 @@ export async function createAutoFilterApi (knex, pluginOptions = {}) {
   return api
 }
 
+/**
+ * Workspace-scoped teams and members linked through the pivot `af_team_members`,
+ * which declares `pivotAutofilter` (none when undefined). `pivotFirst` registers
+ * the pivot before the two linked resources. Registration only: no tables.
+ */
+export async function createAutoFilterPivotApi (knex, { name, pivotAutofilter, pivotFirst = false }) {
+  const api = new JsonRestApi({ name })
+  const previousTenant = storageMode.currentTenant
+  await api.use(RestApiPlugin, { format: 'jsonapi', returning: 'full' })
+  await useStoragePlugin(api, knex)
+  await api.use(AutoFilterPlugin, {
+    resolvers: { workspace: ({ context }) => context.scopeValues?.workspaceId },
+    presets: { public: { filters: [] }, workspace: { filters: [{ field: 'workspace_id', resolver: 'workspace' }] } }
+  })
+  const linked = (otherKey, foreignKey, target) => ({
+    schema: { id: { type: 'id' }, name: { type: 'string', required: true, max: 100 }, workspace_id: { type: 'string', required: true } },
+    relationships: { [target]: { type: 'manyToMany', through: 'af_team_members', foreignKey, otherKey } },
+    autofilter: 'workspace'
+  })
+  const pivot = {
+    schema: {
+      id: { type: 'id' },
+      team_id: { type: 'id', belongsTo: 'af_teams', as: 'team', required: true },
+      member_id: { type: 'id', belongsTo: 'af_members', as: 'member', required: true },
+      workspace_id: { type: 'string', nullable: true }
+    },
+    ...(pivotAutofilter === undefined ? {} : { autofilter: pivotAutofilter })
+  }
+  try {
+    if (pivotFirst) await api.addResource('af_team_members', pivot)
+    await api.addResource('af_teams', linked('member_id', 'team_id', 'af_members'))
+    await api.addResource('af_members', linked('team_id', 'member_id', 'af_teams'))
+    if (!pivotFirst) await api.addResource('af_team_members', pivot)
+  } finally {
+    if (storageMode.isAnyApi()) storageMode.setCurrentTenant(previousTenant)
+  }
+  return api
+}
+
 export async function createRowPolicyApi (knex, pluginOptions = {}) {
   const api = new JsonRestApi({
     name: 'row-policy-test-api',
@@ -2920,7 +3094,6 @@ export async function createRowPolicyApi (knex, pluginOptions = {}) {
   await api.use(RestApiPlugin, {
     format: 'jsonapi',
     returning: 'full',
-    sortableFields: ['id', 'name', 'title', 'access_group', 'project_id'],
     ...pluginOptions['rest-api']
   })
 
@@ -3176,7 +3349,6 @@ export async function createPositioningApi (knex, pluginOptions = {}) {
   const restApiOptions = {
     format: 'plain',
     returning: 'full',
-    sortableFields: ['id', 'title', 'name', 'position', 'sort_order', 'category_id', 'project_id', 'status'],
     ...pluginOptions['rest-api']
   }
 
@@ -3256,7 +3428,6 @@ export async function createCustomIdPropertyApi (knex, pluginOptions = {}) {
   const restApiOptions = {
     format: 'jsonapi',
     returning: 'full',
-    sortableFields: ['country_id', 'publisher_id', 'author_id', 'book_id', 'title', 'name', 'code'],
     ...pluginOptions['rest-api']  // Merge any custom options for rest-api plugin
   }
 
@@ -3414,12 +3585,6 @@ export async function createCursorPaginationApi (knex) {
 
   const restApiOptions = {
     format: 'jsonapi',
-    responseFormat: {
-      post: 'full',
-      put: 'full',
-      patch: 'minimal'
-    },
-    sortableFields: ['id', 'name', 'category', 'brand', 'price', 'sku', 'createdAt', 'code', 'status', 'type'],
     queryDefaultLimit: 20,
     queryMaxLimit: 100,
     returnBasePath: 'https://api.example.com'
@@ -3437,7 +3602,7 @@ export async function createCursorPaginationApi (knex) {
       brand: { type: 'string', required: true, max: 100, search: true, indexed: true },
       price: { type: 'number', required: true },
       sku: { type: 'string', required: true, max: 50, unique: true },
-      status: { type: 'string', max: 50, default: 'active' },
+      status: { type: 'string', max: 50, defaultTo: 'active' },
       createdAt: { type: 'dateTime', temporalPrecision: 3, defaultTo: () => new Date().toISOString() }
     },
     tableName: 'cursor_products'
@@ -3637,7 +3802,6 @@ export async function createFileUploadApi (knex, pluginOptions = {}) {
     await api.use(RestApiPlugin, {
       format: 'jsonapi',
       returning: 'full',
-      sortableFields: ['id', 'title'],
       ...pluginOptions['rest-api']
     })
     await useStoragePlugin(api, knex, { tenantId })
@@ -3710,14 +3874,17 @@ export async function createFileUploadApi (knex, pluginOptions = {}) {
   }
 }
 
-export async function createCorsBaseUrlApi (knex, app) {
+export async function createCorsBaseUrlApi (knex) {
   const api = new JsonRestApi({ name: 'cors-baseurl-test-api' })
   await api.use(RestApiPlugin, { format: 'jsonapi' })
   await useStoragePlugin(api, knex)
-  await api.use(ExpressPlugin, { app, mountPath: '/api' })
+  await api.use(ExpressPlugin, { mountPath: '/api' })
   await api.addResource('countries', {
-    schema: { name: { type: 'string', required: true }, code: { type: 'string', required: true } }
+    schema: { id: { type: 'id' }, name: { type: 'string', required: true }, code: { type: 'string', required: true } },
+    tableName: 'cors_baseurl_countries'
   })
+  await api.resources.countries.createKnexTable()
+  mapTable(knex, api, 'cors_baseurl_countries', 'countries')
   return api
 }
 
@@ -3788,13 +3955,24 @@ export async function createVersionedFanApi (knex, { storage = storageMode.mode,
 
 // A second versioned parent of items, keyed by their groupId too, added to a running API: once it is, a write that moves
 // an item between groups advances the revisions of the teams with those ids as well.
-export async function addVersionedTeams (knex, api) {
+// AnyAPI storage refuses this hasMany, as a belongsTo links to the type it names; `target` may name a resource not yet added.
+export async function addVersionedTeams (knex, api, { target = 'items' } = {}) {
   await api.addResource('teams', {
     schema: { id: { type: 'id' }, name: { type: 'string', required: true }, revision: { type: 'string', required: true } },
-    relationships: { items: { type: 'hasMany', target: 'items', foreignKey: 'groupId' } },
+    relationships: { [target]: { type: 'hasMany', target, foreignKey: 'groupId' } },
     versionField: 'revision',
     tableName: 'conformance_teams'
   })
   await api.resources.teams.createKnexTable()
   mapTable(knex, api, 'conformance_teams', 'teams')
+}
+
+// Crates keyed by the groups they belong to, for a hasMany on crates declared before them.
+export async function addGroupKeyedCrates (knex, api) {
+  await api.addResource('crates', {
+    schema: { id: { type: 'id' }, groupId: { type: 'id', belongsTo: 'groups', as: 'group', nullable: true } },
+    tableName: 'conformance_crates'
+  })
+  await api.resources.crates.createKnexTable()
+  mapTable(knex, api, 'conformance_crates', 'crates')
 }

@@ -16,9 +16,11 @@ Node 24 or later is required; verification runs on Node 24 only.
 | Combination | Verification and limits |
 | --- | --- |
 | SQLite through `better-sqlite3` | Verified with SQLite 3.49.2. Ordering helpers require SQLite 3.30 or later. Concurrent writers can fail with busy/snapshot conflicts; the library does not make SQLite a multi-writer database. |
-| PostgreSQL through `pg` | Verified on PostgreSQL 16. Native precision, constraints, transaction visibility and failure paths have dedicated checks. |
-| MySQL through `mysql2` | Verified on MySQL 8. DDL can implicitly commit and is not treated as an atomic rollbackable migration. |
-| MariaDB, MSSQL, Oracle and other Knex clients | Unverified, including dialects with branches in capability helpers. Those branches are not a support guarantee. |
+| PostgreSQL through `pg` | Verified by `npm run test:databases:proven` (PostgreSQL 18 for the 3.0 features) and in CI on PostgreSQL 16. Native precision, constraints, transaction visibility and failure paths have dedicated checks. |
+| MariaDB through `mysql2` | Verified by `npm run test:databases:proven` on MariaDB 11.4. DDL can implicitly commit and is not treated as an atomic rollbackable migration. |
+| MySQL through `mysql2` | Supported in code and run by a CI job on MySQL 8, but not proven yet: the test environment has no MySQL server. It shares MariaDB's code paths except the `insertId` read-back below. DDL can implicitly commit. |
+| MSSQL, Oracle and other Knex clients | Unverified, including dialects with branches in capability helpers. Those branches are not a support guarantee. |
+| Knex's `postgres` and `sqlite` aliases, or a client given as a class | Refused when the storage plugin is installed: name the client `pg` or `sqlite3` (the library tells databases apart by the client name). |
 
 The library does not ship a generic remote-service or NoSQL CRUD backend. See
 [custom data sources](14-custom-resource-methods.md) for the distinction between
@@ -61,6 +63,9 @@ loss through driver Date conversion. Caller-owned raw queries retain their own
 driver parsing behavior.
 
 Native PostgreSQL/MySQL time/dateTime columns accept declared precision 0–6.
+A `time` value with more than 6 fractional digits is refused there
+(`storage_precision`); SQLite and AnyAPI storage keep temporal values as text and
+store it as given. Keep `time` values to 6 digits when a resource may change storage.
 New columns default to precision 6; existing columns require a reviewed migration.
 MySQL native DATE/DATETIME writes reject years below 1000. Custom text mappings
 and synchronous serializers can support different storage representations, but
@@ -141,7 +146,7 @@ resource invalidations, not a durable event log or exactly-once delivery system;
 see the [Socket.IO contract](28-socketio.md).
 
 [Positioning](31-positioning.md) uses transaction-owned coordinator rows and has
-separate-connection insertion/move/rollback coverage on PostgreSQL and MySQL in
-both storage modes. Writes to one positioned resource are serialized. SQLite
+separate-connection insertion/move/rollback coverage on PostgreSQL and MariaDB
+(and MySQL in CI) in both storage modes. Writes to one positioned resource are serialized. SQLite
 busy conflicts and stale PostgreSQL snapshots can still require an application
 retry; column collation and offline imports remain application responsibilities.

@@ -6,8 +6,8 @@
 // MariaDB under REPEATABLE READ it answers from the transaction's snapshot,
 // fixed at its first plain read, so the lock would decide visibility from
 // membership or grant rows as they were then. So every such SELECT, at any
-// depth (in a join's ON clause too), takes FOR SHARE (LOCK IN SHARE MODE on
-// MySQL and MariaDB): a locking
+// depth (in a join's ON clause too, and in a set operation's SELECTs), takes
+// FOR SHARE (LOCK IN SHARE MODE on MySQL and MariaDB): a locking
 // read of the rows the decision reads, which reads them as last committed,
 // waits for a transaction that is changing them, and keeps them unchanged
 // until the transaction ends. Shared, not exclusive: two lock reads that read
@@ -54,22 +54,23 @@ function lockable (builder, family) {
  * view's builder is copied, never the view, which refuses lock calls.
  * @param {any} builder @param {string} family
  */
-function lockedCopy (builder, family) {
+function lockedCopy (builder, family, own = true) {
   let plain = builder
   for (let viewed = readOnlyViewTarget(plain); viewed; viewed = readOnlyViewTarget(plain)) plain = viewed
   const copy = plain.clone()
-  lockSelect(copy, family)
+  lockSelect(copy, family, own)
   return copy
 }
 
 /**
  * Locks a SELECT this module owns (a copy, or the builder Knex built for a
- * callback): its own lock clause unless it already has one, then every
- * SELECT nested in its conditions and its FROM and JOIN sources.
- * @param {any} builder @param {string} family
+ * callback): its own lock clause unless it already has one (or `own` is
+ * false), then every SELECT nested in its conditions and its FROM and JOIN
+ * sources.
+ * @param {any} builder @param {string} family @param {boolean} [own]
  */
-function lockSelect (builder, family) {
-  if (!builder._single.lock && lockable(builder, family)) builder.forShare()
+function lockSelect (builder, family, own = true) {
+  if (own && !builder._single.lock && lockable(builder, family)) builder.forShare()
   if (isBuilder(builder._single.table)) builder._single = { ...builder._single, table: lockedCopy(builder._single.table, family) }
   lockNested(builder, family)
 }
@@ -94,8 +95,29 @@ function lockNested (builder, family) {
       }
     } else if (statement.grouping === 'with') {
       statements[index] = { ...statement, value: lockedValue(statement.value, family) }
+    } else if (COMBINES.has(statement.grouping)) {
+      // A set operation's other SELECT takes no lock clause (see lockable); those nested in it do.
+      statements[index] = { ...statement, value: setMember(statement.value, family) }
     }
   }
+}
+
+/**
+ * A set operation's other SELECT (a builder or a callback), copied so that the
+ * SELECTs nested in it lock; any other value as it is.
+ * @param {unknown} value @param {string} family
+ * @returns {any}
+ */
+function setMember (value, family) {
+  if (typeof value === 'function') {
+    /** @this {any} */
+    return function lockedSetMember (/** @type {unknown[]} */ ...args) {
+      const result = value.apply(this, args)
+      lockSelect(this, family, false)
+      return result
+    }
+  }
+  return isBuilder(value) ? lockedCopy(value, family, false) : value
 }
 
 /**

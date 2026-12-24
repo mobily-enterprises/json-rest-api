@@ -155,7 +155,7 @@ export async function advanceResourceVersion ({ scopeName, context, helpers, exp
   if (expectedVersion !== undefined) {
     // Revision tokens use byte equality, independent of column collation.
     const client = context.transaction.client.config.client
-    if (client === 'pg') {
+    if (client === 'pg' || client === 'postgresql') {
       query.whereRaw("convert_to(??, 'UTF8') = convert_to(?, 'UTF8')", [column, expectedVersion])
     } else if (client === 'mysql2' || client === 'mysql') {
       query.whereRaw('CAST(?? AS BINARY) = CAST(? AS BINARY)', [column, expectedVersion])

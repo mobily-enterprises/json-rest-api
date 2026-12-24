@@ -36,6 +36,14 @@ try {
     }
   }
   assert.deepEqual(missingDocTargets, [], 'Packed documentation inline links must target included files')
+  const missingDocImports = []
+  for (const file of packed.files.filter(file => file.path.endsWith('.md'))) {
+    const source = await readFile(path.join(installed, file.path), 'utf8')
+    for (const match of source.matchAll(/from ['"]json-rest-api\/([^'"]+)['"]/g)) {
+      if (!expectedFiles.has(match[1])) missingDocImports.push(`${file.path}: json-rest-api/${match[1]}`)
+    }
+  }
+  assert.deepEqual(missingDocImports, [], 'Packed documentation imports of json-rest-api/<path> must name included files')
   // Only dependencies are shared; the library itself must resolve to the tarball.
   await symlink(path.join(root, 'node_modules'), path.join(installed, 'node_modules'), 'dir')
   await symlink(path.join(root, 'node_modules/@types'), path.join(modules, '@types'), 'dir')

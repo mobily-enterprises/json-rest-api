@@ -5,6 +5,7 @@ import { unwrapQueryBuilderState } from './query-builder-utils.js'
 import { RestApiResourceError, RestApiValidationError } from '../../../../lib/rest-api-errors.js'
 import { resolveSortField } from './query-field-sort-helpers.js'
 import { databaseIdentityExpression } from '../querying-writing/database-value-normalizers.js'
+import { databaseFamily } from '../querying-writing/database-capabilities.js'
 
 const referenceVisibility = Symbol('referenceVisibility')
 // Text operators match the value as written. LIKE gives %, _ and its escape
@@ -187,7 +188,7 @@ export function applyWhereForOperator ({ builder, columnRef, operator, value, kn
 
   // Text search operators
   if (textSearch) {
-    const textColumn = knex.client.config.client === 'pg' ? knex.raw('cast(?? as text)', [columnRef]) : columnRef
+    const textColumn = databaseFamily(knex) === 'pg' ? knex.raw('cast(?? as text)', [columnRef]) : columnRef
     const prefix = op === 'startswith' ? '' : '%'
     const suffix = op === 'endswith' ? '' : '%'
     builder[or ? 'orWhereRaw' : 'whereRaw']('?? like ? escape ?', [textColumn, `${prefix}${escapeLikeText(String(firstVal))}${suffix}`, LIKE_ESCAPE])
@@ -345,16 +346,6 @@ export const polymorphicFiltersHook = async (hookParams, dependencies) => {
           }
 
           if (!foreignKeyField) {
-            // Check relationships for hasOne
-            const currentRelationships = scopes[currentScope].vars.schemaInfo.schemaRelationships
-            const rel = currentRelationships?.[relationshipName]
-            if (rel?.hasOne) {
-              // Handle hasOne - more complex
-              throw new Error(
-                'Cross-table polymorphic search through hasOne relationships not yet supported'
-              )
-            }
-
             throw new Error(
               `Cannot resolve relationship '${relationshipName}' in path '${targetFieldPath}' for scope '${currentScope}'`
             )

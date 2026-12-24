@@ -341,3 +341,9 @@ evolutionCase('keeps managed re-registration out of the global descriptor cache 
   registry.invalidateDescriptor('field_evolution', 'items')
   assert.equal((await descriptor()).schema.extra.type, 'string')
 })
+
+evolutionCase('names the stored field behind each belongsTo alias in the descriptor', async ({ descriptor }) => {
+  const { belongsTo } = await descriptor()
+  assert.equal(belongsTo.group.field, 'group_id')
+  assert.equal(belongsTo.group.target, 'groups')
+}, { fields: { group_id: { type: 'id', belongsTo: 'groups', as: 'group', nullable: true } } })

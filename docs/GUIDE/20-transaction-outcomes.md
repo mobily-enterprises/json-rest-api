@@ -186,11 +186,12 @@ operation can report pending and its owner later report rolledBack. Later
 confirmation belongs to the owner's completion result; do not mutate previously
 reported failures or their causes to rewrite that history.
 
-An atomic batch has one transaction outcome. A non-atomic batch has separate
-outcomes for its entries; it must not claim one shared committed/rolledBack
-outcome from aggregate success counts. Its `meta.failed` counts rejected calls,
-including possible post-commit failures. Each rejected entry carries its own
-outcome; mixed results do not introduce a sixth transaction state.
+A many-row write, and each bulk route, is all or nothing: one operation with one
+transaction outcome for all its rows. The 2.x non-atomic batches, with an
+outcome per entry and `meta.failed`, were removed in 3.0. An application that
+loops over single writes gets one outcome per write and must not claim one
+shared committed/rolledBack outcome for the loop; mixed results do not
+introduce a sixth transaction state.
 
 None of these states is a general retry instruction. Repeating a committed or
 unknown write can duplicate effects. Pending work belongs to its owner. Even a

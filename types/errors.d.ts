@@ -43,7 +43,8 @@ export class RestApiWriteError extends RestApiError {
 export class RestApiValidationError extends RestApiError {
   constructor(message: string, options?: { fields?: string[]; violations?: ValidationViolation[] })
   code: 'REST_API_VALIDATION'
-  type: 'rest_api_validation'
+  // RestApiLockOutsideTransactionError narrows it to its own type.
+  type: 'rest_api_validation' | 'rest_api_lock_outside_transaction'
   details: { fields: string[]; violations: ValidationViolation[] }
   toJSON(): SerializedError & Pick<RestApiValidationError, 'code' | 'type' | 'details'>
 }
@@ -152,6 +153,7 @@ export class RestApiBulkInsertIdsError extends RestApiError {
 
 export class RestApiLockOutsideTransactionError extends RestApiValidationError {
   constructor(options?: { resourceType?: string; operation?: string })
+  type: 'rest_api_lock_outside_transaction'
 }
 
 export class RestApiScopedQueryReadOnlyError extends RestApiError {

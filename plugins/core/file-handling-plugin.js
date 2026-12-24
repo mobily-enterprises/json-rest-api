@@ -99,6 +99,25 @@ export const FileHandlingPlugin = {
       return fileFields
     }
 
+    // File field settings fail the resource's registration, not its uploads.
+    addHook('schema:compiled', 'validate-file-fields', {}, ({ context }) => {
+      for (const [fieldName, fieldConfig] of Object.entries(context.schemaInfo.schemaStructure)) {
+        if (fieldConfig?.type !== 'file') continue
+        const where = `file field '${fieldName}' in resource '${context.scopeName}'`
+        if (fieldConfig.maxSize !== undefined) {
+          try {
+            parseSize(fieldConfig.maxSize)
+          } catch (error) {
+            throw new Error(`Invalid maxSize of ${where}: ${error.message}. Use bytes or a size such as '10mb' (b, kb, mb, gb).`)
+          }
+        }
+        const { accepts } = fieldConfig
+        if (accepts !== undefined && (!Array.isArray(accepts) || !accepts.every(pattern => typeof pattern === 'string'))) {
+          throw new Error(`Invalid accepts of ${where}: use an array of MIME types such as ['image/*', 'application/pdf'], or ['*'].`)
+        }
+      }
+    })
+
     const processFiles = async (scopeName, params, context) => {
       const fileFields = getFileFields(scopeName)
       if (fileFields.length === 0) return
@@ -147,13 +166,15 @@ export const FileHandlingPlugin = {
 
           // Validate mime type
           if (fieldConfig.accepts[0] !== '*') {
+            // A detector may leave the type out; no pattern then matches.
+            const mimetype = typeof file.mimetype === 'string' ? file.mimetype : ''
             const acceptable = fieldConfig.accepts.some(pattern => {
               if (pattern.endsWith('/*')) {
                 // e.g., 'image/*'
                 const prefix = pattern.slice(0, -2)
-                return file.mimetype.startsWith(prefix + '/')
+                return mimetype.startsWith(prefix + '/')
               }
-              return file.mimetype === pattern
+              return mimetype === pattern
             })
 
             if (!acceptable) {
@@ -259,6 +280,7 @@ export const FileHandlingPlugin = {
  */
 function parseSize (size) {
   if (typeof size === 'number' && Number.isFinite(size) && size >= 0) return size
+  if (typeof size !== 'string') throw new Error(`Invalid size format: ${String(size)}`)
   const units = {
     b: 1,
     kb: 1024,

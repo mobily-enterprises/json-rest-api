@@ -25,12 +25,47 @@ export interface AnyapiRegistryOptions {
   cacheSize?: number
 }
 
+export interface AnyapiTransactionOptions {
+  transaction?: Knex.Transaction
+}
+
+// A resource's stored mapping: its fields' slots, relationships and schema version.
+export type AnyapiDescriptor = Record<string, unknown>
+
+export interface AnyapiResourceRegistration {
+  tenant: string
+  resource: string
+  schema: Record<string, unknown>
+  relationships?: Record<string, unknown>
+  canonicalFieldMap?: Record<string, unknown> | null
+  idProperty?: string
+  // The uncompiled declaration stored for servers that load the resource.
+  declaration?: Record<string, unknown>
+}
+
+export interface AnyapiFieldAllocation {
+  definition: Record<string, unknown>
+  declaration?: Record<string, unknown>
+  // An explicit slot column, such as 'string_3'.
+  canonicalField?: string | Record<string, unknown>
+}
+
 /** Canonical metadata shared by tenant APIs that use one Knex instance. */
 export class AnyapiRegistry {
   constructor(options: AnyapiRegistryOptions)
   readonly knex: Knex
   readonly cacheSize: number
   ensureSchema(options?: AnyapiSchemaOptions): Promise<void>
+  getCapabilities(log?: AnyapiRegistryOptions['log']): Promise<Record<string, unknown>>
+  // The slot columns any_records has, by pool, indexed ones under `indexed`.
+  getSlotPools(options?: { db?: Knex | Knex.Transaction; refresh?: boolean }): Promise<Record<string, unknown>>
+  register(definition: AnyapiResourceRegistration, options?: AnyapiTransactionOptions): Promise<{ descriptor: AnyapiDescriptor; changed: boolean }>
+  registerResource(definition: AnyapiResourceRegistration, options?: AnyapiTransactionOptions): Promise<AnyapiDescriptor>
+  allocateField(params: { tenant: string; resource: string; fieldName: string } & AnyapiFieldAllocation, options?: AnyapiTransactionOptions): Promise<AnyapiDescriptor>
+  // Several fields under one lock and one schema version.
+  allocateFields(params: { tenant: string; resource: string; fields: Record<string, AnyapiFieldAllocation>; searchSchema?: Record<string, unknown> }, options?: AnyapiTransactionOptions): Promise<AnyapiDescriptor>
+  getDescriptor(tenant: string, resource: string, options?: AnyapiTransactionOptions & { bypassCache?: boolean }): Promise<AnyapiDescriptor | null>
+  listResources(tenant?: string): Promise<Array<{ tenant: string; resource: string }>>
   getSchemaVersion(tenant: string, resource: string, options?: { transaction?: Knex.Transaction }): Promise<number | null>
   // Retired fields keep their slots and values and reject new writes.
   retireFields(params: { tenant: string; resource: string; fields: string[] }, options?: { transaction?: Knex.Transaction }): Promise<Record<string, unknown>>

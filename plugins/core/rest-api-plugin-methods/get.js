@@ -13,7 +13,7 @@ import { getRequestContracts, validateRequestContractOrThrow } from '../lib/quer
 import { requireExistingResourceId } from '../lib/querying-writing/resource-id-normalization.js'
 import { validateRequestedIncludes, filterToOneResponseLinkage, snapshotReadRecord } from './common.js'
 import { assertBlobReads } from '../lib/querying-writing/blob-fields.js'
-import { queryConstraint, readsLockedRows } from '../lib/querying/query-constraint.js'
+import { linkageOf, queryConstraint, readsLockedRows } from '../lib/querying/query-constraint.js'
 
 /**
  * Read one resource using params.id and params.queryParams. Missing resources
@@ -52,6 +52,7 @@ export default async function getMethod ({
   // A write's read-back names the record its transaction has locked (`locked`),
   // so the record is read as the transaction's locking reads see it.
   callerContext[queryConstraint] = params[queryConstraint]
+  callerContext[linkageOf] = params[linkageOf]
 
   callerContext.scopeName = scopeName
   const context = /** @type {ReadContext<Resource>} */ (callerContext)
@@ -169,7 +170,8 @@ export default async function getMethod ({
 
   await runHooks('finish')
   await runHooks('finishGet')
-  await filterToOneResponseLinkage(context, scopes, hookNames)
+  // A record read as locked has its links checked as locked too.
+  await filterToOneResponseLinkage(context, scopes, hookNames, { locked })
 
   // Enrichers and finish hooks run after the database pass and may introduce
   // native values. Reassert the public temporal contract at the return boundary.

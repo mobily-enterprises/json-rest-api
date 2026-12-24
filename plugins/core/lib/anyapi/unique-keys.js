@@ -6,6 +6,7 @@
 
 import { normalizeRows } from '../dbIntrospection.js'
 import { databaseFamily } from '../querying-writing/database-capabilities.js'
+import { RestApiUniqueViolationError } from '../../../../lib/rest-api-errors.js'
 
 export const UNIQUE_KEY_COUNT = 5
 export const UNIQUE_SCOPE_SLOTS = 3
@@ -46,9 +47,20 @@ export const defineUniqueKeyTable = (table) => {
   table.unique(['tenant_id', 'resource', 'field_name'], 'any_unique_keys_resource_field_unique')
 }
 
+// PostgreSQL's lower() follows the database's LC_CTYPE, which in a C-locale
+// database lowers A-Z only. Through a collation of its own the fold is the
+// same on every database: the builtin C.UTF-8 (PostgreSQL 17+), else ICU's root.
+const PG_FOLD_COLLATIONS = ['pg_c_utf8', 'und-x-icu']
+/**
+ * @param {string | null} collation
+ * @param {string} value
+ */
+const pgFold = (collation, value) => collation ? `lower(${value} COLLATE pg_catalog."${collation}")` : `lower(${value})`
+
 // PostgreSQL reads any slot by name from the row as JSON, so its function
-// never changes with the layout.
-const PG_FUNCTION_BODY = `
+// never changes with the layout, only with the fold.
+/** @param {string | null} collation */
+const pgFunctionBody = collation => `
 DECLARE
   m record;
   doc jsonb;
@@ -63,7 +75,7 @@ ${keyIndexes.map(index => `  NEW.unique_key_${index} := NULL;`).join('\n')}
     v := nullif(doc ->> m.value_slot, '');
     IF v IS NOT NULL AND m.live_slot IS NOT NULL AND doc ->> m.live_slot IS NOT NULL THEN v := NULL; END IF;
     IF v IS NOT NULL THEN
-      IF m.ignore_case THEN v := lower(v); END IF;
+      IF m.ignore_case THEN v := ${pgFold(collation, 'v')}; END IF;
       s := '';
 ${scopeIndexes.map(index => `      IF m.scope_slot_${index} IS NOT NULL THEN
         part := doc ->> m.scope_slot_${index};
@@ -143,17 +155,46 @@ BEGIN
 END`
 }
 
+const PG_INSTALLED_BODY = "(select p.prosrc from pg_proc p where p.proname = 'any_records_unique_keys' and pg_function_is_visible(p.oid) limit 1)"
+/** @param {string | null | undefined} body */
+const pgCollationOf = body => PG_FOLD_COLLATIONS.find(collation => body?.includes(pgFold(collation, 'v'))) ?? null
+
+// Keys of case-insensitive fields, recomputed by the trigger after its fold changed.
+const refoldKeys = async (trx) => {
+  const mappings = await trx('any_unique_keys').where({ ignore_case: true })
+  if (!mappings.length) return
+  try {
+    // In a savepoint, so the transaction can still find the shared value after the refusal.
+    await trx.transaction(savepoint => savepoint('any_records')
+      .whereIn(['tenant_id', 'resource'], mappings.map(row => [row.tenant_id, row.resource]))
+      .update(Object.fromEntries([...new Set(mappings.map(row => uniqueKeyColumn(Number(row.key_index))))].map(column => [column, null]))))
+  } catch (error) {
+    const keyIndex = violatedUniqueKey(error)
+    for (const mapping of mappings.filter(row => Number(row.key_index) === keyIndex)) {
+      const value = await findDuplicateValue(trx, mapping)
+      if (value !== null) throw new RestApiUniqueViolationError({ resourceType: mapping.resource, field: mapping.field_name, value })
+    }
+    throw error
+  }
+}
+
 const ensurePgTrigger = async (knex) => {
-  const [installed] = normalizeRows(await knex.raw(`select p.prosrc as body,
+  const [installed] = normalizeRows(await knex.raw(`select ${PG_INSTALLED_BODY} as body,
       exists (select 1 from pg_trigger t join pg_class c on c.oid = t.tgrelid
-        where c.relname = 'any_records' and t.tgname = 'any_records_unique_keys' and not t.tgisinternal) as attached
-    from pg_proc p where p.proname = 'any_records_unique_keys'`))
-  if (installed?.body === PG_FUNCTION_BODY && installed.attached) return
+        where c.relname = 'any_records' and t.tgname = 'any_records_unique_keys' and not t.tgisinternal) as attached,
+      (select collname from pg_collation where collname in (${PG_FOLD_COLLATIONS.map(() => '?').join(', ')})
+        and collencoding in (-1, (select encoding from pg_database where datname = current_database()))
+        order by collname <> ? limit 1) as collation`, [...PG_FOLD_COLLATIONS, PG_FOLD_COLLATIONS[0]]))
+  const body = pgFunctionBody(installed.collation ?? null)
+  if (installed.body === body && installed.attached) return
   // Servers that start together all run this; the definitions are the same.
   await knex.transaction(async (trx) => {
     await trx.raw("select pg_advisory_xact_lock(hashtext('json-rest-api:any_records_unique_keys'))")
-    await trx.raw(`create or replace function any_records_unique_keys() returns trigger language plpgsql as $jra$${PG_FUNCTION_BODY}$jra$`)
+    // Read again under the lock: the server that held it may have replaced the function.
+    const [{ body: previous }] = normalizeRows(await trx.raw(`select ${PG_INSTALLED_BODY} as body`))
+    await trx.raw(`create or replace function any_records_unique_keys() returns trigger language plpgsql as $jra$${body}$jra$`)
     await trx.raw('create or replace trigger any_records_unique_keys before insert or update on any_records for each row execute function any_records_unique_keys()')
+    if (previous && pgCollationOf(previous) !== pgCollationOf(body)) await refoldKeys(trx)
   })
 }
 
@@ -199,7 +240,8 @@ const ensureSqliteTriggers = async (knex, columns) => {
 /**
  * Installs the triggers that fill the key columns, or replaces them when the
  * slot columns they read changed. PostgreSQL's reads every slot by name, so
- * only MySQL's and SQLite's depend on the layout.
+ * only MySQL's and SQLite's depend on the layout; PostgreSQL's changes with the
+ * collations the server has, and then recomputes the case-insensitive keys.
  * @param {import('knex').Knex} knex
  * @param {Iterable<string>} columns The columns of any_records.
  */
@@ -210,6 +252,14 @@ export const ensureUniqueKeyTriggers = async (knex, columns) => {
   if (kind === 'mysql') return ensureMysqlTriggers(knex, columns)
   return ensureSqliteTriggers(knex, columns)
 }
+
+/**
+ * The field and value slot a resource's unique key reads, or undefined.
+ * @param {import('knex').Knex | import('knex').Knex.Transaction} db
+ * @param {{ tenant: string, resource: string, keyIndex: number }} key
+ */
+export const readUniqueKeyMapping = (db, { tenant, resource, keyIndex }) =>
+  db('any_unique_keys').where({ tenant_id: tenant, resource, key_index: keyIndex }).first('field_name', 'value_slot')
 
 /**
  * The key column a database error says a write broke (1..UNIQUE_KEY_COUNT),
@@ -240,12 +290,16 @@ export const findDuplicateValue = async (db, mapping) => {
   const text = TEXT_SLOT.test(value)
   // MySQL compares strings by collation, which also folds accents: compare bytes, as the key's hash does.
   const exact = sql => kind === 'mysql' ? `cast(${sql} as binary)` : sql
+  // Folded as the installed trigger folds, so the query finds what its keys refused.
+  const fold = kind === 'pg' && mapping.ignore_case
+    ? pgFold(pgCollationOf(normalizeRows(await db.raw(`select ${PG_INSTALLED_BODY} as body`))[0]?.body), '??')
+    : 'lower(??)'
   const scope = scopeIndexes.map(index => mapping[`scope_slot_${index}`]).filter(Boolean)
   const query = db('any_records')
     .where({ tenant_id: mapping.tenant_id, resource: mapping.resource })
     .whereNotNull(value)
     .select(db.raw('min(??) as value', [value]))
-    .groupByRaw([...scope.map(() => exact('??')), exact(mapping.ignore_case ? 'lower(??)' : '??')].join(', '), [...scope, value])
+    .groupByRaw([...scope.map(() => exact('??')), exact(mapping.ignore_case ? fold : '??')].join(', '), [...scope, value])
     .havingRaw('count(*) > 1')
     // Several values can be shared; the smallest is named, the same on every database.
     .orderBy('value')

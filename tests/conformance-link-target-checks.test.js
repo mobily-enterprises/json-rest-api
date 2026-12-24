@@ -15,6 +15,16 @@ const tables = { lc_items: 'lc_items', lc_owners: 'lc_owners', lc_tags: 'lc_tags
 // on connections that turn them on, so there the link is still checked.
 const foreignKeyChecks = !storageMode.isAnyApi() && databaseClient !== 'better-sqlite3'
 
+// The database's own foreign key error, anywhere in the error's cause chain:
+// PostgreSQL's SQLSTATE 23503, MySQL's and MariaDB's ER_NO_REFERENCED_ROW_2.
+const foreignKeyViolation = error => {
+  const chain = []
+  for (let current = error; current && !chain.includes(current); current = current.cause) chain.push(current)
+  assert.ok(chain.some(current => ['23503', 'ER_NO_REFERENCED_ROW_2'].includes(current.code)),
+    chain.map(current => `${current.name} ${current.code}: ${current.message}`).join(' <- '))
+  return true
+}
+
 const createFixture = apiOptions => createConformanceFixture({ createApi: createLinkCheckApi, apiOptions, tables })
 
 // Every statement a call runs, as { sql, bindings }.
@@ -132,7 +142,7 @@ describe(`Link target checks on writes (${storageMode.mode})`, () => {
 
   it('leaves a missing target to the foreign key in a system context: the write fails and writes nothing', async () => {
     const rejected = post(item(1, 999, 1), createSystemContext('link check test'))
-    if (foreignKeyChecks) await assert.rejects(rejected)
+    if (foreignKeyChecks) await assert.rejects(rejected, foreignKeyViolation)
     else await assert.rejects(rejected, missing('lc_owners', '999'))
     assert.equal(await fixture.count('lc_items'), 0)
   })

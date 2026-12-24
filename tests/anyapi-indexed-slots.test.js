@@ -86,6 +86,22 @@ layoutCase('new tables carry indexed slots and tenant-scoped indexes', async (kn
   await assert.rejects(ensureAnyApiSchema(knex, { indexedSlots: { json: 1 } }), /Unknown AnyAPI indexed slot pool 'json'/)
 })
 
+layoutCase('logical IDs are filled in one statement, once, when the column is added', async (knex) => {
+  await ensureAnyApiSchema(knex)
+  // The layout from before logical IDs: no column, no unique index, rows without one.
+  await knex.schema.alterTable('any_records', table => table.dropUnique([], 'any_records_tenant_resource_logical_id_unique'))
+  await knex.raw('alter table ?? drop column ??', ['any_records', 'logical_id'])
+  await knex('any_records').insert([1, 2, 3].map(() => ({ tenant_id: tenant, resource: 'legacy' })))
+
+  const upgrade = await capture(knex, () => ensureAnyApiSchema(knex))
+  assert.equal(upgrade.filter(({ sql }) => /^\s*update\b/i.test(sql) && /logical_id/.test(sql)).length, 1)
+  const rows = await knex('any_records').orderBy('id').select('id', 'logical_id')
+  assert.deepEqual(rows.map(row => row.logical_id), rows.map(row => String(row.id)))
+
+  const restart = await capture(knex, () => ensureAnyApiSchema(knex))
+  assert.deepEqual(restart.filter(({ sql }) => /logical_id\W*\s+is\s+null/i.test(sql)), [], 'a start never scans for missing logical IDs again')
+})
+
 layoutCase('indexed fields take indexed slots and keep them', async (knex) => {
   const fields = {
     code: { type: 'string', nullable: true, indexed: true, search: true },

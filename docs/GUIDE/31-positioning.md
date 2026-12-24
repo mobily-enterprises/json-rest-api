@@ -12,7 +12,8 @@ groups, such as sortable lists and drag-and-drop interfaces.
 Position allocation is coordinated by the database and participates in the
 resource operation's managed transaction. Separate-connection tests cover
 concurrent inserts, moves, group changes, rollback and earlier transaction
-snapshots on PostgreSQL and MySQL, in both ordinary and canonical storage.
+snapshots on PostgreSQL and MariaDB (MySQL in CI), in both ordinary and
+canonical storage.
 SQLite reports a busy/snapshot conflict when another connection holds its write
 lock; it does not silently allocate the same key.
 
@@ -145,7 +146,8 @@ that enabling `autoIndex` created an index.
 participates. The old no-op `api.positioning.reorder()` helper has been removed;
 use resource PATCH operations inside one `api.transaction`. Positions are
 computed per row against their neighbours, so [many-row writes](27-many-row-writes.md)
-refuse to create positioned records or to change positions.
+refuse to create positioned records, to change positions, or to change a
+grouping field (a row moved to another group needs a position there).
 The formerly inert `rebalanceThreshold` option now rejects.
 
 There is no automatic rebalancing. Keys that exceed the tighter of the schema's
@@ -153,7 +155,9 @@ There is no automatic rebalancing. Keys that exceed the tighter of the schema's
 database cannot silently truncate a newly allocated key. The
 `rebalancePositions()` utility calculates replacement keys in memory; it does
 not persist them. `getUnpositionedItems()` and `assignInitialPositions()` support
-offline data migrations, using actual fractional-key validation.
+offline data migrations, using actual fractional-key validation. The package root
+does not export these utilities; import them from
+`json-rest-api/plugins/core/lib/fractional-positioning.js`.
 
 ## Concurrency and transaction boundaries
 

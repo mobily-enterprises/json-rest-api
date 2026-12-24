@@ -100,6 +100,18 @@ export const buildJoinChain = async (scopes, log, fromScopeName, targetPath, sea
     const hasEstablishedPath = Object.values(currentRelationships || {}).some(rel => rel.type === 'hasMany' && rel.target === targetScope) ||
       Object.values(currentSchema.structure).some(field => field.belongsTo === targetScope)
 
+    // Path segments name resources, so a resource reached two ways cannot say which one to join.
+    const candidates = [
+      ...Object.entries(currentRelationships || {})
+        .filter(([relName, relDef]) => (relDef.type === 'hasMany' && relDef.target === targetScope) ||
+          (relDef.type === 'manyToMany' && (relDef.target || relName) === targetScope && !hasEstablishedPath))
+        .map(([relName]) => relName),
+      ...Object.entries(currentSchema.structure).filter(([, field]) => field.belongsTo === targetScope).map(([fieldName]) => fieldName)
+    ]
+    if (candidates.length > 1) {
+      throw new Error(`Ambiguous cross-table path '${targetPath}' from '${currentScope}': ${candidates.join(', ')} reach '${targetScope}'`)
+    }
+
     if (currentRelationships) {
       for (const [relName, relDef] of Object.entries(currentRelationships)) {
         const matchesHasMany = relDef.type === 'hasMany' && relDef.target === targetScope

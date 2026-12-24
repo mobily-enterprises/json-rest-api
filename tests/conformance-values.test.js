@@ -154,6 +154,29 @@ describe(`Shared value and write conformance (${storageMode.mode})`, () => {
     }
   }
 
+  for (const format of ['jsonapi', 'plain']) {
+    it(`PUT refuses to clear a stored belongs-to it omits (${format})`, async () => {
+      const group = await fixture.seed('groups', { name: 'Group' })
+      const attributes = { name: 'Linked', note: 'kept', rank: 3, active: true, score: 2 }
+      const item = await fixture.seed('items', attributes, { group: { data: { type: 'groups', id: group.id } } })
+      // Every attribute, and no relationships member at all.
+      const replacement = { ...attributes, name: 'Replaced' }
+      await assert.rejects(items.put(format === 'plain'
+        ? { id: item.id, format, data: { id: item.id, ...replacement } }
+        : { id: item.id, format, document: { data: { type: 'items', id: item.id, attributes: replacement } } }
+      ), error => {
+        assert.equal(error.code, 'REST_API_VALIDATION', error.message)
+        assert.deepEqual(error.details.violations.map(violation => [violation.field, violation.rule]), [
+          ['data.relationships.group.data.id', 'complete_replacement']
+        ])
+        return true
+      })
+      const stored = await items.get({ id: item.id, format: 'jsonapi' })
+      assert.equal(stored.data.attributes.name, 'Linked')
+      assert.equal(stored.data.relationships.group.data.id, group.id)
+    })
+  }
+
   it('creates through PUT, replaces attributes and deletes the resulting record', async () => {
     const id = '701'
     const group = await fixture.seed('groups', { name: 'Group' })

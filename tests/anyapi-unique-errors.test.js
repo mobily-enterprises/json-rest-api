@@ -91,6 +91,18 @@ describe(`AnyAPI unique violations (${databaseClient})`, () => {
     }
   })
 
+  it('generates an ID no client chose, even where a client chose the next row number', async () => {
+    const generated = Number((await post({ phone: 'generated' })).data.id)
+    // The explicit write takes the next row number, so the following generated ID would be generated + 2.
+    const chosen = String(generated + 2)
+    await api.resources.contacts.post({ document: { data: { type: 'contacts', id: chosen, attributes: { phone: 'chosen' } } } })
+    const next = await post({ phone: 'next' })
+    assert.notEqual(next.data.id, chosen)
+    assert.equal((await api.resources.contacts.get({ id: next.data.id })).data.attributes.phone, 'next')
+    assert.equal((await api.resources.contacts.get({ id: chosen })).data.attributes.phone, 'chosen')
+    assert.equal(Number(await knex('any_records').where({ resource: 'contacts' }).count({ count: '*' }).first().then(row => row.count)), 3)
+  })
+
   it('refuses upserts on MySQL and MariaDB, and reports a clash inside one elsewhere', async () => {
     const upsert = () => api.resources.contacts.postMany({
       data: [{ id: '900', email: 'ann@example.com' }], onConflict: { keys: ['id'], action: 'merge', merge: ['email'] }

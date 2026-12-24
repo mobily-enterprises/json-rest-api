@@ -420,9 +420,10 @@ const hasStaticDefault = (definition = {}) => (
 )
 
 function normalizeDesiredColumn (tableContext, fieldName, definition, options = {}) {
+  // A primary key column is never null, declared required or not.
   const nullable = definition.nullable === true
     ? true
-    : !(definition.required === true || definition.nullable === false)
+    : !(definition.required === true || definition.nullable === false || definition.primary === true)
   const shape = normalizeColumnShape(definition)
 
   return {
@@ -801,7 +802,8 @@ function buildColumnBuilderCode (columnName, definition, options = {}) {
   }
 
   if (options.alter === true) {
-    line += '.alter()'
+    // PostgreSQL's alter drops NOT NULL first, which a primary key column refuses.
+    line += definition.primary === true ? '.alter({ alterNullable: false })' : '.alter()'
   }
 
   return line
@@ -983,7 +985,7 @@ function createEmptyDiffPlan () {
   }
 }
 
-function assertNoTopLevelTableMetadata (schemaLike, helperName) {
+export function assertNoTopLevelTableMetadata (schemaLike, helperName) {
   const metadataKeys = ['indexes', 'foreignKeys', 'checkConstraints']
 
   for (const key of metadataKeys) {
@@ -1288,6 +1290,7 @@ exports.down = function(knex) {
  * @param {object} schema - The desired { structure: fields, ...metadata } object
  * @param {object} [options={}] - Diff options
  * @param {boolean} [options.autoIncrement=true] - Whether the resource expects an implicit auto-increment id column
+ * @param {boolean} [options.timestamps=false] - Whether the table has the created_at/updated_at columns createKnexTable adds
  * @param {boolean} [options.allowDropColumns=false] - Whether removed columns should be dropped automatically
  * @param {boolean} [options.allowDropIndexes=false] - Whether undeclared indexes should be dropped
  * @param {boolean} [options.allowDropForeignKeys=false] - Whether undeclared foreign keys should be dropped
@@ -1297,6 +1300,7 @@ exports.down = function(knex) {
 export function generateKnexMigrationDiff (tableName, currentSnapshot, schema, options = {}) {
   const {
     autoIncrement = true,
+    timestamps = false,
     allowDropColumns = false,
     allowDropIndexes = false,
     allowDropForeignKeys = false,
@@ -1364,8 +1368,16 @@ export function generateKnexMigrationDiff (tableName, currentSnapshot, schema, o
     plan.warnings.push(...collectDestructiveColumnWarnings(currentColumn, desiredColumn, resolvedDialect))
   }
 
+  // The columns timestamps adds belong to the table rather than to the schema.
+  const timestampColumns = timestamps ? ['created_at', 'updated_at'].filter(name => !desiredColumns.has(name)) : []
+  for (const name of timestampColumns) {
+    if (!currentColumns.has(name)) {
+      plan.warnings.push(`Skipping timestamp column '${name}' because it cannot be added safely to an existing table; add it with table.timestamps(true, true).`)
+    }
+  }
+
   for (const currentColumn of currentColumns.values()) {
-    if (desiredColumns.has(currentColumn.name)) {
+    if (desiredColumns.has(currentColumn.name) || timestampColumns.includes(currentColumn.name)) {
       continue
     }
 

@@ -2,7 +2,7 @@ import { it } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn, execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { access } from 'node:fs/promises'
+import { access, readdir, readFile } from 'node:fs/promises'
 import path from 'node:path'
 
 const client = process.env.JSON_REST_API_RUNNER_DATABASE || 'better-sqlite3'
@@ -83,6 +83,22 @@ for (const storage of ['knex', 'anyapi']) {
     await assert.rejects(access(directory), { code: 'ENOENT' })
   })
 }
+it('database runner selects by default every test that reaches the selected database', async () => {
+  const { stdout } = await run(process.execPath, ['scripts/test-databases.js', 'pg', '--list'], { timeout: 10000 })
+  const listed = new Set(stdout.split('\n'))
+  const reachesDatabase = /\bcreate(TestDatabase|ConformanceFixture)\b/
+  const fixtures = []
+  for (const name of await readdir('tests/fixtures')) {
+    if (name.endsWith('.js') && reachesDatabase.test(await readFile(`tests/fixtures/${name}`, 'utf8'))) fixtures.push(name)
+  }
+  const expected = ['tests/integration/database-environment.test.js']
+  for (const name of (await readdir('tests')).filter(name => name.endsWith('.test.js'))) {
+    const source = await readFile(`tests/${name}`, 'utf8')
+    if (reachesDatabase.test(source) || fixtures.some(fixture => source.includes(`from './fixtures/${fixture}'`))) expected.push(`tests/${name}`)
+  }
+  assert.ok(expected.includes('tests/xid8-fields.test.js') && expected.includes('tests/locked-in-lists.test.js'))
+  assert.deepEqual(expected.filter(file => !listed.has(file)), [])
+})
 it('database runner rejects invalid storage selection before creating its environment', async () => {
   await assert.rejects(run(process.execPath, ['scripts/test-databases.js', 'better-sqlite3'], {
     env: { ...process.env, JSON_REST_API_RUNNER_STORAGE: 'unknown' },

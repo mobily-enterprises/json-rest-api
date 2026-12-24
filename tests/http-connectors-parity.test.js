@@ -9,6 +9,7 @@ import { once } from 'node:events'
 import { createConnectorParityApi, createIdConformanceApi } from './fixtures/api-configs.js'
 import { cleanTables, createJsonApiDocument, validateJsonApiStructure } from './helpers/test-utils.js'
 import { storageMode } from './helpers/storage-mode.js'
+import { CorsPlugin } from '../plugins/core/rest-api-cors-plugin.js'
 
 const jsonapi = 'application/vnd.api+json'
 
@@ -304,6 +305,7 @@ for (const connector of ['express', 'fastify']) {
           const response = await send('POST', '/api/countries', createJsonApiDocument('countries', { name: 'x'.repeat(2048) }), { 'content-type': contentType })
           assert.equal(response.status, 413, JSON.stringify(response.body))
           assert.equal(response.body.errors[0].status, '413')
+          assert.equal(response.body.errors[0].title, 'Content Too Large')
           assert.equal(response.headers['content-type'], jsonapi)
         }
         assert.deepEqual((await api.resources.countries.query()).data, [])
@@ -502,6 +504,1325 @@ for (const connector of ['express', 'fastify']) {
         assert.equal(linkage.body.links.related, `${expected}/items`)
         const reverse = await send(linkage.body.links.related)
         assert.deepEqual(reverse.body.data.map(record => record.id), [id])
+      })
+    }
+  })
+}
+
+for (const connector of ['express', 'fastify']) {
+  describe(`Real ${connector} connector options and request context (${storageMode.mode})`, () => {
+    const opened = []
+    const sendTo = async (app, method, url, body, headers = {}) => {
+      headers = { accept: jsonapi, ...(body === undefined ? {} : { 'content-type': jsonapi }), ...headers }
+      if (connector === 'fastify') {
+        const response = await app.inject({ method, url, headers, ...(body === undefined ? {} : { payload: body }) })
+        return { status: response.statusCode, headers: response.headers, body: response.body ? response.json() : undefined }
+      }
+      let req = request(app)[method.toLowerCase()](url).set(headers).timeout({ response: 3000, deadline: 5000 })
+      if (body !== undefined) req = req.send(body)
+      const response = await req
+      return { status: response.status, headers: response.headers, body: response.text ? JSON.parse(response.text) : undefined }
+    }
+    const hostNotFound = (req, res) => res.status(404).json({ host: 'missing' })
+    const build = async (connectorOptions = {}, { mount = true, trustProxy = false } = {}) => {
+      const knex = knexLib({ client: 'better-sqlite3', connection: { filename: ':memory:' }, useNullAsDefault: true })
+      const app = connector === 'fastify' ? fastify({ bodyLimit: 1024, trustProxy }) : express()
+      opened.push({ knex, app })
+      if (connector === 'express' && trustProxy) app.set('trust proxy', true)
+      const api = await createConnectorParityApi(knex, { app, connector, transportHooks: false, connectorOptions, mount })
+      assert.equal(api.anyapi ? 'anyapi' : 'knex', storageMode.mode)
+      if (connector === 'express' && mount) app.use(hostNotFound)
+      const seen = []
+      await api.customize({
+        hooks: {
+          'transport:request': {
+            functionName: 'record-request-context',
+            handler: ({ context }) => { seen.push({ request: context.request, path: context.transport.request.path }) }
+          }
+        }
+      })
+      const send = (...args) => sendTo(app, ...args)
+      const seed = async name => (await api.resources.countries.post({
+        document: createJsonApiDocument('countries', { name }), format: 'jsonapi', returning: 'full'
+      })).data
+      return { api, app, send, seed, seen }
+    }
+    after(async () => {
+      for (const { knex, app } of opened) {
+        try { if (connector === 'fastify') await app.close() } finally {
+          try { await knex.destroy() } finally { storageMode.clearRegistry(knex) }
+        }
+      }
+    })
+
+    it('serves routes and links under a mount path given with a trailing slash', async () => {
+      const { send } = await build({ mountPath: '/api/' })
+      const created = await send('POST', '/api/countries', createJsonApiDocument('countries', { name: 'Slash' }))
+      assert.equal(created.status, 201, JSON.stringify(created.body))
+      assert.equal(created.headers.location, `/api/countries/${created.body.data.id}`)
+      assert.equal((await send('GET', created.headers.location)).status, 200)
+      assert.equal((await send('GET', '/api/countries')).status, 200)
+    })
+  })
+}
+
+for (const connector of ['express', 'fastify']) {
+  describe(`Real ${connector} connector options and request context (${storageMode.mode})`, () => {
+    const opened = []
+    const sendTo = async (app, method, url, body, headers = {}) => {
+      headers = { accept: jsonapi, ...(body === undefined ? {} : { 'content-type': jsonapi }), ...headers }
+      if (connector === 'fastify') {
+        const response = await app.inject({ method, url, headers, ...(body === undefined ? {} : { payload: body }) })
+        return { status: response.statusCode, headers: response.headers, body: response.body ? response.json() : undefined }
+      }
+      let req = request(app)[method.toLowerCase()](url).set(headers).timeout({ response: 3000, deadline: 5000 })
+      if (body !== undefined) req = req.send(body)
+      const response = await req
+      return { status: response.status, headers: response.headers, body: response.text ? JSON.parse(response.text) : undefined }
+    }
+    const hostNotFound = (req, res) => res.status(404).json({ host: 'missing' })
+    const build = async (connectorOptions = {}, { mount = true, trustProxy = false } = {}) => {
+      const knex = knexLib({ client: 'better-sqlite3', connection: { filename: ':memory:' }, useNullAsDefault: true })
+      const app = connector === 'fastify' ? fastify({ bodyLimit: 1024, trustProxy }) : express()
+      opened.push({ knex, app })
+      if (connector === 'express' && trustProxy) app.set('trust proxy', true)
+      const api = await createConnectorParityApi(knex, { app, connector, transportHooks: false, connectorOptions, mount })
+      assert.equal(api.anyapi ? 'anyapi' : 'knex', storageMode.mode)
+      if (connector === 'express' && mount) app.use(hostNotFound)
+      const seen = []
+      await api.customize({
+        hooks: {
+          'transport:request': {
+            functionName: 'record-request-context',
+            handler: ({ context }) => { seen.push({ request: context.request, path: context.transport.request.path }) }
+          }
+        }
+      })
+      const send = (...args) => sendTo(app, ...args)
+      const seed = async name => (await api.resources.countries.post({
+        document: createJsonApiDocument('countries', { name }), format: 'jsonapi', returning: 'full'
+      })).data
+      return { api, app, send, seed, seen }
+    }
+    after(async () => {
+      for (const { knex, app } of opened) {
+        try { if (connector === 'fastify') await app.close() } finally {
+          try { await knex.destroy() } finally { storageMode.clearRegistry(knex) }
+        }
+      }
+    })
+
+    it('serves routes and links under a mount path given with a trailing slash', async () => {
+      const { send } = await build({ mountPath: '/api/' })
+      const created = await send('POST', '/api/countries', createJsonApiDocument('countries', { name: 'Slash' }))
+      assert.equal(created.status, 201, JSON.stringify(created.body))
+      assert.equal(created.headers.location, `/api/countries/${created.body.data.id}`)
+      assert.equal((await send('GET', created.headers.location)).status, 200)
+      assert.equal((await send('GET', '/api/countries')).status, 200)
+    })
+
+    it('gives transport hooks the request path without its query string', async () => {
+      const { send, seen } = await build()
+      assert.equal((await send('GET', '/api/countries?page[size]=1')).status, 200)
+      assert.deepEqual(seen.map(entry => entry.path), ['/api/countries'])
+    })
+  })
+}
+
+for (const connector of ['express', 'fastify']) {
+  describe(`Real ${connector} connector options and request context (${storageMode.mode})`, () => {
+    const opened = []
+    const sendTo = async (app, method, url, body, headers = {}) => {
+      headers = { accept: jsonapi, ...(body === undefined ? {} : { 'content-type': jsonapi }), ...headers }
+      if (connector === 'fastify') {
+        const response = await app.inject({ method, url, headers, ...(body === undefined ? {} : { payload: body }) })
+        return { status: response.statusCode, headers: response.headers, body: response.body ? response.json() : undefined }
+      }
+      let req = request(app)[method.toLowerCase()](url).set(headers).timeout({ response: 3000, deadline: 5000 })
+      if (body !== undefined) req = req.send(body)
+      const response = await req
+      return { status: response.status, headers: response.headers, body: response.text ? JSON.parse(response.text) : undefined }
+    }
+    const hostNotFound = (req, res) => res.status(404).json({ host: 'missing' })
+    const build = async (connectorOptions = {}, { mount = true, trustProxy = false } = {}) => {
+      const knex = knexLib({ client: 'better-sqlite3', connection: { filename: ':memory:' }, useNullAsDefault: true })
+      const app = connector === 'fastify' ? fastify({ bodyLimit: 1024, trustProxy }) : express()
+      opened.push({ knex, app })
+      if (connector === 'express' && trustProxy) app.set('trust proxy', true)
+      const api = await createConnectorParityApi(knex, { app, connector, transportHooks: false, connectorOptions, mount })
+      assert.equal(api.anyapi ? 'anyapi' : 'knex', storageMode.mode)
+      if (connector === 'express' && mount) app.use(hostNotFound)
+      const seen = []
+      await api.customize({
+        hooks: {
+          'transport:request': {
+            functionName: 'record-request-context',
+            handler: ({ context }) => { seen.push({ request: context.request, path: context.transport.request.path }) }
+          }
+        }
+      })
+      const send = (...args) => sendTo(app, ...args)
+      const seed = async name => (await api.resources.countries.post({
+        document: createJsonApiDocument('countries', { name }), format: 'jsonapi', returning: 'full'
+      })).data
+      return { api, app, send, seed, seen }
+    }
+    after(async () => {
+      for (const { knex, app } of opened) {
+        try { if (connector === 'fastify') await app.close() } finally {
+          try { await knex.destroy() } finally { storageMode.clearRegistry(knex) }
+        }
+      }
+    })
+
+    it('serves routes and links under a mount path given with a trailing slash', async () => {
+      const { send } = await build({ mountPath: '/api/' })
+      const created = await send('POST', '/api/countries', createJsonApiDocument('countries', { name: 'Slash' }))
+      assert.equal(created.status, 201, JSON.stringify(created.body))
+      assert.equal(created.headers.location, `/api/countries/${created.body.data.id}`)
+      assert.equal((await send('GET', created.headers.location)).status, 200)
+      assert.equal((await send('GET', '/api/countries')).status, 200)
+    })
+
+    it('gives transport hooks the request path without its query string', async () => {
+      const { send, seen } = await build()
+      assert.equal((await send('GET', '/api/countries?page[size]=1')).status, 200)
+      assert.deepEqual(seen.map(entry => entry.path), ['/api/countries'])
+    })
+
+    it('takes the client address and protocol from the framework, not from forwarding headers', async () => {
+      const forwarded = {
+        'x-forwarded-for': '203.0.113.9, 198.51.100.1',
+        'x-real-ip': '203.0.113.10',
+        'cf-connecting-ip': '203.0.113.11',
+        'x-forwarded-proto': 'https'
+      }
+      const direct = await build()
+      assert.equal((await direct.send('GET', '/api/countries', undefined, forwarded)).status, 200)
+      assert.match(direct.seen[0].request.ip, /^(::ffff:)?127\.0\.0\.1$|^::1$/)
+      assert.equal(direct.seen[0].request.protocol, 'http')
+      // A host that trusts its proxy gets the forwarded values through the framework.
+      const proxied = await build({}, { trustProxy: true })
+      assert.equal((await proxied.send('GET', '/api/countries', undefined, forwarded)).status, 200)
+      assert.equal(proxied.seen[0].request.ip, '203.0.113.9')
+      assert.equal(proxied.seen[0].request.protocol, 'https')
+    })
+  })
+}
+
+for (const connector of ['express', 'fastify']) {
+  describe(`Real ${connector} connector options and request context (${storageMode.mode})`, () => {
+    const opened = []
+    const sendTo = async (app, method, url, body, headers = {}) => {
+      headers = { accept: jsonapi, ...(body === undefined ? {} : { 'content-type': jsonapi }), ...headers }
+      if (connector === 'fastify') {
+        const response = await app.inject({ method, url, headers, ...(body === undefined ? {} : { payload: body }) })
+        return { status: response.statusCode, headers: response.headers, body: response.body ? response.json() : undefined }
+      }
+      let req = request(app)[method.toLowerCase()](url).set(headers).timeout({ response: 3000, deadline: 5000 })
+      if (body !== undefined) req = req.send(body)
+      const response = await req
+      return { status: response.status, headers: response.headers, body: response.text ? JSON.parse(response.text) : undefined }
+    }
+    const hostNotFound = (req, res) => res.status(404).json({ host: 'missing' })
+    const build = async (connectorOptions = {}, { mount = true, trustProxy = false } = {}) => {
+      const knex = knexLib({ client: 'better-sqlite3', connection: { filename: ':memory:' }, useNullAsDefault: true })
+      const app = connector === 'fastify' ? fastify({ bodyLimit: 1024, trustProxy }) : express()
+      opened.push({ knex, app })
+      if (connector === 'express' && trustProxy) app.set('trust proxy', true)
+      const api = await createConnectorParityApi(knex, { app, connector, transportHooks: false, connectorOptions, mount })
+      assert.equal(api.anyapi ? 'anyapi' : 'knex', storageMode.mode)
+      if (connector === 'express' && mount) app.use(hostNotFound)
+      const seen = []
+      await api.customize({
+        hooks: {
+          'transport:request': {
+            functionName: 'record-request-context',
+            handler: ({ context }) => { seen.push({ request: context.request, path: context.transport.request.path }) }
+          }
+        }
+      })
+      const send = (...args) => sendTo(app, ...args)
+      const seed = async name => (await api.resources.countries.post({
+        document: createJsonApiDocument('countries', { name }), format: 'jsonapi', returning: 'full'
+      })).data
+      return { api, app, send, seed, seen }
+    }
+    after(async () => {
+      for (const { knex, app } of opened) {
+        try { if (connector === 'fastify') await app.close() } finally {
+          try { await knex.destroy() } finally { storageMode.clearRegistry(knex) }
+        }
+      }
+    })
+
+    it('serves routes and links under a mount path given with a trailing slash', async () => {
+      const { send } = await build({ mountPath: '/api/' })
+      const created = await send('POST', '/api/countries', createJsonApiDocument('countries', { name: 'Slash' }))
+      assert.equal(created.status, 201, JSON.stringify(created.body))
+      assert.equal(created.headers.location, `/api/countries/${created.body.data.id}`)
+      assert.equal((await send('GET', created.headers.location)).status, 200)
+      assert.equal((await send('GET', '/api/countries')).status, 200)
+    })
+
+    it('gives transport hooks the request path without its query string', async () => {
+      const { send, seen } = await build()
+      assert.equal((await send('GET', '/api/countries?page[size]=1')).status, 200)
+      assert.deepEqual(seen.map(entry => entry.path), ['/api/countries'])
+    })
+
+    it('takes the client address and protocol from the framework, not from forwarding headers', async () => {
+      const forwarded = {
+        'x-forwarded-for': '203.0.113.9, 198.51.100.1',
+        'x-real-ip': '203.0.113.10',
+        'cf-connecting-ip': '203.0.113.11',
+        'x-forwarded-proto': 'https'
+      }
+      const direct = await build()
+      assert.equal((await direct.send('GET', '/api/countries', undefined, forwarded)).status, 200)
+      assert.match(direct.seen[0].request.ip, /^(::ffff:)?127\.0\.0\.1$|^::1$/)
+      assert.equal(direct.seen[0].request.protocol, 'http')
+      // A host that trusts its proxy gets the forwarded values through the framework.
+      const proxied = await build({}, { trustProxy: true })
+      assert.equal((await proxied.send('GET', '/api/countries', undefined, forwarded)).status, 200)
+      assert.equal(proxied.seen[0].request.ip, '203.0.113.9')
+      assert.equal(proxied.seen[0].request.protocol, 'https')
+    })
+
+    it('builds the same token and cookies from the request on every connector', async () => {
+      const { send, seen } = await build()
+      const cases = [
+        [{ authorization: 'Bearer abc', cookie: 'authjs.session-token=s; a="b"' }, 'abc', { 'authjs.session-token': 's', a: 'b' }],
+        [{ cookie: 'authjs.session-token=s' }, 's', { 'authjs.session-token': 's' }],
+        [{ cookie: '__Secure-authjs.session-token=t; authjs.session-token=s' }, 't', { '__Secure-authjs.session-token': 't', 'authjs.session-token': 's' }],
+        [{ authorization: 'Basic abc' }, null, {}]
+      ]
+      for (const [headers] of cases) assert.equal((await send('GET', '/api/countries', undefined, { 'user-agent': 'parity-agent', ...headers })).status, 200)
+      assert.deepEqual(seen.map(({ request }) => ({ token: request.token, cookies: request.cookies, method: request.method, userAgent: request.userAgent })),
+        cases.map(([, token, cookies]) => ({ token, cookies, method: 'GET', userAgent: 'parity-agent' })))
+    })
+  })
+}
+
+for (const connector of ['express', 'fastify']) {
+  describe(`Real ${connector} connector options and request context (${storageMode.mode})`, () => {
+    const opened = []
+    const sendTo = async (app, method, url, body, headers = {}) => {
+      headers = { accept: jsonapi, ...(body === undefined ? {} : { 'content-type': jsonapi }), ...headers }
+      if (connector === 'fastify') {
+        const response = await app.inject({ method, url, headers, ...(body === undefined ? {} : { payload: body }) })
+        return { status: response.statusCode, headers: response.headers, body: response.body ? response.json() : undefined }
+      }
+      let req = request(app)[method.toLowerCase()](url).set(headers).timeout({ response: 3000, deadline: 5000 })
+      if (body !== undefined) req = req.send(body)
+      const response = await req
+      return { status: response.status, headers: response.headers, body: response.text ? JSON.parse(response.text) : undefined }
+    }
+    const hostNotFound = (req, res) => res.status(404).json({ host: 'missing' })
+    const build = async (connectorOptions = {}, { mount = true, trustProxy = false } = {}) => {
+      const knex = knexLib({ client: 'better-sqlite3', connection: { filename: ':memory:' }, useNullAsDefault: true })
+      const app = connector === 'fastify' ? fastify({ bodyLimit: 1024, trustProxy }) : express()
+      opened.push({ knex, app })
+      if (connector === 'express' && trustProxy) app.set('trust proxy', true)
+      const api = await createConnectorParityApi(knex, { app, connector, transportHooks: false, connectorOptions, mount })
+      assert.equal(api.anyapi ? 'anyapi' : 'knex', storageMode.mode)
+      if (connector === 'express' && mount) app.use(hostNotFound)
+      const seen = []
+      await api.customize({
+        hooks: {
+          'transport:request': {
+            functionName: 'record-request-context',
+            handler: ({ context }) => { seen.push({ request: context.request, path: context.transport.request.path }) }
+          }
+        }
+      })
+      const send = (...args) => sendTo(app, ...args)
+      const seed = async name => (await api.resources.countries.post({
+        document: createJsonApiDocument('countries', { name }), format: 'jsonapi', returning: 'full'
+      })).data
+      return { api, app, send, seed, seen }
+    }
+    after(async () => {
+      for (const { knex, app } of opened) {
+        try { if (connector === 'fastify') await app.close() } finally {
+          try { await knex.destroy() } finally { storageMode.clearRegistry(knex) }
+        }
+      }
+    })
+
+    it('serves routes and links under a mount path given with a trailing slash', async () => {
+      const { send } = await build({ mountPath: '/api/' })
+      const created = await send('POST', '/api/countries', createJsonApiDocument('countries', { name: 'Slash' }))
+      assert.equal(created.status, 201, JSON.stringify(created.body))
+      assert.equal(created.headers.location, `/api/countries/${created.body.data.id}`)
+      assert.equal((await send('GET', created.headers.location)).status, 200)
+      assert.equal((await send('GET', '/api/countries')).status, 200)
+    })
+
+    it('gives transport hooks the request path without its query string', async () => {
+      const { send, seen } = await build()
+      assert.equal((await send('GET', '/api/countries?page[size]=1')).status, 200)
+      assert.deepEqual(seen.map(entry => entry.path), ['/api/countries'])
+    })
+
+    it('takes the client address and protocol from the framework, not from forwarding headers', async () => {
+      const forwarded = {
+        'x-forwarded-for': '203.0.113.9, 198.51.100.1',
+        'x-real-ip': '203.0.113.10',
+        'cf-connecting-ip': '203.0.113.11',
+        'x-forwarded-proto': 'https'
+      }
+      const direct = await build()
+      assert.equal((await direct.send('GET', '/api/countries', undefined, forwarded)).status, 200)
+      assert.match(direct.seen[0].request.ip, /^(::ffff:)?127\.0\.0\.1$|^::1$/)
+      assert.equal(direct.seen[0].request.protocol, 'http')
+      // A host that trusts its proxy gets the forwarded values through the framework.
+      const proxied = await build({}, { trustProxy: true })
+      assert.equal((await proxied.send('GET', '/api/countries', undefined, forwarded)).status, 200)
+      assert.equal(proxied.seen[0].request.ip, '203.0.113.9')
+      assert.equal(proxied.seen[0].request.protocol, 'https')
+    })
+
+    it('builds the same token and cookies from the request on every connector', async () => {
+      const { send, seen } = await build()
+      const cases = [
+        [{ authorization: 'Bearer abc', cookie: 'authjs.session-token=s; a="b"' }, 'abc', { 'authjs.session-token': 's', a: 'b' }],
+        [{ cookie: 'authjs.session-token=s' }, 's', { 'authjs.session-token': 's' }],
+        [{ cookie: '__Secure-authjs.session-token=t; authjs.session-token=s' }, 't', { '__Secure-authjs.session-token': 't', 'authjs.session-token': 's' }],
+        [{ authorization: 'Basic abc' }, null, {}]
+      ]
+      for (const [headers] of cases) assert.equal((await send('GET', '/api/countries', undefined, { 'user-agent': 'parity-agent', ...headers })).status, 200)
+      assert.deepEqual(seen.map(({ request }) => ({ token: request.token, cookies: request.cookies, method: request.method, userAgent: request.userAgent })),
+        cases.map(([, token, cookies]) => ({ token, cookies, method: 'GET', userAgent: 'parity-agent' })))
+    })
+
+    it('sends only the validator ETag and leaves If-None-Match unanswered', async () => {
+      const { send } = await build({ httpValidators: true })
+      const created = await send('POST', '/api/countries', createJsonApiDocument('countries', { name: 'Tagged' }))
+      assert.equal(created.status, 201)
+      assert.equal(created.headers.etag, undefined)
+      const url = `/api/countries/${created.body.data.id}`
+      const read = await send('GET', url)
+      assert.match(read.headers.etag, /^"jra1-/)
+      const again = await send('GET', url, undefined, { 'if-none-match': read.headers.etag })
+      assert.equal(again.status, 200)
+      assert.equal(again.body.data.id, created.body.data.id)
+      const patched = await send('PATCH', url, createJsonApiDocument('countries', { name: 'Retagged' }))
+      assert.equal(patched.status, 200)
+      assert.equal(patched.headers.etag, undefined)
+      const missing = await send('GET', '/api/countries/987654')
+      assert.equal(missing.status, 404)
+      assert.equal(missing.headers.etag, undefined)
+      const plain = await build()
+      const unvalidated = await plain.send('GET', '/api/countries')
+      assert.equal(unvalidated.status, 200)
+      assert.equal(unvalidated.headers.etag, undefined)
+    })
+  })
+}
+
+for (const connector of ['express', 'fastify']) {
+  describe(`Real ${connector} connector options and request context (${storageMode.mode})`, () => {
+    const opened = []
+    const sendTo = async (app, method, url, body, headers = {}) => {
+      headers = { accept: jsonapi, ...(body === undefined ? {} : { 'content-type': jsonapi }), ...headers }
+      if (connector === 'fastify') {
+        const response = await app.inject({ method, url, headers, ...(body === undefined ? {} : { payload: body }) })
+        return { status: response.statusCode, headers: response.headers, body: response.body ? response.json() : undefined }
+      }
+      let req = request(app)[method.toLowerCase()](url).set(headers).timeout({ response: 3000, deadline: 5000 })
+      if (body !== undefined) req = req.send(body)
+      const response = await req
+      return { status: response.status, headers: response.headers, body: response.text ? JSON.parse(response.text) : undefined }
+    }
+    const hostNotFound = (req, res) => res.status(404).json({ host: 'missing' })
+    const build = async (connectorOptions = {}, { mount = true, trustProxy = false } = {}) => {
+      const knex = knexLib({ client: 'better-sqlite3', connection: { filename: ':memory:' }, useNullAsDefault: true })
+      const app = connector === 'fastify' ? fastify({ bodyLimit: 1024, trustProxy }) : express()
+      opened.push({ knex, app })
+      if (connector === 'express' && trustProxy) app.set('trust proxy', true)
+      const api = await createConnectorParityApi(knex, { app, connector, transportHooks: false, connectorOptions, mount })
+      assert.equal(api.anyapi ? 'anyapi' : 'knex', storageMode.mode)
+      if (connector === 'express' && mount) app.use(hostNotFound)
+      const seen = []
+      await api.customize({
+        hooks: {
+          'transport:request': {
+            functionName: 'record-request-context',
+            handler: ({ context }) => { seen.push({ request: context.request, path: context.transport.request.path }) }
+          }
+        }
+      })
+      const send = (...args) => sendTo(app, ...args)
+      const seed = async name => (await api.resources.countries.post({
+        document: createJsonApiDocument('countries', { name }), format: 'jsonapi', returning: 'full'
+      })).data
+      return { api, app, send, seed, seen }
+    }
+    after(async () => {
+      for (const { knex, app } of opened) {
+        try { if (connector === 'fastify') await app.close() } finally {
+          try { await knex.destroy() } finally { storageMode.clearRegistry(knex) }
+        }
+      }
+    })
+
+    it('serves routes and links under a mount path given with a trailing slash', async () => {
+      const { send } = await build({ mountPath: '/api/' })
+      const created = await send('POST', '/api/countries', createJsonApiDocument('countries', { name: 'Slash' }))
+      assert.equal(created.status, 201, JSON.stringify(created.body))
+      assert.equal(created.headers.location, `/api/countries/${created.body.data.id}`)
+      assert.equal((await send('GET', created.headers.location)).status, 200)
+      assert.equal((await send('GET', '/api/countries')).status, 200)
+    })
+
+    it('gives transport hooks the request path without its query string', async () => {
+      const { send, seen } = await build()
+      assert.equal((await send('GET', '/api/countries?page[size]=1')).status, 200)
+      assert.deepEqual(seen.map(entry => entry.path), ['/api/countries'])
+    })
+
+    it('takes the client address and protocol from the framework, not from forwarding headers', async () => {
+      const forwarded = {
+        'x-forwarded-for': '203.0.113.9, 198.51.100.1',
+        'x-real-ip': '203.0.113.10',
+        'cf-connecting-ip': '203.0.113.11',
+        'x-forwarded-proto': 'https'
+      }
+      const direct = await build()
+      assert.equal((await direct.send('GET', '/api/countries', undefined, forwarded)).status, 200)
+      assert.match(direct.seen[0].request.ip, /^(::ffff:)?127\.0\.0\.1$|^::1$/)
+      assert.equal(direct.seen[0].request.protocol, 'http')
+      // A host that trusts its proxy gets the forwarded values through the framework.
+      const proxied = await build({}, { trustProxy: true })
+      assert.equal((await proxied.send('GET', '/api/countries', undefined, forwarded)).status, 200)
+      assert.equal(proxied.seen[0].request.ip, '203.0.113.9')
+      assert.equal(proxied.seen[0].request.protocol, 'https')
+    })
+
+    it('builds the same token and cookies from the request on every connector', async () => {
+      const { send, seen } = await build()
+      const cases = [
+        [{ authorization: 'Bearer abc', cookie: 'authjs.session-token=s; a="b"' }, 'abc', { 'authjs.session-token': 's', a: 'b' }],
+        [{ cookie: 'authjs.session-token=s' }, 's', { 'authjs.session-token': 's' }],
+        [{ cookie: '__Secure-authjs.session-token=t; authjs.session-token=s' }, 't', { '__Secure-authjs.session-token': 't', 'authjs.session-token': 's' }],
+        [{ authorization: 'Basic abc' }, null, {}]
+      ]
+      for (const [headers] of cases) assert.equal((await send('GET', '/api/countries', undefined, { 'user-agent': 'parity-agent', ...headers })).status, 200)
+      assert.deepEqual(seen.map(({ request }) => ({ token: request.token, cookies: request.cookies, method: request.method, userAgent: request.userAgent })),
+        cases.map(([, token, cookies]) => ({ token, cookies, method: 'GET', userAgent: 'parity-agent' })))
+    })
+
+    it('sends only the validator ETag and leaves If-None-Match unanswered', async () => {
+      const { send } = await build({ httpValidators: true })
+      const created = await send('POST', '/api/countries', createJsonApiDocument('countries', { name: 'Tagged' }))
+      assert.equal(created.status, 201)
+      assert.equal(created.headers.etag, undefined)
+      const url = `/api/countries/${created.body.data.id}`
+      const read = await send('GET', url)
+      assert.match(read.headers.etag, /^"jra1-/)
+      const again = await send('GET', url, undefined, { 'if-none-match': read.headers.etag })
+      assert.equal(again.status, 200)
+      assert.equal(again.body.data.id, created.body.data.id)
+      const patched = await send('PATCH', url, createJsonApiDocument('countries', { name: 'Retagged' }))
+      assert.equal(patched.status, 200)
+      assert.equal(patched.headers.etag, undefined)
+      const missing = await send('GET', '/api/countries/987654')
+      assert.equal(missing.status, 404)
+      assert.equal(missing.headers.etag, undefined)
+      const plain = await build()
+      const unvalidated = await plain.send('GET', '/api/countries')
+      assert.equal(unvalidated.status, 200)
+      assert.equal(unvalidated.headers.etag, undefined)
+    })
+
+    it('answers 404 for an unknown relationship', async () => {
+      const { send, seed } = await build()
+      const country = await seed('Country')
+      for (const url of [`/api/countries/${country.id}/nonexistent`, `/api/countries/${country.id}/relationships/nonexistent`]) {
+        const response = await send('GET', url)
+        assert.equal(response.status, 404, JSON.stringify(response.body))
+        assert.equal(response.body.errors[0].status, '404')
+      }
+    })
+  })
+}
+
+for (const connector of ['express', 'fastify']) {
+  describe(`Real ${connector} connector options and request context (${storageMode.mode})`, () => {
+    const opened = []
+    const sendTo = async (app, method, url, body, headers = {}) => {
+      headers = { accept: jsonapi, ...(body === undefined ? {} : { 'content-type': jsonapi }), ...headers }
+      if (connector === 'fastify') {
+        const response = await app.inject({ method, url, headers, ...(body === undefined ? {} : { payload: body }) })
+        return { status: response.statusCode, headers: response.headers, body: response.body ? response.json() : undefined }
+      }
+      let req = request(app)[method.toLowerCase()](url).set(headers).timeout({ response: 3000, deadline: 5000 })
+      if (body !== undefined) req = req.send(body)
+      const response = await req
+      return { status: response.status, headers: response.headers, body: response.text ? JSON.parse(response.text) : undefined }
+    }
+    const hostNotFound = (req, res) => res.status(404).json({ host: 'missing' })
+    const build = async (connectorOptions = {}, { mount = true, trustProxy = false } = {}) => {
+      const knex = knexLib({ client: 'better-sqlite3', connection: { filename: ':memory:' }, useNullAsDefault: true })
+      const app = connector === 'fastify' ? fastify({ bodyLimit: 1024, trustProxy }) : express()
+      opened.push({ knex, app })
+      if (connector === 'express' && trustProxy) app.set('trust proxy', true)
+      const api = await createConnectorParityApi(knex, { app, connector, transportHooks: false, connectorOptions, mount })
+      assert.equal(api.anyapi ? 'anyapi' : 'knex', storageMode.mode)
+      if (connector === 'express' && mount) app.use(hostNotFound)
+      const seen = []
+      await api.customize({
+        hooks: {
+          'transport:request': {
+            functionName: 'record-request-context',
+            handler: ({ context }) => { seen.push({ request: context.request, path: context.transport.request.path }) }
+          }
+        }
+      })
+      const send = (...args) => sendTo(app, ...args)
+      const seed = async name => (await api.resources.countries.post({
+        document: createJsonApiDocument('countries', { name }), format: 'jsonapi', returning: 'full'
+      })).data
+      return { api, app, send, seed, seen }
+    }
+    after(async () => {
+      for (const { knex, app } of opened) {
+        try { if (connector === 'fastify') await app.close() } finally {
+          try { await knex.destroy() } finally { storageMode.clearRegistry(knex) }
+        }
+      }
+    })
+
+    it('serves routes and links under a mount path given with a trailing slash', async () => {
+      const { send } = await build({ mountPath: '/api/' })
+      const created = await send('POST', '/api/countries', createJsonApiDocument('countries', { name: 'Slash' }))
+      assert.equal(created.status, 201, JSON.stringify(created.body))
+      assert.equal(created.headers.location, `/api/countries/${created.body.data.id}`)
+      assert.equal((await send('GET', created.headers.location)).status, 200)
+      assert.equal((await send('GET', '/api/countries')).status, 200)
+    })
+
+    it('gives transport hooks the request path without its query string', async () => {
+      const { send, seen } = await build()
+      assert.equal((await send('GET', '/api/countries?page[size]=1')).status, 200)
+      assert.deepEqual(seen.map(entry => entry.path), ['/api/countries'])
+    })
+
+    it('takes the client address and protocol from the framework, not from forwarding headers', async () => {
+      const forwarded = {
+        'x-forwarded-for': '203.0.113.9, 198.51.100.1',
+        'x-real-ip': '203.0.113.10',
+        'cf-connecting-ip': '203.0.113.11',
+        'x-forwarded-proto': 'https'
+      }
+      const direct = await build()
+      assert.equal((await direct.send('GET', '/api/countries', undefined, forwarded)).status, 200)
+      assert.match(direct.seen[0].request.ip, /^(::ffff:)?127\.0\.0\.1$|^::1$/)
+      assert.equal(direct.seen[0].request.protocol, 'http')
+      // A host that trusts its proxy gets the forwarded values through the framework.
+      const proxied = await build({}, { trustProxy: true })
+      assert.equal((await proxied.send('GET', '/api/countries', undefined, forwarded)).status, 200)
+      assert.equal(proxied.seen[0].request.ip, '203.0.113.9')
+      assert.equal(proxied.seen[0].request.protocol, 'https')
+    })
+
+    it('builds the same token and cookies from the request on every connector', async () => {
+      const { send, seen } = await build()
+      const cases = [
+        [{ authorization: 'Bearer abc', cookie: 'authjs.session-token=s; a="b"' }, 'abc', { 'authjs.session-token': 's', a: 'b' }],
+        [{ cookie: 'authjs.session-token=s' }, 's', { 'authjs.session-token': 's' }],
+        [{ cookie: '__Secure-authjs.session-token=t; authjs.session-token=s' }, 't', { '__Secure-authjs.session-token': 't', 'authjs.session-token': 's' }],
+        [{ authorization: 'Basic abc' }, null, {}]
+      ]
+      for (const [headers] of cases) assert.equal((await send('GET', '/api/countries', undefined, { 'user-agent': 'parity-agent', ...headers })).status, 200)
+      assert.deepEqual(seen.map(({ request }) => ({ token: request.token, cookies: request.cookies, method: request.method, userAgent: request.userAgent })),
+        cases.map(([, token, cookies]) => ({ token, cookies, method: 'GET', userAgent: 'parity-agent' })))
+    })
+
+    it('sends only the validator ETag and leaves If-None-Match unanswered', async () => {
+      const { send } = await build({ httpValidators: true })
+      const created = await send('POST', '/api/countries', createJsonApiDocument('countries', { name: 'Tagged' }))
+      assert.equal(created.status, 201)
+      assert.equal(created.headers.etag, undefined)
+      const url = `/api/countries/${created.body.data.id}`
+      const read = await send('GET', url)
+      assert.match(read.headers.etag, /^"jra1-/)
+      const again = await send('GET', url, undefined, { 'if-none-match': read.headers.etag })
+      assert.equal(again.status, 200)
+      assert.equal(again.body.data.id, created.body.data.id)
+      const patched = await send('PATCH', url, createJsonApiDocument('countries', { name: 'Retagged' }))
+      assert.equal(patched.status, 200)
+      assert.equal(patched.headers.etag, undefined)
+      const missing = await send('GET', '/api/countries/987654')
+      assert.equal(missing.status, 404)
+      assert.equal(missing.headers.etag, undefined)
+      const plain = await build()
+      const unvalidated = await plain.send('GET', '/api/countries')
+      assert.equal(unvalidated.status, 200)
+      assert.equal(unvalidated.headers.etag, undefined)
+    })
+
+    it('answers 404 for an unknown relationship', async () => {
+      const { send, seed } = await build()
+      const country = await seed('Country')
+      for (const url of [`/api/countries/${country.id}/nonexistent`, `/api/countries/${country.id}/relationships/nonexistent`]) {
+        const response = await send('GET', url)
+        assert.equal(response.status, 404, JSON.stringify(response.body))
+        assert.equal(response.body.errors[0].status, '404')
+      }
+    })
+
+    it('points validation errors at the failing document member', async () => {
+      const { send } = await build()
+      const response = await send('POST', '/api/countries', createJsonApiDocument('countries', { name: 'x'.repeat(61) }))
+      assert.equal(response.status, 422, JSON.stringify(response.body))
+      assert.deepEqual(response.body.errors.map(error => error.source), [{ pointer: '/data/attributes/name' }])
+    })
+  })
+}
+
+for (const connector of ['express', 'fastify']) {
+  describe(`Real ${connector} connector options and request context (${storageMode.mode})`, () => {
+    const opened = []
+    const sendTo = async (app, method, url, body, headers = {}) => {
+      headers = { accept: jsonapi, ...(body === undefined ? {} : { 'content-type': jsonapi }), ...headers }
+      if (connector === 'fastify') {
+        const response = await app.inject({ method, url, headers, ...(body === undefined ? {} : { payload: body }) })
+        return { status: response.statusCode, headers: response.headers, body: response.body ? response.json() : undefined }
+      }
+      let req = request(app)[method.toLowerCase()](url).set(headers).timeout({ response: 3000, deadline: 5000 })
+      if (body !== undefined) req = req.send(body)
+      const response = await req
+      return { status: response.status, headers: response.headers, body: response.text ? JSON.parse(response.text) : undefined }
+    }
+    const hostNotFound = (req, res) => res.status(404).json({ host: 'missing' })
+    const build = async (connectorOptions = {}, { mount = true, trustProxy = false } = {}) => {
+      const knex = knexLib({ client: 'better-sqlite3', connection: { filename: ':memory:' }, useNullAsDefault: true })
+      const app = connector === 'fastify' ? fastify({ bodyLimit: 1024, trustProxy }) : express()
+      opened.push({ knex, app })
+      if (connector === 'express' && trustProxy) app.set('trust proxy', true)
+      const api = await createConnectorParityApi(knex, { app, connector, transportHooks: false, connectorOptions, mount })
+      assert.equal(api.anyapi ? 'anyapi' : 'knex', storageMode.mode)
+      if (connector === 'express' && mount) app.use(hostNotFound)
+      const seen = []
+      await api.customize({
+        hooks: {
+          'transport:request': {
+            functionName: 'record-request-context',
+            handler: ({ context }) => { seen.push({ request: context.request, path: context.transport.request.path }) }
+          }
+        }
+      })
+      const send = (...args) => sendTo(app, ...args)
+      const seed = async name => (await api.resources.countries.post({
+        document: createJsonApiDocument('countries', { name }), format: 'jsonapi', returning: 'full'
+      })).data
+      return { api, app, send, seed, seen }
+    }
+    after(async () => {
+      for (const { knex, app } of opened) {
+        try { if (connector === 'fastify') await app.close() } finally {
+          try { await knex.destroy() } finally { storageMode.clearRegistry(knex) }
+        }
+      }
+    })
+
+    it('serves routes and links under a mount path given with a trailing slash', async () => {
+      const { send } = await build({ mountPath: '/api/' })
+      const created = await send('POST', '/api/countries', createJsonApiDocument('countries', { name: 'Slash' }))
+      assert.equal(created.status, 201, JSON.stringify(created.body))
+      assert.equal(created.headers.location, `/api/countries/${created.body.data.id}`)
+      assert.equal((await send('GET', created.headers.location)).status, 200)
+      assert.equal((await send('GET', '/api/countries')).status, 200)
+    })
+
+    it('gives transport hooks the request path without its query string', async () => {
+      const { send, seen } = await build()
+      assert.equal((await send('GET', '/api/countries?page[size]=1')).status, 200)
+      assert.deepEqual(seen.map(entry => entry.path), ['/api/countries'])
+    })
+
+    it('takes the client address and protocol from the framework, not from forwarding headers', async () => {
+      const forwarded = {
+        'x-forwarded-for': '203.0.113.9, 198.51.100.1',
+        'x-real-ip': '203.0.113.10',
+        'cf-connecting-ip': '203.0.113.11',
+        'x-forwarded-proto': 'https'
+      }
+      const direct = await build()
+      assert.equal((await direct.send('GET', '/api/countries', undefined, forwarded)).status, 200)
+      assert.match(direct.seen[0].request.ip, /^(::ffff:)?127\.0\.0\.1$|^::1$/)
+      assert.equal(direct.seen[0].request.protocol, 'http')
+      // A host that trusts its proxy gets the forwarded values through the framework.
+      const proxied = await build({}, { trustProxy: true })
+      assert.equal((await proxied.send('GET', '/api/countries', undefined, forwarded)).status, 200)
+      assert.equal(proxied.seen[0].request.ip, '203.0.113.9')
+      assert.equal(proxied.seen[0].request.protocol, 'https')
+    })
+
+    it('builds the same token and cookies from the request on every connector', async () => {
+      const { send, seen } = await build()
+      const cases = [
+        [{ authorization: 'Bearer abc', cookie: 'authjs.session-token=s; a="b"' }, 'abc', { 'authjs.session-token': 's', a: 'b' }],
+        [{ cookie: 'authjs.session-token=s' }, 's', { 'authjs.session-token': 's' }],
+        [{ cookie: '__Secure-authjs.session-token=t; authjs.session-token=s' }, 't', { '__Secure-authjs.session-token': 't', 'authjs.session-token': 's' }],
+        [{ authorization: 'Basic abc' }, null, {}]
+      ]
+      for (const [headers] of cases) assert.equal((await send('GET', '/api/countries', undefined, { 'user-agent': 'parity-agent', ...headers })).status, 200)
+      assert.deepEqual(seen.map(({ request }) => ({ token: request.token, cookies: request.cookies, method: request.method, userAgent: request.userAgent })),
+        cases.map(([, token, cookies]) => ({ token, cookies, method: 'GET', userAgent: 'parity-agent' })))
+    })
+
+    it('sends only the validator ETag and leaves If-None-Match unanswered', async () => {
+      const { send } = await build({ httpValidators: true })
+      const created = await send('POST', '/api/countries', createJsonApiDocument('countries', { name: 'Tagged' }))
+      assert.equal(created.status, 201)
+      assert.equal(created.headers.etag, undefined)
+      const url = `/api/countries/${created.body.data.id}`
+      const read = await send('GET', url)
+      assert.match(read.headers.etag, /^"jra1-/)
+      const again = await send('GET', url, undefined, { 'if-none-match': read.headers.etag })
+      assert.equal(again.status, 200)
+      assert.equal(again.body.data.id, created.body.data.id)
+      const patched = await send('PATCH', url, createJsonApiDocument('countries', { name: 'Retagged' }))
+      assert.equal(patched.status, 200)
+      assert.equal(patched.headers.etag, undefined)
+      const missing = await send('GET', '/api/countries/987654')
+      assert.equal(missing.status, 404)
+      assert.equal(missing.headers.etag, undefined)
+      const plain = await build()
+      const unvalidated = await plain.send('GET', '/api/countries')
+      assert.equal(unvalidated.status, 200)
+      assert.equal(unvalidated.headers.etag, undefined)
+    })
+
+    it('answers 404 for an unknown relationship', async () => {
+      const { send, seed } = await build()
+      const country = await seed('Country')
+      for (const url of [`/api/countries/${country.id}/nonexistent`, `/api/countries/${country.id}/relationships/nonexistent`]) {
+        const response = await send('GET', url)
+        assert.equal(response.status, 404, JSON.stringify(response.body))
+        assert.equal(response.body.errors[0].status, '404')
+      }
+    })
+
+    it('points validation errors at the failing document member', async () => {
+      const { send } = await build()
+      const response = await send('POST', '/api/countries', createJsonApiDocument('countries', { name: 'x'.repeat(61) }))
+      assert.equal(response.status, 422, JSON.stringify(response.body))
+      assert.deepEqual(response.body.errors.map(error => error.source), [{ pointer: '/data/attributes/name' }])
+    })
+
+    if (connector === 'express') {
+      it('runs middleware.beforeAll once per API request and never outside the mount path', async () => {
+        const calls = []
+        const { api, send } = await build({ middleware: { beforeAll: [(req, res, next) => { calls.push(`${req.method} ${req.path}`); next() }] } })
+        await api.use(CorsPlugin, { origin: '*' })
+        assert.equal((await send('GET', '/api/countries')).status, 200)
+        assert.deepEqual(calls, ['GET /api/countries'])
+        assert.equal((await send('GET', '/outside')).status, 404)
+        assert.deepEqual(calls, ['GET /api/countries'])
+      })
+    }
+  })
+}
+
+for (const connector of ['express', 'fastify']) {
+  describe(`Real ${connector} connector options and request context (${storageMode.mode})`, () => {
+    const opened = []
+    const sendTo = async (app, method, url, body, headers = {}) => {
+      headers = { accept: jsonapi, ...(body === undefined ? {} : { 'content-type': jsonapi }), ...headers }
+      if (connector === 'fastify') {
+        const response = await app.inject({ method, url, headers, ...(body === undefined ? {} : { payload: body }) })
+        return { status: response.statusCode, headers: response.headers, body: response.body ? response.json() : undefined }
+      }
+      let req = request(app)[method.toLowerCase()](url).set(headers).timeout({ response: 3000, deadline: 5000 })
+      if (body !== undefined) req = req.send(body)
+      const response = await req
+      return { status: response.status, headers: response.headers, body: response.text ? JSON.parse(response.text) : undefined }
+    }
+    const hostNotFound = (req, res) => res.status(404).json({ host: 'missing' })
+    const build = async (connectorOptions = {}, { mount = true, trustProxy = false } = {}) => {
+      const knex = knexLib({ client: 'better-sqlite3', connection: { filename: ':memory:' }, useNullAsDefault: true })
+      const app = connector === 'fastify' ? fastify({ bodyLimit: 1024, trustProxy }) : express()
+      opened.push({ knex, app })
+      if (connector === 'express' && trustProxy) app.set('trust proxy', true)
+      const api = await createConnectorParityApi(knex, { app, connector, transportHooks: false, connectorOptions, mount })
+      assert.equal(api.anyapi ? 'anyapi' : 'knex', storageMode.mode)
+      if (connector === 'express' && mount) app.use(hostNotFound)
+      const seen = []
+      await api.customize({
+        hooks: {
+          'transport:request': {
+            functionName: 'record-request-context',
+            handler: ({ context }) => { seen.push({ request: context.request, path: context.transport.request.path }) }
+          }
+        }
+      })
+      const send = (...args) => sendTo(app, ...args)
+      const seed = async name => (await api.resources.countries.post({
+        document: createJsonApiDocument('countries', { name }), format: 'jsonapi', returning: 'full'
+      })).data
+      return { api, app, send, seed, seen }
+    }
+    after(async () => {
+      for (const { knex, app } of opened) {
+        try { if (connector === 'fastify') await app.close() } finally {
+          try { await knex.destroy() } finally { storageMode.clearRegistry(knex) }
+        }
+      }
+    })
+
+    it('serves routes and links under a mount path given with a trailing slash', async () => {
+      const { send } = await build({ mountPath: '/api/' })
+      const created = await send('POST', '/api/countries', createJsonApiDocument('countries', { name: 'Slash' }))
+      assert.equal(created.status, 201, JSON.stringify(created.body))
+      assert.equal(created.headers.location, `/api/countries/${created.body.data.id}`)
+      assert.equal((await send('GET', created.headers.location)).status, 200)
+      assert.equal((await send('GET', '/api/countries')).status, 200)
+    })
+
+    it('gives transport hooks the request path without its query string', async () => {
+      const { send, seen } = await build()
+      assert.equal((await send('GET', '/api/countries?page[size]=1')).status, 200)
+      assert.deepEqual(seen.map(entry => entry.path), ['/api/countries'])
+    })
+
+    it('takes the client address and protocol from the framework, not from forwarding headers', async () => {
+      const forwarded = {
+        'x-forwarded-for': '203.0.113.9, 198.51.100.1',
+        'x-real-ip': '203.0.113.10',
+        'cf-connecting-ip': '203.0.113.11',
+        'x-forwarded-proto': 'https'
+      }
+      const direct = await build()
+      assert.equal((await direct.send('GET', '/api/countries', undefined, forwarded)).status, 200)
+      assert.match(direct.seen[0].request.ip, /^(::ffff:)?127\.0\.0\.1$|^::1$/)
+      assert.equal(direct.seen[0].request.protocol, 'http')
+      // A host that trusts its proxy gets the forwarded values through the framework.
+      const proxied = await build({}, { trustProxy: true })
+      assert.equal((await proxied.send('GET', '/api/countries', undefined, forwarded)).status, 200)
+      assert.equal(proxied.seen[0].request.ip, '203.0.113.9')
+      assert.equal(proxied.seen[0].request.protocol, 'https')
+    })
+
+    it('builds the same token and cookies from the request on every connector', async () => {
+      const { send, seen } = await build()
+      const cases = [
+        [{ authorization: 'Bearer abc', cookie: 'authjs.session-token=s; a="b"' }, 'abc', { 'authjs.session-token': 's', a: 'b' }],
+        [{ cookie: 'authjs.session-token=s' }, 's', { 'authjs.session-token': 's' }],
+        [{ cookie: '__Secure-authjs.session-token=t; authjs.session-token=s' }, 't', { '__Secure-authjs.session-token': 't', 'authjs.session-token': 's' }],
+        [{ authorization: 'Basic abc' }, null, {}]
+      ]
+      for (const [headers] of cases) assert.equal((await send('GET', '/api/countries', undefined, { 'user-agent': 'parity-agent', ...headers })).status, 200)
+      assert.deepEqual(seen.map(({ request }) => ({ token: request.token, cookies: request.cookies, method: request.method, userAgent: request.userAgent })),
+        cases.map(([, token, cookies]) => ({ token, cookies, method: 'GET', userAgent: 'parity-agent' })))
+    })
+
+    it('sends only the validator ETag and leaves If-None-Match unanswered', async () => {
+      const { send } = await build({ httpValidators: true })
+      const created = await send('POST', '/api/countries', createJsonApiDocument('countries', { name: 'Tagged' }))
+      assert.equal(created.status, 201)
+      assert.equal(created.headers.etag, undefined)
+      const url = `/api/countries/${created.body.data.id}`
+      const read = await send('GET', url)
+      assert.match(read.headers.etag, /^"jra1-/)
+      const again = await send('GET', url, undefined, { 'if-none-match': read.headers.etag })
+      assert.equal(again.status, 200)
+      assert.equal(again.body.data.id, created.body.data.id)
+      const patched = await send('PATCH', url, createJsonApiDocument('countries', { name: 'Retagged' }))
+      assert.equal(patched.status, 200)
+      assert.equal(patched.headers.etag, undefined)
+      const missing = await send('GET', '/api/countries/987654')
+      assert.equal(missing.status, 404)
+      assert.equal(missing.headers.etag, undefined)
+      const plain = await build()
+      const unvalidated = await plain.send('GET', '/api/countries')
+      assert.equal(unvalidated.status, 200)
+      assert.equal(unvalidated.headers.etag, undefined)
+    })
+
+    it('answers 404 for an unknown relationship', async () => {
+      const { send, seed } = await build()
+      const country = await seed('Country')
+      for (const url of [`/api/countries/${country.id}/nonexistent`, `/api/countries/${country.id}/relationships/nonexistent`]) {
+        const response = await send('GET', url)
+        assert.equal(response.status, 404, JSON.stringify(response.body))
+        assert.equal(response.body.errors[0].status, '404')
+      }
+    })
+
+    it('points validation errors at the failing document member', async () => {
+      const { send } = await build()
+      const response = await send('POST', '/api/countries', createJsonApiDocument('countries', { name: 'x'.repeat(61) }))
+      assert.equal(response.status, 422, JSON.stringify(response.body))
+      assert.deepEqual(response.body.errors.map(error => error.source), [{ pointer: '/data/attributes/name' }])
+    })
+
+    if (connector === 'express') {
+      it('runs middleware.beforeAll once per API request and never outside the mount path', async () => {
+        const calls = []
+        const { api, send } = await build({ middleware: { beforeAll: [(req, res, next) => { calls.push(`${req.method} ${req.path}`); next() }] } })
+        await api.use(CorsPlugin, { origin: '*' })
+        assert.equal((await send('GET', '/api/countries')).status, 200)
+        assert.deepEqual(calls, ['GET /api/countries'])
+        assert.equal((await send('GET', '/outside')).status, 404)
+        assert.deepEqual(calls, ['GET /api/countries'])
+      })
+
+      it('does not turn an unparsed multipart body into an empty write when uploads are off', async () => {
+        const { api, app, seed } = await build({ strictContentType: false, enableFileUploads: false })
+        const country = await seed('Original')
+        const response = await request(app).patch(`/api/countries/${country.id}`).set('accept', jsonapi).field('name', 'Multipart')
+        assert.equal(response.status, 422, response.text)
+        assert.equal((await api.resources.countries.get({ id: country.id, format: 'jsonapi' })).data.attributes.name, 'Original')
+      })
+    }
+  })
+}
+
+for (const connector of ['express', 'fastify']) {
+  describe(`Real ${connector} connector options and request context (${storageMode.mode})`, () => {
+    const opened = []
+    const sendTo = async (app, method, url, body, headers = {}) => {
+      headers = { accept: jsonapi, ...(body === undefined ? {} : { 'content-type': jsonapi }), ...headers }
+      if (connector === 'fastify') {
+        const response = await app.inject({ method, url, headers, ...(body === undefined ? {} : { payload: body }) })
+        return { status: response.statusCode, headers: response.headers, body: response.body ? response.json() : undefined }
+      }
+      let req = request(app)[method.toLowerCase()](url).set(headers).timeout({ response: 3000, deadline: 5000 })
+      if (body !== undefined) req = req.send(body)
+      const response = await req
+      return { status: response.status, headers: response.headers, body: response.text ? JSON.parse(response.text) : undefined }
+    }
+    const hostNotFound = (req, res) => res.status(404).json({ host: 'missing' })
+    const build = async (connectorOptions = {}, { mount = true, trustProxy = false } = {}) => {
+      const knex = knexLib({ client: 'better-sqlite3', connection: { filename: ':memory:' }, useNullAsDefault: true })
+      const app = connector === 'fastify' ? fastify({ bodyLimit: 1024, trustProxy }) : express()
+      opened.push({ knex, app })
+      if (connector === 'express' && trustProxy) app.set('trust proxy', true)
+      const api = await createConnectorParityApi(knex, { app, connector, transportHooks: false, connectorOptions, mount })
+      assert.equal(api.anyapi ? 'anyapi' : 'knex', storageMode.mode)
+      if (connector === 'express' && mount) app.use(hostNotFound)
+      const seen = []
+      await api.customize({
+        hooks: {
+          'transport:request': {
+            functionName: 'record-request-context',
+            handler: ({ context }) => { seen.push({ request: context.request, path: context.transport.request.path }) }
+          }
+        }
+      })
+      const send = (...args) => sendTo(app, ...args)
+      const seed = async name => (await api.resources.countries.post({
+        document: createJsonApiDocument('countries', { name }), format: 'jsonapi', returning: 'full'
+      })).data
+      return { api, app, send, seed, seen }
+    }
+    after(async () => {
+      for (const { knex, app } of opened) {
+        try { if (connector === 'fastify') await app.close() } finally {
+          try { await knex.destroy() } finally { storageMode.clearRegistry(knex) }
+        }
+      }
+    })
+
+    it('serves routes and links under a mount path given with a trailing slash', async () => {
+      const { send } = await build({ mountPath: '/api/' })
+      const created = await send('POST', '/api/countries', createJsonApiDocument('countries', { name: 'Slash' }))
+      assert.equal(created.status, 201, JSON.stringify(created.body))
+      assert.equal(created.headers.location, `/api/countries/${created.body.data.id}`)
+      assert.equal((await send('GET', created.headers.location)).status, 200)
+      assert.equal((await send('GET', '/api/countries')).status, 200)
+    })
+
+    it('gives transport hooks the request path without its query string', async () => {
+      const { send, seen } = await build()
+      assert.equal((await send('GET', '/api/countries?page[size]=1')).status, 200)
+      assert.deepEqual(seen.map(entry => entry.path), ['/api/countries'])
+    })
+
+    it('takes the client address and protocol from the framework, not from forwarding headers', async () => {
+      const forwarded = {
+        'x-forwarded-for': '203.0.113.9, 198.51.100.1',
+        'x-real-ip': '203.0.113.10',
+        'cf-connecting-ip': '203.0.113.11',
+        'x-forwarded-proto': 'https'
+      }
+      const direct = await build()
+      assert.equal((await direct.send('GET', '/api/countries', undefined, forwarded)).status, 200)
+      assert.match(direct.seen[0].request.ip, /^(::ffff:)?127\.0\.0\.1$|^::1$/)
+      assert.equal(direct.seen[0].request.protocol, 'http')
+      // A host that trusts its proxy gets the forwarded values through the framework.
+      const proxied = await build({}, { trustProxy: true })
+      assert.equal((await proxied.send('GET', '/api/countries', undefined, forwarded)).status, 200)
+      assert.equal(proxied.seen[0].request.ip, '203.0.113.9')
+      assert.equal(proxied.seen[0].request.protocol, 'https')
+    })
+
+    it('builds the same token and cookies from the request on every connector', async () => {
+      const { send, seen } = await build()
+      const cases = [
+        [{ authorization: 'Bearer abc', cookie: 'authjs.session-token=s; a="b"' }, 'abc', { 'authjs.session-token': 's', a: 'b' }],
+        [{ cookie: 'authjs.session-token=s' }, 's', { 'authjs.session-token': 's' }],
+        [{ cookie: '__Secure-authjs.session-token=t; authjs.session-token=s' }, 't', { '__Secure-authjs.session-token': 't', 'authjs.session-token': 's' }],
+        [{ authorization: 'Basic abc' }, null, {}]
+      ]
+      for (const [headers] of cases) assert.equal((await send('GET', '/api/countries', undefined, { 'user-agent': 'parity-agent', ...headers })).status, 200)
+      assert.deepEqual(seen.map(({ request }) => ({ token: request.token, cookies: request.cookies, method: request.method, userAgent: request.userAgent })),
+        cases.map(([, token, cookies]) => ({ token, cookies, method: 'GET', userAgent: 'parity-agent' })))
+    })
+
+    it('sends only the validator ETag and leaves If-None-Match unanswered', async () => {
+      const { send } = await build({ httpValidators: true })
+      const created = await send('POST', '/api/countries', createJsonApiDocument('countries', { name: 'Tagged' }))
+      assert.equal(created.status, 201)
+      assert.equal(created.headers.etag, undefined)
+      const url = `/api/countries/${created.body.data.id}`
+      const read = await send('GET', url)
+      assert.match(read.headers.etag, /^"jra1-/)
+      const again = await send('GET', url, undefined, { 'if-none-match': read.headers.etag })
+      assert.equal(again.status, 200)
+      assert.equal(again.body.data.id, created.body.data.id)
+      const patched = await send('PATCH', url, createJsonApiDocument('countries', { name: 'Retagged' }))
+      assert.equal(patched.status, 200)
+      assert.equal(patched.headers.etag, undefined)
+      const missing = await send('GET', '/api/countries/987654')
+      assert.equal(missing.status, 404)
+      assert.equal(missing.headers.etag, undefined)
+      const plain = await build()
+      const unvalidated = await plain.send('GET', '/api/countries')
+      assert.equal(unvalidated.status, 200)
+      assert.equal(unvalidated.headers.etag, undefined)
+    })
+
+    it('answers 404 for an unknown relationship', async () => {
+      const { send, seed } = await build()
+      const country = await seed('Country')
+      for (const url of [`/api/countries/${country.id}/nonexistent`, `/api/countries/${country.id}/relationships/nonexistent`]) {
+        const response = await send('GET', url)
+        assert.equal(response.status, 404, JSON.stringify(response.body))
+        assert.equal(response.body.errors[0].status, '404')
+      }
+    })
+
+    it('points validation errors at the failing document member', async () => {
+      const { send } = await build()
+      const response = await send('POST', '/api/countries', createJsonApiDocument('countries', { name: 'x'.repeat(61) }))
+      assert.equal(response.status, 422, JSON.stringify(response.body))
+      assert.deepEqual(response.body.errors.map(error => error.source), [{ pointer: '/data/attributes/name' }])
+    })
+
+    if (connector === 'express') {
+      it('runs middleware.beforeAll once per API request and never outside the mount path', async () => {
+        const calls = []
+        const { api, send } = await build({ middleware: { beforeAll: [(req, res, next) => { calls.push(`${req.method} ${req.path}`); next() }] } })
+        await api.use(CorsPlugin, { origin: '*' })
+        assert.equal((await send('GET', '/api/countries')).status, 200)
+        assert.deepEqual(calls, ['GET /api/countries'])
+        assert.equal((await send('GET', '/outside')).status, 404)
+        assert.deepEqual(calls, ['GET /api/countries'])
+      })
+
+      it('does not turn an unparsed multipart body into an empty write when uploads are off', async () => {
+        const { api, app, seed } = await build({ strictContentType: false, enableFileUploads: false })
+        const country = await seed('Original')
+        const response = await request(app).patch(`/api/countries/${country.id}`).set('accept', jsonapi).field('name', 'Multipart')
+        assert.equal(response.status, 422, response.text)
+        assert.equal((await api.resources.countries.get({ id: country.id, format: 'jsonapi' })).data.attributes.name, 'Original')
+      })
+
+      it('mounts a caller router under an Express prefix with middleware before the JSON:API 404', async () => {
+        const router = express.Router()
+        const { api, app, send, seed } = await build({ router }, { mount: false })
+        api.http.express.beforeNotFound((req, res, next) => req.path === '/api/custom' ? res.json({ custom: true }) : next())
+        api.http.express.mount(app, '/v1')
+        app.use(hostNotFound)
+        assert.ok(router.stack.length > 0)
+        await seed('Mounted')
+        const list = await send('GET', '/v1/api/countries')
+        assert.equal(list.status, 200, JSON.stringify(list.body))
+        assert.deepEqual(list.body.data.map(record => record.attributes.name), ['Mounted'])
+        assert.deepEqual((await send('GET', '/v1/api/custom')).body, { custom: true })
+        const unknown = await send('GET', '/v1/api/unknown')
+        assert.equal(unknown.status, 404)
+        assert.equal(unknown.headers['content-type'], jsonapi)
+        assert.equal(unknown.body.errors[0].status, '404')
+        assert.deepEqual((await send('GET', '/api/countries')).body, { host: 'missing' })
+      })
+    }
+  })
+}
+
+for (const connector of ['express', 'fastify']) {
+  describe(`Real ${connector} connector options and request context (${storageMode.mode})`, () => {
+    const opened = []
+    const sendTo = async (app, method, url, body, headers = {}) => {
+      headers = { accept: jsonapi, ...(body === undefined ? {} : { 'content-type': jsonapi }), ...headers }
+      if (connector === 'fastify') {
+        const response = await app.inject({ method, url, headers, ...(body === undefined ? {} : { payload: body }) })
+        return { status: response.statusCode, headers: response.headers, body: response.body ? response.json() : undefined }
+      }
+      let req = request(app)[method.toLowerCase()](url).set(headers).timeout({ response: 3000, deadline: 5000 })
+      if (body !== undefined) req = req.send(body)
+      const response = await req
+      return { status: response.status, headers: response.headers, body: response.text ? JSON.parse(response.text) : undefined }
+    }
+    const hostNotFound = (req, res) => res.status(404).json({ host: 'missing' })
+    const build = async (connectorOptions = {}, { mount = true, trustProxy = false } = {}) => {
+      const knex = knexLib({ client: 'better-sqlite3', connection: { filename: ':memory:' }, useNullAsDefault: true })
+      const app = connector === 'fastify' ? fastify({ bodyLimit: 1024, trustProxy }) : express()
+      opened.push({ knex, app })
+      if (connector === 'express' && trustProxy) app.set('trust proxy', true)
+      const api = await createConnectorParityApi(knex, { app, connector, transportHooks: false, connectorOptions, mount })
+      assert.equal(api.anyapi ? 'anyapi' : 'knex', storageMode.mode)
+      if (connector === 'express' && mount) app.use(hostNotFound)
+      const seen = []
+      await api.customize({
+        hooks: {
+          'transport:request': {
+            functionName: 'record-request-context',
+            handler: ({ context }) => { seen.push({ request: context.request, path: context.transport.request.path }) }
+          }
+        }
+      })
+      const send = (...args) => sendTo(app, ...args)
+      const seed = async name => (await api.resources.countries.post({
+        document: createJsonApiDocument('countries', { name }), format: 'jsonapi', returning: 'full'
+      })).data
+      return { api, app, send, seed, seen }
+    }
+    after(async () => {
+      for (const { knex, app } of opened) {
+        try { if (connector === 'fastify') await app.close() } finally {
+          try { await knex.destroy() } finally { storageMode.clearRegistry(knex) }
+        }
+      }
+    })
+
+    it('serves routes and links under a mount path given with a trailing slash', async () => {
+      const { send } = await build({ mountPath: '/api/' })
+      const created = await send('POST', '/api/countries', createJsonApiDocument('countries', { name: 'Slash' }))
+      assert.equal(created.status, 201, JSON.stringify(created.body))
+      assert.equal(created.headers.location, `/api/countries/${created.body.data.id}`)
+      assert.equal((await send('GET', created.headers.location)).status, 200)
+      assert.equal((await send('GET', '/api/countries')).status, 200)
+    })
+
+    it('gives transport hooks the request path without its query string', async () => {
+      const { send, seen } = await build()
+      assert.equal((await send('GET', '/api/countries?page[size]=1')).status, 200)
+      assert.deepEqual(seen.map(entry => entry.path), ['/api/countries'])
+    })
+
+    it('takes the client address and protocol from the framework, not from forwarding headers', async () => {
+      const forwarded = {
+        'x-forwarded-for': '203.0.113.9, 198.51.100.1',
+        'x-real-ip': '203.0.113.10',
+        'cf-connecting-ip': '203.0.113.11',
+        'x-forwarded-proto': 'https'
+      }
+      const direct = await build()
+      assert.equal((await direct.send('GET', '/api/countries', undefined, forwarded)).status, 200)
+      assert.match(direct.seen[0].request.ip, /^(::ffff:)?127\.0\.0\.1$|^::1$/)
+      assert.equal(direct.seen[0].request.protocol, 'http')
+      // A host that trusts its proxy gets the forwarded values through the framework.
+      const proxied = await build({}, { trustProxy: true })
+      assert.equal((await proxied.send('GET', '/api/countries', undefined, forwarded)).status, 200)
+      assert.equal(proxied.seen[0].request.ip, '203.0.113.9')
+      assert.equal(proxied.seen[0].request.protocol, 'https')
+    })
+
+    it('builds the same token and cookies from the request on every connector', async () => {
+      const { send, seen } = await build()
+      const cases = [
+        [{ authorization: 'Bearer abc', cookie: 'authjs.session-token=s; a="b"' }, 'abc', { 'authjs.session-token': 's', a: 'b' }],
+        [{ cookie: 'authjs.session-token=s' }, 's', { 'authjs.session-token': 's' }],
+        [{ cookie: '__Secure-authjs.session-token=t; authjs.session-token=s' }, 't', { '__Secure-authjs.session-token': 't', 'authjs.session-token': 's' }],
+        [{ authorization: 'Basic abc' }, null, {}]
+      ]
+      for (const [headers] of cases) assert.equal((await send('GET', '/api/countries', undefined, { 'user-agent': 'parity-agent', ...headers })).status, 200)
+      assert.deepEqual(seen.map(({ request }) => ({ token: request.token, cookies: request.cookies, method: request.method, userAgent: request.userAgent })),
+        cases.map(([, token, cookies]) => ({ token, cookies, method: 'GET', userAgent: 'parity-agent' })))
+    })
+
+    it('sends only the validator ETag and leaves If-None-Match unanswered', async () => {
+      const { send } = await build({ httpValidators: true })
+      const created = await send('POST', '/api/countries', createJsonApiDocument('countries', { name: 'Tagged' }))
+      assert.equal(created.status, 201)
+      assert.equal(created.headers.etag, undefined)
+      const url = `/api/countries/${created.body.data.id}`
+      const read = await send('GET', url)
+      assert.match(read.headers.etag, /^"jra1-/)
+      const again = await send('GET', url, undefined, { 'if-none-match': read.headers.etag })
+      assert.equal(again.status, 200)
+      assert.equal(again.body.data.id, created.body.data.id)
+      const patched = await send('PATCH', url, createJsonApiDocument('countries', { name: 'Retagged' }))
+      assert.equal(patched.status, 200)
+      assert.equal(patched.headers.etag, undefined)
+      const missing = await send('GET', '/api/countries/987654')
+      assert.equal(missing.status, 404)
+      assert.equal(missing.headers.etag, undefined)
+      const plain = await build()
+      const unvalidated = await plain.send('GET', '/api/countries')
+      assert.equal(unvalidated.status, 200)
+      assert.equal(unvalidated.headers.etag, undefined)
+    })
+
+    it('answers 404 for an unknown relationship', async () => {
+      const { send, seed } = await build()
+      const country = await seed('Country')
+      for (const url of [`/api/countries/${country.id}/nonexistent`, `/api/countries/${country.id}/relationships/nonexistent`]) {
+        const response = await send('GET', url)
+        assert.equal(response.status, 404, JSON.stringify(response.body))
+        assert.equal(response.body.errors[0].status, '404')
+      }
+    })
+
+    it('points validation errors at the failing document member', async () => {
+      const { send } = await build()
+      const response = await send('POST', '/api/countries', createJsonApiDocument('countries', { name: 'x'.repeat(61) }))
+      assert.equal(response.status, 422, JSON.stringify(response.body))
+      assert.deepEqual(response.body.errors.map(error => error.source), [{ pointer: '/data/attributes/name' }])
+    })
+
+    if (connector === 'express') {
+      it('runs middleware.beforeAll once per API request and never outside the mount path', async () => {
+        const calls = []
+        const { api, send } = await build({ middleware: { beforeAll: [(req, res, next) => { calls.push(`${req.method} ${req.path}`); next() }] } })
+        await api.use(CorsPlugin, { origin: '*' })
+        assert.equal((await send('GET', '/api/countries')).status, 200)
+        assert.deepEqual(calls, ['GET /api/countries'])
+        assert.equal((await send('GET', '/outside')).status, 404)
+        assert.deepEqual(calls, ['GET /api/countries'])
+      })
+
+      it('does not turn an unparsed multipart body into an empty write when uploads are off', async () => {
+        const { api, app, seed } = await build({ strictContentType: false, enableFileUploads: false })
+        const country = await seed('Original')
+        const response = await request(app).patch(`/api/countries/${country.id}`).set('accept', jsonapi).field('name', 'Multipart')
+        assert.equal(response.status, 422, response.text)
+        assert.equal((await api.resources.countries.get({ id: country.id, format: 'jsonapi' })).data.attributes.name, 'Original')
+      })
+
+      it('mounts a caller router under an Express prefix with middleware before the JSON:API 404', async () => {
+        const router = express.Router()
+        const { api, app, send, seed } = await build({ router }, { mount: false })
+        api.http.express.beforeNotFound((req, res, next) => req.path === '/api/custom' ? res.json({ custom: true }) : next())
+        api.http.express.mount(app, '/v1')
+        app.use(hostNotFound)
+        assert.ok(router.stack.length > 0)
+        await seed('Mounted')
+        const list = await send('GET', '/v1/api/countries')
+        assert.equal(list.status, 200, JSON.stringify(list.body))
+        assert.deepEqual(list.body.data.map(record => record.attributes.name), ['Mounted'])
+        assert.deepEqual((await send('GET', '/v1/api/custom')).body, { custom: true })
+        const unknown = await send('GET', '/v1/api/unknown')
+        assert.equal(unknown.status, 404)
+        assert.equal(unknown.headers['content-type'], jsonapi)
+        assert.equal(unknown.body.errors[0].status, '404')
+        assert.deepEqual((await send('GET', '/api/countries')).body, { host: 'missing' })
       })
     }
   })

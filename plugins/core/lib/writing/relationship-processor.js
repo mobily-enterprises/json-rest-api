@@ -1,6 +1,6 @@
 import { RestApiResourceError, RestApiValidationError } from '../../../../lib/rest-api-errors.js'
 import { validateRelationshipDataCardinality } from '../querying-writing/relationship-contracts.js'
-import { whereInIdentifiers } from '../querying/identifier-query.js'
+import { storedSpellings, whereInIdentifiers } from '../querying/identifier-query.js'
 import { applyDatabaseReadOptions, databaseIdentityExpression } from '../querying-writing/database-value-normalizers.js'
 import { databaseFamily } from '../querying-writing/database-capabilities.js'
 import { lockStrength, transactionChecks } from '../querying-writing/transaction-checks.js'
@@ -47,6 +47,20 @@ export const relationshipTargetChecks = Symbol('relationshipTargetChecks')
  */
 export const sharedTargetChecks = context => /** @type {any} */ (context)[relationshipTargetChecks]
 export const targetKey = (type, id) => `${type}\u0000${String(id)}`
+
+/**
+ * The stored id each of `ids` names under the id column's comparison (its
+ * collation), or undefined: one statement per 200 ids (see storedSpellings).
+ * @param {any} api
+ * @param {any} db - Knex instance or transaction
+ * @param {string} type
+ * @param {unknown[]} ids
+ * @returns {Promise<Array<string | undefined>>}
+ */
+export const storedTargetIds = (api, db, type, ids) => {
+  const adapter = api.knex.helpers.getStorageAdapter(type)
+  return storedSpellings(db, () => adapter.buildBaseQuery({ transaction: db }), adapter.getIdColumn(), ids.map(id => adapter.translateFilterValue('id', id)))
+}
 
 /**
  * Lock referenced rows and fail when one no longer exists.
@@ -104,18 +118,23 @@ export const lockRelationshipTargets = async (api, transaction, identifiers, { e
     for (const row of rows) found.add(String(row[idColumn]))
     if (checkScope) checks.remember(checkScope, rows.map(row => String(row[idColumn])), strength, started)
   }
-  for (const { type, id, value, adapter } of targets) {
-    let storedId = String(value)
-    // Let the database resolve alternate spellings under its column collation.
-    if (!resources.get(type).found.has(storedId)) {
-      const record = await applyDatabaseReadOptions(lockTargetRows(adapter.buildBaseQuery({ transaction })
-        .where(adapter.getIdColumn(), value), { exclusive: isExclusive(type), keyShare }, transaction).first({ [adapter.getIdColumn()]: databaseIdentityExpression(transaction, adapter.getIdColumn()) }))
-      if (!record) {
-        throw new RestApiResourceError(`Related ${type} with id ${id} not found`, {
-          subtype: 'not_found', resourceType: type, resourceId: id
-        })
-      }
-      storedId = String(record[adapter.getIdColumn()])
+  // A target the lock found under no row as written is another spelling of a
+  // locked row (under the column's collation) or missing; the database matches
+  // them in one statement per type.
+  const respellings = new Map()
+  for (const [type, { group, found }] of resources) {
+    const unmatched = group.filter(target => !found.has(String(target.value)))
+    if (!unmatched.length) continue
+    const stored = found.size ? await storedTargetIds(api, transaction, type, unmatched.map(target => target.id)) : []
+    unmatched.forEach((target, position) => respellings.set(target, found.has(stored[position]) ? stored[position] : undefined))
+  }
+  for (const target of targets) {
+    const { type, id, value } = target
+    const storedId = respellings.has(target) ? respellings.get(target) : String(value)
+    if (storedId === undefined) {
+      throw new RestApiResourceError(`Related ${type} with id ${id} not found`, {
+        subtype: 'not_found', resourceType: type, resourceId: id
+      })
     }
     const identities = resources.get(type).resolved
     if (!identities.has(storedId)) {

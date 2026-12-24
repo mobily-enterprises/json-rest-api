@@ -15,9 +15,11 @@ Serves the same REST API routes on a caller-provided Fastify instance. It reuses
 ## Public contract
 
 - `FastifyPlugin` (name `fastify`, depends on `rest-api`). `pluginOptions.app` must be a Fastify instance, otherwise install throws.
-- Options: `mountPath`, `publicBaseUrl`, `strictContentType` (default true), `httpValidators` (boolean, default false; non-boolean throws `TypeError`), `handle404` (default true).
+- Options: `mountPath` (trailing slashes ignored), `publicBaseUrl`, `strictContentType` (default true), `httpValidators` (boolean, default false; non-boolean throws `TypeError`), `handle404` (default true).
 - Sets `vars.transport = { type: 'fastify', matchAll: '*', mountPath, publicBaseUrl }` and `api.http.fastify = { app }`.
-- Routes from the `addRoute` hook are registered inside one encapsulated Fastify plugin; routes added before Fastify runs that plugin are queued and replayed.
+- Routes from the `addRoute` hook are registered inside one encapsulated Fastify plugin; routes added before Fastify runs that plugin are queued and replayed. The `matchAll` route (`*`, CORS preflight) is registered as `mountPath` and `mountPath/*` when a `mountPath` is set, so host routes outside it are untouched.
+- `context.transport.request.path` is the path without the query string, as on Express.
+- `context.request.ip` and `protocol` come from Fastify's `request.ip` and `request.protocol`, so `trustProxy` applies.
 - Per request:
   - `preParsing`: writes with an unsupported `Content-Type` get `415` (only JSON:API and `application/json`; no multipart support);
   - JSON and JSON:API bodies are parsed by a replacement parser (empty body becomes `{}`; invalid JSON is `400`);

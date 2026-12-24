@@ -96,8 +96,11 @@ for (const strategy of ['standard', 'window']) {
         assert.deepEqual(result.data.relationships.groups.data.map(row => row.id).sort(), [first, second])
       }
       assert.equal(await fixture.count('memberships'), 2)
-      await items.put({ id: owner, format: 'plain', data: { name: 'Replaced', active: true, score: 0, group: first, groups: [second] } })
-      assert.deepEqual((await items.get({ id: owner })).data.relationships.groups.data, [{ type: 'groups', id: second }])
+      // A PUT replaces the record, so it names the stored polymorphic subject too.
+      await items.put({ id: owner, format: 'plain', data: { name: 'Replaced', active: true, score: 0, group: first, groups: [second], subject: { _type: 'groups', id: first } } })
+      const replaced = (await items.get({ id: owner })).data.relationships
+      assert.deepEqual(replaced.groups.data, [{ type: 'groups', id: second }])
+      assert.deepEqual(replaced.subject.data, { type: 'groups', id: first })
       await items.delete({ id: owner })
       assert.equal(await fixture.count('items'), 0)
     })

@@ -18,8 +18,7 @@ npm install json-rest-api knex better-sqlite3 express
 ```
 
 These examples use the v3 API; upgrading applications follow the
-[migration guide](GUIDE/35-migrating-to-v3.md). Until that release is published,
-install the intended library tarball in place of the registry package.
+[migration guide](GUIDE/35-migrating-to-v3.md).
 
 ## Define resources
 

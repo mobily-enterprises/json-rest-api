@@ -38,3 +38,24 @@ export const waitForLockWait = async (knex, id, waiter) => {
     : 'SELECT state, wait_event_type, wait_event, query FROM pg_stat_activity WHERE pid = ?'
   throw new Error(`the second transaction never waited for the lock: ${JSON.stringify(rowsOf(await knex.raw(state, [id])))}`)
 }
+
+/**
+ * Resolves once another connection to this test's database waits for a row lock;
+ * on MySQL and MariaDB, one running a statement that locks `table` FOR UPDATE.
+ * MariaDB can wait for the row while it plans the statement, before innodb_trx
+ * shows the wait, so the process list is read there. It lists this poll too, whose
+ * own text matches the pattern, so the poll's connection is left out.
+ * @param {import('knex').Knex} knex
+ * @param {string} table
+ * @param {string} message the failure when nothing waits within ten seconds
+ */
+export const waitForLockedStatement = async (knex, table, message) => {
+  const sql = isMysql
+    ? "SELECT COUNT(*) AS waiting FROM information_schema.processlist WHERE id <> CONNECTION_ID() AND db = DATABASE() AND command = 'Query' AND info LIKE ?"
+    : "SELECT COUNT(*) AS waiting FROM pg_stat_activity WHERE pid <> pg_backend_pid() AND datname = current_database() AND wait_event_type = 'Lock'"
+  for (const deadline = Date.now() + 10000; Date.now() < deadline;) {
+    if (Number(rowsOf(await knex.raw(sql, isMysql ? [`%${table}%for update%`] : []))[0].waiting) > 0) return
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+  throw new Error(message)
+}

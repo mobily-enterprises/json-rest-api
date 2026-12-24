@@ -710,6 +710,48 @@ describe(`Row locks and claims (${storageMode.mode})`, { skip: tableOnly }, () =
     })
   })
 
+  const seedQueuedJobs = async count => {
+    await seedLedger(fixture)
+    await fixture.seed('da_jobs', Array.from({ length: count }, (_, index) => ({
+      id: String(index + 1), state: 'queued', priority: count - index, workspace_id: 'ws-a', account_id: 1
+    })))
+  }
+  const claimFive = transaction => fixture.api.resources.da_jobs.claim({ filters: { state: 'queued' }, sort: ['-priority'], limit: 5, transaction }, workspaceA())
+
+  it('claim costs the same statements at 30 and 3,000 free matching rows', async () => {
+    const measured = async count => {
+      await seedQueuedJobs(count)
+      return fixture.api.transaction(transaction => fixture.measure(() => claimFive(transaction)))
+    }
+    const small = await measured(30)
+    const large = await measured(3000)
+    for (const { result } of [small, large]) assert.deepEqual(result.data.map(record => String(record.id)), ['1', '2', '3', '4', '5'])
+    assert.equal(large.statements, small.statements, `30 rows: ${small.sql.join(' | ')}\n3,000 rows: ${large.sql.join(' | ')}`)
+  })
+
+  // On MySQL and MariaDB a claim locks candidates in windows of the rows it still
+  // needs, so each window of rows another transaction holds costs one lock
+  // statement, and each page of candidates one read. PostgreSQL skips them in its
+  // one locking read.
+  it('claim past rows another transaction holds costs at most one statement per window and page of held rows', { skip: !serverDatabase && 'SQLite has one writer' }, async () => {
+    const held = 40
+    const pageSize = 20
+    const measured = async holding => {
+      await seedQueuedJobs(held + 30)
+      let claimed
+      await fixture.api.transaction(async first => {
+        if (holding) assert.equal((await fixture.api.resources.da_jobs.claim({ filters: { state: 'queued' }, sort: ['-priority'], limit: held, transaction: first }, workspaceA())).data.length, held)
+        claimed = await fixture.api.transaction(second => fixture.measure(() => claimFive(second)))
+      })
+      return claimed
+    }
+    const free = await measured(false)
+    const past = await measured(true)
+    assert.deepEqual(past.result.data.map(record => Number(record.id)), [41, 42, 43, 44, 45])
+    const bound = free.statements + (databaseClient === 'mysql2' ? Math.ceil(held / 5) + Math.ceil(held / pageSize) : 0)
+    assert.ok(past.statements <= bound, `${past.statements} statements past ${held} held rows, bound ${bound}: ${past.sql.join(' | ')}`)
+  })
+
   it('skips rows another transaction has claimed', { skip: !serverDatabase && 'SQLite has one writer' }, async () => {
     await seedJobs()
     const jobs = fixture.api.resources.da_jobs

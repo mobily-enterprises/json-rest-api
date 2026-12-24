@@ -1,6 +1,7 @@
 import { before, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import { createRuntimeProbeApi } from './fixtures/runtime-api.js'
+import { createRegistrationProbeApi, createRouteProbeApi, createRuntimeProbeApi } from './fixtures/runtime-api.js'
+import { RestApiValidationError } from '../lib/rest-api-errors.js'
 import { Hooks } from '../lib/runtime/json-rest-api.js'
 
 // This is the new assembly contract; operation regressions exercise its SQL users.
@@ -82,6 +83,46 @@ describe('Small resource runtime', () => {
     await assert.rejects(api.use({ name: 'probe', install () {} }), /already installed/)
     await api.use({ name: 'alternative', dependencies: [['absent', 'probe']], install () { installed = true } })
     assert.equal(installed, true)
+  })
+})
+
+describe('Resource registration failures', () => {
+  it('removes a resource whose resource:added hook throws, so a corrected declaration can be added', async () => {
+    const { api, state, addBroken, addHealthy } = await createRegistrationProbeApi()
+    await assert.rejects(addBroken(), /Broken declaration/)
+    assert.equal(Object.hasOwn(api.resources, 'broken'), false)
+    await addHealthy()
+    assert.deepEqual(Object.keys(api.resources), ['healthy'])
+    state.failing = false
+    const resource = await addBroken()
+    assert.equal(api.resources.broken, resource)
+  })
+
+  it('removes a resource whose own hook declarations are refused', async () => {
+    const { api, state, addBroken } = await createRegistrationProbeApi()
+    state.failing = false
+    await assert.rejects(addBroken({ probe: { handler: () => {}, beforeFunction: 'missing' } }), /no handler 'missing'/)
+    assert.equal(Object.hasOwn(api.resources, 'broken'), false)
+    await addBroken({ probe: () => {} })
+    assert.ok(api.resources.broken)
+  })
+})
+
+describe('Custom routes', () => {
+  it('refuses a route without method, path or handler and reports a registered one', async () => {
+    const { api, routes } = await createRouteProbeApi()
+    const handler = async () => ({ ok: true })
+    const route = { method: 'GET', path: '/health', handler }
+    for (const missing of ['method', 'path', 'handler']) {
+      await assert.rejects(api.addRoute({ ...route, [missing]: undefined }), error => {
+        assert.ok(error instanceof RestApiValidationError)
+        assert.equal(error.message, 'Route requires method, path, and handler')
+        return true
+      })
+    }
+    assert.deepEqual(routes, [])
+    assert.deepEqual(await api.addRoute(route), { registered: true, method: 'GET', path: '/health' })
+    assert.deepEqual(routes, [{ method: 'GET', path: '/health', handler }])
   })
 })
 

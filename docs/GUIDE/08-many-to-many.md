@@ -54,7 +54,18 @@ await api.resources.book_authors.createKnexTable()
 `through` names the pivot resource. `foreignKey` is its logical field pointing
 to the current resource, and `otherKey` points to the related resource. The
 reverse declaration swaps these fields. Storage mapping determines physical
-columns. Each pivot record has its own resource ID.
+columns. Each pivot record has its own resource ID. Without `target`, the
+relationship's name is the related resource's type (`authors` links `authors`
+records); declare `target: 'people'` when the names differ.
+
+On table storage, a pivot resource cannot declare `autofilter` ownership
+fields: registration refuses it. Link writes (relationship POST, and resource
+writes that carry the relationship) insert pivot rows with the two keys only,
+so the owner column would stay empty, and membership reads apply the pivot's
+own filter, which would then hide the links just written. Scope the two linked
+resources instead (`books` and `authors` here); membership reads already apply
+their filters to the linked records. Canonical storage keeps links outside the
+pivot, so the refusal does not apply there.
 
 ## Create records with membership
 

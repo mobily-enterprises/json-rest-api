@@ -4,6 +4,28 @@ import { errorMessage } from '../../../../lib/error-context.js'
 import { formatDiagnosticValue } from '../../../../lib/error-formatter.js'
 import { rememberInPredicateConversionThreshold } from '../querying/in-lists.js'
 
+// The storage code tells databases apart by the Knex client name ('pg' or
+// 'postgresql', 'mysql2' or 'mysql', 'better-sqlite3' or 'sqlite3') and reads
+// any other name as MySQL. Knex also takes 'postgres' and 'sqlite' as aliases,
+// and a client class: those are refused rather than misread. Other names stay
+// the unverified clients the backend guide describes.
+const CLIENT_ALIASES = /** @type {Record<string, string>} */ ({ postgres: 'pg', sqlite: 'sqlite3' })
+
+/**
+ * Refuses a Knex instance whose client the storage plugins would misread.
+ * @param {unknown} knex
+ */
+export function assertSupportedKnexClient (knex) {
+  /** @type {unknown} */
+  const client = /** @type {any} */ (knex)?.client?.config?.client
+  if (typeof client !== 'string') {
+    throw new Error(`Knex client must be named by a string, such as 'pg', 'mysql2' or 'better-sqlite3', for json-rest-api storage; got ${knex ? typeof client : 'no Knex instance'}`)
+  }
+  if (Object.hasOwn(CLIENT_ALIASES, client)) {
+    throw new Error(`Knex client '${client}' is not supported by json-rest-api storage; use '${CLIENT_ALIASES[client]}', the name it recognises for the same driver`)
+  }
+}
+
 // The SQL family of a Knex instance or transaction: 'sqlite', 'pg' or 'mysql' (MySQL and MariaDB).
 /** @param {import('knex').Knex} db */
 export function databaseFamily (db) {
@@ -76,7 +98,7 @@ export const RELATIONSHIP_CAPABILITIES = Object.freeze({
  * Capabilities whose version observation failed, as when an API starts before
  * its database answers, are provisional: the next storage call observes again,
  * and so on until an observation succeeds and they settle in place.
- * @type {WeakMap<object, { knex: import('../storage/storage-types.js').StorageDatabase, log?: import('../storage/storage-types.js').CapabilityLogger, attempt: Promise<void> | null }>}
+ * @type {WeakMap<object, { knex: import('../storage/storage-types.js').StorageDatabase, log?: import('../storage/storage-types.js').CapabilityLogger, attempt: Promise<void> | null, checks: Map<string, (capabilities: import('../storage/storage-types.js').DatabaseCapabilities) => void>, refusal?: unknown }>}
  */
 const provisional = new WeakMap()
 
@@ -100,7 +122,7 @@ export const getDatabaseCapabilities = async (knex, log) => {
     },
     schema: getSchemaCapabilities(knex.client.config.client)
   }
-  if ('error' in dbInfo) provisional.set(capabilities, { knex, log, attempt: null })
+  if ('error' in dbInfo) provisional.set(capabilities, { knex, log, attempt: null, checks: new Map() })
   return capabilities
 }
 
@@ -116,12 +138,19 @@ export const getDatabaseCapabilities = async (knex, log) => {
 export function observeCapabilitiesAgain (capabilities, db) {
   const pending = provisional.get(capabilities)
   if (!pending) return undefined
+  if ('refusal' in pending) return Promise.reject(pending.refusal)
   pending.attempt ??= (async () => {
     const source = db || pending.knex
     const dbInfo = await getDatabaseInfo(source, pending.log)
     if ('error' in dbInfo) return
     capabilities.dbInfo = dbInfo
     capabilities.windowFunctions = await supportsWindowFunctions(source, dbInfo)
+    try {
+      for (const check of pending.checks.values()) check(capabilities)
+    } catch (error) {
+      pending.refusal = error
+      throw error
+    }
     provisional.delete(capabilities)
     try {
       await pending.log?.info?.('Database capabilities detected:', {
@@ -130,6 +159,19 @@ export function observeCapabilitiesAgain (capabilities, db) {
     } catch {}
   })().finally(() => { pending.attempt = null })
   return pending.attempt
+}
+
+/**
+ * Runs `check` once provisional capabilities settle, for what registration could
+ * not check without them; settled ones were checked by the caller already. A
+ * check that throws refuses the settling call and every later one. A key holds
+ * one check, so registering a resource again replaces its check.
+ * @param {import('../storage/storage-types.js').DatabaseCapabilities} capabilities
+ * @param {string} key
+ * @param {(capabilities: import('../storage/storage-types.js').DatabaseCapabilities) => void} check
+ */
+export function checkWhenSettled (capabilities, key, check) {
+  provisional.get(capabilities)?.checks.set(key, check)
 }
 
 /**

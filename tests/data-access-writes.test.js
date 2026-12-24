@@ -17,6 +17,7 @@ import { createTestDatabase, databaseClient } from './helpers/test-database.js'
 import { holdManagedTransaction } from './helpers/transaction-completion.js'
 import { connectionId, waitForLockWait } from './helpers/lock-wait.js'
 import { createDataAccessFixture, seedLedger, workspaceA, workspaceB } from './fixtures/data-access-api.js'
+import { createLockVersionDeclarationApi } from './fixtures/api-configs.js'
 
 const cause = error => error?.cause ?? error
 const isA = Class => error => cause(error) instanceof Class
@@ -70,6 +71,14 @@ describe(`Many-row writes (${storageMode.mode})`, () => {
 
       const jsonapi = await entries.postMany({ data: newEntries(1, { start: 400 }), returning: 'full', format: 'jsonapi' }, workspaceA())
       assert.equal(jsonapi.data[0].attributes.code, 'N400')
+    })
+
+    it('gives rows posted without a status the field\'s declared default', async () => {
+      await seedLedger(fixture)
+      const entries = fixture.api.resources.da_entries
+      const created = await entries.postMany({ data: newEntries(2), returning: 'minimal' }, workspaceA())
+      const rows = await rowsById(fixture, 'da_entries', created.data.map(item => item.id))
+      assert.deepEqual(rows.map(row => row.status), ['open', 'open'])
     })
 
     it('runs one INSERT per chunk: 10 and 200 rows cost the same statements', async () => {
@@ -429,6 +438,25 @@ describe(`Many-row writes (${storageMode.mode})`, () => {
       await assert.rejects(entries.patchWhere({ filters: { unknown_field: 1 }, data: { status: 'x' } }, workspaceA()), isA(RestApiValidationError))
     })
 
+    it('patchWhere and deleteWhere cost the same statements at 10 and 200 matching rows', async () => {
+      const entries = fixture.api.resources.da_entries
+      const measured = async entriesPerAccount => {
+        await seedLedger(fixture, { entriesPerAccount })
+        const patched = await fixture.measure(() => entries.patchWhere({ filters: { status: 'open' }, data: { status: 'held' }, returning: 'none' }, workspaceA()))
+        const deleted = await fixture.measure(() => entries.deleteWhere({ filters: { status: 'held' } }, workspaceA()))
+        const counts = new Map()
+        for (const row of await fixture.rows('da_entries')) counts.set(row.status, (counts.get(row.status) || 0) + 1)
+        // Only the caller's visible account (g1 in ws-a) matched; the hidden group and ws-b stay open.
+        assert.deepEqual([...counts], [['open', entriesPerAccount * 2]])
+        return { patched, deleted }
+      }
+      const small = await measured(10)
+      const large = await measured(200)
+      for (const method of ['patched', 'deleted']) {
+        assert.equal(large[method].statements, small[method].statements, `${method} 10 rows: ${small[method].sql.join(' | ')}\n200 rows: ${large[method].sql.join(' | ')}`)
+      }
+    })
+
     it('advances the lock version on single writes too', { skip: noLockVersion }, async () => {
       await seedLedger(fixture)
       const entries = fixture.api.resources.da_entries
@@ -438,6 +466,30 @@ describe(`Many-row writes (${storageMode.mode})`, () => {
       assert.equal(Number(put.lock_version), 2, 'input cannot set the lock version')
       const omitted = await entries.put({ id: '1', data: { code: 'E1', amount: 13, status: 'open', access_group: 'g1', account: 1 } }, workspaceA())
       assert.equal(Number(omitted.lock_version), 3, 'a PUT need not repeat the lock version')
+    })
+
+    it('counts the lock version of rows created through the API, which start at its default', { skip: noLockVersion }, async () => {
+      await seedLedger(fixture)
+      const entries = fixture.api.resources.da_entries
+      const [{ id }] = (await entries.postMany({ data: newEntries(1), returning: 'minimal' }, workspaceA())).data
+      await entries.patch({ id, data: { amount: 1 }, returning: 'none' }, workspaceA())
+      const [row] = await rowsById(fixture, 'da_entries', [id])
+      assert.equal(row.lock_version === null ? null : Number(row.lock_version), 1)
+      const claimed = await entries.patchWhereIds({ ids: [id], data: { amount: 2 }, onlyIf: { lock_version: 1 }, returning: 'minimal' }, workspaceA())
+      assert.deepEqual(claimed.data.map(item => String(item.id)), [String(id)])
+    })
+
+    it('refuses a lock version field that could hold NULL: nullable, or without a default or required', { skip: noLockVersion }, async () => {
+      const database = await createTestDatabase()
+      try {
+        const declare = lockVersion => createLockVersionDeclarationApi(database.knex, { lockVersion })
+        for (const lockVersion of [{ type: 'integer' }, { type: 'integer', nullable: true, defaultTo: 0 }, { type: 'integer', nullable: false }]) {
+          await assert.rejects(declare(lockVersion), /lockVersionField in 'items' must name a stored, non-nullable integer attribute with a default or required/, JSON.stringify(lockVersion))
+        }
+        for (const lockVersion of [{ type: 'integer', defaultTo: 0 }, { type: 'integer', required: true }]) await declare(lockVersion)
+      } finally {
+        try { await database.close() } finally { storageMode.clearRegistry(database.knex) }
+      }
     })
   })
 
@@ -769,6 +821,10 @@ describe(`One-record writes beside a concurrent writer (${storageMode.mode})`, (
   before(async () => {
     fixture = await createDataAccessFixture()
     const vanish = async ({ context }) => { if (context.vanish) await stored(fixture, context.vanish, context.transaction).row(context.id).delete() }
+    // Deletes the listed rows of a many-row write between its visibility read and its write.
+    const vanishMany = async ({ context, scopeName }) => {
+      for (const id of context.vanishMany || []) await stored(fixture, scopeName, context.transaction).row(id).delete()
+    }
     await fixture.api.customize({
       hooks: {
         checkPermissions: {
@@ -781,7 +837,9 @@ describe(`One-record writes beside a concurrent writer (${storageMode.mode})`, (
         },
         beforeDataCallPatch: { functionName: 'data-access-patch-vanish', batch: true, handler: vanish },
         beforeDataCallPut: { functionName: 'data-access-put-vanish', batch: true, handler: vanish },
-        beforeDataCallDelete: { functionName: 'data-access-delete-vanish', batch: true, handler: vanish }
+        beforeDataCallDelete: { functionName: 'data-access-delete-vanish', batch: true, handler: vanish },
+        beforeDataCallPatchMany: { functionName: 'data-access-patch-many-vanish', handler: vanishMany },
+        beforeDataCallDeleteMany: { functionName: 'data-access-delete-many-vanish', handler: vanishMany }
       }
     })
     // No lock version: a patch of its virtual field alone stores nothing.
@@ -836,6 +894,29 @@ describe(`One-record writes beside a concurrent writer (${storageMode.mode})`, (
     const put = await fixture.measure(() => assert.rejects(fixture.api.resources.da_accounts.put({ id: '1', data: { name: 'Taken over', access_group: 'g1' }, returning: 'none' }, { ...workspaceA(), moveAway: 'da_accounts' }), notFound))
     assert.deepEqual(kinds(put.sql), ['begin', 'select', 'select', 'update', 'update', 'rollback'], put.sql.join(' | '))
     assert.equal((await stored(fixture, 'da_accounts').values('name'))['1'], 'A visible')
+  })
+
+  it('reports a many-row write\'s row that vanished after the visibility read as missing, on a resource without owners', async () => {
+    const notes = fixture.api.resources.da_notes
+    const reseed = async () => {
+      await stored(fixture, 'da_notes').rows().delete()
+      await fixture.seed('da_notes', [{ id: '1', name: 'one' }, { id: '2', name: 'two' }])
+    }
+    const rows = [{ id: '1', name: 'x' }, { id: '2', name: 'y' }]
+    const oneMissing = error => isA(RestApiRecordsNotFoundError)(error) && cause(error).details.missing === 1
+    const vanishTwo = { vanishMany: ['2'] }
+    await reseed()
+    await assert.rejects(notes.patchMany({ data: rows, returning: 'minimal' }, vanishTwo), oneMissing)
+    await assert.rejects(notes.patchWhereIds({ ids: ['1', '2'], data: { name: 'z' }, returning: 'minimal' }, vanishTwo), oneMissing)
+    await assert.rejects(notes.deleteMany({ ids: ['1', '2'], returning: 'minimal' }, vanishTwo), oneMissing)
+    assert.deepEqual(await stored(fixture, 'da_notes').values('name'), { 1: 'one', 2: 'two' }, 'each write rolled back')
+
+    const patched = await notes.patchMany({ data: rows, missing: 'skip', returning: 'minimal' }, vanishTwo)
+    assert.deepEqual(patched.data.map(item => String(item.id)), ['1'])
+    await reseed()
+    const deleted = await notes.deleteMany({ ids: ['1', '2'], missing: 'skip', returning: 'minimal' }, vanishTwo)
+    assert.deepEqual(deleted.data.map(item => String(item.id)), ['1'])
+    assert.deepEqual(await stored(fixture, 'da_notes').values('name'), {})
   })
 
   it('leaves out a one-row patchMany whose row moved to another workspace after the visibility read', async () => {
@@ -1269,7 +1350,7 @@ describe(`Many-row writes on AnyAPI's shared table (${storageMode.mode})`, { ski
     fixture = await createDataAccessFixture()
     // No owners and no row policy: it takes upserts on the id.
     await fixture.api.addResource('da_tags', {
-      schema: { id: { type: 'id' }, name: { type: 'string', required: true, max: 40 }, uses: { type: 'integer', default: 0 } },
+      schema: { id: { type: 'id' }, name: { type: 'string', required: true, max: 40 }, uses: { type: 'integer', defaultTo: 0 } },
       tableName: 'da_tags'
     })
     storageMode.registerTable(fixture.knex, 'da_tags', 'da_tags', fixture.api.anyapi.tenantId)
@@ -1361,7 +1442,7 @@ describe(`Many-row writes on AnyAPI's shared table (${storageMode.mode})`, { ski
     const merged = await tags.postMany({ data: [{ id: '1', name: 'one', uses: 5 }, { id: '3', name: 'three' }], onConflict: { keys: ['id'], action: 'merge', merge: ['uses'] }, returning: 'minimal' })
     assert.deepEqual(merged.data.map(item => item.id), ['1', '3'])
     const read = await tags.query({ queryParams: { sort: ['id'] } })
-    assert.deepEqual(read.data.map(tag => [tag.id, tag.name, Number(tag.uses)]), [['1', 'one', 5], ['2', 'two', 0], ['3', 'three', 0]])
+    assert.deepEqual(read.data.map(tag => [tag.id, tag.name, tag.uses]), [['1', 'one', 5], ['2', 'two', 0], ['3', 'three', 0]])
     assert.equal((await canonicalRows('da_tags', OTHER_TENANT)).length, 1, 'the other tenant\'s row stays')
 
     await assert.rejects(tags.postMany({ data: [{ name: 'one' }], onConflict: { keys: ['name'], action: 'ignore' } }), isA(RestApiBulkWriteUnsupportedError))
@@ -1375,7 +1456,7 @@ describe(`Many-row writes beside a concurrent commit (${storageMode.mode})`, { s
     fixture = await createDataAccessFixture({ databaseOptions: { concurrent: true } })
     // No owners and no row policy: it takes upserts on the id, on either storage.
     await fixture.api.addResource('da_counters', {
-      schema: { id: { type: 'id' }, name: { type: 'string', required: true, max: 40 }, uses: { type: 'integer', default: 0 } },
+      schema: { id: { type: 'id' }, name: { type: 'string', required: true, max: 40 }, uses: { type: 'integer', defaultTo: 0 } },
       tableName: 'da_counters'
     })
     if (storageMode.isAnyApi()) storageMode.registerTable(fixture.knex, 'da_counters', 'da_counters', fixture.api.anyapi.tenantId)
@@ -1697,5 +1778,36 @@ describe(`An import into a wide AnyAPI resource (${storageMode.mode})`, { skip: 
     const [obsolete] = (await importInTransaction([{ f1: 'old', obsolete_at: '2026-01-01T00:00:00.000Z' }])).data
     assert.equal((await api.resources.da_imports.get({ id: obsolete.id }, { includeObsolete: true })).f1, 'old')
     await assert.rejects(api.resources.da_imports.get({ id: obsolete.id }), isA(RestApiResourceError))
+  })
+})
+
+// A fixture of its own: its entries leave `id` out of their sortable fields.
+describe(`Server reads and the caller's query parameters (${storageMode.mode})`, () => {
+  let fixture
+  before(async () => { fixture = await createDataAccessFixture({ entryOptions: { sortableFields: ['code', 'amount'] } }) })
+  after(async () => { await fixture?.close() })
+
+  it('reads full many-row write responses and every queryAll row by id, which the sortable fields leave out', async () => {
+    await seedLedger(fixture)
+    const entries = fixture.api.resources.da_entries
+    const created = await entries.postMany({ data: newEntries(2), returning: 'full' }, workspaceA())
+    assert.deepEqual(created.data.map(record => record.code), ['N100', 'N101'])
+    const patched = await entries.patchMany({ data: [{ id: '1', amount: 5 }], returning: 'full' }, workspaceA())
+    assert.deepEqual(patched.data.map(record => Number(record.amount)), [5])
+    // Every visible row, in the id order of the storage (a canonical logical id is text).
+    const visible = (await fixture.rows('da_entries')).filter(row => row.workspace_id === 'ws-a' && row.access_group === 'g1').map(row => String(row.id))
+    assert.deepEqual((await entries.queryAll({}, workspaceA())).data.map(record => String(record.id)).sort(), visible.sort())
+    await assert.rejects(entries.query({ queryParams: { sort: ['status'] } }, workspaceA()), /'status' is not sortable/)
+  })
+
+  it('leaves the queryParams object a caller passes as it was', async () => {
+    await seedLedger(fixture)
+    const entries = fixture.api.resources.da_entries
+    const read = { filters: { status: 'open' } }
+    await entries.query({ queryParams: read }, workspaceA())
+    assert.deepEqual(read, { filters: { status: 'open' } })
+    const write = {}
+    await entries.post({ data: newEntries(1, { start: 300 })[0], queryParams: write }, workspaceA())
+    assert.deepEqual(write, {})
   })
 })

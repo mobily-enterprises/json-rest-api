@@ -211,12 +211,18 @@ export const PositioningPlugin = {
     }
 
     // Positions are computed per row against their neighbours: many-row writes
-    // create no positioned rows and change no positions.
+    // create no positioned rows and change no positions, nor groups, since a
+    // row moved to another group needs a key there.
     const refusePositions = ({ context, scopeName }) => {
       if (!enabled(scopeName)) return
-      const moves = [config.field, config.beforeIdField].some(field => context.rawFields?.includes(field)) || context.inputRecords.some(record => {
+      const schemaInfo = scopes[scopeName].vars.schemaInfo
+      const groups = filterFields(schemaInfo)
+      const fields = [config.field, config.beforeIdField, ...groups.map(({ field }) => field)]
+      const relationships = groups.map(({ field }) => schemaInfo.schemaStructure[field].as).filter(Boolean)
+      const moves = fields.some(field => context.rawFields?.includes(field)) || context.inputRecords.some(record => {
         const attributes = record?.data?.attributes || {}
-        return attributes[config.field] !== undefined || attributes[config.beforeIdField] !== undefined
+        const links = record?.data?.relationships || {}
+        return fields.some(field => attributes[field] !== undefined) || relationships.some(name => links[name] !== undefined)
       })
       if (context.method !== 'postMany' && !moves) return
       throw new RestApiBulkWriteUnsupportedError({

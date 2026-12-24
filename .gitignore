@@ -4,6 +4,8 @@ docs/_site
 docs/vendor/bundle/
 old/local/
 docs/.bundle/
+.env
+.env.*
 /.genesis/machine-city.json
 /.genesis/program-city.json
 /.genesis/call-web.json

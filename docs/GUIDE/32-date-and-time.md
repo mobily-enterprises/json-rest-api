@@ -26,7 +26,7 @@ The API supports three string temporal types and two numeric epoch types in sche
 - **Example Input**: `2024-01-15T14:30:00Z`
 - **Example Output**: `2024-01-15T14:30:00.000Z`
 - **Usage**: Timestamps, created/updated times, or any date with time
-- **Database Storage**: DATETIME (MySQL) or TIMESTAMP (PostgreSQL)
+- **Database Storage**: `DATETIME(p)` on MySQL/MariaDB, `TIMESTAMPTZ(p)` on PostgreSQL; the table helpers (`createKnexTable`, `generateKnexMigration`) create it with `p` = `temporalPrecision` (default 6)
 - **JSON Output**: Full ISO 8601 datetime string with timezone
 
 ### 3. `time`
@@ -168,7 +168,7 @@ so stored-data or enrichment defects remain visible.
 - **Example**: `2024-01-15 14:30:00` in database → `2024-01-15T14:30:00.000Z` in API
 
 ### PostgreSQL
-- **Recommended**: Use `TIMESTAMPTZ` (timestamp with timezone) for dateTime fields
+- **Column type**: the table helpers already create dateTime fields as `TIMESTAMPTZ` (timestamp with time zone); use the same type in hand-written migrations
 - **Behavior**: PostgreSQL handles timezone conversion automatically
 - **Storage**: Always stores in UTC, converts based on session timezone
 

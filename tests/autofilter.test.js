@@ -10,7 +10,7 @@ import {
   resourceIdentifier
 } from './helpers/test-utils.js'
 import { storageMode } from './helpers/storage-mode.js'
-import { createAutoFilterApi } from './fixtures/api-configs.js'
+import { createAutoFilterApi, createAutoFilterPivotApi, createLatePolicyPluginApi } from './fixtures/api-configs.js'
 
 const knex = knexLib({
   client: 'better-sqlite3',
@@ -459,5 +459,59 @@ describe('AutoFilter Plugin', () => {
         { field: 'user_id', resolver: 'user', required: true, shared: false }
       ]
     })
+  })
+})
+
+describe('AutoFilter Plugin installed after resources', () => {
+  const lateKnex = knexLib({ client: 'better-sqlite3', connection: { filename: ':memory:' }, useNullAsDefault: true })
+
+  after(async () => {
+    await lateKnex.destroy()
+  })
+
+  it('refuses installation after a resource that declares autofilter', async () => {
+    await assert.rejects(
+      createLatePolicyPluginApi(lateKnex, { plugin: 'autofilter', declare: true, tableName: 'late_autofilter_declared' }),
+      { message: /AutoFilterPlugin must be installed before resources that declare autofilter: late_notes/ }
+    )
+  })
+
+  it('installs after resources that declare no autofilter', async () => {
+    const lateApi = await createLatePolicyPluginApi(lateKnex, { plugin: 'autofilter', tableName: 'late_autofilter_plain' })
+    assert.ok(lateApi.resources.late_notes)
+  })
+})
+
+describe('AutoFilter on the pivot of a many-to-many relationship', () => {
+  const pivotKnex = knexLib({ client: 'better-sqlite3', connection: { filename: ':memory:' }, useNullAsDefault: true })
+  let apis = 0
+  const register = options => createAutoFilterPivotApi(pivotKnex, { name: `autofilter-pivot-${++apis}`, ...options })
+
+  after(async () => {
+    await pivotKnex.destroy()
+  })
+
+  it('is refused on table storage, whichever is registered first', { skip: storageMode.isAnyApi() && 'canonical links have no pivot rows' }, async () => {
+    for (const pivotFirst of [false, true]) {
+      await assert.rejects(register({ pivotAutofilter: 'workspace', pivotFirst }), error => {
+        assert.match(error.message, /Many-to-many relationship 'af_(teams|members)' of 'af_(teams|members)' goes through 'af_team_members', which has autofilter ownership fields \(workspace_id\)/)
+        assert.match(error.message, /link writes do not fill them, so the pivot's own filter would hide the links they write/)
+        assert.match(error.message, /scope 'af_(teams|members)' and 'af_(teams|members)' instead/)
+        return true
+      }, `pivotFirst: ${pivotFirst}`)
+    }
+  })
+
+  it('registers a pivot without ownership fields', async () => {
+    for (const pivotAutofilter of [undefined, 'public']) {
+      const pivotApi = await register({ pivotAutofilter })
+      assert.equal(pivotApi.resources.af_teams.vars.schemaInfo.schemaRelationships.af_members.through, 'af_team_members')
+      assert.deepEqual(pivotApi.resources.af_team_members.vars.schemaInfo.ownershipFields, [])
+    }
+  })
+
+  it('registers an autofiltered pivot on canonical storage, whose links are not pivot rows', { skip: !storageMode.isAnyApi() && 'canonical storage only' }, async () => {
+    const pivotApi = await register({ pivotAutofilter: 'workspace' })
+    assert.deepEqual(pivotApi.resources.af_team_members.vars.schemaInfo.ownershipFields, ['workspace_id'])
   })
 })

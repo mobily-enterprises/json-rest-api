@@ -1,3 +1,5 @@
+> Historical record, archived in `27aad45`. Its statuses, "current" claims and instructions describe 2026-09 work, not the current project, and its relative links point at pre-archive paths. See `old/README.md`.
+
 # Resource metadata and cache inventory
 
 **Current status:** A5-08 and A5-09 are complete. The [acceptance matrix](#cache-and-configuration-lifetime-acceptance) states the current contract; earlier audit checkpoints below document the findings and corrections that led to it. Other A5 requirements remain open.

@@ -1,5 +1,5 @@
 // @ts-check
-import { applyQueryConstraint, queryConstraint } from '../../plugins/core/lib/querying/query-constraint.js'
+import { ANY_OWNER, applyQueryConstraint, hasWriteConditions, queryConstraint, recordWriteCondition, writeConditions } from '../../plugins/core/lib/querying/query-constraint.js'
 /** @import { StorageAdapter, StorageQuery } from '../../plugins/core/lib/storage/storage-types.js' */
 
 /** @param {StorageAdapter} storageAdapter @param {StorageQuery} query */
@@ -20,4 +20,14 @@ export function checkQueryConstraintContracts (storageAdapter, query) {
   applyQueryConstraint({ ...options, scopeName: 1, context: {} })
   // @ts-expect-error Translation requires the existing storage adapter contract.
   applyQueryConstraint({ ...options, storageAdapter: {}, context: {} })
+
+  const writeContext = {}
+  recordWriteCondition(writeContext, 'items', 'ownerId', ANY_OWNER)
+  /** @type {boolean} */
+  const conditioned = hasWriteConditions(writeContext, 'items')
+  /** @type {Record<string, Record<string, unknown>> | undefined} */
+  const recorded = /** @type {{ [writeConditions]?: Record<string, Record<string, unknown>> }} */ (writeContext)[writeConditions]
+  // @ts-expect-error Write conditions are recorded per resource name.
+  recordWriteCondition(writeContext, 1, 'ownerId', ANY_OWNER)
+  return { conditioned, recorded }
 }

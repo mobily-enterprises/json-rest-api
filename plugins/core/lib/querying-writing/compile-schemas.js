@@ -132,6 +132,10 @@ export async function compileSchemas (scope, deps) {
   await runHooks('computedSchema:enrich', computedSchemaContext)
   assertFieldNameMap(computedSchemaContext.fields, `computed fields in '${scopeName}'`)
   validateRelationshipFieldNames(schemaRelationships, scopeName)
+  // A many-to-many without target links resources of its own name; every reader sees it spelled out.
+  for (const [relName, relDef] of Object.entries(schemaRelationships)) {
+    if (relDef?.type === 'manyToMany' && !relDef.target) schemaRelationships[relName] = { ...relDef, target: relName }
+  }
   for (const [fieldName, fieldDef] of Object.entries(computedSchemaContext.fields)) {
     if (fieldDef?.computed !== true) {
       throw new Error(`Computed field '${fieldName}' in scope '${scopeName}' must set computed: true`)
@@ -239,6 +243,8 @@ export async function compileSchemas (scope, deps) {
   }
 
   // An integer every library update advances by one, for compare-and-set writes.
+  // A created row must hold a number, from its default or its required input:
+  // an update advances NULL to NULL, and no compare-and-set then matches it.
   const lockVersionField = scopeOptions.lockVersionField
   if (lockVersionField !== undefined) {
     const definition = typeof lockVersionField === 'string' && Object.hasOwn(schemaObject.structure, lockVersionField)
@@ -246,8 +252,9 @@ export async function compileSchemas (scope, deps) {
       : undefined
     if (!lockVersionField || lockVersionField === idProperty || lockVersionField === versionField || !definition ||
       !['integer', 'number'].includes(definition.type) || definition.nullable === true ||
+      (definition.defaultTo == null && definition.required !== true) ||
       definition.computed || definition.virtual || definition.belongsTo || definition.getter || definition.setter || definition.storage?.serialize) {
-      throw new Error(`lockVersionField in '${scopeName}' must name a stored, non-nullable integer attribute without getters, setters, serializers or relationships`)
+      throw new Error(`lockVersionField in '${scopeName}' must name a stored, non-nullable integer attribute with a default or required, without getters, setters, serializers or relationships`)
     }
   }
 

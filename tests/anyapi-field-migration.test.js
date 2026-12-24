@@ -108,6 +108,20 @@ migrationCase('migrating a field converts every value into a new slot and retire
   assert.equal((await attributes(first, ids[0])).label, '200')
 })
 
+migrationCase('migrating a field converts records past the first batch of 500', async (knex) => {
+  const api = await server(knex)
+  const count = 501
+  await api.resources.items.postMany({
+    document: { data: Array.from({ length: count }, (_, index) => ({ type: 'items', attributes: { name: `n${index}`, phone: String(index) } })) },
+    returning: 'none'
+  })
+  await api.resources.items.migrateField({ from: 'phone', to: { name: 'dialCode', type: 'number', nullable: true } })
+  assert.deepEqual(await retired(knex), ['phone'])
+  const rows = (await api.resources.items.queryAll({ pageSize: 200 })).data
+  assert.equal(rows.length, count)
+  assert.deepEqual(rows.filter(row => row.attributes.dialCode !== Number(row.attributes.phone)), [])
+})
+
 migrationCase('a value the new field rejects rolls the whole migration back', async (knex) => {
   const api = await server(knex)
   await post(api, { name: 'Ann', phone: '100' })

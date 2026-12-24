@@ -1,7 +1,7 @@
 import { after, before, beforeEach, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import { setTimeout as delay } from 'node:timers/promises'
 import { createTestDatabase, databaseClient } from './helpers/test-database.js'
+import { waitForLockedStatement } from './helpers/lock-wait.js'
 import { createJsonApiDocument } from './helpers/test-utils.js'
 import { storageMode } from './helpers/storage-mode.js'
 import { createAnyApiFieldEvolutionApi } from './fixtures/api-configs.js'
@@ -28,19 +28,7 @@ describe(`AnyAPI unique fields with concurrent servers (${databaseClient})`, () 
   const codes = async () => (await knex('any_records').where({ tenant_id: tenant, resource: 'items' }).whereNotNull('indexed_string_1')
     .select('indexed_string_1 as code')).map(row => row.code).sort()
   const mappings = async () => (await knex('any_unique_keys').where({ tenant_id: tenant, resource: 'items' })).length
-  // Waits, within a bound, until a statement of this database waits for a row lock.
-  const lockWait = async () => {
-    const sql = databaseClient === 'pg'
-      ? "select count(*) as waiting from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'"
-      // MariaDB can wait for the row while it plans the statement, before innodb_trx shows the wait.
-      : "select count(*) as waiting from information_schema.processlist where db = database() and command = 'Query' and info like '%any_resource_configs%for update%'"
-    for (const deadline = Date.now() + 10000; Date.now() < deadline; await delay(10)) {
-      const result = await knex.raw(sql)
-      const [row] = result.rows ?? result[0]
-      if (Number(row.waiting) > 0) return
-    }
-    assert.fail('the schema change never waited for the open write')
-  }
+  const lockWait = () => waitForLockedStatement(knex, 'any_resource_configs', 'the schema change never waited for the open write')
 
   before(async () => {
     database = await createTestDatabase(undefined, { maxConnections: 6 })

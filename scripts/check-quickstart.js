@@ -66,3 +66,37 @@ try {
   }
   if (database) await database.destroy()
 }
+
+// The README quick start is the package's front page; run it too, refusing any Knex warning.
+const readme = await readFile(new URL('../README.md', import.meta.url), 'utf8')
+const readmeBlocks = [...readme.matchAll(/```javascript\n([\s\S]*?)\n```/g)].map(match => match[1])
+assert.equal(readmeBlocks.length, 1)
+assert.match(readmeBlocks[0], /app\.listen\(3000,/)
+const readmeCode = readmeBlocks[0].replace(/^import .*\n/gm, '').replace('app.listen(3000,', 'const server = app.listen(0,')
+const knexWarnings = []
+let readmeDatabase
+let readmeServer
+try {
+  readmeServer = await new AsyncFunction('JsonRestApi', 'knexLib', 'express', 'RestApiPlugin', 'RestApiKnexPlugin', 'ExpressPlugin', `${readmeCode}\nreturn server`)(
+    JsonRestApi,
+    options => { readmeDatabase = knexLib({ ...options, log: { warn: message => knexWarnings.push(message) } }); return readmeDatabase },
+    express, RestApiPlugin, RestApiKnexPlugin, ExpressPlugin
+  )
+  assert.deepEqual(knexWarnings, [])
+  if (!readmeServer.listening) await once(readmeServer, 'listening')
+  const base = `http://127.0.0.1:${readmeServer.address().port}/api`
+  const created = await fetch(`${base}/authors`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/vnd.api+json' },
+    body: JSON.stringify({ data: { type: 'authors', attributes: { name: 'Jane', surname: 'Austen' } } })
+  })
+  assert.equal(created.status, 201)
+  const listed = await fetch(`${base}/authors`)
+  assert.equal(listed.status, 200)
+  assert.equal((await listed.json()).data[0].attributes.surname, 'Austen')
+  assert.deepEqual(knexWarnings, [])
+  console.log('README quick start passed without Knex warnings')
+} finally {
+  if (readmeServer) await new Promise((resolve, reject) => readmeServer.close(error => error ? reject(error) : resolve()))
+  if (readmeDatabase) await readmeDatabase.destroy()
+}

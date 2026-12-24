@@ -1,7 +1,7 @@
 import { RestApiResourceError } from '../../../../lib/rest-api-errors.js'
 import { applyDatabaseReadOptions, databaseIdentityExpression } from '../querying-writing/database-value-normalizers.js'
 import { RELATIONSHIP_WRITE_BATCH_SIZE } from '../querying-writing/knex-constants.js'
-import { whereInIdentifiers } from '../querying/identifier-query.js'
+import { storedSpellings, whereInIdentifiers } from '../querying/identifier-query.js'
 import { lockRelationshipTargets, relationshipTargetChecks } from './relationship-processor.js'
 
 // Read membership in bounded batches; each actual child write still goes through PATCH.
@@ -31,10 +31,14 @@ export async function updateReverseRelationship ({ api, helpers, context, scopeN
   }
 
   const adapter = helpers.getStorageAdapter(targetType)
-  const query = adapter.buildBaseQuery({ transaction: context.transaction })
-  for (const [field, value] of Object.entries(parentValues)) {
-    query.where(adapter.translateColumn(field), adapter.translateFilterValue(field, value))
+  const children = () => {
+    const children = adapter.buildBaseQuery({ transaction: context.transaction })
+    for (const [field, value] of Object.entries(parentValues)) {
+      children.where(adapter.translateColumn(field), adapter.translateFilterValue(field, value))
+    }
+    return children
   }
+  const query = children()
   if (context.transaction) query.forUpdate()
   const idColumn = adapter.getIdColumn()
   const selection = { [idColumn]: databaseIdentityExpression(context.db || api.knex.instance, idColumn) }
@@ -95,17 +99,19 @@ export async function updateReverseRelationship ({ api, helpers, context, scopeN
     const rows = await applyDatabaseReadOptions(query.clone().whereIn(idColumn, batch.map(({ value }) => value)).select(selection))
     const existing = new Map(rows.map(row => [String(row[idColumn]), row]))
     // Only a returned row that matched no requested ID as written can be another
-    // spelling of one under the column's collation; look IDs up one at a time
-    // only then.
+    // spelling of one under the column's collation; only then does the database
+    // match the other IDs' spellings, in one statement (the rows are locked above).
     const written = new Set(batch.map(({ value }) => String(value)))
     const respelled = rows.some(row => !written.has(String(row[idColumn])))
-    for (const { id, value } of batch) {
-      // Resolve alternate ID spellings using the database's equality rules.
-      let record = existing.get(String(value))
-      if (!record && respelled && existing.size) {
-        const lookup = query.clone().where(idColumn, value).first(selection)
-        record = await applyDatabaseReadOptions(lookup)
-      }
+    const unmatched = batch.filter(({ value }) => !existing.has(String(value)))
+    const stored = respelled && unmatched.length
+      ? await storedSpellings(context.transaction || api.knex.instance, children, idColumn, unmatched.map(({ value }) => value))
+      : []
+    const spellings = new Map(unmatched.map((requestedId, position) => [requestedId, stored[position]]))
+    for (const requestedId of batch) {
+      const { id, value } = requestedId
+      const storedId = spellings.get(requestedId)
+      const record = existing.get(String(value)) || (storedId === undefined ? undefined : existing.get(storedId))
       if (operation === 'remove') {
         if (record) {
           await patchChild(id, false)

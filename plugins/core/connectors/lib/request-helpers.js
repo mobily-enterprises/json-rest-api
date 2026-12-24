@@ -1,6 +1,6 @@
 /**
  * Helper functions for HTTP request context creation
- * Used by both HTTP and Express plugins
+ * Used by the Express and Fastify connectors
  */
 
 /**
@@ -13,65 +13,26 @@ export function cloneRequestHeaders (headers = {}) {
 }
 
 /**
- * Extract the real client IP address, handling proxies
+ * The client address as the framework reports it. Express `req.ip` and Fastify
+ * `request.ip` read forwarding headers only when the host trusts its proxy
+ * (`trust proxy`, `trustProxy`); a client can send any of those headers.
  * @param {Object} req - The request object
  * @returns {string} The client IP address
  */
 export function getClientIP (req) {
-  // Check X-Forwarded-For header (comma-separated list, first is original client)
-  const xForwardedFor = req.headers['x-forwarded-for']
-  if (xForwardedFor) {
-    return xForwardedFor.split(',')[0].trim()
-  }
-
-  // Check X-Real-IP header (single IP)
-  const xRealIP = req.headers['x-real-ip']
-  if (xRealIP) {
-    return xRealIP
-  }
-
-  // Check Cloudflare's CF-Connecting-IP
-  const cfConnectingIP = req.headers['cf-connecting-ip']
-  if (cfConnectingIP) {
-    return cfConnectingIP
-  }
-
-  // Fall back to direct connection
-  return req.connection?.remoteAddress ||
-         req.socket?.remoteAddress ||
-         req.ip || // Express specific
-         'unknown'
+  return req.ip || req.socket?.remoteAddress || 'unknown'
 }
 
 /**
- * Check if the request is using HTTPS
+ * Whether the request arrived over HTTPS, as the framework reports it (proxy
+ * trust applies as for the address).
  * @param {Object} req - The request object
  * @returns {boolean} True if the request is secure
  */
 export function isSecure (req) {
-  // Express-specific property
-  if (req.secure !== undefined) {
-    return req.secure
-  }
-
-  // Check X-Forwarded-Proto header (used by proxies)
-  const xForwardedProto = req.headers['x-forwarded-proto']
-  if (xForwardedProto) {
-    return xForwardedProto === 'https'
-  }
-
-  // Check if connection is encrypted (Node.js)
-  if (req.connection?.encrypted) {
-    return true
-  }
-
-  // Check protocol directly
-  if (req.protocol === 'https') {
-    return true
-  }
-
-  // Default to false
-  return false
+  if (typeof req.secure === 'boolean') return req.secure
+  if (typeof req.protocol === 'string') return req.protocol === 'https'
+  return req.socket?.encrypted === true
 }
 
 /**
@@ -190,7 +151,7 @@ export function extractToken (req) {
  * Create a context object for the request
  * @param {Object} req - The request object
  * @param {Object} res - The response object
- * @param {string} source - The source plugin ('http' or 'express')
+ * @param {string} source - The source connector ('express' or 'fastify')
  * @returns {Object} The context object
  */
 export function createContext (req, res, source) {

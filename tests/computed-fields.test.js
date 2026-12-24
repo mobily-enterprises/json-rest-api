@@ -2,7 +2,6 @@ import { describe, it, before, beforeEach, after } from 'node:test'
 import assert from 'node:assert/strict'
 import knexLib from 'knex'
 import { assertWriteFailure, cleanTables } from './helpers/test-utils.js'
-import { storageMode } from './helpers/storage-mode.js'
 import { createComputedFieldsApi } from './fixtures/api-configs.js'
 import {
   REST_API_FIELDSET_ERROR_CODE,
@@ -44,7 +43,7 @@ describe('Computed Fields and Sparse Fieldsets', () => {
   })
 
   beforeEach(async () => {
-    await cleanTables(knex, ['test_products', 'test_reviews', 'test_faulty_products', 'test_failing_async_products'])
+    await cleanTables(knex, ['test_products', 'test_reviews', 'test_faulty_products', 'test_failing_async_products', 'test_async_products'])
 
     // Create test data
     const product = await api.resources.products.post({ format: 'plain', data: { name: 'Premium Widget', price: 99.99, cost: 45.00, internal_notes: 'Supplier: ABC Corp' } })
@@ -446,40 +445,6 @@ describe('Computed Fields and Sparse Fieldsets', () => {
 
   describe('Async Computed Fields', () => {
     it('should support async compute functions', async () => {
-      // Add a resource with async computed field
-      await api.addResource('async_products', {
-        schema: {
-          id: { type: 'id' },
-          name: { type: 'string', required: true },
-          external_id: { type: 'string' },
-          external_data: {
-            type: 'string',
-            computed: true,
-            dependencies: ['external_id'],
-            compute: async ({ attributes }) => {
-              // Simulate async operation (e.g., external API call)
-              await new Promise(resolve => setTimeout(resolve, 10))
-              return `fetched-${attributes.external_id}`
-            }
-          },
-          computed_name: {
-            type: 'string',
-            computed: true,
-            dependencies: ['name'],
-            compute: async ({ attributes }) => {
-              // Another async operation
-              await new Promise(resolve => setTimeout(resolve, 5))
-              return attributes.name.toUpperCase()
-            }
-          }
-        },
-        tableName: 'test_async_products'
-      })
-      await api.resources.async_products.createKnexTable()
-      if (storageMode.isAnyApi()) {
-        storageMode.registerTable(knex, 'test_async_products', 'async_products', api.anyapi.tenantId)
-      }
-
       const product = await api.resources.async_products.post({ format: 'plain', data: { name: 'Async Product', external_id: 'ext-123' } })
 
       const fetched = await api.resources.async_products.get({ id: product.id })

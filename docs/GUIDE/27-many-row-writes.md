@@ -438,7 +438,7 @@ hooks:
 
 | Method | Batch hooks (in order) | Context |
 | --- | --- | --- |
-| `postMany` | `beforeProcessingPostMany`, `beforeDataCallPostMany`, `afterDataCallPostMany` | `inputRecords`; `ids` after the insert |
+| `postMany` | `beforeProcessingPostMany`, `beforeDataCallPostMany`, `beforeMergePostMany` (upserts that merge rows), `afterDataCallPostMany` | `inputRecords`; `mergedIds` (the stored records a merge updates) from `beforeMergePostMany`; `ids` after the insert |
 | `patchMany`, `patchWhereIds`, `patchWhere` | `beforeProcessingPatchMany`, `beforeDataCallPatchMany`, `afterDataCallPatchMany` | `inputRecords`, `rawFields`, `ids` |
 | `deleteMany`, `deleteWhere` | `beforeDataCallDeleteMany`, `afterDataCallDeleteMany` | `ids` |
 
@@ -455,9 +455,16 @@ written around them. Register a per-record handler with `{ batch: true }` when
 a batch hook does its work, or when it does not apply to many-row writes:
 
 ```js
-api.addHook('afterDataCallPost', 'audit-create', { batch: true }, auditOne)
-api.addHook('afterDataCallPostMany', 'audit-create-many', {}, auditMany)
+await api.customize({
+  hooks: {
+    afterDataCallPost: { functionName: 'audit-create', batch: true, handler: auditOne },
+    afterDataCallPostMany: { functionName: 'audit-create-many', handler: auditMany }
+  }
+})
 ```
+
+A plugin passes the same option to the `addHook` argument of its `install`:
+`addHook('afterDataCallPost', 'audit-create', { batch: true }, auditOne)`.
 
 The built-in plugins have batch forms. Autofilter stamps every row; Socket.IO
 notifies each changed record that matches a subscription; query projections
@@ -473,7 +480,7 @@ HTTP 422) before writing when:
 - rows set many-to-many or reverse relationships;
 - rows set file fields (`FileHandlingPlugin`), directly or with raw values;
 - rows create positioned records or move them (`PositioningPlugin`), directly
-  or with raw values.
+  or with raw values, including a change to one of its grouping `filters`.
 
 ## AnyAPI storage
 

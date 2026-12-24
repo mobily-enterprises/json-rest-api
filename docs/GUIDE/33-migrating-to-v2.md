@@ -10,9 +10,11 @@ Version 2 changes setup, resource calls and transaction ownership. Upgrade each
 application's source and dependency versions together. Old option spellings are
 rejected; there is no compatibility mode. This guide describes the required port;
 it does not imply that any consuming application or seed generator is migrated.
-Before v2 is published, install the intended tarball or pin an exact reviewed Git
-commit in place of the registry package. Verify the installed artifact; changing
-the version declaration alone does not migrate an application.
+Verify the installed artifact; changing the version declaration alone does not
+migrate an application. Version 3 replaced some 2.x contracts this guide shows,
+notably the bulk methods (`bulkPost`, `bulkPatch`, `bulkDelete`, `atomic`,
+`expectedVersions`); when upgrading to 3.x, follow
+[migrating to v3](35-migrating-to-v3.md) as well.
 
 ## Replace the API host
 
@@ -69,7 +71,8 @@ Await plugin and resource setup sequentially. Discard an instance after a setup 
 plugin installation is not transactional. Finish setup before serving requests.
 
 TypeScript applications can keep an explicit `JsonRestApi` resource map using the
-existing resource, relationship and bulk method interfaces. Ordinary literal
+existing resource and relationship interfaces (3.0 removed the 2.x bulk method
+interfaces; see [migrating to v3](35-migrating-to-v3.md#types)). Ordinary literal
 schemas also infer attribute types on the handle returned by `addResource()`;
 see [resource and hook typing](../API.md#typescript-resources-and-hooks).
 
@@ -977,7 +980,7 @@ outcome uncertainty.
 
 ## Verify the port
 
-1. Confirm the library resolves to the intended v2 artifact, and each app resolves
+1. Confirm the library resolves to the intended version, and each app resolves
    to the matching versions of its shared repositories and generated code.
 2. Run library checks and affected application tests; an old installed
    dependency passing tests does not verify the port.
@@ -1356,22 +1359,32 @@ against the new schema. For data that must be preserved:
 6. Restart the library to reload descriptors. Verify row counts, date/time
    values, nulls, relationships, exact filters and complete cursor traversals
    against the backup before resuming writers.
+7. Once verified, set each old `date_N` slot to NULL on that tenant's and
+   resource's records. The old slot is free again, and the next date or
+   dateTime field added to the resource takes it: left full, that field would
+   read the old values as its own.
 
-The repository includes an executable example at
-`examples/migrations/anyapi-temporal-v2.js`. Its named
+The repository includes an executable example (source checkout:
+`examples/migrations/anyapi-temporal-v2.js`). The npm package does not ship
+`examples/`, so copy the file into the application's migration directory, change
+its two `../../plugins/core/lib/...` imports to
+`json-rest-api/plugins/core/lib/...`, and import it locally; it is an example,
+not a library export. Its named
 `migrateAnyApiTemporalFields(transaction, moves)` function implements steps 3–4
 in batches of 100 records. It requires an explicit source/target mapping and a
 conversion callback for each field. It checks the persisted field type and source
 mapping, rejects occupied targets (including unassigned slots containing data),
 validates converted strings against the declared temporal precision, and leaves
 old slots and unrelated metadata intact. Nulls are copied without invoking the
-callback. Soft-deleted records are included.
+callback. Soft-deleted records are included. Its
+`clearAnyApiTemporalSourceSlots(transaction, results)` function implements step 7
+with the results the migration returned, and refuses a slot a field took again.
 
 For example, **only if the original application stored dates at UTC midnight
 and times as UTC-anchored timestamps or bare time strings**, the conversion can be:
 
 ```js
-import { migrateAnyApiTemporalFields } from 'json-rest-api/examples/migrations/anyapi-temporal-v2.js'
+import { migrateAnyApiTemporalFields } from './anyapi-temporal-v2.js'
 import { normalizeDateValue } from 'json-rest-api/plugins/core/lib/querying-writing/database-value-normalizers.js'
 
 const moves = [
@@ -1497,7 +1510,9 @@ the build reads the whole table: for a large one, run `ensureAnyApiSchema` in a
 migration before deploying. On AnyAPI, `indexed: true` now places fields. A new
 field declaring it takes an indexed slot, and registration fails when none is
 free, when the field is an `object` or `array`, or when a string field's `max`
-exceeds 255. Existing fields stay in their slots; see
+exceeds 255. Existing fields stay in their slots. From 3.5.0 a declaration that
+adds or drops `indexed` on a stored field is refused (rule `indexed_change`), and
+`moveAnyApiFieldSlot` (3.6.0) moves the field; see
 [AnyAPI indexed fields](21-schema-and-migrations.md#anyapi-indexed-fields).
 
 Explicit maps take effect during registration, before `createKnexTable()`.
@@ -2244,6 +2259,11 @@ that uses this plugin.
 
 ## Bulk writes
 
+> This section describes 2.x. Version 3.0 replaced the bulk methods with
+> many-row writes: `defaultAtomic`, `bulkPatch({ operations, atomic })` and the
+> `atomic` query parameter are refused there. See
+> [many-row writes replace the bulk methods](35-migrating-to-v3.md#many-row-writes-replace-the-bulk-methods).
+
 Remove `batchSize` and `enableOptimizations` from plugin configuration, and pass
 the remaining options directly:
 
@@ -2664,8 +2684,8 @@ selects the targets' IDs (since 3.1.3; see
 [link checks on writes](35-migrating-to-v3.md#link-checks-on-writes-313)), or
 their full minimal rows for a target resource with a `checkPermissions` hook,
 without multiplying them through policy joins.
-An alternate-spelling lookup can run an additional scoped query to retain the
-database's ID collation semantics. Per-target decisions belong in the permission
+Targets given in alternate spellings cost one additional query per target
+type, which matches them all under the database's ID collation. Per-target decisions belong in the permission
 hook, where the individual ID and record are available.
 
 Target locks and storage existence checks remain. A failure rejects before
@@ -3189,7 +3209,8 @@ contains its schema and collation requirements.
   the allocator's binary comparisons do not change those query semantics.
 - Remove `rebalanceThreshold`; it never caused automatic rebalancing and now
   rejects. The no-op `api.positioning.reorder()` method has been removed. Use
-  ordinary PATCH calls or atomic bulk PATCH for actual changes.
+  ordinary PATCH calls for actual changes (2.x also allowed atomic bulk PATCH;
+  3.x many-row writes refuse to move positioned records).
 - Existing keys must be valid fractional keys. Key exhaustion rejects before
   exceeding declared storage length; migrate/rebalance the data deliberately.
 - Deep imports of `calculatePosition()` now take `(previousPosition, nextPosition)`
@@ -3559,7 +3580,8 @@ unbounded-include meaning. Negative, fractional, NaN and nonnumeric values now
 fail compilation. `include.orderBy` retains its array form and validates entry
 syntax during compilation. Target-field resolution and database window-function
 support remain query-time checks so forward resource references still work.
-Query-time target caps and selection behavior are unchanged.
+Query-time target caps and selection behavior are unchanged in 2.0. Later releases use
+a configured `include.limit` as given, above the 1,000-row cap that applies when none is set.
 
 The deep `validateIncludeConfigurations` helper now has a named export and takes
 the `schema:compiled` candidate context (`scopeName`, `scopeOptions`, `schemaInfo`),
@@ -3753,7 +3775,8 @@ backfill of existing rows before conditional writers are enabled. Follow the
 [version-field migration guide](22-version-field-migrations.md) for
 ordinary and canonical storage, a tested backfill example, retry/rollback and
 readiness checks. Clients submit `expectedVersion` outside record attributes;
-bulk PATCH/DELETE use aligned `expectedVersions` arrays. These are revision
+in 2.x, bulk PATCH/DELETE used aligned `expectedVersions` arrays (removed in 3.0:
+resources with a `versionField` refuse many-row writes). These are revision
 conditions. HTTP representation conditions use the separate contract below.
 
 ## Opt-in HTTP representation conditions
@@ -3811,7 +3834,10 @@ if (updated.status === 412) {
 ```
 
 A matching strong tag permits registered resource PUT/PATCH/DELETE. A stale tag
-returns 412 with code `REST_API_PRECONDITION_FAILED`. Weak tags cannot match;
+returns 412 with code `REST_API_PRECONDITION_FAILED`. When two writes send the
+same current tag at once, one succeeds and the other also returns that 412: the
+database refuses the second as a serialization failure, deadlock or busy
+database, and its tag is no longer current. Weak tags cannot match;
 malformed headers return 422. `If-Match: *` checks visible existence only and
 does not detect intervening edits. Omitting the header leaves writes
 unconditional. Conditional PUT cannot create a missing resource. Collection

@@ -362,15 +362,10 @@ export const loadRelationshipMetadata = async (scopes, records, scopeName) => {
         }
       }
 
-      // Process hasMany, hasOne and manyToMany relationships
+      // Reverse relationships (hasMany, hasOne, manyToMany) appear only when an include path loads them:
+      // an empty placeholder would claim the included resource has no related records.
       for (const [relName, relDef] of Object.entries(relationships)) {
-        if (relDef.type === 'hasMany' || relDef.type === 'manyToMany') {
-          // Add empty relationship data - will be populated if explicitly included
-          record[RELATIONSHIP_METADATA_KEY][relName] = { data: [] }
-        } else if (relDef.type === 'hasOne') {
-          // hasOne expects a single object or null
-          record[RELATIONSHIP_METADATA_KEY][relName] = { data: null }
-        } else if (relDef.belongsToPolymorphic) {
+        if (relDef.belongsToPolymorphic) {
           // Process polymorphic relationships defined in relationships section
           const { typeField, idField, types } = relDef.belongsToPolymorphic
           const type = getFieldValueForScope(scopes, scopeName, record, typeField)

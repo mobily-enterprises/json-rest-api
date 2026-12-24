@@ -189,8 +189,8 @@ async function runPatchMany (args, { operation, entries, started = false, select
     const visible = await visibleRows(args, {
       ids: rows.map(row => row.rowContext.id), readsRows: hasHooks('checkPermissions') || rows.some(row => row.clearsLink), storageAdapter
     })
-    const kept = keepVisible({ requested: rows.map(row => row.rowContext.id), visible, missing, scopeName, storageAdapter })
-    keptRows = rows.filter(row => kept.includes(row.rowContext.id))
+    const kept = new Set(keepVisible({ requested: rows.map(row => row.rowContext.id), visible, missing, scopeName, storageAdapter }))
+    keptRows = rows.filter(row => kept.has(row.rowContext.id))
     for (const { rowContext } of keptRows) {
       rowContext.minimalRecord = visible.get(String(storageAdapter.translateFilterValue('id', rowContext.id)))
     }

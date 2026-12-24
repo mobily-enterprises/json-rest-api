@@ -25,7 +25,7 @@ export interface HttpConnectorOptions {
 export interface ResourceVersionOptions {
   // Compilation validates that this names a stored, untransformed string attribute.
   versionField?: string
-  // A stored, non-nullable integer advanced by one on every update.
+  // A stored, non-nullable integer with a defaultTo (or required), advanced by one on every update.
   lockVersionField?: string
 }
 

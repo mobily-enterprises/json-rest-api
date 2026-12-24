@@ -1,3 +1,5 @@
+> Historical record, archived in `27aad45`. Its statuses, "current" claims and instructions describe 2026-09 work, not the current project, and its relative links point at pre-archive paths. See `old/README.md`.
+
 # Verification implementation evidence
 
 This records verified changes after the [starting baseline](library-improvement-baseline.md).

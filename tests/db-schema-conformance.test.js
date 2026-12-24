@@ -430,7 +430,7 @@ describe(`Real table schema and migration contracts (${databaseClient}, regular 
     })
 
     it(`preserves quoted and backslash-containing enum values (${method})`, async () => {
-      const values = ['Owner', "O'Brien", 'Path\\Leaf', 'Question?', 'Slash\\?']
+      const values = ['Owner', "O'Brien", 'Path\\Leaf', 'Question?', 'Slash\\?', 'Done (old)']
       const schema = { structure: { role: { type: 'string', enum: values, required: true } } }
       if (method === 'direct') await create(schema)
       else await loadMigration(generateKnexMigration(tableName, schema, schemaOptions)).up(db)
@@ -448,11 +448,11 @@ describe(`Real table schema and migration contracts (${databaseClient}, regular 
       }
     })
 
-    for (const type of ['integer', 'string']) {
-      it(`honors a declared ${type} primary ID without adding a duplicate generated column (${method})`, async () => {
+    for (const [type, required] of [['integer', true], ['string', true], ['integer', false], ['string', false]]) {
+      it(`honors a declared ${type} primary ID${required ? '' : ' that is not declared required'} without adding a duplicate generated column (${method})`, async () => {
         const schema = {
           structure: {
-            id: { type, primary: true, required: true, ...(type === 'string' ? { maxLength: 64 } : {}), storage: { column: idColumn } },
+            id: { type, primary: true, ...(required ? { required } : {}), ...(type === 'string' ? { maxLength: 64 } : {}), storage: { column: idColumn } },
             name: { type: 'string' }
           }
         }
@@ -466,6 +466,24 @@ describe(`Real table schema and migration contracts (${databaseClient}, regular 
         assert.deepEqual(current.primaryKeyColumns, [idColumn])
         assert.equal(current.columns.find(column => column.name === idColumn).autoIncrement, false)
         assertEmptyPlan(diff(current, schema))
+      })
+    }
+
+    // SQLite alters by rebuilding the table; the servers alter the column in place.
+    if (databaseClient !== 'better-sqlite3') {
+      it(`alters a primary string ID that is not declared required and keeps it the key (${method})`, async () => {
+        const schema = length => ({ structure: { id: { type: 'string', primary: true, maxLength: length, storage: { column: idColumn } }, name: { type: 'string' } } })
+        if (method === 'direct') await create(schema(64))
+        else await loadMigration(generateKnexMigration(tableName, schema(64), schemaOptions)).up(db)
+        await db(tableName).insert({ [idColumn]: 'opaque-0', name: 'Stored' })
+        const change = diff(await snapshot(), schema(80))
+        assert.deepEqual(change.plan.alterColumns.map(column => column.name), [idColumn])
+        await loadMigration(change.migration).up(db)
+        const current = await snapshot()
+        assert.deepEqual(current.primaryKeyColumns, [idColumn])
+        assert.equal(current.columns.find(column => column.name === idColumn).nullable, false)
+        assert.deepEqual((await db(tableName)).map(row => row[idColumn]), ['opaque-0'])
+        assertEmptyPlan(diff(current, schema(80)))
       })
     }
 
@@ -726,5 +744,24 @@ describe(`Real table schema and migration contracts (${databaseClient}, regular 
     await db('schema_parents').where({ id: 1 }).delete()
     assert.equal((await db(tableName)).length, 0)
     assertEmptyPlan(diff(await snapshot(), desired))
+  })
+})
+
+describe(`Resource migration diffs follow the resource's table options (${databaseClient}, regular storage)`, () => {
+  let database, stamped
+  before(async () => {
+    database = await createTestDatabase()
+    const api = await createRegularSchemaApi(database.knex, {
+      tableName: 'stamped_records', timestamps: true, schema: { id: { type: 'id', storage: { column: idColumn } }, name: { type: 'string' } }
+    })
+    stamped = api.resources.items
+  })
+  after(async () => database?.close())
+
+  it('diffs a table created with timestamps clean, and never plans to drop them', async () => {
+    await stamped.createKnexTable()
+    const change = await stamped.generateKnexMigrationDiff({ options: { allowDropColumns: true } })
+    assert.deepEqual(change.warnings, [])
+    assertEmptyPlan(change)
   })
 })

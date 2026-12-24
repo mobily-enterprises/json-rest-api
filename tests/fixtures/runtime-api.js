@@ -20,3 +20,37 @@ export async function createRuntimeProbeApi (options = {}) {
   })
   return api
 }
+
+// resource:added refuses the 'broken' declaration while state.failing is set.
+export async function createRegistrationProbeApi () {
+  const api = new JsonRestApi()
+  const state = { failing: true }
+  await api.use({
+    name: 'registration-probe',
+    install ({ addHook }) {
+      addHook('resource:added', 'refuse-broken', {}, ({ context }) => {
+        if (state.failing && context.scopeName === 'broken') throw new Error('Broken declaration')
+      })
+    }
+  })
+  return {
+    api,
+    state,
+    addBroken: (hooks = {}) => api.addResource('broken', { hooks }),
+    addHealthy: () => api.addResource('healthy', {})
+  }
+}
+
+// RestApiPlugin without storage, recording what addRoute hooks receive.
+export async function createRouteProbeApi () {
+  const { RestApiPlugin } = await import('../../plugins/core/rest-api-plugin.js')
+  const api = new JsonRestApi()
+  const routes = []
+  await api.use(RestApiPlugin)
+  await api.customize({
+    hooks: {
+      addRoute: ({ context }) => { routes.push({ method: context.method, path: context.path, handler: context.handler }) }
+    }
+  })
+  return { api, routes }
+}

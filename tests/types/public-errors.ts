@@ -2,7 +2,7 @@ import {
   RestApiWriteError, RestApiValidationError, RestApiResourceError,
   RestApiVersionConflictError, RestApiPreconditionFailedError,
   RestApiPayloadError, RestApiFieldsetError, RestApiIncludeError,
-  RestApiTemporalDataError, RestApiUniqueViolationError
+  RestApiTemporalDataError, RestApiUniqueViolationError, RestApiLockOutsideTransactionError
 } from '../../types/errors.js'
 
 const stale: RestApiResourceError = new RestApiVersionConflictError({ resourceType: 'items', resourceId: '1' })
@@ -36,3 +36,10 @@ wrapped.code.toLowerCase()
 new RestApiPreconditionFailedError({ resourceId: ['1'] })
 // @ts-expect-error Validation violations need a message and field.
 new RestApiValidationError('Invalid', { violations: [{ field: 'name' }] })
+
+// A lock read outside a transaction is a validation error with its own type.
+const lockError = new RestApiLockOutsideTransactionError({ resourceType: 'jobs', operation: 'lockByIds' })
+const lockType: 'rest_api_lock_outside_transaction' = lockError.type
+const lockAsValidation: RestApiValidationError = lockError
+const validationType: 'rest_api_validation' | 'rest_api_lock_outside_transaction' = validation.type
+void [lockType, lockAsValidation, validationType]

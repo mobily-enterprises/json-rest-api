@@ -9,7 +9,7 @@ import {
   resourceIdentifier,
   validateJsonApiStructure
 } from './helpers/test-utils.js'
-import { createRowPolicyApi } from './fixtures/api-configs.js'
+import { createLatePolicyPluginApi, createRowPolicyApi } from './fixtures/api-configs.js'
 import { createStorageAdapterUtilities } from '../plugins/core/lib/querying/storage-adapter-utils.js'
 
 const knex = knexLib({
@@ -518,5 +518,31 @@ describe('RowPolicy Plugin', () => {
       policy: '<inline>',
       source: 'inline'
     })
+  })
+})
+
+describe('RowPolicy Plugin installed after resources', () => {
+  const lateKnex = knexLib({ client: 'better-sqlite3', connection: { filename: ':memory:' }, useNullAsDefault: true })
+
+  after(async () => {
+    await lateKnex.destroy()
+  })
+
+  it('leaves a resource added earlier without a row policy unrestricted', async () => {
+    const lateApi = await createLatePolicyPluginApi(lateKnex, { plugin: 'row-policy', tableName: 'late_policy_plain' })
+    const notes = lateApi.resources.late_notes
+    assert.equal(lateApi.rowPolicies.getScopeConfig('late_notes'), null)
+    const created = await notes.post({ document: createJsonApiDocument('late_notes', { title: 'Open', workspace_id: 'w1' }), format: 'jsonapi' })
+    assert.equal((await notes.get({ id: created.data.id, format: 'jsonapi' })).data.attributes.title, 'Open')
+    assert.deepEqual((await notes.query({ format: 'jsonapi' }, { workspace: 'w2' })).data.map(row => row.id), [created.data.id])
+    await notes.postMany({ data: [{ title: 'Batch', workspace_id: 'w2' }], format: 'plain' })
+    assert.equal((await notes.query({ format: 'jsonapi' }, { workspace: 'w1' })).data.length, 2)
+  })
+
+  it('refuses installation after a resource that declares rowPolicy', async () => {
+    await assert.rejects(
+      createLatePolicyPluginApi(lateKnex, { plugin: 'row-policy', declare: true, tableName: 'late_policy_declared' }),
+      { message: /RowPolicyPlugin must be installed before resources that declare rowPolicy: late_notes/ }
+    )
   })
 })

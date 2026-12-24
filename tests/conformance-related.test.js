@@ -63,9 +63,13 @@ for (const searchable of [false, true]) {
     const fromLink = (link) => {
       const url = new URL(link, 'https://api.example.test')
       assert.equal(url.pathname, `/groups/${first.id}/items`)
-      assert.equal(url.searchParams.has('filters[group]'), false)
-      assert.equal(url.searchParams.has('filters[groupId]'), false)
-      return parseJsonApiQuery(url.search.slice(1))
+      // No link carries the parent constraint: these links never take a caller filter on the parent.
+      assert.equal(url.searchParams.has('filter[group]'), false, link)
+      assert.equal(url.searchParams.has('filter[groupId]'), false, link)
+      const parsed = parseJsonApiQuery(url.search.slice(1))
+      assert.equal(parsed.filters?.group, undefined, link)
+      assert.equal(parsed.filters?.groupId, undefined, link)
+      return parsed
     }
 
     for (const format of ['plain', 'jsonapi']) {

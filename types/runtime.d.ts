@@ -66,7 +66,7 @@ export interface RuntimeResourceOptions<Context extends object = Record<string, 
   sortableFields?: string[]
   defaultSort?: string[]
   versionField?: string
-  // A stored integer that every library update of a row advances by one.
+  // A stored integer with a defaultTo (or required) that every library update of a row advances by one.
   lockVersionField?: string
   rowPolicy?: ResourceRowPolicy<Context>
   autofilter?: ResourceAutoFilter<Context>
@@ -86,7 +86,8 @@ export interface PluginInstallation extends RuntimeArguments {
   pluginOptions: Record<string, unknown>
   addApiMethod(name: string, handler: RuntimeMethod): void
   addResourceMethod(name: string, handler: RuntimeMethod): void
-  addHook(event: string, name: string, placement: HookPlacement, handler: RuntimeMethod): void
+  // batch: true marks a per-record handler batch-safe (see HookDefinition).
+  addHook(event: string, name: string, placement: HookPlacement & { batch?: boolean }, handler: RuntimeMethod): void
 }
 export interface LibraryPlugin<Name extends string = string> {
   name: Name
@@ -139,4 +140,12 @@ export class JsonRestApi<Resources extends object = Record<string, RuntimeResour
   // Available after installing RestApiPlugin.
   transaction: TransactionMethods['transaction']
   release(): Promise<void>
+  // Registers a custom route with the installed HTTP connectors (available after installing RestApiPlugin).
+  addRoute(route: CustomRoute): Promise<{ registered: true; method: string; path: string }>
+}
+export interface CustomRoute {
+  method: string
+  path: string
+  handler: (args: Record<string, unknown>) => unknown
+  routeMeta?: Record<string, unknown>
 }

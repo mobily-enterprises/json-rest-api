@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import knexLib from 'knex'
 import { assertWriteFailure, cleanTables } from './helpers/test-utils.js'
 import { createFileUploadApi } from './fixtures/api-configs.js'
-import { RestApiPayloadError, RestApiResourceError } from '../lib/rest-api-errors.js'
+import { RestApiPayloadError, RestApiResourceError, RestApiValidationError } from '../lib/rest-api-errors.js'
 
 const knex = knexLib({
   client: 'better-sqlite3',
@@ -196,6 +196,70 @@ describe('File handling cleanup', () => {
       assert.equal((await api.resources.documents.query({ format: 'jsonapi' })).data.length, 0)
     } finally {
       storage.upload = originalUpload
+    }
+  })
+})
+
+describe('File field settings', () => {
+  const settingsKnex = knexLib({ client: 'better-sqlite3', connection: { filename: ':memory:' }, useNullAsDefault: true })
+  const wildcardState = { payload: null }
+  let wildcardApi
+
+  before(async () => {
+    wildcardApi = await createFileUploadApi(settingsKnex, {
+      apiName: 'file-wildcard-api',
+      tableName: 'file_wildcard_documents',
+      tablePrefix: 'file_wildcard',
+      detectorState: wildcardState,
+      storage: createTrackingStorage(),
+      fileAccepts: ['image/*'],
+      fileMaxSize: 1024
+    })
+  })
+
+  after(async () => {
+    await settingsKnex.destroy()
+  })
+
+  for (const [index, maxSize] of ['10 megabytes', '5tb', -1, Infinity, {}].entries()) {
+    it(`refuses a file field with maxSize ${String(maxSize)} when the resource is added`, async () => {
+      await assert.rejects(createFileUploadApi(settingsKnex, {
+        apiName: 'file-bad-size-api',
+        tableName: `file_bad_size_documents_${index}`,
+        tablePrefix: `file_bad_size_${index}`,
+        storage: createTrackingStorage(),
+        fileMaxSize: maxSize
+      }), { message: /maxSize of file field 'attachment' in resource 'documents'/ })
+    })
+  }
+
+  for (const [index, accepts] of ['image/png', [42]].entries()) {
+    it(`refuses a file field with accepts ${JSON.stringify(accepts)} when the resource is added`, async () => {
+      await assert.rejects(createFileUploadApi(settingsKnex, {
+        apiName: 'file-bad-accepts-api',
+        tableName: `file_bad_accepts_documents_${index}`,
+        tablePrefix: `file_bad_accepts_${index}`,
+        storage: createTrackingStorage(),
+        fileAccepts: accepts
+      }), { message: /accepts of file field 'attachment' in resource 'documents'/ })
+    })
+  }
+
+  it('answers a file without a MIME type with a validation error for a typed field', async () => {
+    wildcardState.payload = {
+      fields: { title: 'No type' },
+      files: { attachment: { filename: 'a', size: 1, data: Buffer.from('x') } }
+    }
+    try {
+      await assert.rejects(wildcardApi.resources.documents.post({
+        document: { data: { type: 'documents', attributes: {} } }, format: 'jsonapi'
+      }), error => {
+        assertWriteFailure(error, { type: RestApiValidationError })
+        assert.match(error.message, /Invalid file type for field 'attachment'/)
+        return true
+      })
+    } finally {
+      wildcardState.payload = null
     }
   })
 })

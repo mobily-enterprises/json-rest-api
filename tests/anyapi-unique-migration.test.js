@@ -126,4 +126,23 @@ describe(`AnyAPI unique fields on populated resources (${databaseClient})`, () =
     assert.deepEqual((await state()).mappings, [])
     assert.equal((await state()).keyed, 0)
   })
+
+  it('refuses retiring a field another unique field scopes by or lives by, naming both', async () => {
+    const api = await server({ code: { ...base.code, unique: { scope: ['owner'], liveWhenNull: 'gone_at' } } })
+    await post(api, { code: 'A', owner: 'u1' })
+    const before = await state()
+    const naming = (field, option) => error => {
+      const refusal = innermost(error)
+      assert.equal(refusal.code, 'REST_API_VALIDATION', `${error?.name}: ${error?.message}`)
+      assert.match(refusal.message, new RegExp(`'items\\.${field}' cannot be retired.*'items\\.code'.*unique\\.${option}`))
+      return true
+    }
+    await assert.rejects(api.resources.items.retireKnexFields(['owner']), naming('owner', 'scope'))
+    await assert.rejects(api.resources.items.retireKnexFields(['gone_at']), naming('gone_at', 'liveWhenNull'))
+    await assert.rejects(api.resources.items.migrateField({ from: 'owner', to: { name: 'ownerName', type: 'string', nullable: true } }), naming('owner', 'scope'))
+    assert.deepEqual(await state(), before)
+    // Retiring both together is fine.
+    await api.resources.items.retireKnexFields(['code', 'owner', 'gone_at'])
+    assert.deepEqual((await state()).mappings, [])
+  })
 })

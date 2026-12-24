@@ -141,6 +141,26 @@ describe('A lock read\'s condition subqueries take a shared lock (compiled)', ()
     }
   })
 
+  it("a set operation's other SELECTs stay plain, and the SELECTs nested in them still lock; the member is copied, never changed", () => {
+    const nested = db => db('bans').select(1).whereColumn('bans.member_id', 'owners.id')
+    const members = {
+      builder: db => db('owners').select('project_id').whereNotExists(nested(db)),
+      callback: db => function () { this.select('project_id').from('owners').whereNotExists(nested(db)) },
+      'read-only view': db => readOnlyQueryBuilder(db('owners')).select('project_id').whereNotExists(nested(db))
+    }
+    for (const [shape, member] of Object.entries(members)) {
+      for (const [family, share] of [['pg', 'for share'], ['mysql', 'lock in share mode']]) {
+        const db = compilers[family]
+        const second = member(db)
+        const before = typeof second === 'function' ? null : second.toSQL().sql
+        const sql = compiled(family, db => db('projects').whereIn('projects.id', db('members').select('project_id').union(second)))
+        assert.equal(sql.split(share).length - 1, 1, `${family} ${shape}: ${sql}`)
+        assert.match(sql, new RegExp(`from .bans. where .bans.\\..member_id. = .owners.\\..id. ${share}`), `${family} ${shape}: ${sql}`)
+        if (before !== null) assert.equal(second.toSQL().sql, before)
+      }
+    }
+  })
+
   it('sqlite: nothing changes', () => {
     const build = db => db('projects')
       .whereExists(function () { this.select(1).from('members').whereColumn('members.project_id', 'projects.id') })
@@ -386,7 +406,9 @@ describe(`Lock reads decide visibility from current rows (${storageMode.mode}, $
           })
         })
         .where('lp_grants.user_id', 'u1').whereNotNull('lp_members.id')),
-      union: (q, db) => q.whereIn('lp_projects.id', db('lp_grants').select('project_id').where('user_id', 'u1').union(db('lp_grants').select('project_id').where('user_id', 'u2')))
+      union: (q, db) => q.whereIn('lp_projects.id', db('lp_grants').select('project_id').where('user_id', 'u1').union(db('lp_grants').select('project_id').where('user_id', 'u2'))),
+      'union member subquery': (q, db) => q.whereIn('lp_projects.id', db('lp_grants').select('project_id').where('user_id', 'nobody')
+        .union(grantedTo(db).whereExists(db('lp_members').select(1).where('lp_members.user_id', 'u1'))))
     }
     for (const [shape, add] of Object.entries(shapes)) {
       await fixture.api.transaction(async transaction => {
@@ -477,6 +499,27 @@ describe(`A lock read checks its rows' links as last committed (${storageMode.mo
       }
     }
   }
+
+  // A write's full read-back reads the written row as locked, so its links are checked the same way.
+  it('a write\'s full read-back answers the written row\'s link to a target committed after the first plain read: patch and patchMany', { skip: !serverDatabase && 'needs a second connection' }, async () => {
+    const writes = {
+      patch: (transaction, context) => fixture.tasks.patch({ id: '1', data: { name: 'T1b' }, transaction, returning: 'full' }, context),
+      patchMany: async (transaction, context) => (await fixture.tasks.patchMany({ data: [{ id: '1', name: 'T1b' }], transaction, returning: 'full' }, context)).data[0]
+    }
+    for (const [method, write] of Object.entries(writes)) {
+      await fixture.reset()
+      const context = asUser('u1')
+      await fixture.api.transaction(async transaction => {
+        assert.deepEqual(await readTasksPlainly(transaction, context), [['1', '1']])
+        // Another transaction adds project 4, u1's grant of it, and moves task 1 to it.
+        await fixture.knex('lp_projects').insert({ id: 4, name: 'P4', workspace_id: 'ws-a' })
+        await fixture.knex('lp_grants').insert({ id: 2, user_id: 'u1', project_id: 4 })
+        await fixture.knex('lp_tasks').where({ id: 1 }).update({ project_id: 4 })
+        const task = await write(transaction, context)
+        assert.deepEqual([task.name, task.project?.id == null ? null : String(task.project.id)], ['T1b', '4'], method)
+      })
+    }
+  })
 
   it('MySQL and MariaDB at READ COMMITTED, PostgreSQL at REPEATABLE READ: each answers the links as its isolation reads them', { skip: !serverDatabase && 'needs a second connection' }, async () => {
     const { write, linked } = CHANGES['a project and its grant']

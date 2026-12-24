@@ -47,10 +47,12 @@ export async function applyIncludeQueryConfig ({ query, scopeName, tableName, pa
   const orderSql = ordering.map(order => order.sql).join(', ')
   const orderBindings = ordering.flatMap(order => order.bindings)
   const requested = includeConfig.limit
+  // A configured limit was validated against the declaring resource's queryMaxLimit when it
+  // was compiled; capping it again here would return fewer rows than configured, silently.
   const limit = requested === null || requested === false
     ? null
-    : Math.min(requested ?? vars.queryDefaultLimit ?? DEFAULT_QUERY_LIMIT,
-      vars.queryMaxLimit ?? DEFAULT_MAX_QUERY_LIMIT, vars.maxIncludeLimit ?? DEFAULT_MAX_INCLUDE_LIMIT)
+    : requested ?? Math.min(vars.queryDefaultLimit ?? DEFAULT_QUERY_LIMIT,
+      vars.queryMaxLimit ?? DEFAULT_MAX_QUERY_LIMIT, DEFAULT_MAX_INCLUDE_LIMIT)
   if (limit !== null && (!Number.isInteger(limit) || limit < 0)) throw new Error(`Invalid include limit for ${scopeName}: expected a non-negative integer or null`)
 
   if (includeConfig.strategy === 'window' && limit !== null) {

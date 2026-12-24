@@ -38,8 +38,12 @@ export type AggregateCondition = AggregateScalar | null | AggregateScalar[] | {
   notIn?: AggregateScalar[]
 }
 export type AggregateWhere = Record<string, AggregateCondition>
-// One function per measure; only count accepts '*'. where makes the measure conditional (CASE inside the function).
-export type AggregateMeasure = ({ count: string } | { [Function in Exclude<AggregateFunction, 'count'>]: { [Name in Function]: string } }[Exclude<AggregateFunction, 'count'>]) & { where?: AggregateWhere }
+// Two or more stored numeric fields multiplied row by row, for sum and avg: { sum: { multiply: ['quantity', 'cost'] } }.
+export interface AggregateProduct {
+  multiply: [string, string, ...string[]]
+}
+// One function per measure; only count accepts '*', only sum and avg a product. where makes the measure conditional (CASE inside the function).
+export type AggregateMeasure = ({ count: string } | { [Function in Exclude<AggregateFunction, 'count'>]: { [Name in Function]: Function extends 'sum' | 'avg' ? string | AggregateProduct : string } }[Exclude<AggregateFunction, 'count'>]) & { where?: AggregateWhere }
 // A date or dateTime field grouped by period; the group value is the period's first day, 'YYYY-MM-DD' (weeks start on Monday).
 export interface AggregateBucket {
   field: string

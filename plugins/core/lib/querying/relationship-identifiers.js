@@ -2,6 +2,7 @@ import { whereInIdentifiers } from './identifier-query.js'
 import { RELATIONSHIPS_KEY } from '../querying-writing/knex-constants.js'
 import { databaseIdentityExpression } from '../querying-writing/database-value-normalizers.js'
 import { getResourceFieldset, parseFieldset } from '../querying-writing/field-utils.js'
+import { linkageOf } from './query-constraint.js'
 import {
   getIdColumnForScope,
   getFieldValueForScope,
@@ -10,7 +11,7 @@ import {
   parseIncludeTree,
 } from './include-query-helpers.js'
 /**
- * Loads relationship identifiers for all hasMany relationships without fetching full related records.
+ * Loads relationship identifiers for all hasMany, hasOne and manyToMany relationships without fetching full related records.
  *
  * ## Purpose
  * This function ensures that all hasMany relationships (one-to-many, many-to-many, and polymorphic)
@@ -56,20 +57,23 @@ export const loadRelationshipIdentifiers = async (records, scopeName, scopes, kn
   const recordIds = records.map(record => String(getFieldValueForScope(scopes, scopeName, record, 'id')))
   const requestedFields = parseFieldset(getResourceFieldset(requestContext?.queryParams?.fields, scopeName))
   const includeTree = parseIncludeTree(requestContext?.queryParams?.include)
+  const only = requestContext?.[linkageOf]
 
-  // Process each hasMany relationship
+  // Process each reverse relationship
   for (const [relName, relDef] of Object.entries(relationships)) {
+    const reverse = relDef.type === 'hasMany' || relDef.type === 'hasOne'
     if (requestedFields !== null && !requestedFields.includes(relName)) continue
     if (Object.hasOwn(includeTree, relName)) continue
+    if (only !== undefined && relName !== only) continue
     const idsMap = Object.create(null)
 
-    if (relDef.type === 'hasMany' && !relDef.via) {
+    if (reverse && !relDef.via) {
       // Regular one-to-many
       // Example: publisher hasMany authors
       const foreignKey = relDef.foreignKey
 
       if (!foreignKey) {
-        throw new Error(`Missing foreignKey in hasMany relationship '${relName}' for scope '${scopeName}'`)
+        throw new Error(`Missing foreignKey in ${relDef.type} relationship '${relName}' for scope '${scopeName}'`)
       }
       const targetScope = scopes[relDef.target]
       const targetTable = targetScope?.vars?.schemaInfo?.tableName || relDef.target
@@ -143,7 +147,7 @@ export const loadRelationshipIdentifiers = async (records, scopeName, scopes, kn
         if (!idsMap[parentId]) idsMap[parentId] = []
         idsMap[parentId].push(childId)
       })
-    } else if (relDef.type === 'hasMany' && relDef.via) {
+    } else if (reverse && relDef.via) {
       // Polymorphic reverse (via)
       // Example: publishers hasMany reviews via reviewable (where reviews.reviewable_type = 'publishers')
       const targetScope = relDef.target
@@ -187,7 +191,7 @@ export const loadRelationshipIdentifiers = async (records, scopeName, scopes, kn
     }
 
     // Apply the collected IDs to all records
-    if (Object.keys(idsMap).length > 0 || relDef.type === 'hasMany' || relDef.type === 'manyToMany') {
+    if (reverse || relDef.type === 'manyToMany') {
       records.forEach(record => {
         if (!record[RELATIONSHIPS_KEY]) {
           record[RELATIONSHIPS_KEY] = {}
@@ -196,12 +200,9 @@ export const loadRelationshipIdentifiers = async (records, scopeName, scopes, kn
         const ids = idsMap[String(getFieldValueForScope(scopes, scopeName, record, 'id'))] || []
         const targetType = relDef.target || relName
 
-        record[RELATIONSHIPS_KEY][relName] = {
-          data: ids.map(id => ({
-            type: targetType,
-            id
-          }))
-        }
+        const linkage = ids.map(id => ({ type: targetType, id }))
+        // Several rows for a hasOne parent: the last one wins, as in the hasOne include and AnyAPI storage.
+        record[RELATIONSHIPS_KEY][relName] = { data: relDef.type === 'hasOne' ? (linkage.at(-1) || null) : linkage }
       })
     }
   }

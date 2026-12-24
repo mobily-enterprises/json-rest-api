@@ -173,6 +173,8 @@ export interface HookContextMap<Context extends object = Record<string, unknown>
   // (for a create, set from afterDataCallPostMany; undefined for rows an ignore skipped).
   beforeProcessingPostMany: ManyRowHookContext<Context, 'postMany'>
   beforeDataCallPostMany: ManyRowHookContext<Context, 'postMany'>
+  // An upsert that merges rows: before they are updated, with their ids in mergedIds.
+  beforeMergePostMany: ManyRowHookContext<Context, 'postMany'>
   afterDataCallPostMany: ManyRowHookContext<Context, 'postMany'>
   beforeProcessingPatchMany: ManyRowHookContext<Context, 'patchMany' | 'patchWhereIds' | 'patchWhere'>
   beforeDataCallPatchMany: ManyRowHookContext<Context, 'patchMany' | 'patchWhereIds' | 'patchWhere'>
@@ -192,6 +194,8 @@ export type ManyRowHookContext<Context extends object = Record<string, unknown>,
   // Patches: fields some row sets with a knex.raw value (those values are not in inputRecords).
   readonly rawFields?: string[]
   readonly ids?: Array<string | undefined>
+  // postMany upserts: the stored records a merge updates, as strings (from beforeMergePostMany on).
+  readonly mergedIds?: string[]
 }
 
 export type KnownHookName = keyof HookContextMap

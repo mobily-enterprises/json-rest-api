@@ -103,6 +103,13 @@ describe(`Included resource query permissions (${storageMode.mode})`, () => {
     }
   }
 
+  it('reads no other relationship when serving one relationship\'s linkage', async () => {
+    const trace = []
+    const result = await fixture.api.resources.items.getRelationship({ id: '0', relationshipName: 'group' }, { trace, traceQueryScope: 'groups' })
+    assert.deepEqual(result.data, { type: 'groups', id: '0' })
+    assert.deepEqual(trace.filter(entry => entry.purpose === 'relationship-identifiers'), [], 'the items.groups linkage is not read')
+  })
+
   it('uses target query metadata with caller auth and transaction, withholding parent filters and ID', async () => {
     const transaction = await fixture.knex.transaction()
     const auth = { userId: 'reader' }
@@ -227,6 +234,10 @@ for (const strategy of ['standard', 'window']) {
     })
     it('enforces pivot query permission on default linkage', async () => {
       await assert.rejects(fixture.api.resources.items.get({ id: '0' }, { denyQueryScope: 'memberships' }), denied)
+    })
+    it('serves another relationship\'s linkage when the pivot query is denied', async () => {
+      const result = await fixture.api.resources.items.getRelationship({ id: '0', relationshipName: 'group' }, { denyQueryScope: 'memberships' })
+      assert.deepEqual(result.data, { type: 'groups', id: '0' })
     })
   })
 }

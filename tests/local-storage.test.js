@@ -200,3 +200,37 @@ describe('LocalStorage path containment', () => {
     await assert.rejects(storage.upload(createFile()), error => error === primary)
   })
 })
+
+describe('LocalStorage file names', () => {
+  beforeEach(async () => {
+    tempRoot = undefined
+    await createTempRoot()
+  })
+
+  afterEach(async () => {
+    if (tempRoot) await fs.rm(tempRoot, { recursive: true, force: true })
+  })
+
+  it('applies allowedExtensions to an extension taken from the MIME type', async () => {
+    const directory = path.join(tempRoot, 'uploads')
+    for (const options of [{}, { preserveExtension: false }]) {
+      const storage = new LocalStorage({ directory, allowedExtensions: ['.jpg'], ...options })
+      await assert.rejects(
+        storage.upload({ filename: 'payload', mimetype: 'application/zip', data: Buffer.from('x') }),
+        { message: "File extension '.zip' is not allowed" }
+      )
+    }
+    const renamed = new LocalStorage({ directory, allowedExtensions: ['.jpg'], preserveExtension: false })
+    await assert.rejects(
+      renamed.upload({ filename: 'photo.jpg', mimetype: 'application/zip', data: Buffer.from('x') }),
+      { message: "File extension '.zip' is not allowed" }
+    )
+    assert.deepEqual(await fs.readdir(directory), [])
+    assert.match(await renamed.upload({ filename: 'photo', mimetype: 'image/jpeg', data: Buffer.from('x') }), /^\/uploads\/[0-9a-f]{32}\.jpg$/)
+  })
+
+  it('drops an upper-case original extension from an original name', async () => {
+    const storage = new LocalStorage({ directory: path.join(tempRoot, 'uploads'), nameStrategy: 'original' })
+    assert.equal(await storage.upload({ filename: 'Photo.JPG', mimetype: 'image/jpeg', data: Buffer.from('x') }), '/uploads/Photo.jpg')
+  })
+})

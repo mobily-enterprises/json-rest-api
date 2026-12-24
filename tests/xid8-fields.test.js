@@ -104,5 +104,15 @@ describe(`xid8 fields (${storageMode.mode})`, () => {
         /searches text in an xid8 field/
       )
     })
+
+    // A search field reaches the xid8 column through oneOf, or by its own name.
+    for (const [label, searched] of [
+      ['oneOf', { anyText: { type: 'string', oneOf: ['body', 'changed'], filterOperator: 'contains' } }],
+      ['its own name', { changed: { type: 'string', filterOperator: 'contains' } }]
+    ]) {
+      it(`refuses text search on an xid8 field named through ${label} at registration`, async () => {
+        await assert.rejects(api.addResource(`xid8_searched_${label.replace(/\W/g, '_')}`, resource(searched)), /searches text in an xid8 field/)
+      })
+    }
   })
 })

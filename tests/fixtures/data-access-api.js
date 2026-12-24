@@ -71,11 +71,11 @@ export async function createDataAccessApi (knex, { storage = storageMode.mode, e
       id: { type: 'id' },
       code: { type: 'string', required: true, max: 40, search: true },
       amount: { type: 'integer', required: true, search: true },
-      status: { type: 'string', default: 'open', max: 20, search: true },
+      status: { type: 'string', defaultTo: 'open', max: 20, search: true },
       workspace_id: { type: 'string', required: true, max: 40 },
       access_group: { type: 'string', required: true, max: 20, search: true },
       posted_at: { type: 'dateTime', nullable: true },
-      ...(storage === 'anyapi' ? {} : { lock_version: { type: 'integer', default: 0 } }),
+      ...(storage === 'anyapi' ? {} : { lock_version: { type: 'integer', defaultTo: 0 } }),
       account_id: { type: 'number', nullable: true, belongsTo: 'da_accounts', as: 'account', search: true }
     },
     relationships: {
@@ -114,7 +114,7 @@ export async function createDataAccessApi (knex, { storage = storageMode.mode, e
     schema: {
       id: { type: 'id' },
       state: { type: 'string', required: true, max: 20, search: true },
-      priority: { type: 'integer', default: 0 },
+      priority: { type: 'integer', defaultTo: 0 },
       workspace_id: { type: 'string', required: true, max: 40 },
       account_id: { type: 'number', nullable: true, belongsTo: 'da_accounts', as: 'account' }
     },

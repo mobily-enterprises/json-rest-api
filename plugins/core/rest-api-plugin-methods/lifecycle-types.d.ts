@@ -8,7 +8,7 @@ import type {
   DataWriteHelpers, CanonicalDataReadHelpers, DataRelatedIdsQuery, CanonicalLinkHelpers, QueryBuilderResult
 } from '../lib/storage/storage-types.js'
 import type { MandatoryQueryConstraint } from '../lib/querying/query-constraint.js'
-import { queryConstraint } from '../lib/querying/query-constraint.js'
+import { linkageOf, queryConstraint } from '../lib/querying/query-constraint.js'
 import { writePrecondition } from './common.js'
 
 export type Identifier = ResourceIdentifier
@@ -118,6 +118,7 @@ export interface LifecycleContext<Data = Resource | Resource[] | null, Input = I
   [customProperty: string]: unknown
   knexQuery?: QueryFilteringState | null
   [queryConstraint]?: MandatoryQueryConstraint
+  [linkageOf]?: string
 }
 export interface LifecycleParams extends Record<string, unknown> {
   id?: unknown
@@ -131,6 +132,7 @@ export interface LifecycleParams extends Record<string, unknown> {
   relationshipName?: string
   relationshipData?: RelationshipData
   [queryConstraint]?: MandatoryQueryConstraint
+  [linkageOf]?: string
   [writePrecondition]?: () => unknown
 }
 export interface LifecycleVars extends RestApiPluginOptions {
@@ -141,8 +143,8 @@ export interface LifecycleVars extends RestApiPluginOptions {
 export interface LifecycleResource {
   scopeOptions: RestApiPluginOptions
   vars: LifecycleVars
-  get(params: { id?: string | number; queryParams?: QueryParams; transaction?: OwnedTransaction; format: 'jsonapi'; [queryConstraint]?: MandatoryQueryConstraint }, context?: LifecycleContext): Promise<Document<Resource>>
-  get(params: { id?: string | number; queryParams?: QueryParams; transaction?: OwnedTransaction; format: ResourceFormat; [queryConstraint]?: MandatoryQueryConstraint }, context?: LifecycleContext): Promise<Document<Resource> | StorageRow>
+  get(params: { id?: string | number; queryParams?: QueryParams; transaction?: OwnedTransaction; format: 'jsonapi'; [queryConstraint]?: MandatoryQueryConstraint; [linkageOf]?: string }, context?: LifecycleContext): Promise<Document<Resource>>
+  get(params: { id?: string | number; queryParams?: QueryParams; transaction?: OwnedTransaction; format: ResourceFormat; [queryConstraint]?: MandatoryQueryConstraint; [linkageOf]?: string }, context?: LifecycleContext): Promise<Document<Resource> | StorageRow>
   query(params: { queryParams?: QueryParams; transaction?: OwnedTransaction; format: 'jsonapi'; [queryConstraint]?: MandatoryQueryConstraint }, context?: LifecycleContext): Promise<Document<Resource[]>>
   patch(params: { id?: string | number; document: InputDocument; transaction?: OwnedTransaction; expectedVersion?: unknown; format: 'jsonapi'; returning: 'none' }, context?: LifecycleContext): Promise<void>
   checkPermissions(params: { method: string; originalContext: LifecycleContext }): Promise<unknown>

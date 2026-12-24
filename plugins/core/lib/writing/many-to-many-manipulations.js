@@ -2,7 +2,7 @@ import { normalizeRelationshipIdentifiers } from '../querying-writing/resource-i
 import { getIdColumn, getStorageColumn } from '../storage/storage-mapping.js'
 import { lockRelationshipTargets } from './relationship-processor.js'
 import { RELATIONSHIP_WRITE_BATCH_SIZE } from '../querying-writing/knex-constants.js'
-import { whereInIdentifiers } from '../querying/identifier-query.js'
+import { storedSpellings, whereInIdentifiers } from '../querying/identifier-query.js'
 import { applyDatabaseReadOptions, databaseIdentityExpression } from '../querying-writing/database-value-normalizers.js'
 import { assertVersionedRelationshipTransaction, hasVersionedInverse, invalidateManyToManyVersions } from './resource-version.js'
 
@@ -98,15 +98,16 @@ const insertMissingPivotRecords = async (trx, { tableName, idColumn, foreignKey,
       if (existing.length <= RELATIONSHIP_WRITE_BATCH_SIZE) break
       afterId = existing.at(-1)[idColumn]
     }
-    const toAdd = []
-    for (const id of batch) {
-      if (existingIds.has(id)) continue
-      // The requested IDs are distinct database identities, so only a stored row
-      // that matched none of them as written can be another ID's spelling under
-      // the column's collation; without one, every other ID is new.
-      if (respelled && await trx(tableName).where(foreignKey, resourceId).where(otherKey, id).forUpdate().first(otherKey)) continue
-      toAdd.push({ [foreignKey]: resourceId, [otherKey]: id })
-    }
+    // The requested IDs are distinct database identities, so only a stored row
+    // that matched none of them as written can be another ID's spelling under
+    // the column's collation; without one, every other ID is new. The rows are
+    // locked above; one statement matches the spellings.
+    const unmatched = batch.filter(id => !existingIds.has(id))
+    const stored = respelled && unmatched.length
+      ? await storedSpellings(trx, () => trx(tableName).where(foreignKey, resourceId), otherKey, unmatched)
+      : []
+    const toAdd = unmatched.filter((_id, position) => stored[position] === undefined)
+      .map(id => ({ [foreignKey]: resourceId, [otherKey]: id }))
     if (toAdd.length) await trx(tableName).insert(toAdd)
   }
 }

@@ -8,7 +8,8 @@ import { setTimeout as delay } from 'node:timers/promises'
 import knexLib from 'knex'
 
 const exec = promisify(execFile)
-const [selected = 'all', ...requestedFiles] = process.argv.slice(2)
+const listing = process.argv.includes('--list')
+const [selected = 'all', ...requestedFiles] = process.argv.slice(2).filter(arg => arg !== '--list')
 // One client, all, or a comma-separated list (pg,mariadb).
 const clients = selected === 'all' ? ['better-sqlite3', 'pg', 'mysql2'] : selected.split(',')
 const storageModes = process.env.JSON_REST_API_RUNNER_STORAGE
@@ -18,7 +19,7 @@ if (storageModes.some(storage => !['knex', 'anyapi'].includes(storage))) {
   throw new Error('JSON_REST_API_RUNNER_STORAGE must be knex or anyapi')
 }
 if (clients.some(client => !['better-sqlite3', 'pg', 'mysql2', 'mariadb', 'redis'].includes(client))) {
-  throw new Error('Usage: node scripts/test-databases.js [all|better-sqlite3|pg|mysql2|mariadb|redis, or a comma-separated list] [test files...]')
+  throw new Error('Usage: node scripts/test-databases.js [all|better-sqlite3|pg|mysql2|mariadb|redis, or a comma-separated list] [--list] [test files...]')
 }
 // Test files run side by side, each in databases of its own: by default as many
 // as half the machine's CPUs, at least two, leaving the rest to the database server.
@@ -30,33 +31,34 @@ if (!Number.isInteger(concurrency) || concurrency < 1) {
 }
 // MariaDB speaks the MySQL protocol: its tests use the mysql2 client.
 const knexClient = client => client === 'mariadb' ? 'mysql2' : client
+
+// Every test file that opens a database through the driver-aware helpers, directly
+// or through a fixture that does, so a file added later runs here without being listed.
+async function databaseTests () {
+  const reachesDatabase = /\bcreate(TestDatabase|ConformanceFixture)\b/
+  const fixtures = []
+  for (const name of await readdir('tests/fixtures')) {
+    if (name.endsWith('.js') && reachesDatabase.test(await readFile(`tests/fixtures/${name}`, 'utf8'))) fixtures.push(name)
+  }
+  const tests = []
+  for (const name of (await readdir('tests')).filter(name => name.endsWith('.test.js')).sort()) {
+    const source = await readFile(`tests/${name}`, 'utf8')
+    if (reachesDatabase.test(source) || fixtures.some(fixture => source.includes(`from './fixtures/${fixture}'`))) tests.push(`tests/${name}`)
+  }
+  return tests
+}
+
 const files = requestedFiles.length
   ? requestedFiles
   : selected === 'redis'
     ? ['tests/integration/socketio-lifecycle.test.js', 'tests/integration/socketio-redis.test.js']
-    : [
-        'scripts/measure-query-baseline.js',
-        'tests/integration/database-environment.test.js',
-        ...(await readdir('tests')).filter(name => /^conformance-.*\.test\.js$/.test(name)).sort().map(name => `tests/${name}`),
-        'tests/db-schema-conformance.test.js',
-        'tests/db-field-alterations.test.js',
-        'tests/positioning-contracts.test.js',
-        'tests/anyapi-temporal-migration.test.js',
-        'tests/anyapi-field-evolution.test.js',
-        'tests/anyapi-registry-failures.test.js',
-        'tests/anyapi-descriptor-failures.test.js',
-        'tests/anyapi-schema-sync.test.js',
-        'tests/anyapi-field-migration.test.js',
-        'tests/anyapi-indexed-slots.test.js',
-        'tests/anyapi-unique-declaration.test.js',
-        'tests/anyapi-unique-trigger.test.js',
-        'tests/anyapi-indexed-change.test.js',
-        'tests/anyapi-unique-slots.test.js',
-        'tests/anyapi-unique-errors.test.js',
-        'tests/anyapi-unique-migration.test.js',
-        'tests/anyapi-unique-concurrency.test.js',
-        'tests/anyapi-field-slot-move.test.js'
-      ]
+    : ['scripts/measure-query-baseline.js', 'tests/integration/database-environment.test.js', ...await databaseTests()]
+// --list prints the files a run would take, as `jskit test --list` does, and runs nothing.
+if (listing) {
+  for (const file of files) console.log(file)
+  console.log(`Total: ${files.length} file(s)`)
+  process.exit(0)
+}
 const jobs = new Set()
 let interrupted
 let temporaryRoot

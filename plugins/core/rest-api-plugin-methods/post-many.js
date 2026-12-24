@@ -211,6 +211,9 @@ async function mergeRows ({ context, helpers, scope, scopes, runHooks, scopeName
     }
   }
   if (matched.length) {
+    // The stored records the merge updates, announced before it changes them.
+    context.mergedIds = matched.map(index => String(existing[index]))
+    await runHooks('beforeMergePostMany')
     const storageAdapter = helpers.getStorageAdapter(scopeName)
     // Only the merge fields a row supplies change; the lock version advances.
     const merges = matched.map(index => Object.fromEntries(onConflict.merge

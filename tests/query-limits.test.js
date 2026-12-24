@@ -10,7 +10,8 @@ import {
   createRelationship
 } from './helpers/test-utils.js'
 
-// Create Knex instance for tests
+// A fixed-backend fixture: these resources are declared here on ordinary SQLite table storage, so the AnyAPI and
+// native runs repeat the same SQLite run. Driver-aware include-limit coverage is in conformance-include-limits.test.js.
 const knex = knexLib({
   client: 'better-sqlite3',
   connection: {
@@ -557,6 +558,7 @@ describe('Query Limits and Include Limits', () => {
         format: 'jsonapi'
       })
 
+      assert.equal(result.data.length, 2, 'Both authors should be returned')
       // Each author should get exactly 3 books (configured limit)
       for (const author of result.data) {
         // Check the author's relationships to see which books they have

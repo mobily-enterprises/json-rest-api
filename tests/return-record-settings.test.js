@@ -6,6 +6,11 @@ import { cleanTables } from './helpers/test-utils.js'
 
 const knex = knexLib({ client: 'better-sqlite3', connection: { filename: ':memory:' }, useNullAsDefault: true })
 let api
+const refusesOnly = field => error => {
+  assert.equal(error.code, 'REST_API_VALIDATION')
+  assert.deepEqual(error.details?.fields, [field])
+  return true
+}
 
 describe('Explicit response options', () => {
   before(async () => { api = await createReturnRecordApi(knex) })
@@ -40,7 +45,7 @@ describe('Explicit response options', () => {
     assert.deepEqual(created.data, { type: 'record data', value: 0 })
     await assert.rejects(api.resources.global_items.patch({
       id: '41', data: { id: '42', name: 'Wrong target' }, format: 'plain'
-    }))
+    }), refusesOnly('data.id'))
     assert.equal((await api.resources.global_items.get({ id: '41', format: 'plain' })).name, 'Options')
     await assert.rejects(api.resources.global_items.get({ id: '42' }), { code: 'REST_API_RESOURCE', subtype: 'not_found' })
   })
@@ -54,8 +59,9 @@ describe('Explicit response options', () => {
 
   it('rejects invalid representations and return modes instead of silently falling back', async () => {
     for (const format of [true, false, null, 'JSONAPI', 'simple', {}, []]) {
-      await assert.rejects(api.resources.global_items.post({ [format === 'plain' ? 'data' : 'document']: { name: 'Invalid' }, format }), { code: 'REST_API_VALIDATION' })
-      await assert.rejects(api.resources.global_items.query({ format }), { code: 'REST_API_VALIDATION' })
+      // A valid document, so only the format can be refused
+      await assert.rejects(api.resources.global_items.post({ document: { data: { type: 'global_items', attributes: { name: 'Invalid' } } }, format }), refusesOnly('format'))
+      await assert.rejects(api.resources.global_items.query({ format }), refusesOnly('format'))
     }
     for (const returning of [true, false, null, 'no', 'FULL', {}, { post: 'full' }, []]) {
       await assert.rejects(api.resources.global_items.post({ data: { name: 'Invalid' }, format: 'plain', returning }), { code: 'REST_API_VALIDATION' })

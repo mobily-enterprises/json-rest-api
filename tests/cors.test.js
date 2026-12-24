@@ -36,23 +36,12 @@ describe('CORS Plugin Tests', { timeout: 30000 }, () => {
     before(async () => {
       // Create a new API instance with Express configured with a baseUrl
       baseUrlApp = express()
-      baseUrlApi = await createCorsBaseUrlApi(knex, baseUrlApp)
+      baseUrlApi = await createCorsBaseUrlApi(knex)
 
-      // Install CORS plugin
-      console.log('[TEST] vars.transport before CORS install:', baseUrlApi.vars.transport)
-
-      try {
-        await baseUrlApi.use(CorsPlugin, {
-          origin: '*',
-          credentials: true
-        })
-      } catch (error) {
-        console.log('[TEST] CORS installation error:', error.message)
-        console.log('[TEST] vars.transport.matchAll:', baseUrlApi.vars.transport?.matchAll)
-        console.log('[TEST] mountPath from transport:', baseUrlApi.vars.transport?.mountPath)
-        console.log('[TEST] Full wildcard path would be:', '' + (baseUrlApi.vars.transport?.matchAll || '*'))
-        throw error
-      }
+      await baseUrlApi.use(CorsPlugin, {
+        origin: '*',
+        credentials: true
+      })
 
       // Mount the routes
       baseUrlApi.http.express.mount(baseUrlApp)
@@ -65,32 +54,19 @@ describe('CORS Plugin Tests', { timeout: 30000 }, () => {
         .set('Access-Control-Request-Method', 'POST')
         .set('Access-Control-Request-Headers', 'Content-Type')
 
-      console.log('[TEST] BaseUrl OPTIONS response:', {
-        status: response.status,
-        headers: response.headers,
-        body: response.body
-      })
-
       assert.equal(response.status, 204)
       assert.equal(response.headers['access-control-allow-origin'], 'https://example.com')
       assert.equal(response.headers['access-control-allow-credentials'], 'true')
     })
 
     it('should handle GET requests with baseUrl', async () => {
-      // Just test the GET endpoint without creating data first
-      // This tests CORS headers on the response regardless of data
       const response = await request(baseUrlApp)
         .get('/api/countries')
         .set('Origin', 'https://example.com')
         .set('Accept', 'application/vnd.api+json')
 
-      console.log('[TEST] BaseUrl GET response:', {
-        status: response.status,
-        headers: response.headers
-      })
-
-      // We might get 500 due to missing table, but CORS headers should still be present
-      assert(response.status === 200 || response.status === 500, `Expected 200 or 500, got ${response.status}`)
+      assert.equal(response.status, 200, response.text)
+      assert.deepEqual(response.body.data, [])
       assert.equal(response.headers['access-control-allow-origin'], 'https://example.com')
       assert.equal(response.headers['access-control-allow-credentials'], 'true')
       assertCorsVary(response)
@@ -102,11 +78,6 @@ describe('CORS Plugin Tests', { timeout: 30000 }, () => {
         .options('/api/non-existent-endpoint')
         .set('Origin', 'https://example.com')
         .set('Access-Control-Request-Method', 'POST')
-
-      console.log('[TEST] BaseUrl wildcard OPTIONS response:', {
-        status: response.status,
-        headers: response.headers
-      })
 
       // This will tell us if the wildcard '*' route is working with baseUrl
       assert.equal(response.status, 204)
@@ -263,11 +234,6 @@ describe('CORS Plugin Tests', { timeout: 30000 }, () => {
       assert.equal(response.headers['access-control-allow-origin'], 'https://any-origin.com')
       assertCorsVary(response)
     })
-  })
-
-  describe('CORS Runtime Configuration', () => {
-    // Tests for dynamic configuration have been removed
-    // The dynamic configuration API is still available for other tests to use
   })
 
   describe('CORS with Different HTTP Methods', () => {

@@ -23,9 +23,10 @@ const knex = knexLib({
 describe('Query Projections', () => {
   let api
   const testData = {}
+  const warnings = []
 
   before(async () => {
-    api = await createProjectedFieldsApi(knex)
+    api = await createProjectedFieldsApi(knex, { logger: { warn: (...args) => warnings.push(args) } })
   })
 
   after(async () => {
@@ -117,6 +118,34 @@ describe('Query Projections', () => {
 
     validateJsonApiStructure(fetched)
     assert.equal(fetched.data.attributes.full_name, 'Nina Simone')
+  })
+
+  it('drops query-field input from every row of postMany and patchMany', async () => {
+    const authors = api.resources.authors
+    const projectionWarnings = () => warnings.filter(([message]) => message === 'Query projection input fields ignored')
+    warnings.length = 0
+    const created = await authors.postMany({
+      data: [
+        { first_name: 'Ada', last_name: 'Lovelace', full_name: 'Injected One' },
+        { first_name: 'Alan', last_name: 'Turing', full_name: 'Injected Two', sort_name: 'Injected' }
+      ],
+      format: 'plain',
+      returning: 'full'
+    })
+    assert.deepEqual(created.data.map(row => row.full_name), ['Ada Lovelace', 'Alan Turing'])
+    assert.deepEqual(projectionWarnings().map(([, details]) => details.fields), [['full_name'], ['full_name', 'sort_name']])
+    assert.ok(projectionWarnings().every(([, details]) => details.operation === 'postMany'))
+
+    warnings.length = 0
+    const [ada, alan] = created.data
+    await authors.patchMany({
+      data: [{ id: ada.id, last_name: 'Byron', full_name: 'Injected Three' }, { id: alan.id, first_name: 'Alan M.', full_name: 'Injected Four' }],
+      returning: 'minimal'
+    })
+    assert.deepEqual(projectionWarnings().map(([, details]) => details.fields), [['full_name'], ['full_name']])
+    assert.ok(projectionWarnings().every(([, details]) => details.operation === 'patchMany'))
+    assert.equal((await authors.get({ id: ada.id, format: 'plain' })).full_name, 'Ada Byron')
+    assert.equal((await authors.get({ id: alan.id, format: 'plain' })).full_name, 'Alan M. Turing')
   })
 
   it('should allow query projection fields in sparse fieldsets', async () => {

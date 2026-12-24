@@ -4,7 +4,7 @@ import { createTestDatabase, databaseClient } from './helpers/test-database.js'
 import { cleanTables } from './helpers/test-utils.js'
 import { storageMode } from './helpers/storage-mode.js'
 import { createAnyApiTemporalMigrationApi, seedLegacyAnyApiTemporalData } from './fixtures/api-configs.js'
-import { migrateAnyApiTemporalFields } from '../examples/migrations/anyapi-temporal-v2.js'
+import { clearAnyApiTemporalSourceSlots, migrateAnyApiTemporalFields } from '../examples/migrations/anyapi-temporal-v2.js'
 import { applyDatabaseReadOptions, normalizeDateValue } from '../plugins/core/lib/querying-writing/database-value-normalizers.js'
 import { ensureAnyApiSchema } from '../plugins/core/lib/anyapi/schema-utils.js'
 import { AnyapiRegistry } from '../plugins/core/lib/anyapi/anyapi-registry.js'
@@ -202,7 +202,16 @@ describe(`Existing AnyAPI temporal migration (${databaseClient}, canonical stora
     })
   }
 
-  for (const failure of ['occupied', 'duplicate', 'data', 'source', 'missing', 'invalidSlot', 'noConverter']) {
+  const unsafeMappingErrors = {
+    occupied: /^Error: Duplicate move or occupied target 'events\.string_1'$/,
+    duplicate: /^Error: Duplicate move or occupied target 'events\.string_8'$/,
+    data: /^Error: Target 'events\.string_8' already contains data$/,
+    source: /^Error: Source mapping changed for 'events\.day'/,
+    missing: /^Error: Unknown calendar\/time field 'events\.unknown'$/,
+    invalidSlot: /^Error: Each move requires tenant, resource, field, date_N source, string_N target and convert$/,
+    noConverter: /^Error: Each move requires tenant, resource, field, date_N source, string_N target and convert$/
+  }
+  for (const failure of Object.keys(unsafeMappingErrors)) {
     it(`rejects an unsafe mapping without changing stored data (${failure})`, async () => {
       const selected = moves()
       if (failure === 'occupied') selected[0].to = 'string_1'
@@ -213,7 +222,7 @@ describe(`Existing AnyAPI temporal migration (${databaseClient}, canonical stora
       if (failure === 'invalidSlot') selected[0].to = 'string_11'
       if (failure === 'noConverter') delete selected[0].convert
       const original = await snapshot()
-      await assert.rejects(migrate(selected))
+      await assert.rejects(migrate(selected), unsafeMappingErrors[failure])
       assert.deepEqual(await snapshot(), original)
     })
   }
@@ -271,5 +280,48 @@ describe(`Existing AnyAPI temporal migration (${databaseClient}, canonical stora
     const descriptor = await new AnyapiRegistry({ knex: db }).getDescriptor('migration_a', 'events')
     assert.equal(descriptor.fields.day.slot, 'string_8')
     assert.equal(descriptor.fields.atTime.slot, 'string_10')
+  })
+})
+
+// Its own database: the case adds a field to the stored resource.
+describe(`AnyAPI temporal migration leaves free slots empty (${databaseClient}, canonical storage)`, () => {
+  let database, db
+  before(async () => {
+    database = await createTestDatabase()
+    db = database.knex
+    for (const tenantId of ['migration_a', 'migration_b']) await createAnyApiTemporalMigrationApi(db, { tenantId })
+    if (databaseClient !== 'better-sqlite3') {
+      await db.schema.alterTable('any_records', table => {
+        for (let index = 1; index <= 5; index++) table.dateTime(`date_${index}`, { precision: 3 }).nullable().alter()
+      })
+    }
+    await seedLegacyAnyApiTemporalData(db)
+  })
+  after(async () => {
+    try { await database?.close() } finally { if (db) storageMode.clearRegistry(db) }
+  })
+
+  it('leaves the old slots empty once verified, so a field that takes one starts empty', async () => {
+    const results = await db.transaction(trx => migrateAnyApiTemporalFields(trx, moves()))
+    // The guide's last step, once the copies are verified.
+    await db.transaction(trx => clearAnyApiTemporalSourceSlots(trx, results))
+    if (databaseClient !== 'better-sqlite3') {
+      await db.schema.alterTable('any_records', table => {
+        for (let index = 1; index <= 5; index++) table.dateTime(`date_${index}`, { precision: 6 }).nullable().alter()
+      })
+    }
+    await ensureAnyApiSchema(db)
+    const api = await createAnyApiTemporalMigrationApi(db)
+    assert.equal((await api.resources.events.get({ id: '1', format: 'plain' })).day, '2024-02-29')
+    assert.deepEqual(results.map(entry => entry.from), ['date_1', 'date_2'])
+    await api.resources.events.addKnexFields({ fields: { later: { type: 'dateTime', nullable: true } } })
+    const slot = api.resources.events.vars.schemaInfo.descriptor.fields.later.slot
+    assert.ok(results.some(entry => entry.from === slot), `the new field takes a migrated field's old slot, not ${slot}`)
+    const events = await api.resources.events.queryAll({ format: 'plain', pageSize: 5 })
+    assert.deepEqual(events.data.map(event => event.later), events.data.map(() => null))
+    // A slot a field took again is never cleared.
+    await api.resources.events.patch({ id: '1', format: 'plain', data: { later: '2025-01-01T00:00:00.000Z' } })
+    await assert.rejects(db.transaction(trx => clearAnyApiTemporalSourceSlots(trx, results)), /mapped to a field again/)
+    assert.equal((await api.resources.events.get({ id: '1', format: 'plain' })).later, '2025-01-01T00:00:00.000Z')
   })
 })

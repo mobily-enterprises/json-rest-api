@@ -43,10 +43,9 @@ export async function createTestDatabase (knexConfig, { concurrent = false, maxC
                 }
               }
             }
-          : {
-              ...(acquireConnectionTimeout === undefined ? {} : { acquireConnectionTimeout }),
-              ...(maxConnections === undefined ? {} : { pool: { min: 0, max: maxConnections } })
-            })
+          // Each connection to ':memory:' opens an empty database of its own, so this
+          // keeps Knex's one connection that is never reaped, whatever maxConnections says.
+          : (acquireConnectionTimeout === undefined ? {} : { acquireConnectionTimeout }))
       })
       if (directory) await knex.raw('PRAGMA journal_mode = WAL')
       return { knex, name: knexConfig?.connection?.filename || filename, close }

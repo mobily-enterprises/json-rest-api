@@ -13,6 +13,7 @@ import {
 } from './helpers/test-utils.js'
 import { createBasicApi } from './fixtures/api-configs.js'
 import { holdManagedTransaction } from './helpers/transaction-completion.js'
+import { RestApiResourceError } from '../lib/rest-api-errors.js'
 
 // Create Knex instance for tests
 const knex = knexLib({
@@ -333,6 +334,42 @@ describe('Relationship Endpoints Plugin', () => {
           message: /Relationship 'nonexistent' not found/
         }
       )
+    })
+
+    it('answers an unknown relationship as relationship_not_found in every relationship operation, before permission hooks', async () => {
+      const books = api.resources.books
+      const params = { id: book1Id, relationshipName: 'nonexistent', relationshipData: [] }
+      relationshipContexts.length = 0
+      for (const operation of ['getRelationship', 'getRelated', 'postRelationship', 'patchRelationship', 'deleteRelationship']) {
+        await assert.rejects(books[operation]({ ...params }), { subtype: 'relationship_not_found' }, operation)
+      }
+      assert.deepEqual(relationshipContexts.filter(entry => entry.method === 'patchRelationship'), [])
+    })
+
+    it('refuses an unknown relationship name as relationship_not_found before reading or writing anything', async () => {
+      const relationshipData = [resourceIdentifier('authors', author1Id)]
+      const links = await countRecords(knex, 'basic_book_authors')
+      for (const method of ['getRelated', 'getRelationship', 'postRelationship', 'deleteRelationship']) {
+        const statements = []
+        const record = ({ sql }) => { if (!/^(begin|commit|rollback)\b/i.test(sql)) statements.push(sql) }
+        knex.on('query', record)
+        try {
+          await assert.rejects(api.resources.books[method]({
+            id: book1Id,
+            relationshipName: 'nonexistent',
+            ...(method.endsWith('Relationship') && method !== 'getRelationship' ? { relationshipData } : {})
+          }), error => {
+            // Write methods wrap the refusal in a RestApiWriteError whose cause it is.
+            const refusal = method.endsWith('Relationship') && method !== 'getRelationship' ? error.cause : error
+            assert.ok(refusal instanceof RestApiResourceError, `${method}: ${error.name}: ${error.message}`)
+            assert.equal(refusal.subtype, 'relationship_not_found', method)
+            assert.equal(refusal.message, "Relationship 'nonexistent' not found on resource 'books'")
+            return true
+          })
+        } finally { knex.off('query', record) }
+        assert.deepEqual(statements, [], method)
+      }
+      assert.equal(await countRecords(knex, 'basic_book_authors'), links)
     })
 
     it('should handle errors when posting to belongsTo relationship', async () => {

@@ -1,4 +1,4 @@
-import { createCanonicalDataHelpers } from './lib/storage/canonical-data-helpers.js'
+import { createCanonicalDataHelpers, readCanonicalSlotValue } from './lib/storage/canonical-data-helpers.js'
 import { createManyRowDataHelpers } from './lib/storage/many-row-data-helpers.js'
 import { createCanonicalLinkStore } from './lib/anyapi/canonical-link-store.js'
 import { createCanonicalRelationshipReader } from './lib/anyapi/canonical-relationship-reader.js'
@@ -8,8 +8,10 @@ import { ensureAnyApiSchema } from './lib/anyapi/schema-utils.js'
 import { AnyapiRegistry } from './lib/anyapi/anyapi-registry.js'
 import { composeResourceOptions, relatedResources } from './lib/anyapi/stored-definition.js'
 import { validateUniqueDeclarations } from './lib/anyapi/unique-declaration.js'
-import { violatedUniqueKey } from './lib/anyapi/unique-keys.js'
-import { RestApiBulkWriteUnsupportedError, RestApiResourceError, RestApiUniqueViolationError, RestApiValidationError, RestApiWriteError } from '../../lib/rest-api-errors.js'
+import { validateReverseRelationshipKeys } from './lib/anyapi/reverse-relationship-keys.js'
+import { readUniqueKeyMapping, violatedUniqueKey } from './lib/anyapi/unique-keys.js'
+import { asUniqueViolationError, givenUniqueValue } from './lib/storage/unique-violation.js'
+import { RestApiBulkWriteUnsupportedError, RestApiResourceError, RestApiUniqueViolationError, RestApiValidationError } from '../../lib/rest-api-errors.js'
 import { compileSchemas } from './lib/querying-writing/compile-schemas.js'
 import { snapshotResourceConfiguration } from './lib/querying-writing/schema-helpers.js'
 import { assertFieldNameMap } from './lib/querying-writing/field-utils.js'
@@ -17,14 +19,14 @@ import { polymorphicFiltersHook, crossTableFiltersHook, basicFiltersHook } from 
 import { createStorageAdapterLookup } from './lib/storage/storage-adapter.js'
 import { translateCanonicalAttributesForStorage } from './lib/storage/canonical-storage-mapping.js'
 import { applyDatabaseReadOptions, normalizeStoredFieldValue } from './lib/querying-writing/database-value-normalizers.js'
-import { databaseFamily, observingCapabilities } from './lib/querying-writing/database-capabilities.js'
+import { assertSupportedKnexClient, databaseFamily, observingCapabilities } from './lib/querying-writing/database-capabilities.js'
 import { inverseVersionsChanged } from './lib/writing/resource-version.js'
 
 const DEFAULT_TENANT = 'default'
 const MIGRATION_BATCH_SIZE = 500
 // Methods that read a published schema; schema checks wrap these.
 const REQUEST_METHODS = [
-  'query', 'aggregate', 'get', 'post', 'put', 'patch', 'delete',
+  'query', 'aggregate', 'scopedQuery', 'distinctValues', 'get', 'post', 'put', 'patch', 'delete',
   'postMany', 'patchMany', 'patchWhereIds', 'patchWhere', 'deleteMany', 'deleteWhere',
   'getRelated', 'getRelationship', 'postRelationship', 'patchRelationship', 'deleteRelationship'
 ]
@@ -53,6 +55,7 @@ export const RestApiAnyapiKnexPlugin = {
     if (!knex) {
       throw new Error('AnyapiKnexPlugin requires a knex instance')
     }
+    assertSupportedKnexClient(knex)
     if (options.registry !== undefined && (!(options.registry instanceof AnyapiRegistry) || options.registry.knex !== knex)) {
       throw new Error('AnyapiKnexPlugin registry must be an AnyapiRegistry for the same knex instance')
     }
@@ -166,6 +169,8 @@ export const RestApiAnyapiKnexPlugin = {
         descriptor,
         canonicalFieldMap: descriptor.canonicalFieldMap,
       }
+      // The composed sortable fields leave out the fields this server hides.
+      scope.vars.sortableFields = snapshotResourceConfiguration(scopeOptions.sortableFields || [])
       inverseVersionsChanged(api)
       getScopeStorageAdapter(scopeName)
       lastChecked.set(scopeName, Date.now())
@@ -222,22 +227,14 @@ export const RestApiAnyapiKnexPlugin = {
       const keyIndex = violatedUniqueKey(error)
       if (!keyIndex) return error
       const db = params?.transaction && databaseFamily(knex) !== 'pg' ? params.transaction : knex
-      const where = { tenant_id: tenantId, resource: scopeName }
-      const mapping = await db('any_unique_keys').where({ ...where, key_index: keyIndex }).first('field_name', 'value_slot').catch(() => null)
+      const mapping = await readUniqueKeyMapping(db, { tenant: tenantId, resource: scopeName, keyIndex }).catch(() => null)
       const field = mapping?.field_name
-      const input = params?.document?.data ?? params?.data
-      const given = (Array.isArray(input) ? input : input ? [input] : [])
-        .map(entry => entry?.attributes ?? entry)
-        .filter(attributes => attributes && typeof attributes === 'object' && field !== undefined && Object.hasOwn(attributes, field))
-      let value = given.length === 1 ? given[0][field] : null
+      let { named, value } = givenUniqueValue(params, field)
       // A write that did not name the field (bringing a record back) clashes with its stored value.
-      if (!given.length && mapping && params?.id !== undefined && !Array.isArray(input)) {
-        const row = await db('any_records').where({ ...where, logical_id: String(params.id) }).first(mapping.value_slot).catch(() => null)
-        value = row?.[mapping.value_slot] ?? null
+      if (!named && mapping && params?.id !== undefined && !Array.isArray(params?.document?.data ?? params?.data)) {
+        value = await readCanonicalSlotValue(db, getDescriptor(scopeName), { id: String(params.id), slot: mapping.value_slot }).catch(() => null)
       }
-      const violation = new RestApiUniqueViolationError({ resourceType: scopeName, resourceId: params?.id, field, value })
-      if (!(error instanceof RestApiWriteError)) return violation
-      return new RestApiWriteError(violation.message, { cause: violation, transactionOutcome: error.transactionOutcome })
+      return asUniqueViolationError(error, { resourceType: scopeName, resourceId: params?.id, field, value })
     }
 
     // Every write method reports a broken unique key as such; with
@@ -295,7 +292,13 @@ export const RestApiAnyapiKnexPlugin = {
             stored: { callbacks: descriptor.definition.callbacks },
             fromStorage: true
           })
-          const { before, after } = relatedResources(declaration)
+          // Fields other servers added at run time relate to resources too; publish adds them later.
+          const { options: published } = composeResourceOptions({
+            declaration: descriptor.definition.options,
+            stored: { callbacks: descriptor.definition.callbacks, runtime: descriptor.definition.runtime },
+            fromStorage: true
+          })
+          const { before, after } = relatedResources(published)
           const nextChain = new Set([...chain, name])
           for (const target of before) await loadResource(target, nextChain)
           if (Object.hasOwn(api.resources, name)) return api.resources[name]
@@ -383,6 +386,7 @@ export const RestApiAnyapiKnexPlugin = {
       if (scopeOptions.lockVersionField !== undefined) {
         throw new Error(`lockVersionField in '${scopeName}' needs table storage; AnyAPI resources do not support it`)
       }
+      validateReverseRelationshipKeys(api.resources, scopeName)
       const scope = api.resources[scopeName]
       const declaration = snapshotResourceConfiguration(scopeOptions)
       declarations.set(scopeName, declaration)

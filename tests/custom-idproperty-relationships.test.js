@@ -524,7 +524,7 @@ describe('Custom idProperty Relationship Operations', () => {
       assert.equal(includedPublisher.relationships.country.data.id, country.data.id)
     })
 
-    it('should handle 3+ levels of nested includes', async () => {
+    it('should handle two-level nested includes', async () => {
       // Create deeper hierarchy
       const country = await api.resources.countries.post({
         document: createJsonApiDocument('countries', { name: 'USA', code: 'US' })
@@ -555,7 +555,7 @@ describe('Custom idProperty Relationship Operations', () => {
         )
       })
 
-      // Query with 3 levels: books -> authors -> country
+      // Two levels: books -> authors -> country and books -> publisher -> country
       const result = await api.resources.books.query({
         queryParams: {
           include: ['authors.country', 'publisher.country']
@@ -682,23 +682,22 @@ describe('Custom idProperty Relationship Operations', () => {
         )
       })
 
-      // Test depth limit (default is 3)
-      // This should work: books -> authors -> country (depth 2)
-      const validDepth = await api.resources.books.query({
-        queryParams: {
-          include: ['authors.country']
-        }
-      })
-      assert(validDepth.data)
-
-      // This should fail: trying to go too deep (if we had deeper relationships)
-      // Since our test data doesn't have 4+ levels, we test that 3 levels work
+      // The default limit is 3: books -> publisher -> country -> publishers is allowed.
       const maxDepth = await api.resources.books.query({
         queryParams: {
-          include: ['publisher.country', 'authors.country']
+          include: ['publisher.country.publishers', 'authors.country']
         }
       })
-      assert(maxDepth.data)
+      assert.deepEqual(
+        maxDepth.included.map(record => `${record.type}:${record.id}`).sort(),
+        [`authors:${author.data.id}`, `countries:${country.data.id}`, `publishers:${publisher.data.id}`]
+      )
+
+      // One level more is refused before anything is read.
+      await assert.rejects(
+        api.resources.books.query({ queryParams: { include: ['publisher.country.publishers.books'] } }),
+        { name: 'RestApiValidationError', message: /Include path 'publisher\.country\.publishers\.books' exceeds maximum depth of 3/ }
+      )
     })
   })
 
@@ -789,7 +788,7 @@ describe('Custom idProperty Relationship Operations', () => {
       assert(includedTypes.includes('authors'))
     })
 
-    it('should handle bulk operations with custom IDs', async () => {
+    it('should link a book to several authors with custom IDs', async () => {
       const country = await api.resources.countries.post({
         document: createJsonApiDocument('countries', { name: 'USA', code: 'US' })
       })

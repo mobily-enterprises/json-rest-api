@@ -237,6 +237,26 @@ for (const childIdProperty of ['id', 'key']) {
       assert.equal((await api.resources.comments.getRelated({ id: comment.id, relationshipName: 'subject' })).data, null)
     })
 
+    it('refuses a PUT that omits a stored belongs-to, polymorphic or not, and keeps the link', async () => {
+      const comment = await seed('comments', 'Linked comment', { subject: relationship(parent) })
+      const omitted = (name, field) => error => {
+        assert.equal(error.code, 'REST_API_VALIDATION')
+        assert.deepEqual(error.details.fields, [`data.relationships.${name}.data${field}`])
+        return true
+      }
+      for (const relationships of [undefined, {}]) {
+        const put = record => api.resources[record.type].put({
+          id: record.id, document: { data: { type: record.type, attributes: { name: 'Replaced' }, ...(relationships ? { relationships } : {}) } }
+        })
+        await assert.rejects(put(comment), omitted('subject', ''), `relationships ${JSON.stringify(relationships)}`)
+        await assert.rejects(put(owned[0]), omitted('parent', '.id'), `relationships ${JSON.stringify(relationships)}`)
+      }
+      assert.deepEqual(await linkage(comment, 'subject'), identifier(parent))
+      assert.deepEqual(await linkage(owned[0], 'parent'), identifier(parent))
+      await api.resources.comments.put({ id: comment.id, document: { data: { type: 'comments', attributes: { name: 'Unlinked' }, relationships: { subject: { data: null } } } } })
+      assert.equal(await linkage(comment, 'subject'), null)
+    })
+
     it('updates polymorphic members using both parent type and ID', async () => {
       const other = await seed('others', 'Other type')
       const comment = await seed('comments', 'Owned comment', { subject: relationship(parent) })

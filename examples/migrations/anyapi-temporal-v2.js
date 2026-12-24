@@ -69,3 +69,18 @@ export async function migrateAnyApiTemporalFields (transaction, moves) {
   }
   return results
 }
+
+// Once the copies are verified, empty the old date slots, in a caller-owned
+// transaction. A field added later takes the first free slot and must find it empty.
+export async function clearAnyApiTemporalSourceSlots (transaction, results) {
+  if (!transaction?.isTransaction) throw new Error('A caller-owned Knex transaction is required')
+  if (!Array.isArray(results)) throw new Error('Expected the results migrateAnyApiTemporalFields returned')
+  for (const { tenant, resource, from } of results) {
+    if (!tenant || !resource || !SLOT_POOLS.date.includes(from)) throw new Error('Each result requires tenant, resource and a date_N source')
+    const config = await transaction('any_resource_configs').where({ tenant_id: tenant, resource }).first()
+    if (!config || await transaction('any_field_configs').where({ resource_config_id: config.id, slot_column: from }).first('id')) {
+      throw new Error(`Slot '${resource}.${from}' is mapped to a field again; inspect metadata before clearing it`)
+    }
+    await transaction('any_records').where({ tenant_id: tenant, resource }).whereNotNull(from).update({ [from]: null })
+  }
+}

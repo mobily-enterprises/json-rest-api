@@ -37,6 +37,12 @@ void [nothing, createdName, upsertedId, patchedName, deletedId, query, named, di
 await items.scopedQuery({ columns: [] })
 // @ts-expect-error distinctValues lists one of the resource's fields.
 await items.distinctValues({ field: 'missing' })
+const products = await items.aggregate({ measures: { value: { sum: { multiply: ['rank', 'rank'] } }, mean: { avg: { multiply: ['rank', 'rank', 'rank'] }, where: { name: 'First' } } } })
+void products.data[0]
+// @ts-expect-error A product multiplies two or more fields.
+await items.aggregate({ measures: { value: { sum: { multiply: ['rank'] } } } })
+// @ts-expect-error Only sum and avg take a product.
+await items.aggregate({ measures: { top: { max: { multiply: ['rank', 'rank'] } } } })
 // @ts-expect-error A locking aggregate takes a lock read's lock modes.
 await items.aggregate({ measures: { rows: { count: '*' } }, lockMode: 'exclusive', transaction })
 // @ts-expect-error Many-row writes need a managed transaction from api.transaction.

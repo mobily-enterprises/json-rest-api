@@ -1,5 +1,147 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+These change behaviour an application may rely on; each was a defect or an unenforced rule.
+
+- Express and Fastify: `context.request.ip` and `context.request.protocol` come from the framework (`req.ip`,
+  `req.secure` / `request.ip`, `request.protocol`), so `X-Forwarded-For`, `X-Real-IP`, `CF-Connecting-IP` and
+  `X-Forwarded-Proto` count only when the host trusts its proxy (Express `trust proxy`, Fastify `trustProxy`). Hosts
+  behind a proxy that relied on the old behaviour must set that option.
+- On table storage, a duplicate value in a declared `unique: true` field fails with `RestApiUniqueViolationError`
+  (code `REST_API_UNIQUE_VIOLATION`, `details.field`), answered 409 with `source.pointer: /data/attributes/<field>`, as
+  on AnyAPI storage. Before, it threw the driver error and answered 500. Code that caught the driver error (`23505`,
+  `ER_DUP_ENTRY`, `SQLITE_CONSTRAINT_UNIQUE`) for such a field must catch the library error.
+- On table storage, registering a `manyToMany` whose `through` (pivot) resource has autofilter ownership fields throws.
+  Link writes never filled the owner column, so the pivot's own filter hid the links they wrote. Scope the two linked
+  resources instead. AnyAPI storage is unaffected.
+- `lockVersionField` must name a field with a `defaultTo` (or `required: true`) that is not `nullable`; rows created
+  without a value held NULL, which no update advanced. Such declarations throw at `addResource`.
+- A `put` that omits a stored polymorphic belongs-to relationship is refused with `RestApiValidationError`, as an omitted
+  ordinary belongs-to already was. Before, the link was kept silently.
+- A cross-table filter path whose resource is reached through two relationships or foreign keys is refused as
+  ambiguous. Before, it joined through the first one.
+- Ordinary table storage returns `hasOne` linkage without an include, as AnyAPI storage already did.
+- Included resources leave out reverse relationships no include path loaded, instead of showing `{ data: [] }` /
+  `{ data: null }` (plain: `[]` / `null`).
+- HTTP: an unknown relationship name in a relationship URL answers 404 instead of 400; a 413 for an oversized body is
+  titled `Content Too Large`; 422 errors give `source.pointer` as a JSON Pointer (`/data/attributes/name`) and errors
+  in a query value give `source.parameter` (`page[size]`, `filter[name]`, `sort`).
+- HTTP: with `httpValidators`, when two PUT/PATCH/DELETE requests send the same strong `If-Match` tag at once, the one
+  the database refuses answers 412 `REST_API_PRECONDITION_FAILED`, not 500.
+- Express: responses no longer carry Express's own weak `ETag`, and a matching `If-None-Match` is no longer answered
+  304; with `httpValidators`, GET/HEAD 200 responses carry the strong validator only.
+- Express: with file uploads off, a multipart write fails validation (422) instead of being turned into an empty
+  document.
+- The storage plugins refuse Knex's `postgres` and `sqlite` client aliases and client classes at install (use `pg` or
+  `sqlite3`); they were treated as MySQL.
+- `AutoFilterPlugin` and `RowPolicyPlugin` throw at install when an earlier resource declares `autofilter` or
+  `rowPolicy` (it was silently not enforced). `RowPolicyPlugin`'s API-level registry var is now `vars.rowPolicies`.
+- A resource whose `queryDefaultLimit` exceeds its `queryMaxLimit` is refused with `RestApiValidationError` instead of
+  a plain `Error`.
+- `api.resources.x.addKnexFields()` and `alterKnexFields()` reject top-level `indexes`, `foreignKeys` and
+  `checkConstraints` instead of silently ignoring them.
+- File fields with a `maxSize` that does not parse, or an `accepts` that is not an array of strings, are refused when
+  the resource is added.
+- On AnyAPI storage, a `hasMany`/`hasOne` whose `foreignKey` is a belongs-to naming a type other than the owner is
+  refused at registration (`reverse_relationship_key`); it returned nothing before. A stored definition with one is
+  refused when loaded. Table storage is unchanged.
+- On PostgreSQL, upserts no longer pick a deferrable unique constraint as their arbiter; they refuse with
+  `RestApiBulkWriteUnsupportedError`.
+
+### Added
+
+- `aggregate` `sum` and `avg` take a product of numeric fields in place of a field,
+  `{ sum: { multiply: ['quantity', 'cost'] } }`, computed in the same statement (also inside a
+  measure's `where`), on table and AnyAPI storage. Each field passes the checks a summed field does;
+  a row with a null factor is left out, as SQL does. A product with a decimal field and no
+  floating-point field keeps the database's exact value, as a decimal sum does.
+- A batch hook, `beforeMergePostMany`, runs before a `postMany` upsert updates its matched rows, with their ids in
+  `context.mergedIds`; Socket.IO uses it to report merged rows as `resource.updated`.
+- `generateKnexMigrationDiff` takes a `timestamps` option, which the resource method passes from the resource.
+
+### Fixed
+
+- AnyAPI `unique: { ignoreCase: true }` on PostgreSQL folds case through the `pg_c_utf8` collation
+  (PostgreSQL 17+), else ICU's `und-x-icu`, so "Crème" and "CRÈME" clash whatever the database's
+  locale; plain `lower()` follows `LC_CTYPE` and in a `C`-locale database folded A-Z only. A server
+  with neither collation keeps `lower()`. When the fold changes, `ensureAnyApiSchema` recomputes the
+  keys of case-insensitive fields in the same transaction (one pass over those resources' rows; on a
+  large `any_records` run it from a migration before deploying) and, if two live records now share
+  a value, fails with `RestApiUniqueViolationError` naming it, changing nothing. MySQL and MariaDB
+  already folded non-ASCII letters (utf8mb4); SQLite still folds ASCII only.
+- `hasOne` includes load their nested includes once for all parents, instead of once per parent.
+- `getRelationship` reads and permission-checks only the requested relationship.
+- A configured include `limit` above 1000, or above the target's `queryMaxLimit`, is no longer silently cut.
+- A `manyToMany` declared without `target` targets the resource of its own name everywhere: versioned parents advance
+  their revision on link writes and member deletes, many-row deletes of members of a versioned owner are refused, and
+  member deletes remove their pivot rows. Plain-format writes to a `manyToMany` whose `target` differs from its name are
+  no longer refused, and plain input refuses a non-list value for a to-many relationship.
+- `expectedVersion` works on PostgreSQL configured with Knex `client: 'postgresql'`, and text search there casts
+  non-text columns.
+- Inside a transaction on MySQL/MariaDB, a write's `returning: 'full'` response no longer shows a to-one link as `null`
+  when its target was committed after the transaction's first read.
+- `queryAll` without a sort, and many-row writes with `returning: 'full'`, no longer fail with "Field 'id' is not
+  sortable" when `sortableFields` leave out `id`.
+- `query`, `post`, `put` and `patch` no longer change the `queryParams` object the caller passes in.
+- `patchMany`/`patchWhereIds`/`patchWhere` no longer spend CPU that grows with the square of the rows when permission
+  hooks are installed; `patchMany`/`patchWhereIds`/`deleteMany` on resources without autofilter owners report a row
+  deleted after the visibility read as not found instead of as written.
+- Many-row patches of a positioned resource that change a grouping field are refused instead of keeping the old
+  position key in the new group.
+- `claim` on MySQL/MariaDB no longer keeps rows it did not take locked, which could leave other workers with nothing.
+- Socket.IO subscriptions with equal filters, auth and context share one query before and after each write, and an
+  upsert's merged rows are announced as updates, including one the merge moves out of a filter.
+- Relationship writes naming targets in another ID spelling match them in one query per target type instead of one per
+  ID.
+- `patchRelationship` answers an unknown relationship as `relationship_not_found` before running permission hooks.
+- A failed `api.addResource` no longer leaves the resource registered.
+- `formatError` and `formatErrorSummary` render a thrown string, number, bigint or symbol as the message.
+- `LocalStorage` applies `allowedExtensions` to extensions taken from the MIME type, and the `original` strategy
+  lower-cases the extension. A file without a MIME type fails a typed field with a 422 instead of a TypeError.
+- `RowPolicyPlugin` no longer breaks resources without `rowPolicy` added before it; lock reads also lock SELECTs nested
+  in a row policy subquery's set-operation members.
+- `modify()` callbacks on a read-only `scopedQuery` view can no longer reach the Knex client or replace the source table.
+- HTTP: a 500 from a write nested in a transaction (every `If-Match` write) no longer shows the database or hook
+  message.
+- Express: `middleware.beforeAll` runs once per API request, only under `mountPath`. Express and Fastify: a `mountPath`
+  with a trailing slash serves routes at `/api/...`. Fastify: CorsPlugin's preflight route answers only under
+  `mountPath`, and `context.transport.request.path` no longer includes the query string.
+- On MySQL/MariaDB, a blob resource registered before the database answered is checked against
+  `max_allowed_packet` once capabilities settle.
+- The xid8 text-search refusal also covers `oneOf` search fields and search fields named after the xid8 field.
+- AnyAPI: `scopedQuery` and `distinctValues` check for a newer stored schema like the other request methods;
+  `loadResource` also loads `hasOne` targets and belongsTo fields added at run time; `ensureAnyApiSchema` fills missing
+  logical IDs once, when it adds the column, instead of scanning `any_records` on every start; a record created without
+  an ID no longer fails when a client already chose its row number; retiring a field another unique field uses as
+  `scope` or `liveWhenNull` is refused naming both; an include whose `foreignKey` or `via` names nothing stored is
+  refused before any read; a hidden stored field leaves `sortableFields`, and a search filter named after it is hidden
+  too; `moveAnyApiFieldSlot` to a pool with no indexed slots names the setting that adds them;
+  `getDescriptor().belongsTo[alias].field` names the stored field.
+- `generateKnexMigrationDiff` treats a `primary: true` ID as not null and alters primary columns without dropping NOT
+  NULL; SQLite snapshots no longer invent check constraints from identifiers containing "check" and read enum values
+  containing parentheses.
+- Types: `RestApiLockOutsideTransactionError.type`, plugin `addHook`'s `{ batch: true }`, `JsonRestApi#addRoute`,
+  `AnyapiRegistry`'s public methods, `query-constraint.d.ts`'s exports, and declarations for the
+  `BulkOperationsPlugin` and `PositioningPlugin` path imports.
+- The AnyAPI temporal migration example adds `clearAnyApiTemporalSourceSlots`, and guide 33 adds the step that empties
+  the old date slots once the copy is verified.
+
+### Documentation, tests and CI
+
+- Guides: batch hooks register through `api.customize({ hooks })`; the README quick start runs without a Knex warning
+  and is executed by `npm run test:quickstart`; the v3 migration guide covers 3.5.0's AnyAPI refusals; the guides name
+  the databases actually proven (SQLite, PostgreSQL, MariaDB); API reference examples corrected; guide 30 states that
+  AnyAPI and SQLite keep `time` values with more than 6 fractional digits that native columns refuse; making a field
+  unique on AnyAPI makes writes to that resource wait while its keys are recomputed.
+- `npm run test:public-types` checks that every `json-rest-api/<path>` import in the packed docs names a shipped file.
+- The native database runner runs every test that opens a database; CI runs the native job on MariaDB 11.4 too and an
+  `examples` job for every documentation and example check; the Publish workflow refuses a commit whose Verify run has
+  not passed.
+- Repository: `.env` files are git-ignored; historical agent instruction files under `old/` no longer load as current.
+
 ## 3.7.1
 
 ### Fixed

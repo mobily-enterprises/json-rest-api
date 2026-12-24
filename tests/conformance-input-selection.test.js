@@ -1,6 +1,7 @@
 import { after, before, beforeEach, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { createConformanceFixture } from './fixtures/conformance.js'
+import { createQueryConformanceApi } from './fixtures/api-configs.js'
 import { storageMode } from './helpers/storage-mode.js'
 
 const documentFor = (attributes, id, relationships) => ({
@@ -136,6 +137,49 @@ describe(`Independent input and output (${storageMode.mode})`, () => {
         await assert.rejects(items[method](params), error => (error?.cause ?? error).code === 'REST_API_VALIDATION')
         assert.deepEqual(statements, [])
       } finally { fixture.knex.off('query', capture) }
+    })
+  }
+})
+
+// Plain input names to-many links by their ids alone; it enters the same contract as a document.
+describe(`Plain to-many relationship input (${storageMode.mode})`, () => {
+  let fixture, items, first, second
+  before(async () => {
+    fixture = await createConformanceFixture({
+      createApi: createQueryConformanceApi,
+      tables: { items: 'conformance_items', groups: 'conformance_groups', memberships: 'conformance_memberships' }
+    })
+    items = fixture.api.resources.items
+  })
+  beforeEach(async () => {
+    await fixture.reset()
+    first = await fixture.seed('groups', { name: 'First' })
+    second = await fixture.seed('groups', { name: 'Second' })
+  })
+  after(async () => { await fixture?.close() })
+  const collections = async id => (await items.getRelationship({ id, relationshipName: 'collections' })).data
+
+  it('types many-to-many ids with the declared target, not the relationship name', async () => {
+    const created = await items.post({ data: { name: 'Child', active: true, score: 0, collections: [first.id] }, format: 'plain', returning: 'minimal' })
+    assert.deepEqual(await collections(created.id), [{ type: 'groups', id: first.id }])
+    await items.patch({ id: created.id, data: { collections: [second.id] }, returning: 'none' })
+    assert.deepEqual(await collections(created.id), [{ type: 'groups', id: second.id }])
+    const members = await fixture.api.resources.groups.getRelationship({ id: second.id, relationshipName: 'members' })
+    assert.deepEqual(members.data, [{ type: 'items', id: created.id }])
+  })
+
+  for (const [label, valueOf] of [['null', () => null], ['an id', group => group.id], ['an object', group => ({ id: group.id })]]) {
+    it(`refuses ${label} for a to-many relationship and keeps the links`, async () => {
+      const child = await fixture.seed('items', { name: 'Child' }, { collections: { data: [{ type: 'groups', id: first.id }] } })
+      const input = valueOf(second)
+      await assert.rejects(items.patch({ id: child.id, data: { name: 'Renamed', collections: input }, returning: 'none' }), error => {
+        const cause = error?.cause ?? error
+        assert.equal(cause.code, 'REST_API_VALIDATION')
+        assert.deepEqual(cause.details.fields, ['data.relationships.collections.data'])
+        return true
+      })
+      assert.equal((await items.get({ id: child.id, format: 'plain' })).name, 'Child')
+      assert.deepEqual(await collections(child.id), [{ type: 'groups', id: first.id }])
     })
   }
 })

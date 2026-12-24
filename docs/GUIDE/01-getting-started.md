@@ -12,9 +12,7 @@ related resources. The [quickstart](../QUICKSTART.md) provides a complete
 Express server with related publishers and authors.
 
 Use Node 24 or newer; development verification runs on Node 24. These examples
-use the v3 contract; see the [migration guide](35-migrating-to-v3.md). Until
-its release is published, install the intended library tarball instead of the
-registry package.
+use the v3 contract; see the [migration guide](35-migrating-to-v3.md).
 
 ## Install and create a resource
 
@@ -142,11 +140,12 @@ const knex = knexLib({
 })
 ```
 
-The verified combinations are SQLite through better-sqlite3, PostgreSQL 16
-through pg and MySQL 8 through mysql2. Review the
-[backend capabilities](30-backend-capabilities.md) before switching: precision,
-collation, schema evolution and transaction behavior have backend-specific
-limits. Other Knex clients and server versions are unverified.
+The project's checks prove SQLite through better-sqlite3, PostgreSQL through pg
+and MariaDB through mysql2. MySQL 8 through mysql2 is supported in code and has
+a CI job, but is not proven yet: the test environment has no MySQL server.
+Review the [backend capabilities](30-backend-capabilities.md) before switching:
+precision, collation, schema evolution and transaction behavior have
+backend-specific limits. Other Knex clients are unverified.
 
 ## Method arguments and response options
 

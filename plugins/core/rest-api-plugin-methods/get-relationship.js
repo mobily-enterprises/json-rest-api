@@ -7,6 +7,7 @@ import { RestApiResourceError } from '../../../lib/rest-api-errors.js'
 import { findRelationshipDefinition } from '../lib/querying-writing/relationship-contracts.js'
 import { buildRelationshipUrl } from '../lib/querying/url-helpers.js'
 import { requireExistingResourceId } from '../lib/querying-writing/resource-id-normalization.js'
+import { linkageOf } from '../lib/querying/query-constraint.js'
 
 /**
  * Read authorized relationship linkage for params.id/relationshipName.
@@ -53,6 +54,8 @@ export default async function getRelationshipMethod ({ params, context: callerCo
     },
     transaction: context.transaction,
     format: 'jsonapi',
+    // The other relationships' linkage is neither read nor permission-checked.
+    [linkageOf]: context.relationshipName
   }, { ...context })
 
   if (!fullRecord || !fullRecord.data) {

@@ -98,8 +98,9 @@ describe('Positioning Plugin Tests', { timeout: 30000 }, () => {
       // Task 2 in category 1 should be after task 1 in category 1
       assert(task1Cat1.position < task2Cat1.position)
 
-      // But positions in different categories can be similar
-      // (they're independent sequences)
+      // Each category starts its own sequence, so both first tasks hold the first position
+      assert.equal(task1Cat1.position, 'a0')
+      assert.equal(task1Cat2.position, task1Cat1.position)
     })
   })
 
@@ -270,13 +271,13 @@ describe('Positioning Plugin Tests', { timeout: 30000 }, () => {
 
       const item2Active = await multiFilterApi.resources.items.post({ format: 'plain', data: { name: 'Active Item 2', project: project.id, status: 'active' } })
 
-      await multiFilterApi.resources.items.post({ format: 'plain', data: { name: 'Archived Item 1', project: project.id, status: 'archived' } })
+      const item1Archived = await multiFilterApi.resources.items.post({ format: 'plain', data: { name: 'Archived Item 1', project: project.id, status: 'archived' } })
 
       // Active items should be in sequence
       assert(item1Active.position < item2Active.position)
 
-      // Archived item should have its own sequence
-      // (its position might be similar to active item 1, but they're in different groups)
+      // The archived item starts its own sequence, at the same first position as active item 1
+      assert.equal(item1Archived.position, item1Active.position)
     })
 
     it('should handle defaultPosition first configuration', async () => {
@@ -314,12 +315,14 @@ describe('Positioning Plugin Tests', { timeout: 30000 }, () => {
       // Create category
       const category = await api.resources.categories.post({ format: 'plain', data: { name: 'Test Category' } })
 
+      const existing = await api.resources.tasks.post({ format: 'plain', data: { title: 'Existing Task', category: category.id } })
+
       // Create task with non-existent beforeId
       const task = await api.resources.tasks.post({ format: 'plain', data: { title: 'Task with Invalid BeforeId', category: category.id, beforeId: '99999' } })
 
-      // Should still create the task (positioned at end)
-      assert(task.position)
+      // Should still create the task, positioned at the end
       assert.equal(task.title, 'Task with Invalid BeforeId')
+      assert.ok(task.position > existing.position, `${task.position} should follow ${existing.position}`)
     })
 
     it('should handle null filter values', async () => {

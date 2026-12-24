@@ -727,6 +727,59 @@ describe('WebSocket/Socket.IO Plugin', () => {
     })
   })
 
+  describe('Subscription query costs', () => {
+    it('a write costs the same statements with 1 and 50 identical subscriptions', async () => {
+      const token = await createToken({ userId: 'test-user', role: 'user' }, 'test-secret-key')
+      const socket = ioClient(`http://localhost:${server.address().port}`, { path: '/api/socket.io', auth: { token } })
+      try {
+        await waitForSocketEvent(socket, 'connect', 5000, 'connect_error')
+        const country = await api.resources.countries.post({ document: createJsonApiDocument('countries', { name: 'Cost Country', code: 'CC' }), format: 'jsonapi' })
+        const book = await api.resources.books.post({
+          document: createJsonApiDocument('books', { title: 'Cost' }, { country: createRelationship(resourceIdentifier('countries', country.data.id)) }),
+          format: 'jsonapi'
+        })
+        const id = String(book.data.id)
+        const notifications = []
+        socket.on('subscription.update', value => notifications.push(value))
+        const subscribe = async count => {
+          for (let index = 0; index < count; index++) {
+            const response = await socket.timeout(5000).emitWithAck('subscribe', { resource: 'books', filters: { title: 'Cost' } })
+            assert.ok(response.success, JSON.stringify(response))
+          }
+        }
+        // A single patch and a many-row patch that keep the book in the filter.
+        const writes = async () => {
+          const counted = {}
+          for (const [name, write] of [
+            ['patch', () => api.resources.books.patch({ id, document: { data: { type: 'books', id, attributes: { title: 'Cost' } } }, format: 'jsonapi' })],
+            ['patchWhereIds', () => api.resources.books.patchWhereIds({ ids: [id], data: { title: 'Cost' } })]
+          ]) {
+            let statements = 0
+            const count = () => { statements++ }
+            knex.on('query', count)
+            try { await write() } finally { knex.removeListener('query', count) }
+            counted[name] = statements
+          }
+          await drainSocketEvents(socket)
+          const delivered = new Set(notifications.map(item => item.subscriptionId)).size
+          const total = notifications.length
+          notifications.length = 0
+          return { counted, delivered, total }
+        }
+
+        await subscribe(1)
+        const one = await writes()
+        await subscribe(49)
+        const fifty = await writes()
+        assert.deepEqual([one.delivered, one.total], [1, 2])
+        assert.deepEqual([fifty.delivered, fifty.total], [50, 100], 'every subscription is still notified of each write')
+        assert.deepEqual(fifty.counted, one.counted)
+      } finally {
+        socket.close()
+      }
+    })
+  })
+
   describe('Many-row notifications', () => {
     it('notifies once per changed record that matched before or after the write', async () => {
       const token = await createToken({ userId: 'test-user', role: 'user' }, 'test-secret-key')
@@ -768,6 +821,40 @@ describe('WebSocket/Socket.IO Plugin', () => {
           throw new Error('roll back')
         }), /roll back/)
         assert.deepEqual(await seen(), [])
+      } finally {
+        socket.close()
+      }
+    })
+
+    it('reports the rows an upsert merges as updates, one that leaves the filter too', async () => {
+      const token = await createToken({ userId: 'test-user', role: 'user' }, 'test-secret-key')
+      const socket = ioClient(`http://localhost:${server.address().port}`, { path: '/api/socket.io', auth: { token } })
+      try {
+        await waitForSocketEvent(socket, 'connect', 5000, 'connect_error')
+        await socket.timeout(5000).emitWithAck('subscribe', { resource: 'countries', filters: { name: 'Batch' } })
+        const notifications = []
+        socket.on('subscription.update', value => notifications.push(value))
+        const seen = async () => {
+          await drainSocketEvents(socket)
+          const found = notifications.map(item => [item.type, item.action, String(item.id)])
+          notifications.length = 0
+          return found.sort((a, b) => a[2].localeCompare(b[2]))
+        }
+
+        const created = await api.resources.countries.postMany({
+          data: [{ name: 'Batch', code: 'B1' }, { name: 'Elsewhere', code: 'E1' }],
+          returning: 'minimal'
+        })
+        const [batch, elsewhere] = created.data.map(item => String(item.id))
+        assert.deepEqual(await seen(), [['resource.created', 'post', batch]])
+
+        // The first row leaves the filter, the second enters it; both are updates of stored records.
+        await api.resources.countries.postMany({
+          data: [{ id: batch, name: 'Moved' }, { id: elsewhere, name: 'Batch' }],
+          onConflict: { keys: ['id'], action: 'merge' }
+        })
+        const expected = [['resource.updated', 'patch', batch], ['resource.updated', 'patch', elsewhere]]
+        assert.deepEqual(await seen(), expected.sort((a, b) => a[2].localeCompare(b[2])))
       } finally {
         socket.close()
       }

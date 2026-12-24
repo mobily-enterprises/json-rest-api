@@ -175,6 +175,9 @@ describe(`Data-access hardening (${storageMode.mode})`, () => {
       // Knex's own methods still reach the client, and modify passes the read-only builder on.
       assert.throws(() => query.clone().modify(builder => builder.del()), RestApiScopedQueryReadOnlyError)
       assert.equal(await count(query.clone().modify(builder => builder.whereRaw('1 = 1'))), 3)
+      // A modify callback is caller code: it gets neither the client nor the source table.
+      assert.throws(() => query.clone().modify(builder => builder.client), RestApiScopedQueryReadOnlyError)
+      assert.throws(() => query.clone().modify(builder => { builder._single = { ...builder._single, table: 'da_entries' } }), RestApiScopedQueryReadOnlyError)
     })
 
     // A plain builder compiles a read-only one as a subquery from its statement copies, which dropped every join
@@ -264,7 +267,15 @@ describe(`Data-access hardening (${storageMode.mode})`, () => {
       await assert.rejects(labels.postMany({ data: [{ id: '2', name: 'urgent', color: 'black' }], onConflict: byName('merge') }, workspaceA()), isA(RestApiValidationError))
       const skipped = await labels.postMany({ data: [{ id: '2', name: 'urgent', color: 'black' }], returning: 'minimal', onConflict: byName('ignore') }, workspaceA())
       assert.deepEqual(skipped.data, [])
-      await assert.rejects(labels.postMany({ data: [{ id: '2', name: 'other', color: 'black' }], onConflict: byName('ignore') }, workspaceA()))
+      const primaryKeyClash = error => {
+        for (let reason = error; reason; reason = reason.cause) {
+          if (reason.code === 'SQLITE_CONSTRAINT_PRIMARYKEY') return true
+          if (reason.code === '23505' && /pkey/.test(reason.constraint)) return true
+          if (reason.code === 'ER_DUP_ENTRY' && /PRIMARY/.test(reason.sqlMessage)) return true
+        }
+        return false
+      }
+      await assert.rejects(labels.postMany({ data: [{ id: '2', name: 'other', color: 'black' }], onConflict: byName('ignore') }, workspaceA()), primaryKeyClash)
       assert.deepEqual((await fixture.rows('da_labels')).map(row => [row.workspace_id, row.color]), [['ws-a', 'red'], ['ws-b', 'blue']])
     })
 
@@ -359,6 +370,20 @@ describe(`Data-access hardening (${storageMode.mode})`, () => {
         await assert.rejects(flags.postMany({ data: [{ name: 'one' }], onConflict: { keys: ['name'], action: 'ignore' } }), isA(RestApiBulkWriteUnsupportedError))
       }
       assert.equal(await count(fixture.knex('da_flags')), 1)
+    })
+
+    it('refuses merge when only a deferrable unique constraint covers the conflict keys', { skip: databaseClient !== 'pg' && 'PostgreSQL only' }, async () => {
+      await resetAll()
+      // ON CONFLICT, which inserts the new rows, refuses a deferrable constraint as its arbiter.
+      await fixture.knex.raw('alter table ?? add constraint ?? unique (??) deferrable initially immediate', ['da_flags', 'da_flags_name_deferrable', 'name'])
+      try {
+        const flags = fixture.api.resources.da_flags
+        await flags.post({ data: { name: 'one' } })
+        await assert.rejects(flags.postMany({ data: [{ name: 'one', color: 'red' }, { name: 'two' }], onConflict: { keys: ['name'], action: 'merge' } }), error => isA(RestApiBulkWriteUnsupportedError)(error) && /no unique index/.test(cause(error).message))
+        assert.equal(await count(fixture.knex('da_flags')), 1)
+      } finally {
+        await fixture.knex.raw('alter table ?? drop constraint ??', ['da_flags', 'da_flags_name_deferrable'])
+      }
     })
   })
 
@@ -480,12 +505,9 @@ describe(`Data-access hardening (${storageMode.mode})`, () => {
       assert.equal((await fixture.knex('da_assets').where({ id: 1 }).first()).owner_id, 'ws-a')
     })
 
-    it('treats only real Knex raw values as SQL and checks them against positions and files', async () => {
+    it('takes real Knex raw values as SQL and checks them against positions and files', async () => {
       await resetAll()
       const entries = fixture.api.resources.da_entries
-      const fake = { isRawInstance: true, sql: 'amount + 1' }
-      await assert.rejects(entries.patchMany({ data: [{ id: '1', amount: fake }] }, workspaceA()), isA(RestApiValidationError))
-      await assert.rejects(entries.postMany({ document: { data: [{ type: 'da_entries', attributes: { code: 'R', amount: fake, access_group: 'g1' } }] } }, workspaceA()), isA(RestApiValidationError))
       await entries.patchMany({ data: [{ id: '1', amount: fixture.knex.raw('?? + 1', ['amount']) }] }, workspaceA())
       assert.equal(Number((await fixture.knex('da_entries').where({ id: 1 }).first()).amount), 11)
 
@@ -506,6 +528,17 @@ describe(`Data-access hardening (${storageMode.mode})`, () => {
       assert.deepEqual(missed.data, [])
       const hit = await flags.patchMany({ data: [{ id: row.id, note: 'x' }], onlyIf: { name: 'on' }, returning: 'minimal' })
       assert.deepEqual(hit.data.map(item => String(item.id)), [String(row.id)])
+    })
+  })
+
+  // These guards run before storage, so they hold on both storages.
+  describe('many-row guards', () => {
+    it('refuses objects that only look like Knex raw values', async () => {
+      await resetAll()
+      const entries = fixture.api.resources.da_entries
+      const fake = { isRawInstance: true, sql: 'amount + 1' }
+      await assert.rejects(entries.patchMany({ data: [{ id: '1', amount: fake }] }, workspaceA()), isA(RestApiValidationError))
+      await assert.rejects(entries.postMany({ document: { data: [{ type: 'da_entries', attributes: { code: 'R', amount: fake, access_group: 'g1' } }] } }, workspaceA()), isA(RestApiValidationError))
     })
 
     it('patches and deletes every visible row only when asked with all: true', async () => {

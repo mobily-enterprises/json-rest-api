@@ -1,12 +1,14 @@
 // Many-row storage: scoped builders, visible-id reads, multi-row inserts, by-id
 // CASE updates, by-id deletes and, on table storage, row locks. Every write
-// runs one statement per chunk; none of them runs through the filter hooks, so
-// MySQL never sees an UPDATE or DELETE whose subquery reads its own table.
+// runs one statement per chunk. A scoped write carries the caller's scope (built
+// by the filter hooks) as a subquery on PostgreSQL and SQLite; on MySQL it locks
+// the matching ids first and writes by id, so MySQL never sees an UPDATE or
+// DELETE whose subquery reads its own table.
 import { RestApiBulkInsertIdsError, RestApiBulkWriteUnsupportedError, RestApiResourceError, RestApiValidationError } from '../../../../lib/rest-api-errors.js'
 import { handledQueryError } from '../../../../lib/error-context.js'
 import { withQueryFilteringContext } from '../querying/query-builder-utils.js'
 import { lockConditionSubqueries, readByPrimaryKey } from '../querying/subquery-locks.js'
-import { ANY_OWNER, applyWriteConditions, hasWriteConditions, writeConditions } from '../querying/query-constraint.js'
+import { ANY_OWNER, applyWriteConditions, writeConditions } from '../querying/query-constraint.js'
 import { applyDatabaseReadOptions, databaseIdentityExpression, normalizeStoredFieldValue } from '../querying-writing/database-value-normalizers.js'
 import { currentKnexMysqlSchema, listKnexMysqlIndexes, listKnexUniqueKeyColumns } from '../dbIntrospection.js'
 import { applyFieldSelectionToQuery, buildFieldSelection } from '../querying-writing/knex-field-helpers.js'
@@ -541,8 +543,6 @@ export function createManyRowDataHelpers ({ api, getScopeStorageAdapter, scopes,
     const written = new Set(updates.flatMap(update => Object.keys(update.row)))
     const columnCount = written.size
     const { matching, settle, locked } = await writeMatcher({ scopeName, context, runHooks, scoped, onlyIf, filters, lockMode })
-    // onlyIf, the scope and the caller's ownership narrow each statement; without them every listed id is written.
-    const guarded = scoped || Boolean(onlyIf) || hasWriteConditions(context, scopeName)
     const changed = []
 
     // A scoped statement binds each id twice, once more in its subquery.
@@ -569,10 +569,10 @@ export function createManyRowDataHelpers ({ api, getScopeStorageAdapter, scopes,
       if (lockVersionColumn) set[lockVersionColumn] = db.raw('?? + 1', [lockVersionColumn])
       const writes = Object.keys(set).length > 0
       const ids = part.map(update => storageAdapter.translateFilterValue('id', update.id))
-      if (!guarded) {
-        if (writes) await rowsOf(storageAdapter, db).whereIn(idColumn, ids).update(set)
-        changed.push(...part.map(update => update.id))
-      } else if (family === 'mysql' || !writes) {
+      // Each statement answers the rows it changed, even without onlyIf, a scope
+      // or ownership conditions: a row deleted since the caller's visibility read
+      // (which locks nothing) is not written.
+      if (family === 'mysql' || !writes) {
         // MySQL cannot return updated rows. One row's UPDATE answers from its
         // count when that counts matched rows; with a scope subquery it would
         // name the updated table, which MySQL refuses.
@@ -609,27 +609,24 @@ export function createManyRowDataHelpers ({ api, getScopeStorageAdapter, scopes,
     const idColumn = storageAdapter.getIdColumn()
     const identity = { id: databaseIdentityExpression(db, idColumn) }
     const { matching, settle, locked } = await writeMatcher({ scopeName, context, runHooks, scoped, filters })
-    const guarded = scoped || hasWriteConditions(context, scopeName)
     const deleted = []
     // A scoped DELETE binds each id twice, and so does AnyAPI's link cleanup.
     const bindings = scoped || storageAdapter.isCanonical() ? 2 : 1
+    // Each DELETE answers the rows it removed (see dataUpdateByIds).
     for (const part of chunk(ids, rowsPerStatement(db, chunkSize, bindings))) {
       let values = part.map(id => storageAdapter.translateFilterValue('id', id))
-      if (guarded && family === 'pg') {
-        // The scope and the caller's ownership narrow the DELETE, which returns the rows it removed.
+      if (family === 'pg') {
         await settle(values)
         values = (await applyDatabaseReadOptions(matching(values).returning(identity).delete())).map(row => row.id)
-      } else if (guarded && family === 'sqlite') {
+      } else if (family === 'sqlite') {
         // Knex reads no rows back from a SQLite DELETE, so its RETURNING runs as
         // raw SQL around the builder, which keeps its own bindings: a '?' inside
         // a string literal of a row policy stays text.
         values = (await db.raw('? returning ? as ??', [matching(values).delete(), identity.id, 'id'])).map(row => row.id)
-      } else if (guarded) {
+      } else {
         // MySQL cannot return deleted rows: lock the rows that still match, then delete exactly those.
         values = await locked(values)
         if (values.length) await rowsOf(storageAdapter, db).whereIn(idColumn, values).delete()
-      } else {
-        await rowsOf(storageAdapter, db).whereIn(idColumn, values).delete()
       }
       if (!values.length) continue
       await (deleteLinks ? deleteLinks(scopeName, context, values) : deletePivotReferences(api, scopeName, context, values))
@@ -907,7 +904,10 @@ export function createManyRowDataHelpers ({ api, getScopeStorageAdapter, scopes,
         const index = await lockIndexFor({ scopeName, context, storageAdapter, tableName, filters, operation: 'aggregate' })
         lockRows(query.from(db.raw('?? force index (??)', [tableName, index.name])), db, { lockMode })
       } else if (family === 'pg') {
-        const fields = new Set(plan.measures.flatMap(measure => [measure.field, ...(measure.where || []).map(condition => condition.field)]))
+        const fields = new Set(plan.measures.flatMap(measure => [
+          ...(measure.multiply ? measure.multiply.map(factor => factor.field) : [measure.field]),
+          ...(measure.where || []).map(condition => condition.field)
+        ]))
         fields.delete('*')
         const columns = [idColumn, ...[...fields].map(field => `${tableName}.${storageAdapter.translateColumn(field)}`)]
         source = db.from(lockRows(query.clearSelect().select(columns), db, { lockMode }).as(tableName))
@@ -955,11 +955,14 @@ export function createManyRowDataHelpers ({ api, getScopeStorageAdapter, scopes,
       for (let next = 0; next < candidates.length && claimed.data.length < limit;) {
         const window = candidates.slice(next, next + limit - claimed.data.length)
         next += window.length
-        const byKey = applyWriteConditions({ query: db(tableName).whereIn(idColumn, window), context, scopeName, storageAdapter, tableName })
+        // Both locking reads go through the primary key: left to choose, the
+        // optimizer can scan an index or the table for a long window, and
+        // InnoDB would hold every row it examined, starving other workers.
+        const byKey = applyWriteConditions({ query: readByPrimaryKey(db(tableName), db, storageAdapter).whereIn(idColumn, window), context, scopeName, storageAdapter, tableName })
         const held = (await applyDatabaseReadOptions(byKey.forUpdate().skipLocked().select(identity))).map(row => row.id)
         if (!held.length) continue
         const { query: current } = await claimQuery()
-        const document = await readRecords({ scopeName, context, query: current.whereIn(idColumn, held).forUpdate().skipLocked(), tableName })
+        const document = await readRecords({ scopeName, context, query: readByPrimaryKey(current, db, storageAdapter).whereIn(idColumn, held).forUpdate().skipLocked(), tableName })
         const order = new Map(window.map((id, position) => [String(id), position]))
         claimed.data.push(...document.data.sort((left, right) => order.get(String(left.id)) - order.get(String(right.id))))
       }

@@ -12,7 +12,8 @@ runtime and CRUD core, so its behavior is a contract for those consumers.
   relationships) and call them directly or expose them as a web API.
 - Downstream libraries, such as JSKIT, that depend on its documented behavior
   and types.
-- The operator, who releases new versions to npm by hand.
+- The operator, who prepares each new version and releases it to npm by
+  starting the project's automated publishing workflow.
 
 ## What it does
 

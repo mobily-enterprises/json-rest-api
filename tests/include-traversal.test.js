@@ -52,6 +52,38 @@ describe('Include traversal across paths, parents and resource types', () => {
     }
   })
 
+  it('loads the children of every hasOne resource in one batch, whatever the page size', async () => {
+    const statementsFor = async count => {
+      await cleanTables(knex, ['comments', 'profiles', 'books', 'writers', 'publishers', 'countries'].map(name => `traversal_${name}`))
+      await seedIncludeTraversalApi(api, { count })
+      const statements = []
+      const listener = ({ sql }) => statements.push(sql)
+      knex.on('query', listener)
+      try {
+        const response = await query('writers', ['profile.country'])
+        assert.equal(included(response, 'countries').length, count)
+      } finally { knex.removeListener('query', listener) }
+      return statements.length
+    }
+    assert.equal(await statementsFor(8), await statementsFor(2))
+  })
+
+  it('never publishes empty linkage for to-many or hasOne relationships an included resource did not load', async () => {
+    const assertNotFalse = (resource, name, actual) => {
+      const relationship = resource.relationships?.[name]
+      if (relationship && Object.hasOwn(relationship, 'data')) assert.deepEqual(relationship.data, actual, `${resource.type}:${resource.id}.${name}`)
+    }
+    for (const publisher of included(await query('books', ['publisher']), 'publishers')) {
+      const branch = branches.find(branch => branch.publisher.id === publisher.id)
+      assertNotFalse(publisher, 'books', [branch.book])
+    }
+    for (const writer of included(await query('profiles', ['writer']), 'writers')) {
+      const branch = branches.find(branch => branch.writer.id === writer.id)
+      assertNotFalse(writer, 'profile', branch.profile)
+      assertNotFalse(writer, 'comments', branch === branches[0] ? [branch.comment] : [])
+    }
+  })
+
   it('traverses the same nested path for every polymorphic target type', async () => {
     assertCountries(await query('comments', ['subject.publisher.country']))
   })

@@ -133,17 +133,6 @@ export function createOrdinaryDataHelpers ({ api, scopes, knex, log, getScopeSto
       })
     }
 
-    if (descriptors.length === 0) {
-      query.orderBy('id', 'asc')
-      descriptors.push({
-        field: 'id',
-        direction: 'ASC',
-        column: 'id',
-        definition: { type: 'id' },
-        isRelationship: false
-      })
-    }
-
     return descriptors
   }
 

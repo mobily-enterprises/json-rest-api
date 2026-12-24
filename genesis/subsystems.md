@@ -61,9 +61,13 @@ write helpers under `plugins/core/lib`. Optional plugins add autofilters, row
 policies, query projections, labels, positioning, bulk operations, CORS, file
 uploads and Socket.IO live updates. HTTP transport belongs to `connectors`,
 the AnyAPI registry to `anyapi`, and file storage backends to `file-storage`.
-The library declares no tables of its own: applications define them through
-their resources, and the AnyAPI registry's tables are created by
-`ensureAnyApiSchema` in the application's database.
+Applications define their tables through their resources, and the AnyAPI
+registry's tables are created by `ensureAnyApiSchema` in the application's
+database. One table belongs here: `PositioningPlugin`, when installed, creates
+`json_rest_api_positioning_locks` (one lock row per positioned resource) and,
+with `autoIndex`, adds an `idx_<table>_positioning` index to each positioned
+application table. These live in the application's database, which the Stack
+declares no resource for, so they are recorded here rather than as owned data.
 
 ### Source
 - Directory `plugins/core`
@@ -71,6 +75,7 @@ their resources, and the AnyAPI registry's tables are created by
 ### Program
 - `genesis/program/resource-api/rest-api-plugin.md`
 - `genesis/program/resource-api/reads.md`
+- `genesis/program/resource-api/includes.md`
 - `genesis/program/resource-api/writes.md`
 - `genesis/program/resource-api/many-row-writes.md`
 - `genesis/program/resource-api/bulk-operations.md`
@@ -96,8 +101,11 @@ their resources, and the AnyAPI registry's tables are created by
 Owns the Express (4 and 5) and Fastify connectors that expose resource
 methods and custom routes over HTTP: route registration, request and query
 parsing, multipart detection, conditional-request validators, transport
-schemas and the mapping of library errors to HTTP responses. It calls the
-`resource-api` methods and never reaches storage directly.
+schemas and the mapping of library errors to HTTP responses. It works through
+the `resource-api` methods, with one exception: a conditional (`If-Match`)
+write re-reads the resource through `get` and then calls `resource-api`'s
+`lockRelationshipParent`, which runs `UPDATE <table> SET id = id` on the
+resource's row through its storage adapter inside the write's transaction.
 
 ### Source
 - Directory `plugins/core/connectors`
@@ -116,8 +124,9 @@ schemas and the mapping of library errors to HTTP responses. It calls the
 
 Owns the canonical AnyAPI store's registry: stored resource definitions,
 field slots and their capacity, schema synchronisation, the canonical link
-store for relationships, and `ensureAnyApiSchema`, which creates the store's
-tables. It also owns unique fields: the declaration rules, the
+store for relationships, the canonical relationship reader that loads
+includes and default linkage for AnyAPI storage, and `ensureAnyApiSchema`,
+which creates the store's tables. It also owns unique fields: the declaration rules, the
 `any_unique_keys` mapping it keeps in step with each resource's definition,
 and the database trigger that fills `any_records`' key columns on every write,
 whoever writes. The AnyAPI storage plugin in `resource-api` reads and writes

@@ -1,7 +1,7 @@
 import { compileSchemas } from '../lib/querying-writing/compile-schemas.js'
 import { assertXid8Fields } from '../lib/querying-writing/field-types.js'
 import { assertBlobFields } from '../lib/querying-writing/blob-fields.js'
-import { databaseFamily } from '../lib/querying-writing/database-capabilities.js'
+import { checkWhenSettled, databaseFamily } from '../lib/querying-writing/database-capabilities.js'
 import { inverseVersionsChanged } from '../lib/writing/resource-version.js'
 
 export default async function compileResourceSchemas ({ api, context, scopes, runHooks }) {
@@ -11,5 +11,8 @@ export default async function compileResourceSchemas ({ api, context, scopes, ru
   inverseVersionsChanged(api)
   const knex = api.knex?.instance
   assertXid8Fields(context.vars.schemaInfo, context.scopeName, Boolean(knex) && !api.anyapi && databaseFamily(knex) === 'pg')
-  assertBlobFields(context.vars.schemaInfo, context.scopeName, { anyapi: Boolean(api.anyapi), maxAllowedPacket: api.knex?.capabilities?.dbInfo?.maxAllowedPacket })
+  const assertBlobs = capabilities => assertBlobFields(context.vars.schemaInfo, context.scopeName, { anyapi: Boolean(api.anyapi), maxAllowedPacket: capabilities?.dbInfo?.maxAllowedPacket })
+  assertBlobs(api.knex?.capabilities)
+  // Before the database first answers, the packet size is unknown: check it once it is.
+  if (api.knex?.capabilities) checkWhenSettled(api.knex.capabilities, `blobs of ${context.scopeName}`, assertBlobs)
 }

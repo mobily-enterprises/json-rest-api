@@ -528,7 +528,6 @@ const result = await api.resources[resourceType].get(params, context)
   id: '1',
   title: 'Article Title',
   content: 'Full article content...',
-  author: '10',
   author: {
     id: '10',
     name: 'John Doe'
@@ -1065,7 +1064,7 @@ const result = await api.resources.articles.patch({
 const result = await api.resources.articles.patch({
   data: {
     id: '1',
-    featured_image_id: null
+    featured_image: null // the relationship name, not the featured_image_id column
   }
 });
 ```
@@ -1165,7 +1164,7 @@ await api.resources.sales.aggregate(params, context)
 | Parameter | Type | Description |
 |-----------|------|-------------|
 | `groupBy` | (string \| object)[] | Fields to group by, or date buckets `{ field, bucket, timezone, as }`. Omit for one row over all selected records. |
-| `measures` | object | Output names mapped to `{ count \| countDistinct \| sum \| avg \| min \| max: field, where? }`. Only `count` accepts `'*'`. |
+| `measures` | object | Output names mapped to `{ count \| countDistinct \| sum \| avg \| min \| max: field, where? }`. Only `count` accepts `'*'`; `sum` and `avg` also accept a [product of fields](#products-of-fields) `{ multiply: [field, field, ...] }`. |
 | `queryParams.filters` | object | Search schema filters, validated as for `query`. |
 | `queryParams.sort` | string[] | Grouped field or measure names, `-` for descending. Grouped fields break ties. |
 | `queryParams.page` | object | `size` and `number`, for grouped results only. `size` defaults to `queryDefaultLimit` and cannot exceed `queryMaxLimit`. |
@@ -1204,6 +1203,27 @@ A condition is a value, an array (IN), `null`, or an object of `eq`, `ne`,
 aggregates accept; values are translated as filter values are. The SQL is
 `fn(CASE WHEN … THEN value END)`, so conditional and plain measures share one
 statement.
+
+#### Products of fields
+
+`sum` and `avg` take, in place of a field, `{ multiply: [field, field, ...] }`:
+two or more numeric fields multiplied row by row in the same statement, so the
+database adds up `quantity * cost` however many rows it reads:
+
+```javascript
+measures: {
+  stockValue: { sum: { multiply: ['quantity', 'cost'] } },
+  meanLine: { avg: { multiply: ['quantity', 'cost'] } },
+  openValue: { sum: { multiply: ['quantity', 'cost'] }, where: { status: 'open' } }
+}
+```
+
+Each field is checked as a summed field is (stored, not hidden, no getter or
+`storage.serialize`, numeric), on table and AnyAPI storage alike. A row with a
+null factor has a null product, which SQL leaves out of the sum and of the
+average's count, so `avg` divides by the rows whose factors are all present.
+Fewer than two fields, a non-numeric field, and a product given to `count`,
+`countDistinct`, `min` or `max` are refused with `RestApiValidationError`.
 
 #### Date buckets
 
@@ -1275,6 +1295,9 @@ caller's rows (`RestApiBulkWriteUnsupportedError`, as `lockWhere`).
 Both formats return these plain rows. Group values and `min`/`max` use the
 field's public representation; counts are numbers, and `sum`/`avg` are numbers
 except on decimal fields (`precision` and `scale`), which keep the driver's value.
+A product keeps the driver's value too when one of its fields is decimal and
+none is a floating-point `number`, since the database multiplies those exactly
+(PostgreSQL, MySQL and MariaDB return a string); any other product is a number.
 NULL sorts as the lowest value on every database.
 
 #### Security
@@ -1550,7 +1573,9 @@ shared: two transactions that each hold it shared and then write it deadlock.
 
 A resource option `lockVersionField: 'lock_version'` names a stored integer
 that every update (single, many-row and upsert merge) sets to `column + 1`.
-Callers cannot set it; use it with `onlyIf`.
+Callers cannot set it; use it with `onlyIf`. The field needs a `defaultTo` (or
+`required: true`) and must not be `nullable`: a row created without a value
+would hold NULL, which `column + 1` leaves NULL, and `addResource` refuses it.
 
 ### System Contexts
 
@@ -1939,8 +1964,8 @@ await api.resources.articles.deleteRelationship({
 
 ## Hook System
 
-Register hooks with `api.customize({ hooks })`, or with a resource's `extras`
-when declaring it. Handlers receive an injected argument object containing
+Register hooks with `api.customize({ hooks })`, or for one resource with the
+`hooks` option of `api.addResource(name, { hooks })`. Handlers receive an injected argument object containing
 `context`; they do not receive that context as the entire first argument.
 The library does not provide the `api.resource(...).hook(...)` API used by older
 examples in this reference.
@@ -2299,15 +2324,16 @@ const result = await api.resources.articles.query({
   }
 });
 
-// Deep nesting (limited by includeDepthLimit)
+// Deep nesting: at most includeDepthLimit levels (default 3). A deeper path,
+// such as 'comments.user.profile.avatar', is refused unless includeDepthLimit is raised
 const result = await api.resources.articles.query({
   queryParams: {
-    include: ['comments.user.profile.avatar']
+    include: ['comments.user.profile']
   }
 });
 
 // HTTP equivalent
-// GET /articles?include=comments.user.profile.avatar
+// GET /articles?include=comments.user.profile
 ```
 
 #### Include with Filtering
@@ -2337,7 +2363,10 @@ relationships: {
 
 `include: ['snapshots']` then returns at most `limit` visible snapshots per
 booking, ordered by `orderBy`, in one query. The default (`standard`) strategy
-applies one limit to the whole included set instead. Window includes need
+applies one limit to the whole included set instead. A configured `limit` is
+used as given; it is checked against the declaring resource's `queryMaxLimit`
+when the resource is registered. Without one, an include returns at most the
+target's `queryDefaultLimit` rows, capped by its `queryMaxLimit` and 1000. Window includes need
 database window functions (`api.knex.capabilities.windowFunctions`). See
 [window includes](GUIDE/34-scoped-reads-and-locks.md#window-includes).
 
@@ -2397,8 +2426,10 @@ await api.resources.articles.createKnexTable();
 Stored belongs-to fields declare `belongsTo: 'users'` and `as: 'author'` on their
 schema field. Reverse and many-to-many relationships live in the sibling
 `relationships` map, for example `{ type: 'hasMany', target: 'comments',
-foreignKey: 'article_id' }`. A many-to-many definition specifies `target`,
-`through`, `foreignKey` and `otherKey`; register its target and pivot resources.
+foreignKey: 'article_id' }`. A many-to-many definition specifies `through`,
+`foreignKey` and `otherKey`, and `target` when the related resource's name differs
+from the relationship name (without it, the name is the target); register its
+target and pivot resources.
 Use the [relationship guides](GUIDE/02-resources-and-relationships.md) for complete
 related declarations, nullability and cardinality rules.
 
@@ -2503,6 +2534,9 @@ const { data } = await api.resources.scans.get({ id, queryParams: { fields: { sc
   default, a search field over it, and `maxBytes` on any other type. On MySQL
   and MariaDB, which receive a written blob as hex text, it also refuses blobs
   whose `2 × maxBytes` plus 1 MiB exceed the server's `max_allowed_packet`.
+  When the API started before the database answered, that check runs when its
+  capabilities settle: then the settling call, and every later one, is refused
+  with the same message.
 - **Writes** take a `Buffer` or a `Uint8Array` (stored as a `Buffer`), or null
   when the field is nullable. Anything else fails validation (rule
   `TYPE_CAST_FAILED`, or `single_value` for an object or array), and more than
@@ -2602,8 +2636,12 @@ storage `unique: true` refuses a value another live record of the tenant's
 resource holds, and the object form `unique: { scope, ignoreCase, liveWhenNull }`
 narrows it to records sharing up to 3 `scope` fields, compares text case-folded,
 or frees the value while the `liveWhenNull` field is set. Empty strings and nulls
-never count; a resource has at most 5 unique fields. A clash fails with
-`RestApiUniqueViolationError` (409). See
+never count; a resource has at most 5 unique fields. In both storage modes a
+clash on a declared unique field fails with `RestApiUniqueViolationError` (409,
+code `REST_API_UNIQUE_VIOLATION`, `details.field` naming the field). On table
+storage that covers the index `unique: true` creates (`uq_<table>_<column>`); a
+clash on an index the schema does not declare stays the database's error (500
+over HTTP). See
 [AnyAPI unique fields](GUIDE/21-schema-and-migrations.md#anyapi-unique-fields).
 
 #### Field Transformations
@@ -2653,6 +2691,7 @@ For example, a resource not-found error maps to:
 | --- | --- |
 | `RestApiValidationError` / `REST_API_VALIDATION` | 422 |
 | `RestApiResourceError`, subtype `not_found` | 404 |
+| `RestApiResourceError`, subtype `relationship_not_found` (unknown relationship name) | 404 |
 | `RestApiResourceError`, subtype `forbidden` | 403 |
 | `RestApiResourceError`, subtype `conflict` | 409 |
 | Other resource/relationship subtypes | 400 |
@@ -2678,7 +2717,10 @@ database error's message repeats the SQL and its values. The connector's
 `name` and `code` of a database error.
 
 Validation violations produce individual HTTP errors with their message and
-field location; generic validation errors retain their available details.
+location: a document member as a JSON Pointer
+(`"source": { "pointer": "/data/attributes/name" }`), a query value as its
+parameter (`"source": { "parameter": "page[size]" }`, `filter[name]`, `sort`).
+Generic validation errors retain their available details.
 Relationship validation/access failures follow their actual typed classification,
 not a universal `INVALID_RELATIONSHIP` code. Write errors additionally carry
 transaction outcome metadata as described below.
@@ -2774,7 +2816,7 @@ const article = await api.transaction(async transaction => {
     await api.resources.comments.post({
       data: {
         content: commentData.content,
-        article_id: article.id
+        article: article.id // the relationship name, not the article_id column
       },
       format: 'plain',
       transaction

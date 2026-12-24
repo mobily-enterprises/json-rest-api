@@ -527,7 +527,7 @@ database would lock the joined rows too.
 | Database | `lockByIds` | `lockWhere` | `claim` |
 | --- | --- | --- | --- |
 | PostgreSQL | `FOR UPDATE` on the visible ids | `FOR UPDATE`, read again until no new row appears (or `limit` rows are held) | `FOR UPDATE SKIP LOCKED` |
-| MySQL 8, MariaDB 10.6+ | `FOR UPDATE` on the listed ids, hidden ones included (above) | `FOR UPDATE`, forced onto an index that starts with the ownership or a filtered column, without `ORDER BY` unless `sort` or `limit` asks one the index reads in | reads candidates, then locks windows of them by primary key on the bare table with `SKIP LOCKED` (InnoDB locks every row a locking read examines), and reads the held rows again under the lock to drop any that stopped matching |
+| MySQL 8, MariaDB 10.6+ | `FOR UPDATE` on the listed ids, hidden ones included (above) | `FOR UPDATE`, forced onto an index that starts with the ownership or a filtered column, without `ORDER BY` unless `sort` or `limit` asks one the index reads in | reads candidates, then locks windows of them by primary key on the bare table with `SKIP LOCKED` (InnoDB locks every row a locking read examines), and reads the held rows again under the lock, by primary key too, to drop any that stopped matching |
 | SQLite | the write lock, then a scoped read | the write lock, then a scoped read | the write lock, then a scoped read |
 
 On MySQL and MariaDB the candidate read of `claim` is a plain read, the only way
@@ -537,6 +537,14 @@ snapshot misses only what commits during the claim itself; with
 `innodb_snapshot_isolation=ON` a candidate that another transaction changes
 between the two reads makes the claim fail with `ER_CHECKREAD`, and the caller
 retries.
+
+A claim's statements do not grow with the free rows that match it. On
+PostgreSQL they do not grow with the rows other workers hold either. On MySQL
+and MariaDB each window of candidates others hold costs one more lock statement,
+and each page of `max(2 × limit, 20)` candidates one more read, so a claim
+behind many held rows (a large `limit` held by slow workers) costs about
+`held / limit + held / page` extra statements; keep `limit` close to what one
+worker takes, and let workers commit their claims promptly.
 
 SQLite allows one writer at a time, but a transaction that has only read holds a
 shared lock, which does not keep another connection from writing, and its own
@@ -766,8 +774,8 @@ await api.transaction(async transaction => {
 
 ## Lock versions
 
-`lockVersionField` names a stored, non-nullable integer field that the library
-advances on every update: single `patch` and `put`, every many-row patch and
+`lockVersionField` names a stored, non-nullable integer field with a `defaultTo`
+(or `required`, so every create sets it) that the library advances on every update: single `patch` and `put`, every many-row patch and
 upsert merge set it to `column + 1` in the UPDATE itself. Callers cannot set it,
 and a `put` need not repeat it.
 

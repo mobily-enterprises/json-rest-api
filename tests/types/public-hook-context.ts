@@ -173,3 +173,13 @@ const method: string | undefined = conflicting.method
 // @ts-expect-error A custom context declaration cannot redefine a library-owned field.
 const transaction: string = conflicting.transaction
 void [method, transaction]
+
+// An upsert announces the stored records it merges before updating them.
+const mergeHook: HookHandler<'beforeMergePostMany'> = ({ context }) => {
+  const method: 'postMany' = context.method
+  const merged: string[] | undefined = context.mergedIds
+  // @ts-expect-error The merged ids are library-owned.
+  context.mergedIds = []
+  void [method, merged]
+}
+void mergeHook

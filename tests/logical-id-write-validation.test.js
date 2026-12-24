@@ -50,7 +50,7 @@ describe('Logical resource ids in write validation', () => {
     await cleanTables(knex, ['logical_id_profiles'])
   })
 
-  it('accepts explicit resource ids in non-simplified POST without exposing id as an attribute', async () => {
+  it('accepts explicit resource ids in JSON:API POST without exposing id as an attribute', async () => {
     const created = await api.resources.profiles.post({
       document: {
         data: {
@@ -95,7 +95,7 @@ describe('Logical resource ids in write validation', () => {
     )
   })
 
-  it('accepts explicit resource ids in simplified POST and still keeps id out of attributes', async () => {
+  it('accepts explicit resource ids in plain POST and still keeps id out of attributes', async () => {
     const created = await api.resources.profiles.post({ format: 'plain', data: { id: '202', name: 'Bob' } })
 
     assert.equal(created.id, '202')

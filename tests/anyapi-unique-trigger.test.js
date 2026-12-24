@@ -4,14 +4,15 @@ import { createTestDatabase, databaseClient } from './helpers/test-database.js'
 import { storageMode } from './helpers/storage-mode.js'
 import { ensureAnyApiSchema } from '../plugins/core/lib/anyapi/schema-utils.js'
 import { listKnexTableIndexes } from '../plugins/core/lib/dbIntrospection.js'
+import { RestApiUniqueViolationError } from '../index.js'
 
 // The trigger is storage below the API: these cases write any_unique_keys and
 // any_records directly, because what they prove is that the database fills
 // and enforces the keys whatever the writer knows.
 const KEYS = [1, 2, 3, 4, 5].map(index => `unique_key_${index}`)
 
-function layoutCase (name, run) {
-  describe(`AnyAPI unique key trigger (${databaseClient}): ${name}`, () => {
+function layoutCase (name, run, options = {}) {
+  describe(`AnyAPI unique key trigger (${databaseClient}): ${name}`, options, () => {
     let database
     before(async () => { database = await createTestDatabase() })
     after(async () => {
@@ -107,3 +108,23 @@ layoutCase('existing tables gain the keys, and the trigger follows slots added l
   await assert.rejects(insert(knex, { indexed_string_21: 'A' }), error => /unique|duplicate/i.test(String(error?.message)))
   await insert(knex, { indexed_string_21: 'a' })
 })
+
+layoutCase('keys an older case fold wrote are rebuilt, or the start refuses naming the value now shared', async (knex) => {
+  await ensureAnyApiSchema(knex)
+  await resource(knex, 't1', 'people')
+  await mapKey(knex, { tenant_id: 't1', resource: 'people', key_index: 1, field_name: 'email', value_slot: 'indexed_string_1', ignore_case: true })
+  // Earlier releases folded with a plain lower(), which in the runner's C-locale database lowers A-Z only.
+  const { rows: [{ body }] } = await knex.raw("select prosrc as body from pg_proc where proname = 'any_records_unique_keys'")
+  await knex.raw(`create or replace function any_records_unique_keys() returns trigger language plpgsql as $jra$${body.replace(/v := lower\([^;]*\);/, 'v := lower(v);')}$jra$`)
+  await insert(knex, { indexed_string_1: 'CRÈME' })
+  await insert(knex, { indexed_string_1: 'crème' })
+
+  await assert.rejects(ensureAnyApiSchema(knex), (error) => {
+    assert.ok(error instanceof RestApiUniqueViolationError, `${error?.name}: ${error?.message}`)
+    assert.deepEqual([error.details.field, error.details.value], ['email', 'CRÈME'])
+    return true
+  })
+  await knex('any_records').where({ indexed_string_1: 'crème' }).delete()
+  await ensureAnyApiSchema(knex)
+  await assert.rejects(insert(knex, { indexed_string_1: 'crème' }), duplicate, 'the stored key was rebuilt with the new fold')
+}, { skip: databaseClient !== 'pg' && 'only the PostgreSQL fold changed; MySQL and MariaDB already fold non-ASCII letters, SQLite folds ASCII only' })

@@ -165,7 +165,7 @@ for (const direction of ['unpaired', 'inverse', 'forward']) {
       })
 
       for (const method of ['deleteRelationship', 'patchRelationship']) {
-        it(`${method} removes omitted links whose inverse metadata is missing`, async () => {
+        it(`${method} removes ${method === 'deleteRelationship' ? 'named' : 'omitted'} links whose inverse metadata is missing`, async () => {
           await fixture.knex('any_links').update({ inverse_relationship: null })
           await mutate(method, method === 'deleteRelationship' ? identifiers(205) : [])
           assert.deepEqual(await ownerRows(), [])

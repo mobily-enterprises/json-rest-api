@@ -1,7 +1,7 @@
 import { after, before, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { createConformanceFixture } from './fixtures/conformance.js'
-import { addVersionedTeams, createVersionedFanApi } from './fixtures/api-configs.js'
+import { addGroupKeyedCrates, addVersionedTeams, createVersionedFanApi } from './fixtures/api-configs.js'
 import { storageMode } from './helpers/storage-mode.js'
 
 const tables = { items: 'conformance_items', groups: 'conformance_groups' }
@@ -28,10 +28,12 @@ async function relationshipReads (api, names, work) {
 }
 
 describe(`Inverse revisions follow the references to the written resource (${storageMode.mode})`, () => {
-  // Beside 5 and 50 versioned resources an item never reaches, and beside none for a resource added later.
+  // Beside 5 and 50 versioned resources an item never reaches, and beside none for a resource added later
+  // (on AnyAPI storage, two of those, one for each order the refused relationship and its target are added in).
   const fixtures = {}
   before(async () => {
-    for (const [size, unrelated] of [['few', 5], ['many', 50], ['none', 0]]) {
+    const sizes = [['few', 5], ['many', 50], ['none', 0], ...(storageMode.isAnyApi() ? [['targetLater', 0]] : [])]
+    for (const [size, unrelated] of sizes) {
       fixtures[size] = await createConformanceFixture({ createApi: createVersionedFanApi, apiOptions: { unrelated }, tables })
     }
   })
@@ -68,7 +70,7 @@ describe(`Inverse revisions follow the references to the written resource (${sto
   })
 
   it('takes in a versioned resource added after the writes before it', {
-    skip: storageMode.mode === 'anyapi' && "anyapi storage keys a hasMany by the target's own belongsTo, which names groups"
+    skip: storageMode.isAnyApi() && 'AnyAPI storage refuses a hasMany keyed by a belongsTo that names another type'
   }, async () => {
     const fixture = fixtures.none
     const { api, knex } = fixture
@@ -83,5 +85,30 @@ describe(`Inverse revisions follow the references to the written resource (${sto
     await move(first)
     assert.notEqual(await revision(teams[0]), earlier[0])
     assert.notEqual(await revision(teams[1]), earlier[1])
+  })
+
+  const refusal = (owner, relName, field) => error => {
+    const message = `hasMany relationship '${owner}.${relName}' cannot use foreignKey 'groupId' on AnyAPI storage: ` +
+      `'${relName}.groupId' belongs to 'groups', and AnyAPI links a belongsTo to the type it names, ` +
+      `so the relationship would never find a '${relName}'. Key it by a field of '${relName}' that belongs to '${owner}'.`
+    assert.equal(error.name, 'RestApiValidationError')
+    assert.equal(error.message, message)
+    assert.deepEqual(error.details, { fields: [field], violations: [{ field, rule: 'reverse_relationship_key', message }] })
+    return true
+  }
+
+  it('refuses, on AnyAPI storage, a hasMany keyed by a belongsTo that names another type', {
+    skip: !storageMode.isAnyApi() && 'table storage matches the raw id'
+  }, async () => {
+    const { api, knex } = fixtures.none
+    await assert.rejects(addVersionedTeams(knex, api), refusal('teams', 'items', 'items'))
+  })
+
+  it('refuses it, on AnyAPI storage, when the target is added after the hasMany', {
+    skip: !storageMode.isAnyApi() && 'table storage matches the raw id'
+  }, async () => {
+    const { api, knex } = fixtures.targetLater
+    await addVersionedTeams(knex, api, { target: 'crates' })
+    await assert.rejects(addGroupKeyedCrates(knex, api), refusal('teams', 'crates', 'groupId'))
   })
 })

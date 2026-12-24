@@ -55,6 +55,12 @@ export const RowPolicyPlugin = {
       throw new Error('RowPolicyPlugin requires a storage plugin with knex support (rest-api-knex or rest-api-anyapi-knex).')
     }
 
+    // Resources added earlier never compile their policy: it would not apply.
+    const declared = Object.keys(scopes).filter(name => ![undefined, null, false].includes(scopes[name].scopeOptions?.rowPolicy))
+    if (declared.length) {
+      throw createRowPolicyError(`RowPolicyPlugin must be installed before resources that declare rowPolicy: ${declared.join(', ')}`)
+    }
+
     const policies = { ...(pluginOptions.policies || {}) }
     for (const [name, policy] of Object.entries(policies)) {
       if (typeof policy !== 'function') {
@@ -62,7 +68,8 @@ export const RowPolicyPlugin = {
       }
     }
 
-    vars.rowPolicy = {
+    // Not vars.rowPolicy: resources inherit API vars, and that name is each resource's compiled policy.
+    vars.rowPolicies = {
       policies: Object.keys(policies)
     }
 

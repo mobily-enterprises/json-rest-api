@@ -74,8 +74,11 @@ describe('Polymorphic Relationship Operations', () => {
       validateJsonApiStructure(review)
       assert.equal(review.data.type, 'reviews')
       assert.equal(review.data.attributes.rating, 5)
-      // Since polymorphic fields are filtered out from POST responses,
-      // we need to GET the record to verify the relationship was saved correctly
+      assert.deepEqual(review.data.relationships.reviewable.data, { type: 'books', id: String(book.data.id) })
+
+      // The stored linkage, read back
+      const fetched = await api.resources.reviews.get({ id: review.data.id })
+      assert.deepEqual(fetched.data.relationships.reviewable.data, { type: 'books', id: String(book.data.id) })
     })
 
     it('should create a review for an author', async () => {
@@ -141,9 +144,29 @@ describe('Polymorphic Relationship Operations', () => {
     })
 
     it('should fail to create review with invalid reviewable_type', async () => {
-      // Skip this test for now - polymorphic validation happens at relationship level
-      // not at the attribute level, so we need to create a proper relationship
-      // This would require more complex validation implementation
+      const country = await api.resources.countries.post({
+        document: createJsonApiDocument('countries', { name: 'USA', code: 'US' })
+      })
+
+      // countries is a resource, but not one of reviewable's declared types
+      await assert.rejects(api.resources.reviews.post({
+        document: createJsonApiDocument('reviews', {
+          rating: 1,
+          title: 'Wrong target',
+          content: 'A review of a country',
+          reviewer_name: 'Nobody'
+        }, {
+          reviewable: createRelationship({ type: 'countries', id: country.data.id })
+        })
+      }), error => {
+        assert.equal(error.code, 'REST_API_VALIDATION')
+        assert.deepEqual(error.details.violations.map(violation => [violation.field, violation.rule]), [
+          ['data.relationships.reviewable.data', 'INVALID_RESOURCE_TYPE']
+        ])
+        assert.match(error.details.violations[0].message, /^Relationship type must be one of: (books|authors|publishers)(, (books|authors|publishers))*\.$/)
+        return true
+      })
+      assert.deepEqual((await api.resources.reviews.query({})).data, [])
     })
   })
 
@@ -334,7 +357,6 @@ describe('Polymorphic Relationship Operations', () => {
       assert.equal(result.data.type, 'books')
 
       // Check included reviews
-      console.log('Result included:', JSON.stringify(result.included, null, 2))
       assert(result.included)
       assert.equal(result.included.length, 2)
       assert(result.included.every(r => r.type === 'reviews'))

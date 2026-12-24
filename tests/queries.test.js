@@ -287,38 +287,15 @@ describe('Query Operations', () => {
         format: 'jsonapi'
       })
 
-      // We expect 8 books total (4 from beforeEach + 4 from this test)
-      assert.equal(result.data.length, 8)
-
-      // Filter to only the books we created in this test
-      const testBooks = result.data.filter(book =>
-        book.attributes.title === 'Book A' || book.attributes.title === 'Book Z'
-      )
-
-      assert.equal(testBooks.length, 4)
-
-      // Sort test books by country relationship for verification
-      const sortedTestBooks = testBooks.sort((a, b) => {
-        const countryA = a.relationships.country.data.id
-        const countryB = b.relationships.country.data.id
-        if (countryA !== countryB) {
-          return countryA.localeCompare(countryB)
-        }
-        // Within same country, sort by title descending
-        return b.attributes.title.localeCompare(a.attributes.title)
-      })
-
-      // Verify the books are from the correct countries and in correct order
-      assert.equal(sortedTestBooks[0].relationships.country.data.id, country1Result.data.id)
-      assert.equal(sortedTestBooks[1].relationships.country.data.id, country1Result.data.id)
-      assert.equal(sortedTestBooks[2].relationships.country.data.id, country2Result.data.id)
-      assert.equal(sortedTestBooks[3].relationships.country.data.id, country2Result.data.id)
-
-      // Within each country, should be sorted by title descending
-      assert.equal(sortedTestBooks[0].attributes.title, 'Book Z')
-      assert.equal(sortedTestBooks[1].attributes.title, 'Book A')
-      assert.equal(sortedTestBooks[2].attributes.title, 'Book Z')
-      assert.equal(sortedTestBooks[3].attributes.title, 'Book A')
+      // The server's order as sent: country ascending (the beforeEach country first), then title descending
+      const testCountry = result.data.find(book => book.attributes.title === 'Apple Book').relationships.country.data.id
+      const country1 = country1Result.data.id
+      const country2 = country2Result.data.id
+      assert.deepEqual(result.data.map(book => [book.relationships.country.data.id, book.attributes.title]), [
+        [testCountry, 'Zebra Book'], [testCountry, 'Mango Book'], [testCountry, 'Banana Book'], [testCountry, 'Apple Book'],
+        [country1, 'Book Z'], [country1, 'Book A'],
+        [country2, 'Book Z'], [country2, 'Book A']
+      ])
     })
   })
 
@@ -412,7 +389,7 @@ describe('Query Operations', () => {
     })
 
     it('should respect queryMaxLimit limit', async () => {
-      // Assuming queryMaxLimit is 100 (from vars)
+      // createBasicApi sets no queryMaxLimit, so the default of 100 caps the requested 200
       const result = await basicApi.resources.books.query({
         queryParams: {
           page: { number: 1, size: 200 } // Request more than max
@@ -421,11 +398,14 @@ describe('Query Operations', () => {
       })
 
       validateJsonApiStructure(result, true)
-      assert(result.data.length <= 100, 'Should not exceed queryMaxLimit')
+      assert.equal(result.data.length, 10)
+      assert.equal(result.meta.pagination.pageSize, 100, 'The page size should be capped at queryMaxLimit')
     })
   })
 
   describe('Combined Query Features', () => {
+    let countries
+
     beforeEach(async () => {
       await cleanTables(knex, [
         'basic_countries', 'basic_publishers', 'basic_authors', 'basic_books', 'basic_book_authors',
@@ -433,7 +413,7 @@ describe('Query Operations', () => {
       ])
 
       // Create test data for extended API with more fields
-      const countries = []
+      countries = []
       for (const [name, code, pop] of [['USA', 'US', 300000000], ['UK', 'GB', 60000000], ['France', 'FR', 65000000]]) {
         const doc = createJsonApiDocument('countries', {
           name,
@@ -506,7 +486,8 @@ describe('Query Operations', () => {
       // Verify includes
       assert(result.included, 'Should have included data')
       const includedCountries = result.included.filter(r => r.type === 'countries')
-      assert(includedCountries.length >= 1, 'Should include at least one country')
+      // The French-language books belong to the UK and France
+      assert.deepEqual(includedCountries.map(c => c.id).sort(), [countries[1].id, countries[2].id].sort())
 
       // Verify included countries have the expected fields
       for (const country of includedCountries) {

@@ -5,6 +5,9 @@ import { databaseFamily } from '../querying-writing/database-capabilities.js'
 // Mandatory selection is independent of public search fields and caller filters.
 export const queryConstraint = Symbol('queryConstraint')
 
+// A get serving getRelationship loads default linkage for that one relationship only.
+export const linkageOf = Symbol('linkageOf')
+
 /**
  * Whether a read of `scopeName` is of rows the caller's transaction has locked
  * (the constraint's `locked`), on MySQL or MariaDB. Their plain reads keep a

@@ -103,7 +103,7 @@ export type ResourceRelationship = ResourceRelationshipOptions & (
     { foreignKey: string; via?: string } | { foreignKey?: string; via: string }
   ) |
   { type: 'hasOne'; target: string; foreignKey: string } |
-  { type: 'manyToMany'; target: string; through: string; foreignKey: string; otherKey: string } |
+  { type: 'manyToMany'; target?: string; through: string; foreignKey: string; otherKey: string } |
   { belongsToPolymorphic: { types: readonly string[]; typeField: string; idField: string } }
 )
 

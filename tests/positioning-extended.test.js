@@ -133,10 +133,11 @@ describe('Extended Positioning Plugin Tests', { timeout: 30000 }, () => {
       const category2 = await api.resources.categories.post({ format: 'plain', data: { name: 'Category 2' } })
 
       const task1 = await api.resources.tasks.post({ format: 'plain', data: { title: 'Task 1', category: category1.id } })
+      await api.resources.tasks.post({ format: 'plain', data: { title: 'Task 0', category: category2.id } })
 
       await api.resources.tasks.post({ format: 'plain', data: { title: 'Task 2', category: category2.id, beforeId: task1.id } })
 
-      // Task 2 should be positioned normally in its category (ignoring beforeId from other category)
+      // The target is in another category, so Task 2 goes last in its own (the default), not before Task 1's key
       const { data: cat2Tasks } = await api.resources.tasks.query({
         queryParams: {
           filters: { category: category2.id },
@@ -144,9 +145,8 @@ describe('Extended Positioning Plugin Tests', { timeout: 30000 }, () => {
         }
       })
 
-      assert.equal(cat2Tasks.length, 1)
-      assert.equal(cat2Tasks[0].title, 'Task 2')
-      assert(cat2Tasks[0].position) // Should have a position
+      assert.deepEqual(cat2Tasks.map(task => task.title), ['Task 0', 'Task 2'])
+      assert.ok(cat2Tasks[1].position > cat2Tasks[0].position, JSON.stringify(cat2Tasks.map(task => task.position)))
     })
   })
 
@@ -567,24 +567,6 @@ describe('Extended Positioning Plugin Tests', { timeout: 30000 }, () => {
           sort: ['position']
         }
       })
-
-      // Debug: Check what we actually have
-      const { data: allTasks } = await api.resources.tasks.query({
-        queryParams: {
-          sort: ['position']
-        }
-      })
-      console.log('All tasks:', allTasks.map(t => ({ title: t.title, category: t.category_id })))
-      console.log('Tasks with null category:', tasksNoCat.length)
-
-      // Try querying without filter
-      const { data: tasksNoFilter } = await api.resources.tasks.query({
-        queryParams: {
-          sort: ['position']
-        }
-      })
-      const actualNullCategoryTasks = tasksNoFilter.filter(t => t.category_id === null || t.category_id === undefined)
-      console.log('Actual tasks without category:', actualNullCategoryTasks.length)
 
       assert.equal(tasksNoCat.length, 3)
       assert.equal(tasksNoCat[0].title, 'Task without Category 3') // Positioned before 1

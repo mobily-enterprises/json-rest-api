@@ -11,7 +11,8 @@ import {
   validateJsonApiStructure
 } from './helpers/test-utils.js'
 
-// Create Knex instance for tests
+// A fixed-backend fixture: these resources are declared here on ordinary SQLite table storage, so the AnyAPI and
+// native runs repeat the same SQLite run. Driver-aware include-limit coverage is in conformance-include-limits.test.js.
 const knex = knexLib({
   client: 'better-sqlite3',
   connection: {
@@ -95,6 +96,7 @@ describe('Nested Include Operations', () => {
       schema: {
         id: { type: 'id' },
         title: { type: 'string', required: true },
+        isbn: { type: 'string', nullable: true },
         publisher_id: { type: 'number', belongsTo: 'publishers', as: 'publisher' }
       },
       relationships: {
@@ -318,20 +320,18 @@ describe('Nested Include Operations', () => {
       assert(author1, 'Should have found Author 1')
       assert(author1.relationships?.books?.data, 'Author 1 should have books relationship')
 
-      // The window limit should apply
-      const bookCount = author1.relationships.books.data.length
-      assert(bookCount >= 2, `Author 1 should have at least 2 books, got ${bookCount}`)
-      assert(bookCount <= 5, `Author 1 should have at most 5 books (window limit), got ${bookCount}`)
+      // The window limit of 5 applies to the author's 9 books
+      assert.equal(author1.relationships.books.data.length, 5, 'Author 1 should have exactly 5 books (window limit)')
 
-      // All included books should have their authors relationship populated
       const books = result.included.filter(r => r.type === 'books')
-      assert(books.length >= 2, 'Should include at least 2 books')
+      assert.deepEqual(books.map(book => book.id).sort(), author1.relationships.books.data.map(book => book.id).sort(),
+        'Included books should be exactly the 5 linked from Author 1')
 
-      // At least some books should have their authors relationship populated
-      const booksWithAuthors = books.filter(book =>
-        book.relationships?.authors?.data && book.relationships.authors.data.length > 0
-      )
-      assert(booksWithAuthors.length > 0, 'At least some books should have authors relationship populated')
+      // Every included book links back to Author 1
+      for (const book of books) {
+        assert.ok(book.relationships?.authors?.data?.some(author => author.id === author1.id),
+          `Book ${book.id} should link back to Author 1`)
+      }
     })
   })
 
@@ -442,16 +442,17 @@ describe('Nested Include Operations', () => {
 
       validateJsonApiStructure(result, { isCollection: true })
 
-      // Countries should be deduplicated
+      // USA is reached through a publisher and through the author; UK through a publisher. Each appears once.
       const countries = result.included.filter(r => r.type === 'countries')
-      const uniqueCountryIds = [...new Set(countries.map(c => c.id))]
-      assert.equal(countries.length, uniqueCountryIds.length, 'Countries should be deduplicated')
+      assert.deepEqual(countries.map(c => c.attributes.name).sort(), ['UK', 'USA'], 'Countries should be included once each')
 
       // Authors should have their relationships populated
       const authors = result.included.filter(r => r.type === 'authors')
+      assert.equal(authors.length, 1, 'The one author should be included once')
       authors.forEach(author => {
         assert(author.relationships?.country?.data, 'Author should have country relationship')
-        assert(author.relationships?.books?.data, 'Author should have books relationship')
+        // authors.books is not on any include path, so no linkage claims the author has no books.
+        assert.equal(author.relationships?.books, undefined, 'Author books linkage should be absent, not empty')
       })
     })
   })
@@ -481,7 +482,8 @@ describe('Nested Include Operations', () => {
 
       const book = (await api.resources.books.post({
         document: createJsonApiDocument('books', {
-          title: 'Book with Reviews'
+          title: 'Book with Reviews',
+          isbn: '978-0000000000'
         }, {
           publisher: createRelationship({ type: 'publishers', id: String(publisher.id) })
         })
@@ -535,9 +537,8 @@ describe('Nested Include Operations', () => {
 
       const book = result.included.find(r => r.type === 'books')
       assert(book, 'Should include book')
-      // Note: Some internal fields like pages and _relationshipMetadata might still be present
-      assert(book.attributes.title, 'Book should have title field')
-      assert(!book.attributes.isbn, 'Book should not have isbn field')
+      assert.deepEqual(Object.keys(book.attributes), ['title'], 'Book should only have title field')
+      assert.deepEqual(Object.keys(book.relationships), ['reviews'], 'Book should only have the reviews relationship')
 
       const review = result.included.find(r => r.type === 'reviews')
       assert(review, 'Should include review')

@@ -160,6 +160,30 @@ export function getConnectorLocationHeader ({
   return `${baseUrl}${location}`
 }
 
+// Serialization failure, deadlock or busy database: how each database refuses
+// the second of two serializable writes that read the same row.
+const SERIALIZATION_FAILURE_CODES = new Set(['40001', '40P01', 'ER_LOCK_DEADLOCK', 'ER_CHECKREAD'])
+const SERIALIZATION_FAILURE_ERRNOS = new Set([1020, 1213])
+
+/**
+ * Two strong-tag writes that both matched the representation race; the database
+ * refuses the loser, whose tag is no longer current: it fails as a stale tag does.
+ * @param {any} error
+ * @param {{ resourceType: string, resourceId: unknown }} target
+ */
+function asLostRace (error, target) {
+  if (error?.transactionOutcome === 'committed') return error
+  for (let current = error, depth = 0; current && depth < 10; current = current.cause, depth++) {
+    const code = String(current.code ?? '')
+    if (SERIALIZATION_FAILURE_CODES.has(code) || SERIALIZATION_FAILURE_ERRNOS.has(current.errno) || code.startsWith('SQLITE_BUSY')) {
+      const failure = new RestApiPreconditionFailedError(target)
+      if (!(isRestApiError(error) && error instanceof RestApiWriteError)) return failure
+      return new RestApiWriteError(failure.message, { cause: failure, transactionOutcome: error.transactionOutcome })
+    }
+  }
+  return error
+}
+
 export async function executeConnectorRoute ({
   api,
   httpValidators = false,
@@ -239,7 +263,9 @@ export async function executeConnectorRoute ({
       const result = await handler({ ...request, transaction, precondition })
       if (!preconditionPassed) throw new RestApiValidationError('Resource handler did not evaluate its HTTP precondition', { fields: ['headers.if-match'] })
       return result
-    }, { [serializableTransaction]: !condition.wildcard })
+    }, { [serializableTransaction]: !condition.wildcard }).catch(error => {
+      throw condition.wildcard ? error : asLostRace(error, { resourceType: routeMeta.scopeName, resourceId: params.id })
+    })
   } else {
     result = await handler(request)
   }

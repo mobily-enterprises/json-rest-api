@@ -263,6 +263,25 @@ describe('dbIntrospection.introspectKnexTableSnapshot (sqlite)', () => {
     )))
   })
 
+  it('reads no SQLite check constraint from identifiers that contain "check"', async () => {
+    await db.raw('CREATE TABLE checklists (id INTEGER PRIMARY KEY AUTOINCREMENT)')
+    // The column and table-level foreign key are spelled as Knex writes them.
+    await db.raw(`
+      CREATE TABLE checked_items (
+        \`id\` integer not null primary key autoincrement,
+        \`checksum\` varchar(255),
+        \`checklist_id\` integer,
+        \`note\` varchar(255) CHECK (length(note) <= 40),
+        foreign key(\`checklist_id\`) references \`checklists\`(\`id\`)
+      )
+    `)
+
+    const snapshot = await introspectKnexTableSnapshot(db, { tableName: 'checked_items', idColumn: 'id' })
+
+    assert.deepEqual(snapshot.checkConstraints.map(({ clause }) => clause), ['length(note) <= 40'])
+    assert.equal(snapshot.foreignKeys.length, 1)
+  })
+
   it('preserves ordered composite indexes from SQLite metadata', async () => {
     await db.raw(`
       CREATE TABLE memberships (

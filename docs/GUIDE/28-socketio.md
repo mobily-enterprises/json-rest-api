@@ -166,7 +166,7 @@ subscribe. It does not replay changes missed during disconnection.
 | PATCH or PUT replacement | `resource.updated` | `patch` or `put` |
 | Relationship POST/PATCH/DELETE | `resource.updated` | `patch` |
 | Resource DELETE | `resource.deleted` | `delete` |
-| `postMany` | `resource.created`, one per row | `post` |
+| `postMany` | `resource.created` for each inserted row; `resource.updated` for each row an upsert merges | `post`; `patch` |
 | `patchMany`, `patchWhereIds`, `patchWhere` | `resource.updated`, one per row | `patch` |
 | `deleteMany`, `deleteWhere` | `resource.deleted`, one per row | `delete` |
 
@@ -187,11 +187,15 @@ These queries run normal query permissions, hooks, filters, row policies and
 autofilters. They use subscriber context, never the writer's context. Query
 failures are logged and count as nonmatches; a successful match before or after
 is sufficient. Applications should account for these additional queries and
-ensure query hooks can run inside the write transaction.
+ensure query hooks can run inside the write transaction. Subscriptions with
+equal filters, auth and subscription context share one query before and one
+after each write, so many clients subscribed alike cost what one does; a
+context holding anything but plain data (a function, a class instance) gives
+its subscription a query of its own.
 
 [Many-row writes](27-many-row-writes.md) run the same eligibility check for all
-their rows at once: one query per subscription for each 1,000 changed ids,
-before and after the write. Each subscription receives one notification for
+their rows at once: one query per distinct subscription for each 1,000 changed
+ids, before and after the write. Each subscription receives one notification for
 every changed row that matched it.
 
 ## Authentication and permissions

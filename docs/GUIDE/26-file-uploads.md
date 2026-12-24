@@ -86,7 +86,7 @@ plain/JSON:API defaults.
 | `type: 'file'` | Store the resulting URL in this attribute |
 | `storage` | Adapter implementing `upload(file)`; `delete(url)` enables rollback cleanup |
 | `accepts` | Match the part's reported MIME type; exact types, `image/*`, or `['*']` |
-| `maxSize` | Inclusive maximum in bytes, or a string such as `'10mb'` or `'1.5gb'` |
+| `maxSize` | Inclusive maximum in bytes, or a string such as `'10mb'` or `'1.5gb'`; a value that does not parse throws when the resource is added |
 | `required` | Ordinary resource schema requirement for creation/replacement; PATCH may omit it |
 
 Schema size and MIME checks run after parsing and before uploading to storage.
@@ -181,6 +181,9 @@ idempotent for URLs produced by the adapter.
 
 `LocalStorage` writes actual files. Its URL option is `fileBaseUrl`; supported
 naming strategies are `hash`, `timestamp`, `original` and `custom`. Use `nameGenerator` with the custom naming strategy.
+`allowedExtensions` (lower-case, such as `['.jpg', '.png']`) applies to the stored
+extension, whether it is the original one or one taken from the MIME type
+(`.bin` for an unmapped type).
 Filename generation is not a reservation. Uploads reserve their destination
 with exclusive creation and select another name if a concurrent upload has
 claimed it. Existing files, directories and symlinks are occupied names.

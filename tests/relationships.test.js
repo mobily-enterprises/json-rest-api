@@ -1,7 +1,7 @@
 import { describe, it, before, beforeEach, after } from 'node:test'
 import assert from 'node:assert/strict'
 import knexLib from 'knex'
-import { createBasicApi, createExtendedApi } from './fixtures/api-configs.js'
+import { createBasicApi } from './fixtures/api-configs.js'
 import {
   validateJsonApiStructure,
   resourceIdentifier,
@@ -29,7 +29,6 @@ describe('Relationship Operations', () => {
   before(async () => {
     // Initialize APIs once
     basicApi = await createBasicApi(knex)
-    await createExtendedApi(knex)
   })
 
   after(async () => {

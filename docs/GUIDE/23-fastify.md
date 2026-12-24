@@ -7,7 +7,10 @@ chapter_label: "23"
 # 23. Fastify integration
 
 `json-rest-api` includes a Fastify connector. Integration tests exercise
-Fastify with ordinary Knex and canonical AnyAPI SQLite storage. The current
+Fastify with ordinary Knex and canonical AnyAPI storage on SQLite, and the
+driver-aware conformance suites (`tests/conformance-*.test.js` in a source
+checkout) run Fastify and Express on each native database `npm run test:databases`
+selects. The current
 verification runtime is Node 24; see [backend capabilities](30-backend-capabilities.md)
 for the supported matrix and limits.
 
@@ -175,5 +178,5 @@ PUT creation/replacement, relationship routes, includes, sparse fields,
 pagination links, scalar coercion/nulls, defaults, headers, trusted URL overrides,
 validation, parsing, body limits, content negotiation, asynchronous request-hook
 failures, and host route/parser isolation. Registration/schema tests also use a
-real Fastify instance. Multipart and real database coverage remain separate
-roadmap requirements.
+real Fastify instance. Multipart remains unsupported: Fastify rejects it with
+415 (see [file uploads](26-file-uploads.md)).

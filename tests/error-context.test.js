@@ -122,6 +122,15 @@ describe('Write error snapshots', () => {
     })
   }
 
+  it('refuses a write error whose transaction outcome is unknown or missing', () => {
+    for (const options of [{ transactionOutcome: 'done' }, {}, undefined]) {
+      assert.throws(() => new RestApiWriteError('Operation failed', options), { name: 'TypeError', message: 'Invalid transaction outcome' })
+    }
+    for (const transactionOutcome of ['none', 'pending', 'committed', 'rolledBack', 'unknown']) {
+      assert.equal(new RestApiWriteError('Operation failed', { transactionOutcome }).transactionOutcome, transactionOutcome)
+    }
+  })
+
   it('terminates metadata inspection of a cyclic proxy prototype', () => {
     const cause = new Proxy({}, { getPrototypeOf: () => cause })
     const wrapped = new RestApiWriteError('Operation failed', { cause, transactionOutcome: 'committed' })
@@ -218,16 +227,120 @@ describe('Write error snapshots', () => {
     it(`maps ${transactionOutcome} to each HTTP error without changing classification or exposing its cause`, () => {
       const cause = new RestApiValidationError('Invalid fields', {
         violations: [
-          { field: 'name', message: 'Name required' }, { field: 'score', message: 'Score invalid' }
+          { field: 'data.attributes.name', message: 'Name required' }, { field: 'data.attributes.score', message: 'Score invalid' }
         ]
       })
       const error = wrapWriteError(cause, { transactionOutcome, transaction: { secret: 'internal' } })
       const response = mapRestApiErrorToHttp(error)
       assert.equal(response.status, 422)
       assert.deepEqual(response.body.errors.map(item => item.meta), [{ transactionOutcome }, { transactionOutcome }])
-      assert.deepEqual(response.body.errors.map(item => item.source.pointer), ['name', 'score'])
+      assert.deepEqual(response.body.errors.map(item => item.source.pointer), ['/data/attributes/name', '/data/attributes/score'])
       assert.equal(JSON.stringify(response).includes('internal'), false)
       assert.equal(JSON.stringify(response).includes('cause'), false)
     })
   }
+})
+
+describe('HTTP error documents', () => {
+  it('names the failing document member with a JSON Pointer and a query value with its parameter', () => {
+    const sources = [
+      ['data.attributes.name', { pointer: '/data/attributes/name' }],
+      ['data.relationships.country.data.id', { pointer: '/data/relationships/country/data/id' }],
+      ['data.0.attributes.a/b~c', { pointer: '/data/0/attributes/a~1b~0c' }],
+      ['data', { pointer: '/data' }],
+      ['document.links', { pointer: '/links' }],
+      ['filters', { parameter: 'filter' }],
+      ['filters.name', { parameter: 'filter[name]' }],
+      ['page.after', { parameter: 'page[after]' }],
+      ['queryParams.page.size', { parameter: 'page[size]' }],
+      ['fields.countries', { parameter: 'fields[countries]' }],
+      ['sort', { parameter: 'sort' }],
+      ['include', { parameter: 'include' }],
+      ['lockMode', undefined]
+    ]
+    const error = new RestApiValidationError('Invalid', { violations: sources.map(([field]) => ({ field, message: field })) })
+    const response = mapRestApiErrorToHttp(error)
+    assert.equal(response.status, 422)
+    assert.deepEqual(response.body.errors.map(item => item.source), sources.map(([, source]) => source))
+  })
+})
+
+describe('HTTP error documents', () => {
+  it('titles every body-size rejection Content Too Large', () => {
+    const parserError = Object.assign(new Error('request entity too large'), { status: 413, statusCode: 413, type: 'entity.too.large' })
+    for (const error of [parserError, wrapWriteError(parserError, {})]) {
+      const response = mapRestApiErrorToHttp(error)
+      assert.equal(response.status, 413)
+      assert.equal(response.body.errors[0].title, 'Content Too Large')
+    }
+  })
+
+  it('names the failing document member with a JSON Pointer and a query value with its parameter', () => {
+    const sources = [
+      ['data.attributes.name', { pointer: '/data/attributes/name' }],
+      ['data.relationships.country.data.id', { pointer: '/data/relationships/country/data/id' }],
+      ['data.0.attributes.a/b~c', { pointer: '/data/0/attributes/a~1b~0c' }],
+      ['data', { pointer: '/data' }],
+      ['document.links', { pointer: '/links' }],
+      ['filters', { parameter: 'filter' }],
+      ['filters.name', { parameter: 'filter[name]' }],
+      ['page.after', { parameter: 'page[after]' }],
+      ['queryParams.page.size', { parameter: 'page[size]' }],
+      ['fields.countries', { parameter: 'fields[countries]' }],
+      ['sort', { parameter: 'sort' }],
+      ['include', { parameter: 'include' }],
+      ['lockMode', undefined]
+    ]
+    const error = new RestApiValidationError('Invalid', { violations: sources.map(([field]) => ({ field, message: field })) })
+    const response = mapRestApiErrorToHttp(error)
+    assert.equal(response.status, 422)
+    assert.deepEqual(response.body.errors.map(item => item.source), sources.map(([, source]) => source))
+  })
+})
+
+describe('HTTP error documents', () => {
+  it('keeps the message of a plain error wrapped by nested writes out of the response', () => {
+    const cause = new Error('insert into "items" ("name") values (\'private\') - SQLITE_CONSTRAINT')
+    const inner = wrapWriteError(cause, { transactionOutcome: 'rolledBack' })
+    const outer = wrapWriteError(inner, { transactionOutcome: 'rolledBack' })
+    for (const error of [inner, outer]) {
+      const response = mapRestApiErrorToHttp(error)
+      assert.equal(response.status, 500)
+      assert.equal(response.body.errors[0].detail, 'An unexpected error occurred')
+      assert.equal(JSON.stringify(response).includes('private'), false)
+    }
+    const typed = wrapWriteError(wrapWriteError(new RestApiValidationError('Name required'), {}), {})
+    assert.equal(mapRestApiErrorToHttp(typed).body.errors[0].detail, 'Name required')
+  })
+
+  it('titles every body-size rejection Content Too Large', () => {
+    const parserError = Object.assign(new Error('request entity too large'), { status: 413, statusCode: 413, type: 'entity.too.large' })
+    for (const error of [parserError, wrapWriteError(parserError, {})]) {
+      const response = mapRestApiErrorToHttp(error)
+      assert.equal(response.status, 413)
+      assert.equal(response.body.errors[0].title, 'Content Too Large')
+    }
+  })
+
+  it('names the failing document member with a JSON Pointer and a query value with its parameter', () => {
+    const sources = [
+      ['data.attributes.name', { pointer: '/data/attributes/name' }],
+      ['data.relationships.country.data.id', { pointer: '/data/relationships/country/data/id' }],
+      ['data.0.attributes.a/b~c', { pointer: '/data/0/attributes/a~1b~0c' }],
+      ['data', { pointer: '/data' }],
+      ['document.links', { pointer: '/links' }],
+      ['filters', { parameter: 'filter' }],
+      ['filters.name', { parameter: 'filter[name]' }],
+      ['page.after', { parameter: 'page[after]' }],
+      ['queryParams.page.size', { parameter: 'page[size]' }],
+      ['fields.countries', { parameter: 'fields[countries]' }],
+      ['sort', { parameter: 'sort' }],
+      ['include', { parameter: 'include' }],
+      ['lockMode', undefined]
+    ]
+    const error = new RestApiValidationError('Invalid', { violations: sources.map(([field]) => ({ field, message: field })) })
+    const response = mapRestApiErrorToHttp(error)
+    assert.equal(response.status, 422)
+    assert.deepEqual(response.body.errors.map(item => item.source), sources.map(([, source]) => source))
+  })
 })

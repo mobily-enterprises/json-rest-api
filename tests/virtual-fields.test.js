@@ -11,7 +11,8 @@ import { JsonRestApi } from '../lib/runtime/json-rest-api.js'
 import { RestApiPlugin } from '../plugins/core/rest-api-plugin.js'
 import { RestApiKnexPlugin } from '../plugins/core/rest-api-knex-plugin.js'
 
-// Create Knex instance for tests - always use SQLite in-memory
+// A fixed-backend fixture: the tests read raw SQLite rows to show virtual fields are never stored, so the AnyAPI and
+// native runs repeat the same SQLite run.
 const knex = knexLib({
   client: 'better-sqlite3',
   connection: {
@@ -375,7 +376,7 @@ describe('Virtual Fields Tests', () => {
       assert.ok(!('discountCode' in dbRecord))
     })
 
-    it('should calculate computed fields regardless of input', async () => {
+    it('should calculate computed fields when no value for them is supplied', async () => {
       // Create product without trying to set computed field
       const doc = createJsonApiDocument('products', {
         name: 'Test Product 2',

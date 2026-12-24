@@ -13,10 +13,10 @@ prerequisites, including Ruby/Bundler for documentation.
 | `npm run test:anyapi` | Complete suite with canonical storage selected; some historical fixtures explicitly use one backend |
 | `npm run verify` | Internal and packed public types, query budgets in both modes, both full SQLite invocations, Express 4 in both modes, lint and documentation |
 | `npm run typecheck` | Incremental checked JavaScript and type-contract fixtures; see `tsconfig.json` |
-| `npm run test:public-types` | Strict consumer compilation against an extracted npm tarball, runtime/type export agreement, and negative public-import checks; shares installed dependency files |
+| `npm run test:public-types` | Strict consumer compilation against an extracted npm tarball, runtime/type export agreement, negative public-import checks, and that packed docs link to and import (`json-rest-api/<path>`) only shipped files; shares installed dependency files |
 | `npm run test:clean-package` | Installs the actual tarball into a fresh temporary consumer without shared dependencies; checks optional-peer-free imports, missing Express diagnostics and SQLite CRUD in both storage modes |
 | `npm run test:api-reference` | Executes selected literal API-reference schema/hook examples and checks their CRUD, computed-field, filter, pagination and error behavior in both SQLite storage modes |
-| `npm run test:quickstart` | Executes the literal quickstart setup, calls and Express server on an allocated port; checks SQLite results and HTTP reads/writes |
+| `npm run test:quickstart` | Executes the literal quickstart setup, calls and Express server on an allocated port; checks SQLite results and HTTP reads/writes; also runs the README quick start and refuses any Knex warning |
 | `npm run test:setup-guide` | Executes the initial setup SQLite example and response-default overrides from the guide |
 | `npm run test:relationship-guides` | Executes belongsTo, hasMany and polymorphic guides in both SQLite modes and the direct-pivot many-to-many guide in ordinary storage; checks includes, filters, membership and pivot metadata |
 | `npm run test:tutorial-guides` | Executes searching, pagination, PUT/PATCH, many-row write, scoped read and lock, relationship-endpoint, transformation, temporal, projection, hook, autofilter, row-policy, plugin and Fastify injection examples in both SQLite storage modes (the many-row and scoped-read chapters in table storage only); custom service methods without storage |
@@ -29,7 +29,7 @@ prerequisites, including Ruby/Bundler for documentation.
 | `npm run test:connectors` | Express 5, Express 4, Fastify, multipart, CORS, HTTP validators/conditional client, bulk routes and Socket.IO selections in both modes |
 | `npm run test:query-budgets` | Enforced query-count and behavior budgets; elapsed time and heap readings are informational |
 | `npm run test:stress` | Bounded repeated authorized relationship reads and owned/managed commit/rollback workloads in both SQLite storage modes; per-operation SQL ceilings, result/completion checks and observational timing/memory reports; see [stress configuration](../docs/contributing.md#resource-stress-checks) |
-| `npm run test:databases` | Disposable SQLite, PostgreSQL and MySQL integration selections in both modes |
+| `npm run test:databases` | Disposable SQLite, PostgreSQL and MySQL servers in both modes; with no files, the query-budget script and every test that reaches a database through `createTestDatabase` or `createConformanceFixture` (directly or through a fixture), so driver-specific cases run |
 | `npm run test:databases:proven` | The declared native check: PostgreSQL and MariaDB in both modes. MySQL is not proven yet: the test environment has no MySQL server, and the MySQL job refuses MariaDB by design |
 | `npm run test:redis` | Separate real Redis/Socket.IO integration selection |
 | `npm run lint` | Maintained runtime, tests and scripts |
@@ -66,7 +66,10 @@ For driver-aware coverage, use
 `cleanTables`, its `seed()` writes through the public API, and `close()` releases
 the database and registry state. It verifies the selected storage mode. Pass all
 physical tables owned by a custom fixture in its `tables` mapping. Suites using
-`createTestDatabase` also honor the selected database. A test that constructs
+`createTestDatabase` also honor the selected database. On SQLite, a database without
+`concurrent: true` is one in-memory connection whatever `maxConnections` asks
+for, since each connection to `:memory:` would open an empty database of its own;
+`maxConnections` sizes the pool of a native server or a `concurrent` SQLite file. A test that constructs
 SQLite directly remains a SQLite test when launched by the native runner.
 
 For a shared driver-aware example, see

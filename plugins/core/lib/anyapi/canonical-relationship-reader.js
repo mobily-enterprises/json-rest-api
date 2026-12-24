@@ -305,10 +305,18 @@ export function createCanonicalRelationshipReader ({ api, knex, getDescriptor, g
         const targetDescriptor = getDescriptor(reverseInfo.target)
         const parentIds = resources.map(resource => normalizeId(resource.id)).filter(id => id !== null)
         if (parentIds.length === 0) continue
+        // Refused before any read, naming the include, as table storage's include errors do.
+        const missingGrouping = detail => Object.assign(
+          new Error(`Missing grouping column for reverse relationship '${descriptor.resource}.${relName}': ${detail}`),
+          { context: { phase: 'include', scopeName: descriptor.resource, includeName: relName } }
+        )
+        if (reverseInfo.foreignKey && !targetDescriptor.fields?.[reverseInfo.foreignKey]?.slot) {
+          throw missingGrouping(`'${reverseInfo.target}' has no stored field '${reverseInfo.foreignKey}'`)
+        }
         const groupingColumn = reverseInfo.foreignKey
           ? getScopeStorageAdapter(targetDescriptor.resource).translateColumn(reverseInfo.foreignKey)
           : targetDescriptor.polymorphicBelongsTo?.[reverseInfo.via]?.idColumn
-        if (!groupingColumn) throw new Error(`Missing grouping column for reverse relationship '${descriptor.resource}.${relName}'`)
+        if (!groupingColumn) throw missingGrouping(`'${reverseInfo.target}' has no polymorphic relationship '${reverseInfo.via}'`)
         const tableName = targetDescriptor.canonical.tableName
         const query = getScopeStorageAdapter(targetDescriptor.resource).buildBaseQuery({ transaction: db })
           .modify(whereInIdentifiers, groupingColumn, parentIds)
@@ -442,13 +450,14 @@ export function createCanonicalRelationshipReader ({ api, knex, getDescriptor, g
     return [...includes].filter(([key]) => !primary.has(key)).map(([, resource]) => resource)
   }
 
-  const attachReverseRelationships = async ({ resources, descriptor, context, includeTree = parseIncludeTree(context.queryParams?.include) }) => {
+  const attachReverseRelationships = async ({ resources, descriptor, context, includeTree = parseIncludeTree(context.queryParams?.include), only }) => {
     if (!resources || resources.length === 0) return
     const requestedFields = parseFieldset(getResourceFieldset(context.queryParams?.fields, descriptor.resource))
     const reverseEntries = Object.entries(descriptor.relationships || {})
       .filter(([, relDef]) => ['hasMany', 'hasOne'].includes(relDef?.type) && relDef.target && (relDef.foreignKey || relDef.via))
       .filter(([name]) => requestedFields === null || requestedFields.includes(name))
       .filter(([name]) => !Object.hasOwn(includeTree, name))
+      .filter(([name]) => only === undefined || name === only)
 
     if (reverseEntries.length === 0) return
 
@@ -549,12 +558,13 @@ export function createCanonicalRelationshipReader ({ api, knex, getDescriptor, g
     }
   }
 
-  const attachManyToManyRelationships = async ({ resources, descriptor, context, includeTree = parseIncludeTree(context.queryParams?.include) }) => {
+  const attachManyToManyRelationships = async ({ resources, descriptor, context, includeTree = parseIncludeTree(context.queryParams?.include), only }) => {
     if (!resources || resources.length === 0) return
     const requestedFields = parseFieldset(getResourceFieldset(context.queryParams?.fields, descriptor.resource))
     const manyEntries = Object.entries(descriptor.manyToMany || {})
       .filter(([name]) => requestedFields === null || requestedFields.includes(name))
       .filter(([name]) => !Object.hasOwn(includeTree, name))
+      .filter(([name]) => only === undefined || name === only)
     if (manyEntries.length === 0) return
 
     const db = context.db || context.transaction || api.knex.instance

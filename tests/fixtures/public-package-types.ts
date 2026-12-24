@@ -3,6 +3,8 @@ import {
   LocalStorage, RestApiWriteError, RestApiVersionConflictError, RestApiUniqueViolationError,
   getUrlPrefix, REST_API_INCLUDE_ERROR_CODE, AnyapiRegistry, ensureAnyApiSchema, moveAnyApiFieldSlot, readOnlyQueryBuilder
 } from 'json-rest-api'
+import { BulkOperationsPlugin } from 'json-rest-api/plugins/core/bulk-operations-plugin.js'
+import { PositioningPlugin } from 'json-rest-api/plugins/core/rest-api-positioning-plugin.js'
 import type {
   ResourceCoreMethods, TransactionMethods, RestApiPluginOptions,
   AutoFilterPluginOptions, RowPolicyPluginOptions, FileStorage,
@@ -59,13 +61,20 @@ void readOnlyQueryBuilder(knex('books')).forceIndex('books_title_index', 'PRIMAR
 void readOnlyQueryBuilder(knex('books')).forceIndex()
 const version: number | null = await registry.getSchemaVersion('account_1', 'books')
 await registry.retireFields({ tenant: 'account_1', resource: 'books', fields: ['isbn'] })
+// The registry methods the schema guide calls directly.
+const registration = await registry.register({ tenant: 'account_1', resource: 'books', schema: { title: { type: 'string' } } })
+const registrationChanged: boolean = registration.changed
+await registry.allocateFields({ tenant: 'account_1', resource: 'books', fields: { isbn13: { definition: { type: 'string' } } } })
+await registry.allocateField({ tenant: 'account_1', resource: 'books', fieldName: 'pages', definition: { type: 'integer' } })
+const descriptor = await registry.getDescriptor('account_1', 'books')
+const storedResources: Array<{ tenant: string; resource: string }> = await registry.listResources('account_1')
 const totals = await books.aggregate({
   groupBy: ['author'],
   measures: { pages: { sum: 'pages' }, rows: { count: '*' } },
   queryParams: { filters: { genre: 'fiction' }, sort: ['-pages'], page: { size: 10, number: 2 } }
 })
 const hasMore: boolean | undefined = totals.meta?.page.hasMore
-void [options, plugins, storage, prefix, code, writeError, conflict, taken, title, filters, policies, importedTitle, jsonPlain, tenantOptions, version, hasMore]
+void [options, plugins, storage, prefix, code, writeError, conflict, taken, title, filters, policies, importedTitle, jsonPlain, tenantOptions, version, hasMore, registrationChanged, descriptor, storedResources]
 // @ts-expect-error A measure names one aggregate function.
 await books.aggregate({ measures: { pages: { median: 'pages' } } })
 // @ts-expect-error Aggregates page by number, not cursor.
@@ -124,6 +133,16 @@ const typedBook = await host.resources.books.get({ id: 1 })
 const typedTitle: string | undefined = typedBook.title
 const baseError: RestApiError = new RestApiWriteError('Failed', { transactionOutcome: 'none' })
 void [typedTitle, baseError]
+await host.use(BulkOperationsPlugin, { maxBulkOperations: 10 })
+await host.use(PositioningPlugin)
+const bulkName: 'bulk-operations' = BulkOperationsPlugin.name
+const positioningName: 'positioning' = PositioningPlugin.name
+const route = await host.addRoute({ method: 'GET', path: '/health', handler: async () => ({ ok: true }) })
+const registered: true = route.registered
+const routePath: string = route.path
+void [bulkName, positioningName, registered, routePath]
+// @ts-expect-error A custom route needs a handler.
+await host.addRoute({ method: 'GET', path: '/health' })
 // @ts-expect-error Hooked-api logging options are no longer constructor options.
 new JsonRestApi({ logging: { level: 'error' } })
 // @ts-expect-error Resource names follow the explicitly supplied resource interfaces.

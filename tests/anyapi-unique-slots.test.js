@@ -40,6 +40,13 @@ describe(`AnyAPI unique fields (${databaseClient})`, () => {
     assert.equal((await api.resources.contacts.get({ id: second.data.id })).data.attributes.email, 'bob@example.com')
   })
 
+  it('folds the case of letters beyond ASCII', {
+    skip: databaseClient === 'better-sqlite3' && "SQLite's lower() folds ASCII letters only, as the guide says"
+  }, async () => {
+    await post('notes', { title: 'Crème', whose: 'u1' })
+    await assert.rejects(post('notes', { title: 'CRÈME', whose: 'u1' }), clash)
+  })
+
   it('lets empty values and put-away records repeat, and checks again when one is brought back', async () => {
     for (const title of ['', '', null, null]) await post('notes', { title, whose: 'u1' })
     for (const email of [null, null]) await post('contacts', { email })

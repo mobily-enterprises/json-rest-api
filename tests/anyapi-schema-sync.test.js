@@ -33,6 +33,15 @@ const slotsOf = async (knex, resource = 'items') => {
 }
 const versionOf = async (knex, resource = 'items') => Number((await knex('any_resource_configs').where({ tenant_id: tenant, resource }).first()).schema_version)
 const post = (api, attributes) => api.resources.items.post({ document: createJsonApiDocument('items', attributes) })
+// A validation refusal of `field` as an attribute the server does not know.
+const refusesUnknownAttribute = field => error => {
+  const chain = []
+  for (let current = error; current && !chain.includes(current); current = current.cause) chain.push(current)
+  assert.ok(chain.some(current => current.code === 'REST_API_VALIDATION' &&
+    current.details?.violations?.some(violation => violation.field === `data.attributes.${field}`)),
+  chain.map(current => `${current.name} ${current.code}: ${current.message} ${JSON.stringify(current.details)}`).join(' <- '))
+  return true
+}
 const countQueries = async (knex, pattern, run) => {
   let count = 0
   const listener = ({ sql }) => { if (pattern.test(sql)) count++ }
@@ -118,17 +127,31 @@ for (const populated of [false, true]) {
 syncCase('runtime fields whose callbacks no code supplies are hidden, not served without them', async (knex) => {
   const first = await server(knex)
   const serialize = value => value == null ? null : `stored:${value}`
-  await first.resources.items.addKnexFields({ fields: { coded: { type: 'string', nullable: true, storage: { serialize } } } })
+  await first.resources.items.addKnexFields({
+    fields: { coded: { type: 'string', nullable: true, storage: { serialize } } },
+    // A filter named after its field targets it without actualField.
+    searchSchema: { coded: { type: 'string', filterOperator: '=' } }
+  })
   const created = await post(first, { name: 'Value', coded: 'secret' })
   const slots = await slotsOf(knex)
 
   const warnings = []
   const restarted = await server(knex, { logger: { warn: (...args) => warnings.push(args) } })
   assert.match(String(warnings[0]?.[0]), /hides stored fields/)
+  assert.deepEqual(warnings[0][1].filters, ['coded'])
+  await assert.rejects(restarted.resources.items.query({ queryParams: { filters: { coded: 'stored:secret' } } }), { code: 'REST_API_VALIDATION' })
   const read = await restarted.resources.items.get({ id: created.data.id })
   assert.equal(Object.hasOwn(read.data.attributes, 'coded'), false)
   await assert.rejects(post(restarted, { name: 'Other', coded: 'plain' }), /validation failed/)
   assert.deepEqual(await slotsOf(knex), slots)
+
+  // A hidden field leaves the declared sortable fields too: no sort reads its slot.
+  const sorting = await server(knex, { sortableFields: ['id', 'name', 'coded'] })
+  await assert.rejects(sorting.resources.items.query({ queryParams: { sort: ['coded'] } }), error => {
+    assert.equal(error.code, 'REST_API_VALIDATION', error.message)
+    assert.match(error.message, /Field 'coded' is not sortable/)
+    return true
+  })
 
   const declared = await server(knex, { fields: { coded: { type: 'string', nullable: true, storage: { serialize } } } })
   assert.equal((await declared.resources.items.get({ id: created.data.id })).data.attributes.coded, 'stored:secret')
@@ -149,7 +172,7 @@ syncCase('another server reloads a runtime field with its search schema', async 
     searchSchema: { noteContains: { type: 'string', actualField: 'note', filterOperator: 'contains' } }
   })
   assert.deepEqual(changes, [{ tenant, resource: 'items', version: version + 1 }])
-  await assert.rejects(post(second, { name: 'Stale', note: 'value' }))
+  await assert.rejects(post(second, { name: 'Stale', note: 'value' }), refusesUnknownAttribute('note'))
 
   assert.equal(await second.anyapi.handleSchemaChange(changes[0]), true)
   assert.equal(await second.anyapi.handleSchemaChange(changes[0]), false)
@@ -192,7 +215,7 @@ syncCase('schema checks pick up changes without notifications', async (knex) => 
   await first.resources.items.addKnexFields({ fields: { other: note } })
   await assert.rejects(lazy.transaction(async transaction => lazy.resources.items.post({
     document: createJsonApiDocument('items', { name: 'Inside', other: 'value' }), transaction
-  })), 'A caller transaction never reloads from metadata it may not have committed')
+  })), refusesUnknownAttribute('other'), 'A caller transaction never reloads from metadata it may not have committed')
 })
 
 syncCase('a server with no declarations loads stored resources on demand', async (knex) => {
@@ -221,6 +244,84 @@ syncCase('a server with no declarations loads stored resources on demand', async
   const before = await slotsOf(knex)
   await all.resources.items.addKnexFields({ fields: { later: note } })
   assert.deepEqual({ ...await slotsOf(knex), later: undefined }, { ...before, later: undefined })
+})
+
+syncCase('a stored resource loads with the targets of its hasOne relationships', async (knex) => {
+  const first = await server(knex, {
+    fields: { groupId: { type: 'id', belongsTo: 'groups', as: 'group', nullable: true } },
+    groupRelationships: { firstItem: { type: 'hasOne', target: 'items', foreignKey: 'groupId' } }
+  })
+  const group = await first.resources.groups.post({ document: createJsonApiDocument('groups', { name: 'Group' }) })
+  await first.resources.items.post({
+    document: createJsonApiDocument('items', { name: 'Only item' }, { group: createRelationship(resourceIdentifier('groups', group.data.id)) })
+  })
+
+  const empty = await server(knex, { declare: false })
+  await empty.anyapi.loadResource('groups')
+  assert.ok(empty.resources.items, 'hasOne targets load with the resource')
+  const read = await empty.resources.groups.get({ id: group.data.id, queryParams: { include: ['firstItem'] } })
+  assert.deepEqual(read.included.map(record => record.attributes.name), ['Only item'])
+})
+
+syncCase('a stored resource loads with the targets of belongsTo fields added at run time', async (knex) => {
+  const first = await server(knex)
+  await first.resources.items.addKnexFields({ fields: { ownerId: { type: 'id', belongsTo: 'groups', as: 'owner', nullable: true } } })
+  const group = await first.resources.groups.post({ document: createJsonApiDocument('groups', { name: 'Owner' }) })
+  const item = await first.resources.items.post({
+    document: createJsonApiDocument('items', { name: 'Owned' }, { owner: createRelationship(resourceIdentifier('groups', group.data.id)) })
+  })
+
+  const empty = await server(knex, { declare: false })
+  await empty.anyapi.loadResource('items')
+  assert.ok(empty.resources.groups, 'the runtime field\'s target loads with the resource')
+  const read = await empty.resources.items.get({ id: item.data.id, queryParams: { include: ['owner'] } })
+  assert.deepEqual(read.included.map(record => record.attributes.name), ['Owner'])
+})
+
+syncCase('a stored resource loads with its polymorphic, hasMany, many-to-many and pivot targets', async (knex) => {
+  const first = await server(knex, {
+    fields: { groupId: { type: 'id', belongsTo: 'groups', as: 'group', nullable: true } },
+    groupRelationships: { items: { type: 'hasMany', target: 'items', foreignKey: 'groupId' } },
+    related: true
+  })
+  const create = (type, attributes, relationships) => first.resources[type].post({ document: createJsonApiDocument(type, attributes, relationships) })
+  const group = await create('groups', { name: 'Group' })
+  const tag = await create('tags', { name: 'Tag' })
+  const item = await create('items', { name: 'Item' }, {
+    group: createRelationship(resourceIdentifier('groups', group.data.id)),
+    tags: createRelationship([resourceIdentifier('tags', tag.data.id)])
+  })
+  const note = await create('notes', { body: 'About the item' }, { subject: createRelationship(resourceIdentifier('items', item.data.id)) })
+
+  const notes = await server(knex, { declare: false })
+  await notes.anyapi.loadResource('notes')
+  assert.deepEqual(Object.keys(notes.resources).sort(), ['groups', 'item_tags', 'items', 'notes', 'tags'])
+  const subject = await notes.resources.notes.get({ id: note.data.id, queryParams: { include: ['subject'] } })
+  assert.deepEqual(subject.included.map(record => record.attributes.name), ['Item'])
+  const tagged = await notes.resources.items.get({ id: item.data.id, queryParams: { include: ['tags'] } })
+  assert.deepEqual(tagged.included.map(record => record.attributes.name), ['Tag'])
+
+  const groups = await server(knex, { declare: false })
+  await groups.anyapi.loadResource('groups')
+  assert.ok(groups.resources.items, 'hasMany targets load with the resource')
+  const children = await groups.resources.groups.get({ id: group.data.id, queryParams: { include: ['items'] } })
+  assert.deepEqual(children.included.map(record => record.attributes.name), ['Item'])
+})
+
+syncCase('scoped reads pick up a field another server added', async (knex) => {
+  const first = await server(knex)
+  const eager = await server(knex, { pluginOptions: { schemaCheckInterval: 0 } })
+  const lazy = await server(knex, { pluginOptions: { schemaCheckInterval: 60000 } })
+  await eager.resources.items.query()
+  await lazy.resources.items.query()
+  await first.resources.items.addKnexFields({ fields: { code: { type: 'string', nullable: true, search: true } } })
+  await post(first, { name: 'Coded', code: 'c1' })
+
+  assert.deepEqual(await eager.resources.items.distinctValues({ field: 'code' }), { values: ['c1'], more: false })
+  // The interval has not elapsed; the refusal itself triggers the check and one retry.
+  const { query } = await lazy.resources.items.scopedQuery({ columns: ['code'], filters: { code: 'c1' } })
+  // The derived table names the field's slot column, so count the rows the filter selects.
+  assert.equal((await query).length, 1)
 })
 
 syncCase('middleware loads a stored resource before the API router handles it', async (knex) => {

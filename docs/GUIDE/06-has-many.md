@@ -66,6 +66,17 @@ foreign-key field name. Declaring the inverse `belongsTo` also gives authors
 a public relationship representation. Cross-table filter targets explicitly
 declare `indexed: true`.
 
+### On AnyAPI storage
+
+AnyAPI links a `belongsTo` field to the type it names, so the `foreignKey` of
+a `hasMany` or `hasOne` must be a field of the target that belongs to the
+resource declaring the relationship (`authors.publisher_id` belongs to
+`publishers` above). A `foreignKey` that belongs to another type would never
+find a child, so AnyAPI refuses it when either resource is added, whichever
+comes second, with a `RestApiValidationError` (rule
+`reverse_relationship_key`) naming the relationship, the field and the type it
+belongs to. Table storage matches the stored id and accepts it.
+
 ## Read linkage and include child records
 
 ```javascript

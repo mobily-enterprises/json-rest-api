@@ -1,7 +1,7 @@
 import { after, before, beforeEach, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { createConformanceFixture } from './fixtures/conformance.js'
-import { createQueryConformanceApi, createSchemaEnrichmentApi } from './fixtures/api-configs.js'
+import { createIdConformanceApi, createQueryConformanceApi, createSchemaEnrichmentApi } from './fixtures/api-configs.js'
 import { databaseClient } from './helpers/test-database.js'
 import { storageMode } from './helpers/storage-mode.js'
 import { createPivotRecords, updateManyToManyRelationship } from '../plugins/core/lib/writing/many-to-many-manipulations.js'
@@ -253,13 +253,20 @@ describe(`Inverse resource revisions (${storageMode.mode})`, () => {
   })
 
   // Registers a hook, so it runs last.
-  it('answers a plain not found for a member whose row vanished before its delete', { skip: storageMode.isAnyApi() && 'table storage only' }, async () => {
-    const child = await fixture.seed('items', { name: 'Child' })
+  it('answers a plain not found for a member whose row vanished before its delete, and advances no revision', async () => {
+    const child = await fixture.seed('items', { name: 'Child' }, link(first))
+    const token = await revision(first)
+    // The row goes from its own table, or from AnyAPI's canonical records.
+    const vanish = (transaction, id) => fixture.storage === 'anyapi'
+      ? transaction('any_records').where({ tenant_id: fixture.api.anyapi.tenantId, resource: 'items', logical_id: String(id) }).delete()
+      : transaction('conformance_items').where('id', id).delete()
     await fixture.api.customize({
       hooks: {
         beforeDataCallDelete: {
           functionName: 'inverse-revisions-vanish',
-          handler: async ({ context }) => { if (context.vanish) await context.transaction('conformance_items').where('id', context.id).delete() }
+          handler: async ({ context }) => {
+            if (context.vanish) assert.equal(await vanish(context.transaction, context.id), 1, 'the hook removed the row')
+          }
         }
       }
     })
@@ -268,6 +275,7 @@ describe(`Inverse resource revisions (${storageMode.mode})`, () => {
       return cause.subtype === 'not_found' && cause.message === 'Resource not found'
     })
     assert.equal(await fixture.count('items'), 1, 'the vanished row came back with the rollback')
+    assert.equal(await revision(first), token)
   })
 })
 
@@ -306,5 +314,71 @@ describe(`Polymorphic inverse revisions (${storageMode.mode})`, () => {
     assert.notEqual(linked, second.attributes.revision)
     await items.patch({ id: child.id, document: { data: { type: 'items', relationships: subject(null) } } })
     assert.notEqual(await revision(second), linked)
+  })
+})
+
+// GUIDE/08 declares many-to-many relationships without `target`: the target is
+// the relationship's name. Items' `groups` relationship is declared that way.
+describe(`Revisions through a many-to-many without target (${storageMode.mode})`, () => {
+  const tables = { memberships: 'conformance_memberships', items: 'conformance_items', groups: 'conformance_groups' }
+  const conflict = error => (error?.cause ?? error).code === 'REST_API_VERSION_CONFLICT'
+  const unsupported = error => (error?.cause ?? error).code === 'REST_API_BULK_WRITE_UNSUPPORTED' && /through a many-to-many relationship/.test((error?.cause ?? error).message)
+  const linkGroups = (...groups) => ({ groups: { data: groups.map(group => ({ type: 'groups', id: group.id })) } })
+
+  describe('when the owner is versioned', () => {
+    let fixture
+    before(async () => {
+      fixture = await createConformanceFixture({ createApi: createIdConformanceApi, tables, apiOptions: { versioned: ['items'] } })
+    })
+    beforeEach(async () => { await fixture.reset() })
+    after(async () => { await fixture?.close() })
+    const revision = async item => (await fixture.api.resources.items.get({ id: item.id, format: 'plain' })).revision
+
+    it('refuses many-row deletes of its members', async () => {
+      const group = await fixture.seed('groups', { name: 'Group' })
+      await fixture.seed('items', { name: 'Owner' }, linkGroups(group))
+      for (const [method, params] of [['deleteMany', { ids: [group.id] }], ['deleteWhere', { all: true }]]) {
+        await assert.rejects(fixture.api.resources.groups[method](params), unsupported, method)
+      }
+      assert.equal(await fixture.count('groups'), 1)
+    })
+
+    it('advances its revision and drops the links when a member is deleted', async () => {
+      const group = await fixture.seed('groups', { name: 'Group' })
+      const owner = await fixture.seed('items', { name: 'Owner' }, linkGroups(group))
+      const token = await revision(owner)
+      await fixture.api.resources.groups.delete({ id: group.id })
+      assert.notEqual(await revision(owner), token)
+      assert.deepEqual((await fixture.api.resources.items.getRelationship({ id: owner.id, relationshipName: 'groups' })).data, [])
+      assert.equal(await fixture.count('memberships'), 0)
+    })
+  })
+
+  describe('when the target is versioned', () => {
+    let fixture
+    before(async () => {
+      fixture = await createConformanceFixture({ createApi: createIdConformanceApi, tables, apiOptions: { versioned: ['groups'], inverseMembership: true } })
+    })
+    beforeEach(async () => { await fixture.reset() })
+    after(async () => { await fixture?.close() })
+    const revision = async group => (await fixture.api.resources.groups.get({ id: group.id, format: 'plain' })).revision
+
+    it('advances the target\'s revision on every link write, so a stale replacement conflicts', async () => {
+      const first = await fixture.seed('groups', { name: 'First' })
+      const second = await fixture.seed('groups', { name: 'Second' })
+      const child = await fixture.seed('items', { name: 'Child' })
+      const items = fixture.api.resources.items
+      let token = await revision(first)
+      await items.patch({ id: child.id, document: { data: { type: 'items', relationships: linkGroups(first) } } })
+      assert.notEqual(await revision(first), token)
+      token = await revision(second)
+      await items.postRelationship({ id: child.id, relationshipName: 'groups', relationshipData: [{ type: 'groups', id: second.id }] })
+      assert.notEqual(await revision(second), token)
+      const stale = await revision(first)
+      await items.deleteRelationship({ id: child.id, relationshipName: 'groups', relationshipData: [{ type: 'groups', id: first.id }] })
+      assert.notEqual(await revision(first), stale)
+      await assert.rejects(fixture.api.resources.groups.patchRelationship({ id: first.id, relationshipName: 'members', relationshipData: [{ type: 'items', id: child.id }], expectedVersion: stale }), conflict)
+      assert.deepEqual((await items.getRelationship({ id: child.id, relationshipName: 'groups' })).data.map(record => record.id), [second.id])
+    })
   })
 })

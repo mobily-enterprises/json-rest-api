@@ -1,3 +1,5 @@
+> Historical working note (last updated 2026-09, moved to `old/` in the 3.7.1 review). Its statuses, export counts and `/tmp` evidence describe that time, not the current project. See `old/README.md`.
+
 # Final developer-experience work
 
 The initial phase implemented the agreed hook-guidance and schema-typing

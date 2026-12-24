@@ -28,7 +28,7 @@ import { databaseFamily } from '../lib/querying-writing/database-capabilities.js
 import { isSystemContext } from '../../../lib/system-context.js'
 import { findRelationshipDefinition } from '../lib/querying-writing/relationship-contracts.js'
 import { getResourceFieldset, parseFieldset } from '../lib/querying-writing/field-utils.js'
-import { lockRelationshipTargets, sharedTargetChecks, targetKey } from '../lib/writing/relationship-processor.js'
+import { lockRelationshipTargets, sharedTargetChecks, storedTargetIds, targetKey } from '../lib/writing/relationship-processor.js'
 import { queryConstraint } from '../lib/querying/query-constraint.js'
 
 // A trusted connector callback, evaluated after normal write validation and authorization.
@@ -54,7 +54,8 @@ export async function setupCommonRequest ({ params, context, vars, scopes, scope
     throw new RestApiValidationError(`${inputKey} must be a record object`, { fields: [inputKey] })
   }
 
-  context.queryParams = params.queryParams || {}
+  // A copy: the defaults below must not land on an object the caller may reuse.
+  context.queryParams = { ...params.queryParams }
   context.queryParams.fields = context.queryParams.fields ?? {}
   if (context.queryParams.include == null) delete context.queryParams.include
 
@@ -230,6 +231,20 @@ export const validateCompleteReplacePayload = ({
       missingFields.push({
         field: `data.attributes.${fieldName}`,
         message: `PUT requests must explicitly include attribute '${fieldName}' when it already has a value`
+      })
+    }
+  }
+
+  // A polymorphic belongs-to stores its link in type and id fields, which the
+  // stored record shows as the relationship, not as attributes. Input that
+  // names those fields as attributes is refused as such later.
+  for (const [name, relationship] of Object.entries(schemaInfo.schemaRelationships || {})) {
+    const fields = relationship?.belongsToPolymorphic ? [relationship.belongsToPolymorphic.typeField, relationship.belongsToPolymorphic.idField] : []
+    if (!fields.length || fields.some(field => Object.hasOwn(belongsToUpdates, field) || Object.hasOwn(originalInputAttributes, field))) continue
+    if (context.minimalRecord?.relationships?.[name]?.data) {
+      missingFields.push({
+        field: `data.relationships.${name}.data`,
+        message: `PUT requests must explicitly include relationship '${name}' when it already has a value`
       })
     }
   }
@@ -520,11 +535,21 @@ export const validateRelationshipTargets = async (context, targets, helpers, api
     for (const record of await helpers.dataGetMinimal({ ...lookup, ids: items.map(item => item.id) })) found.set(String(record.id), record)
     lookups.set(type, { relatedScope, lookup, records, found })
   }
+  // A database collation can equate IDs with different spellings: a target
+  // found under no record as written is another spelling of a found record, or
+  // missing. The database matches them in one statement per type.
+  const respelled = new Map()
+  for (const [type, items] of byType) {
+    const { found } = lookups.get(type)
+    const unmatched = items.filter(item => !found.has(String(item.id)))
+    if (!unmatched.length || !found.size) continue
+    const stored = await storedTargetIds(api, context.db || api.knex.instance, type, unmatched.map(item => item.id))
+    unmatched.forEach((item, position) => respelled.set(item, stored[position] === undefined ? undefined : found.get(stored[position])))
+  }
   // In the order given, so the first missing or forbidden target is the one reported.
   for (const item of targets) {
     const { relatedScope, lookup, records, found } = lookups.get(item.type)
-    // A database collation can equate IDs with different spellings.
-    const record = found.get(String(item.id)) || (await helpers.dataGetMinimal({ ...lookup, ids: [item.id] }))[0]
+    const record = found.get(String(item.id)) || respelled.get(item)
     if (!record) {
       throw new RestApiResourceError(
         `Cannot create relationship to non-existent ${item.type} with id ${item.id}`,
