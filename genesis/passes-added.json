@@ -1,0 +1,13 @@
+{
+  "master-pass": {
+    "commit": "5363f866bbb0e11b0859d357280702e11999a8c1",
+    "lastRun": "2026-12-24T23:02:27Z",
+    "passes": [
+      "review"
+    ]
+  },
+  "review": {
+    "commit": "5363f866bbb0e11b0859d357280702e11999a8c1",
+    "lastRun": "2026-12-24T23:02:27Z"
+  }
+}
