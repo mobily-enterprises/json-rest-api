@@ -5,12 +5,16 @@ import { JsonRestApi, RestApiPlugin, RestApiKnexPlugin, ExpressPlugin } from '..
 import knexLib from 'knex'
 import express from 'express'
 
-const source = await readFile(new URL('../docs/QUICKSTART.md', import.meta.url), 'utf8')
-const blocks = [...source.matchAll(/```javascript\n([\s\S]*?)\n```/g)].map(match => match[1])
+const javascriptBlocks = async file => {
+  const source = await readFile(new URL(file, import.meta.url), 'utf8')
+  return [...source.matchAll(/```javascript\n([\s\S]*?)\n```/g)].map(match => match[1])
+}
+const blocks = await javascriptBlocks('../docs/QUICKSTART.md')
 assert.equal(blocks.length, 3)
 // Use an allocated port; every other executable statement comes from the guide.
 const code = blocks.join('\n').replace(/^import .*\n/gm, '').replace('app.listen(3000,', 'app.listen(0,')
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor
+const closeServer = server => new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()))
 let database
 let state
 try {
@@ -62,14 +66,13 @@ try {
   if (state) {
     process.removeListener('SIGINT', state.shutdown)
     process.removeListener('SIGTERM', state.shutdown)
-    await new Promise((resolve, reject) => state.server.close(error => error ? reject(error) : resolve()))
+    await closeServer(state.server)
   }
   if (database) await database.destroy()
 }
 
 // The README quick start is the package's front page; run it too, refusing any Knex warning.
-const readme = await readFile(new URL('../README.md', import.meta.url), 'utf8')
-const readmeBlocks = [...readme.matchAll(/```javascript\n([\s\S]*?)\n```/g)].map(match => match[1])
+const readmeBlocks = await javascriptBlocks('../README.md')
 assert.equal(readmeBlocks.length, 1)
 assert.match(readmeBlocks[0], /app\.listen\(3000,/)
 const readmeCode = readmeBlocks[0].replace(/^import .*\n/gm, '').replace('app.listen(3000,', 'const server = app.listen(0,')
@@ -97,6 +100,6 @@ try {
   assert.deepEqual(knexWarnings, [])
   console.log('README quick start passed without Knex warnings')
 } finally {
-  if (readmeServer) await new Promise((resolve, reject) => readmeServer.close(error => error ? reject(error) : resolve()))
+  if (readmeServer) await closeServer(readmeServer)
   if (readmeDatabase) await readmeDatabase.destroy()
 }

@@ -2685,7 +2685,7 @@ selects the targets' IDs (since 3.1.3; see
 their full minimal rows for a target resource with a `checkPermissions` hook,
 without multiplying them through policy joins.
 Targets given in alternate spellings cost one additional query per target
-type, which matches them all under the database's ID collation. Per-target decisions belong in the permission
+type (per 200 targets), which matches them under the database's ID collation. Per-target decisions belong in the permission
 hook, where the individual ID and record are available.
 
 Target locks and storage existence checks remain. A failure rejects before

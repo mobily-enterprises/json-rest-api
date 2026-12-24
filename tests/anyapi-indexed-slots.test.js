@@ -99,7 +99,27 @@ layoutCase('logical IDs are filled in one statement, once, when the column is ad
   assert.deepEqual(rows.map(row => row.logical_id), rows.map(row => String(row.id)))
 
   const restart = await capture(knex, () => ensureAnyApiSchema(knex))
-  assert.deepEqual(restart.filter(({ sql }) => /logical_id\W*\s+is\s+null/i.test(sql)), [], 'a start never scans for missing logical IDs again')
+  const lookups = restart.filter(({ sql }) => /logical_id\W*\s+is\s+null/i.test(sql))
+  assert.equal(lookups.length, 1, 'a start with every logical ID set asks once whether one is missing')
+  const [lookup] = lookups
+  assert.match(lookup.sql, /^\s*select\b/i)
+  assert.match(lookup.sql, /\blimit\b/i)
+  // It probes each stored resource, not every record.
+  assert.match(lookup.sql, /\bfrom\W+any_resource_configs\b[\s\S]*\bexists\s*\(\s*select\b[\s\S]*\bfrom\W+any_records\b/i)
+  assert.match(await explain(knex, lookup), /any_records_tenant_resource_logical_id_unique/)
+})
+
+layoutCase('a start fills the logical IDs an interrupted upgrade left empty', async (knex) => {
+  await ensureAnyApiSchema(knex)
+  // An upgrade that added the column and stopped before filling it (MySQL commits DDL on its own).
+  await knex('any_resource_configs').insert({ tenant_id: tenant, resource: 'legacy', schema_json: '{}', relationships_json: '{}' })
+  await knex('any_records').insert([1, 2, 3].map(() => ({ tenant_id: tenant, resource: 'legacy' })))
+  await knex('any_records').insert({ tenant_id: tenant, resource: 'legacy', logical_id: 'kept' })
+
+  const restart = await capture(knex, () => ensureAnyApiSchema(knex))
+  assert.equal(restart.filter(({ sql }) => /^\s*update\b/i.test(sql) && /logical_id/.test(sql)).length, 1)
+  const rows = await knex('any_records').orderBy('id').select('id', 'logical_id')
+  assert.deepEqual(rows.map(row => row.logical_id), rows.map((row, index) => index === 3 ? 'kept' : String(row.id)))
 })
 
 layoutCase('indexed fields take indexed slots and keep them', async (knex) => {

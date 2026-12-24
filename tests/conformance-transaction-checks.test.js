@@ -7,6 +7,7 @@ import { createConformanceFixture } from './fixtures/conformance.js'
 import { createTransactionCheckApi } from './fixtures/api-configs.js'
 import { databaseClient } from './helpers/test-database.js'
 import { storageMode } from './helpers/storage-mode.js'
+import { causesOf } from './helpers/test-utils.js'
 
 // Inside a transaction from api.transaction, a write's check of a row it links
 // to, and a response's check of a link it shows, is answered by the
@@ -31,15 +32,10 @@ const statementsOf = async (fixture, run) => {
 const peopleReads = queries => queries.filter(({ sql, bindings }) => /^select /i.test(sql) &&
   (canonical ? bindings.includes('tc_people') : sql.includes('tc_people')))
 
-const causes = error => {
-  const chain = []
-  for (let current = error; current && !chain.includes(current); current = current.cause) chain.push(current)
-  return chain
-}
 // The refusal of a link to a person the caller cannot see, however the transaction wraps it.
 const refusedAsMissing = id => error => {
   const message = `Cannot create relationship to non-existent tc_people with id ${id}`
-  assert.ok(causes(error).some(cause => cause instanceof RestApiResourceError && cause.message === message), `expected "${message}", got: ${error?.message}`)
+  assert.ok(causesOf(error).some(cause => cause instanceof RestApiResourceError && cause.message === message), `expected "${message}", got: ${error?.message}`)
   return true
 }
 
@@ -137,7 +133,7 @@ describe(`Checks remembered in a transaction (${storageMode.mode})`, () => {
         await setPerson(savepoint, 4, { archived: false })
         await post(note(4), w1(), { transaction })
         throw undo
-      }), error => causes(error).includes(undo))
+      }), error => causesOf(error).includes(undo))
       await post(note(4), w1(), { transaction })
     }), refusedAsMissing(4))
     assert.equal(await fixture.count('tc_notes'), 0)
@@ -160,7 +156,7 @@ describe(`Checks remembered in a transaction (${storageMode.mode})`, () => {
     await assert.rejects(fixture.api.transaction(async transaction => {
       await post(note(1), w1(), { transaction })
       throw rollBack
-    }), error => causes(error).includes(rollBack))
+    }), error => causesOf(error).includes(rollBack))
     await fixture.api.transaction(transaction => post(note(2), w1(), { transaction }))
     await setPerson(undefined, 1, { archived: true })
     await setPerson(undefined, 2, { archived: true })

@@ -100,12 +100,13 @@ export const buildJoinChain = async (scopes, log, fromScopeName, targetPath, sea
     const hasEstablishedPath = Object.values(currentRelationships || {}).some(rel => rel.type === 'hasMany' && rel.target === targetScope) ||
       Object.values(currentSchema.structure).some(field => field.belongsTo === targetScope)
 
+    // A hasMany to the segment's resource, or a manyToMany when no hasMany or belongsTo reaches it.
+    const joinsTarget = (relName, relDef) => (relDef.type === 'hasMany' && relDef.target === targetScope) ||
+      (relDef.type === 'manyToMany' && (relDef.target || relName) === targetScope && !hasEstablishedPath)
+
     // Path segments name resources, so a resource reached two ways cannot say which one to join.
     const candidates = [
-      ...Object.entries(currentRelationships || {})
-        .filter(([relName, relDef]) => (relDef.type === 'hasMany' && relDef.target === targetScope) ||
-          (relDef.type === 'manyToMany' && (relDef.target || relName) === targetScope && !hasEstablishedPath))
-        .map(([relName]) => relName),
+      ...Object.entries(currentRelationships || {}).filter(([relName, relDef]) => joinsTarget(relName, relDef)).map(([relName]) => relName),
       ...Object.entries(currentSchema.structure).filter(([, field]) => field.belongsTo === targetScope).map(([fieldName]) => fieldName)
     ]
     if (candidates.length > 1) {
@@ -114,10 +115,7 @@ export const buildJoinChain = async (scopes, log, fromScopeName, targetPath, sea
 
     if (currentRelationships) {
       for (const [relName, relDef] of Object.entries(currentRelationships)) {
-        const matchesHasMany = relDef.type === 'hasMany' && relDef.target === targetScope
-        const matchesManyToMany = relDef.type === 'manyToMany' && (relDef.target || relName) === targetScope &&
-          !hasEstablishedPath
-        if (matchesHasMany || matchesManyToMany) {
+        if (joinsTarget(relName, relDef)) {
           if (relDef.via) {
             const targetRelationships = scopes[targetScope].vars.schemaInfo.schemaRelationships
             const viaRel = targetRelationships?.[relDef.via]

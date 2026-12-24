@@ -34,6 +34,21 @@ describe('Unavailable include-window capability', () => {
       assert.equal((await fixture.api.resources.groups.get({ id: '100' })).data.attributes.name, 'Changed')
     })
   }
+  it('lists default linkage first by id, cut to the include limit, without a window query', async () => {
+    fixture.api.knex.capabilities.windowFunctions = true
+    await fixture.api.resources.items.post({ document: { data: { type: 'items', id: '102', attributes: { name: 'Second' }, relationships: { group: { data: { type: 'groups', id: '100' } } } } } })
+    fixture.api.knex.capabilities.windowFunctions = false
+    const queries = []
+    const observe = query => queries.push(query.sql)
+    fixture.knex.on('query', observe)
+    let linkage
+    try {
+      linkage = (await fixture.api.resources.groups.get({ id: '100', queryParams: { fields: { groups: 'name,items' } } })).data.relationships.items
+    } finally { fixture.knex.off('query', observe); fixture.api.knex.capabilities.windowFunctions = true }
+    assert.equal(queries.some(sql => /row_number\s*\(/i.test(sql)), false)
+    assert.deepEqual(linkage.data, [{ type: 'items', id: '101' }])
+    assert.deepEqual(linkage.meta, { hasMore: true, limit: 1 })
+  })
   for (const method of ['get', 'query', 'patch']) {
     it(`rejects ${method} without executing a window query or retaining partial changes`, async () => {
       const queries = []

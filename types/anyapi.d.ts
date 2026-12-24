@@ -66,11 +66,11 @@ export class AnyapiRegistry {
   allocateFields(params: { tenant: string; resource: string; fields: Record<string, AnyapiFieldAllocation>; searchSchema?: Record<string, unknown> }, options?: AnyapiTransactionOptions): Promise<AnyapiDescriptor>
   getDescriptor(tenant: string, resource: string, options?: AnyapiTransactionOptions & { bypassCache?: boolean }): Promise<AnyapiDescriptor | null>
   listResources(tenant?: string): Promise<Array<{ tenant: string; resource: string }>>
-  getSchemaVersion(tenant: string, resource: string, options?: { transaction?: Knex.Transaction }): Promise<number | null>
+  getSchemaVersion(tenant: string, resource: string, options?: AnyapiTransactionOptions): Promise<number | null>
   // Retired fields keep their slots and values and reject new writes.
-  retireFields(params: { tenant: string; resource: string; fields: string[] }, options?: { transaction?: Knex.Transaction }): Promise<Record<string, unknown>>
+  retireFields(params: { tenant: string; resource: string; fields: string[] }, options?: AnyapiTransactionOptions): Promise<Record<string, unknown>>
   // Moves a stored field into a free indexed or plain slot, values included, in one transaction.
-  moveFieldSlot(params: AnyapiFieldSlotMove, options?: { transaction?: Knex.Transaction }): Promise<Record<string, unknown>>
+  moveFieldSlot(params: AnyapiFieldSlotMove, options?: AnyapiTransactionOptions): Promise<Record<string, unknown>>
   invalidateDescriptor(tenant: string, resource: string): void
 }
 
@@ -83,7 +83,7 @@ export interface AnyapiFieldSlotMove {
 }
 
 /** Change a stored field's `indexed` setting: run from a migration before registering the new declaration. */
-export function moveAnyApiFieldSlot(knex: Knex, params: AnyapiFieldSlotMove, options?: { transaction?: Knex.Transaction }): Promise<Record<string, unknown>>
+export function moveAnyApiFieldSlot(knex: Knex, params: AnyapiFieldSlotMove, options?: AnyapiTransactionOptions): Promise<Record<string, unknown>>
 
 /** Create or upgrade the canonical tables; counts only ever add slot columns. */
 export function ensureAnyApiSchema(knex: Knex, options?: AnyapiSchemaOptions): Promise<void>

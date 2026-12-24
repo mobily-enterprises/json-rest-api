@@ -7,6 +7,7 @@
 import { normalizeRows } from '../dbIntrospection.js'
 import { databaseFamily } from '../querying-writing/database-capabilities.js'
 import { RestApiUniqueViolationError } from '../../../../lib/rest-api-errors.js'
+import { causeChain } from '../../../../lib/error-context.js'
 
 export const UNIQUE_KEY_COUNT = 5
 export const UNIQUE_SCOPE_SLOTS = 3
@@ -267,7 +268,7 @@ export const readUniqueKeyMapping = (db, { tenant, resource, keyIndex }) =>
  * @param {any} error
  */
 export const violatedUniqueKey = (error) => {
-  for (let current = error, depth = 0; current && depth < 10; current = current.cause, depth++) {
+  for (const current of causeChain(error)) {
     const text = String(current.message ?? '')
     const match = (current.code === '23505' && /^any_records_unique_key_(\d+)$/.exec(String(current.constraint ?? ''))) ||
       ([1062, 1586].includes(current.errno) && /for key '(?:any_records\.)?any_records_unique_key_(\d+)'/.exec(text)) ||

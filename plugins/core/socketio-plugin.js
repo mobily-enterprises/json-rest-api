@@ -710,8 +710,9 @@ export const SocketIOPlugin = {
     const captureBeforeMerge = async ({ context }) => {
       const candidates = pendingChanges.get(context)
       if (!candidates || !context.mergedIds?.length) return
+      const shared = sharedMatches()
       for (const { subscription, before } of candidates) {
-        const matched = await matchingIds({ subscription, scopeName: context.scopeName, ids: context.mergedIds, transaction: context.transaction })
+        const matched = await shared(subscription, () => matchingIds({ subscription, scopeName: context.scopeName, ids: context.mergedIds, transaction: context.transaction }))
         for (const id of matched) before.add(id)
       }
     }

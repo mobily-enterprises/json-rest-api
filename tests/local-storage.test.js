@@ -20,16 +20,16 @@ function createFile (filename = 'photo.png') {
   }
 }
 
+beforeEach(async () => {
+  tempRoot = undefined
+  await createTempRoot()
+})
+
+afterEach(async () => {
+  if (tempRoot) await fs.rm(tempRoot, { recursive: true, force: true })
+})
+
 describe('LocalStorage path containment', () => {
-  beforeEach(async () => {
-    tempRoot = undefined
-    await createTempRoot()
-  })
-
-  afterEach(async () => {
-    if (tempRoot) await fs.rm(tempRoot, { recursive: true, force: true })
-  })
-
   it('rejects custom generated paths that escape to sibling directories', async () => {
     const directory = path.join(tempRoot, 'uploads')
     const evilDirectory = path.join(tempRoot, 'uploads_evil')
@@ -202,15 +202,6 @@ describe('LocalStorage path containment', () => {
 })
 
 describe('LocalStorage file names', () => {
-  beforeEach(async () => {
-    tempRoot = undefined
-    await createTempRoot()
-  })
-
-  afterEach(async () => {
-    if (tempRoot) await fs.rm(tempRoot, { recursive: true, force: true })
-  })
-
   it('applies allowedExtensions to an extension taken from the MIME type', async () => {
     const directory = path.join(tempRoot, 'uploads')
     for (const options of [{}, { preserveExtension: false }]) {

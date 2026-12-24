@@ -57,7 +57,7 @@ jobs:
             exit 1
           fi
           echo "Publishing json-rest-api ${version}"
-      # Publishes only a commit whose Verify workflow passed: every library, database and package job.
+      # Publishes only a commit whose Verify workflow passed: every library, database, example and package job.
       - name: Require a passing Verify run for this commit
         if: ${{ inputs.dry_run != true }}
         shell: bash

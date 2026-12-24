@@ -25,6 +25,15 @@ const moves = (tenant = 'migration_a') => [
   }
 ]
 
+// Declares the precision of the date slots on native databases; SQLite has none to set.
+const setDatePrecision = async (db, value) => {
+  if (databaseClient === 'better-sqlite3') return
+  // These fixture columns are nullable, have no defaults, and use Knex's default timezone type.
+  await db.schema.alterTable('any_records', table => {
+    for (let index = 1; index <= 5; index++) table.dateTime(`date_${index}`, { precision: value }).nullable().alter()
+  })
+}
+
 // This suite always tests canonical storage, including the runner's regular invocation.
 describe(`Existing AnyAPI temporal migration (${databaseClient}, canonical storage)`, () => {
   let database, db, api
@@ -36,16 +45,9 @@ describe(`Existing AnyAPI temporal migration (${databaseClient}, canonical stora
   after(async () => {
     try { await database?.close() } finally { if (db) storageMode.clearRegistry(db) }
   })
-  const precision = async value => {
-    if (databaseClient === 'better-sqlite3') return
-    // These fixture columns are nullable, have no defaults, and use Knex's default timezone type.
-    await db.schema.alterTable('any_records', table => {
-      for (let index = 1; index <= 5; index++) table.dateTime(`date_${index}`, { precision: value }).nullable().alter()
-    })
-  }
   beforeEach(async () => {
     await cleanTables(db, ['any_links', 'any_records'], { storage: 'knex' })
-    await precision(3)
+    await setDatePrecision(db, 3)
     await seedLegacyAnyApiTemporalData(db)
   })
   const read = table => applyDatabaseReadOptions(db(table).select().orderBy('id'))
@@ -77,7 +79,7 @@ describe(`Existing AnyAPI temporal migration (${databaseClient}, canonical stora
   })
 
   it('rejects fresh API initialization before rebinding an unmigrated resource', async () => {
-    await precision(6)
+    await setDatePrecision(db, 6)
     const original = await snapshot()
     const config = original.any_resource_configs.find(row => row.tenant_id === 'migration_a' && row.resource === 'events')
     await assert.rejects(createAnyApiTemporalMigrationApi(db), /temporal storage migration required/)
@@ -124,7 +126,7 @@ describe(`Existing AnyAPI temporal migration (${databaseClient}, canonical stora
       const beforeRows = await read('any_records')
       await migrate([...moves(), ...moves('migration_b')])
       if (databaseClient !== 'better-sqlite3') await assert.rejects(ensureAnyApiSchema(db), /temporal storage migration required/)
-      await precision(6)
+      await setDatePrecision(db, 6)
       await ensureAnyApiSchema(db)
       const withoutTargets = rows => rows.map(({ string_8: day, string_10: atTime, ...row }) => row)
       if (databaseClient === 'mysql2') {
@@ -252,7 +254,7 @@ describe(`Existing AnyAPI temporal migration (${databaseClient}, canonical stora
   })
 
   it('preserves microseconds already present in the old slot without driver Date conversion', async () => {
-    await precision(6)
+    await setDatePrecision(db, 6)
     const value = databaseClient === 'pg'
       ? '2000-01-01 12:34:56.123456Z'
       : databaseClient === 'mysql2' ? '2000-01-01 12:34:56.123456' : '12:34:56.123456'
@@ -290,11 +292,7 @@ describe(`AnyAPI temporal migration leaves free slots empty (${databaseClient}, 
     database = await createTestDatabase()
     db = database.knex
     for (const tenantId of ['migration_a', 'migration_b']) await createAnyApiTemporalMigrationApi(db, { tenantId })
-    if (databaseClient !== 'better-sqlite3') {
-      await db.schema.alterTable('any_records', table => {
-        for (let index = 1; index <= 5; index++) table.dateTime(`date_${index}`, { precision: 3 }).nullable().alter()
-      })
-    }
+    await setDatePrecision(db, 3)
     await seedLegacyAnyApiTemporalData(db)
   })
   after(async () => {
@@ -305,11 +303,7 @@ describe(`AnyAPI temporal migration leaves free slots empty (${databaseClient}, 
     const results = await db.transaction(trx => migrateAnyApiTemporalFields(trx, moves()))
     // The guide's last step, once the copies are verified.
     await db.transaction(trx => clearAnyApiTemporalSourceSlots(trx, results))
-    if (databaseClient !== 'better-sqlite3') {
-      await db.schema.alterTable('any_records', table => {
-        for (let index = 1; index <= 5; index++) table.dateTime(`date_${index}`, { precision: 6 }).nullable().alter()
-      })
-    }
+    await setDatePrecision(db, 6)
     await ensureAnyApiSchema(db)
     const api = await createAnyApiTemporalMigrationApi(db)
     assert.equal((await api.resources.events.get({ id: '1', format: 'plain' })).day, '2024-02-29')

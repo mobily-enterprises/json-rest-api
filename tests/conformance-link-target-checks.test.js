@@ -6,6 +6,7 @@ import { createConformanceFixture } from './fixtures/conformance.js'
 import { createLinkCheckApi } from './fixtures/api-configs.js'
 import { databaseClient } from './helpers/test-database.js'
 import { storageMode } from './helpers/storage-mode.js'
+import { causesOf } from './helpers/test-utils.js'
 
 // A write checks the targets its rows link to (belongs-to) with one statement
 // per target type: a scoped read of the targets' ids that also locks them.
@@ -18,8 +19,7 @@ const foreignKeyChecks = !storageMode.isAnyApi() && databaseClient !== 'better-s
 // The database's own foreign key error, anywhere in the error's cause chain:
 // PostgreSQL's SQLSTATE 23503, MySQL's and MariaDB's ER_NO_REFERENCED_ROW_2.
 const foreignKeyViolation = error => {
-  const chain = []
-  for (let current = error; current && !chain.includes(current); current = current.cause) chain.push(current)
+  const chain = causesOf(error)
   assert.ok(chain.some(current => ['23503', 'ER_NO_REFERENCED_ROW_2'].includes(current.code)),
     chain.map(current => `${current.name} ${current.code}: ${current.message}`).join(' <- '))
   return true

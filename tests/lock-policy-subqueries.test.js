@@ -6,6 +6,7 @@ import { lockConditionSubqueries } from '../plugins/core/lib/querying/subquery-l
 import { storageMode } from './helpers/storage-mode.js'
 import { databaseClient } from './helpers/test-database.js'
 import { connectionId, waitForLockWait } from './helpers/lock-wait.js'
+import { causesOf } from './helpers/test-utils.js'
 import { DECIDING_SELECTS, POLICY_SHAPES, asUser, createLockPolicyFixture } from './fixtures/lock-policy-api.js'
 
 // A lock read (lockByIds, lockWhere) decides which rows a caller may lock with
@@ -21,10 +22,7 @@ const ANY_LOCK = /for update|for share|for no key update|for key share|lock in s
 const SHARED_LOCK = /for share|lock in share mode/i
 const sharedLocks = sql => sql.split(isMysql ? 'lock in share mode' : 'for share').length - 1
 // An error, or one it was caused by, that matches.
-const causedBy = matches => error => {
-  for (let current = error; current; current = current.cause) if (matches(current)) return true
-  return false
-}
+const causedBy = matches => error => causesOf(error).some(matches)
 
 // Compiled SQL, without a connection.
 const compilers = { pg: knexLib({ client: 'pg' }), mysql: knexLib({ client: 'mysql2' }), sqlite: knexLib({ client: 'better-sqlite3', useNullAsDefault: true }) }

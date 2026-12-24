@@ -8,6 +8,7 @@ import { useStoragePlugin } from './fixtures/api-configs.js'
 import { NOWAIT_MYSQL_CODE } from './helpers/transaction-completion.js'
 import { storageMode } from './helpers/storage-mode.js'
 import { createTestDatabase, databaseClient } from './helpers/test-database.js'
+import { causesOf } from './helpers/test-utils.js'
 
 // A read-only view's forceIndex (MySQL and MariaDB): a locking read examines,
 // and so locks, every row its plan reaches, and a SELECT nested in a lock
@@ -225,9 +226,6 @@ describe(`A lock read nesting a hinted view locks only the owner's rows (${datab
   it('PostgreSQL and SQLite: a scoped query\'s forceIndex throws the TypeError, and the policy that calls it fails the lock read', { skip: isMysql && 'PostgreSQL and SQLite only' }, async () => {
     const { query } = await api.resources.fi_paths.scopedQuery({}, { scopeValues: { workspaceId: 'ws-a' } })
     assert.throws(() => query.forceIndex(OWNER_INDEX), { name: 'TypeError', message: /^forceIndex is MySQL and MariaDB only/ })
-    await assert.rejects(api.transaction(transaction => api.resources.fi_units.lockWhere({ transaction }, asCaller('scoped', true))), error => {
-      for (let current = error; current; current = current.cause) if (/^forceIndex is MySQL and MariaDB only/.test(current.message)) return true
-      return false
-    })
+    await assert.rejects(api.transaction(transaction => api.resources.fi_units.lockWhere({ transaction }, asCaller('scoped', true))), error => causesOf(error).some(current => /^forceIndex is MySQL and MariaDB only/.test(current.message)))
   })
 })

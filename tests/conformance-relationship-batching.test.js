@@ -196,6 +196,28 @@ describe('Relationship locks with database ID equality', () => {
     assert.equal(statements[1], statements[0])
   })
 
+  // MySQL and MariaDB plain reads keep the transaction's first snapshot; a
+  // locking read sees what another connection committed since, and so must the
+  // read that matches its rows' other spellings.
+  it('locks a target committed after the transaction\'s first plain read, given in another spelling', { skip: databaseClient === 'better-sqlite3' && 'needs a second connection' }, async () => {
+    await fixture.api.transaction(async transaction => {
+      assert.equal((await fixture.api.resources.groups.query({ transaction })).data.length, 0)
+      await seedRows('groups', [{ id: 'g9', name: 'g9' }])
+      assert.deepEqual(await lockRelationshipTargets(fixture.api, transaction, [{ type: 'groups', id: 'G9' }]), [{ type: 'groups', id: 'G9' }])
+    })
+  })
+
+  it('keeps a many-to-many edge committed after the transaction\'s first plain read, given in another spelling', { skip: databaseClient === 'better-sqlite3' && 'needs a second connection' }, async () => {
+    await seedRows('items', [{ id: 'owner', name: 'Owner' }])
+    await seedRows('groups', [{ id: 'g9', name: 'g9' }])
+    await fixture.api.transaction(async transaction => {
+      assert.equal((await fixture.api.resources.groups.query({ transaction })).data.length, 1)
+      await seedRows('memberships', [{ itemId: 'owner', groupId: 'g9' }])
+      await fixture.api.resources.items.postRelationship({ id: 'owner', relationshipName: 'groups', relationshipData: [{ type: 'groups', id: 'G9' }], transaction })
+    })
+    assert.equal(await fixture.count('memberships'), 1, 'the stored edge is not added twice')
+  })
+
   it('keeps 2 and 40 existing hasMany children given in another spelling with the same statements', async () => {
     const statements = await atTwoSizes(async size => {
       await seedRows('groups', [{ id: 'owner', name: 'Owner' }])

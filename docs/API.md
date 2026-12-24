@@ -2377,9 +2377,9 @@ identifiers, at most that same include limit per parent (whatever the
 strategy; `limit: null` or `false` lists all), first by id. It reads them in one
 query per relationship with a per-parent `ROW_NUMBER` window. A database without
 window functions reads every row instead and the list is cut the same way. A
-cut list keeps `links` and gets `meta: { hasMore: true, limit }`; in the plain
+cut list gets `meta: { hasMore: true, limit }` and `links` (`self`, `related`); in the plain
 format the record gets `_relationshipMeta: { <relationship>: { hasMore: true, limit } }`.
-`getRelationship` is never cut. `hasOne` linkage is unchanged. See
+`getRelationship` is never cut, and `hasOne` linkage is one identifier or `null`. See
 [has-many linkage](GUIDE/06-has-many.md).
 
 ## Configuration Options

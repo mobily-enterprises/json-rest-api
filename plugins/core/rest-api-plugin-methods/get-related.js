@@ -6,7 +6,7 @@ import { rejectRemovedOptions, resolveFormat } from '../lib/querying-writing/res
 import { transformJsonApiToSimplified } from '../lib/querying-writing/simplified-helpers.js'
 import { RestApiResourceError } from '../../../lib/rest-api-errors.js'
 import { getVisibleRelationshipParent, validateRequestedIncludes } from './common.js'
-import { findRelationshipDefinition } from '../lib/querying-writing/relationship-contracts.js'
+import { requireRelationshipDefinition } from '../lib/querying-writing/relationship-contracts.js'
 import { buildRelationshipUrl, buildJsonApiLink } from '../lib/querying/url-helpers.js'
 import { requireExistingResourceId } from '../lib/querying-writing/resource-id-normalization.js'
 import { queryConstraint } from '../lib/querying/query-constraint.js'
@@ -32,15 +32,7 @@ async function getRelatedDocument ({ params, context: callerContext, vars, helpe
   callerContext.db = callerContext.transaction || api.knex.instance
   const context = /** @type {RelationshipContext} */ (callerContext)
 
-  // Validate the relationship exists
-  const relDef = findRelationshipDefinition(context.schemaInfo, context.relationshipName)
-
-  if (!relDef) {
-    throw new RestApiResourceError(
-      `Relationship '${context.relationshipName}' not found on resource '${scopeName}'`,
-      { subtype: 'relationship_not_found' }
-    )
-  }
+  const relDef = requireRelationshipDefinition(context.schemaInfo, context.relationshipName, scopeName)
 
   await runHooks('checkPermissions')
   await runHooks('checkPermissionsGetRelated')

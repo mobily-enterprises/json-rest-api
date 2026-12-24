@@ -14,7 +14,7 @@ import { PositioningPlugin } from '../plugins/core/rest-api-positioning-plugin.j
 import { readOnlyQueryBuilder } from '../plugins/core/lib/querying/read-only-query.js'
 import { storageMode } from './helpers/storage-mode.js'
 import { databaseClient } from './helpers/test-database.js'
-import { cleanTables } from './helpers/test-utils.js'
+import { causesOf, cleanTables } from './helpers/test-utils.js'
 import { DATA_ACCESS_TABLES, createDataAccessFixture, seedLedger, workspaceA, workspaceB } from './fixtures/data-access-api.js'
 
 // Regression tests for the security review of many-row writes, scoped reads and locks.
@@ -267,14 +267,9 @@ describe(`Data-access hardening (${storageMode.mode})`, () => {
       await assert.rejects(labels.postMany({ data: [{ id: '2', name: 'urgent', color: 'black' }], onConflict: byName('merge') }, workspaceA()), isA(RestApiValidationError))
       const skipped = await labels.postMany({ data: [{ id: '2', name: 'urgent', color: 'black' }], returning: 'minimal', onConflict: byName('ignore') }, workspaceA())
       assert.deepEqual(skipped.data, [])
-      const primaryKeyClash = error => {
-        for (let reason = error; reason; reason = reason.cause) {
-          if (reason.code === 'SQLITE_CONSTRAINT_PRIMARYKEY') return true
-          if (reason.code === '23505' && /pkey/.test(reason.constraint)) return true
-          if (reason.code === 'ER_DUP_ENTRY' && /PRIMARY/.test(reason.sqlMessage)) return true
-        }
-        return false
-      }
+      const primaryKeyClash = error => causesOf(error).some(reason => reason.code === 'SQLITE_CONSTRAINT_PRIMARYKEY' ||
+        (reason.code === '23505' && /pkey/.test(reason.constraint)) ||
+        (reason.code === 'ER_DUP_ENTRY' && /PRIMARY/.test(reason.sqlMessage)))
       await assert.rejects(labels.postMany({ data: [{ id: '2', name: 'other', color: 'black' }], onConflict: byName('ignore') }, workspaceA()), primaryKeyClash)
       assert.deepEqual((await fixture.rows('da_labels')).map(row => [row.workspace_id, row.color]), [['ws-a', 'red'], ['ws-b', 'blue']])
     })
@@ -537,8 +532,10 @@ describe(`Data-access hardening (${storageMode.mode})`, () => {
       await resetAll()
       const entries = fixture.api.resources.da_entries
       const fake = { isRawInstance: true, sql: 'amount + 1' }
-      await assert.rejects(entries.patchMany({ data: [{ id: '1', amount: fake }] }, workspaceA()), isA(RestApiValidationError))
-      await assert.rejects(entries.postMany({ document: { data: [{ type: 'da_entries', attributes: { code: 'R', amount: fake, access_group: 'g1' } }] } }, workspaceA()), isA(RestApiValidationError))
+      // The guard's own refusal: the field's type check would refuse the object too.
+      const fakeRaw = error => isA(RestApiValidationError)(error) && /Field 'amount' holds an object that is not a Knex raw value/.test(cause(error).message)
+      await assert.rejects(entries.patchMany({ data: [{ id: '1', amount: fake }] }, workspaceA()), fakeRaw)
+      await assert.rejects(entries.postMany({ document: { data: [{ type: 'da_entries', attributes: { code: 'R', amount: fake, access_group: 'g1' } }] } }, workspaceA()), fakeRaw)
     })
 
     it('patches and deletes every visible row only when asked with all: true', async () => {

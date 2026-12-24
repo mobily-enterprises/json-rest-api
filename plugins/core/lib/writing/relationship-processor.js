@@ -55,11 +55,14 @@ export const targetKey = (type, id) => `${type}\u0000${String(id)}`
  * @param {any} db - Knex instance or transaction
  * @param {string} type
  * @param {unknown[]} ids
+ * @param {{ lock?: { exclusive?: boolean, keyShare?: boolean } }} [options] - lock: the lock the
+ *   targets were read with, which the spelling read takes too (see storedSpellings)
  * @returns {Promise<Array<string | undefined>>}
  */
-export const storedTargetIds = (api, db, type, ids) => {
+export const storedTargetIds = (api, db, type, ids, { lock } = {}) => {
   const adapter = api.knex.helpers.getStorageAdapter(type)
-  return storedSpellings(db, () => adapter.buildBaseQuery({ transaction: db }), adapter.getIdColumn(), ids.map(id => adapter.translateFilterValue('id', id)))
+  return storedSpellings(db, () => adapter.buildBaseQuery({ transaction: db }), adapter.getIdColumn(), ids.map(id => adapter.translateFilterValue('id', id)),
+    lock ? { lock: query => lockTargetRows(query, lock, db) } : {})
 }
 
 /**
@@ -82,7 +85,11 @@ export const lockRelationshipTargets = async (api, transaction, identifiers, { e
   const resolved = []
   const resources = new Map()
   for (const { type, id } of identifiers) {
-    if (!resources.has(type)) resources.set(type, { adapter: api.knex.helpers.getStorageAdapter(type), seen: new Set(), resolved: new Set(), group: [], found: new Set() })
+    if (!resources.has(type)) {
+      resources.set(type, {
+        adapter: api.knex.helpers.getStorageAdapter(type), lock: { exclusive: isExclusive(type), keyShare }, seen: new Set(), resolved: new Set(), group: [], found: new Set()
+      })
+    }
     const { adapter, seen, group } = resources.get(type)
     const value = adapter.translateFilterValue('id', id)
     if (seen.has(String(value))) continue
@@ -98,9 +105,8 @@ export const lockRelationshipTargets = async (api, transaction, identifiers, { e
   // MariaDB each reads through the primary key, so it holds the targets alone
   // (see readByPrimaryKey).
   const checks = transactionChecks(transaction)
-  for (const [type, { adapter, group, found }] of [...resources].sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0)) {
+  for (const [, { adapter, lock, group, found }] of [...resources].sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0)) {
     const idColumn = adapter.getIdColumn()
-    const lock = { exclusive: isExclusive(type), keyShare }
     const query = adapter.buildBaseQuery({ transaction }).modify(whereInIdentifiers, idColumn, group.map(target => target.value))
     // The transaction's own earlier lock of these rows, at this strength or a
     // stronger one, answers when nothing sent since could have changed it.
@@ -122,10 +128,10 @@ export const lockRelationshipTargets = async (api, transaction, identifiers, { e
   // locked row (under the column's collation) or missing; the database matches
   // them in one statement per type.
   const respellings = new Map()
-  for (const [type, { group, found }] of resources) {
+  for (const [type, { lock, group, found }] of resources) {
     const unmatched = group.filter(target => !found.has(String(target.value)))
     if (!unmatched.length) continue
-    const stored = found.size ? await storedTargetIds(api, transaction, type, unmatched.map(target => target.id)) : []
+    const stored = found.size ? await storedTargetIds(api, transaction, type, unmatched.map(target => target.id), { lock }) : []
     unmatched.forEach((target, position) => respellings.set(target, found.has(stored[position]) ? stored[position] : undefined))
   }
   for (const target of targets) {

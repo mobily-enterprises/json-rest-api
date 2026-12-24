@@ -239,8 +239,10 @@ export const validateCompleteReplacePayload = ({
   // stored record shows as the relationship, not as attributes. Input that
   // names those fields as attributes is refused as such later.
   for (const [name, relationship] of Object.entries(schemaInfo.schemaRelationships || {})) {
-    const fields = relationship?.belongsToPolymorphic ? [relationship.belongsToPolymorphic.typeField, relationship.belongsToPolymorphic.idField] : []
-    if (!fields.length || fields.some(field => Object.hasOwn(belongsToUpdates, field) || Object.hasOwn(originalInputAttributes, field))) continue
+    const polymorphic = relationship?.belongsToPolymorphic
+    if (!polymorphic) continue
+    const fields = [polymorphic.typeField, polymorphic.idField]
+    if (fields.some(field => Object.hasOwn(belongsToUpdates, field) || Object.hasOwn(originalInputAttributes, field))) continue
     if (context.minimalRecord?.relationships?.[name]?.data) {
       missingFields.push({
         field: `data.relationships.${name}.data`,

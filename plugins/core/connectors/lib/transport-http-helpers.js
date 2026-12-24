@@ -4,7 +4,7 @@ import {
   REST_API_INCLUDE_ERROR_CODE,
   REST_API_TEMPORAL_DATA_ERROR_CODE
 } from '../../../../lib/rest-api-errors.js'
-import { isRestApiError } from '../../../../lib/error-context.js'
+import { causeChain, isRestApiError } from '../../../../lib/error-context.js'
 import { parse as parseContentType } from 'content-type'
 import vary from 'vary'
 
@@ -39,15 +39,14 @@ export function getHttpDiagnosticError (error) {
  * @param {unknown} error
  */
 function databaseFailure (error) {
-  let current = error
-  for (let depth = 0; current && typeof current === 'object' && depth < 10; depth++) {
+  for (const current of causeChain(error)) {
+    if (typeof current !== 'object') break
     if (!isRestApiError(current)) {
-      const { sqlState, sqlMessage, errno, severity, code } = /** @type {any} */ (current)
+      const { sqlState, sqlMessage, errno, severity, code } = current
       // mysql2 (and socket) errors, pg errors, and better-sqlite3 or sqlite3 errors.
       if (typeof sqlState === 'string' || typeof sqlMessage === 'string' || typeof errno === 'number' ||
         typeof severity === 'string' || /^SQLITE_/.test(String(code ?? ''))) return current
     }
-    current = /** @type {any} */ (current).cause
   }
 }
 
@@ -138,15 +137,15 @@ export function determineResponseStatus (method, result) {
 // Violation fields are dotted input paths: `data.…` and `document.…` name a
 // document member, the rest a query parameter.
 const QUERY_PARAMETERS = { filters: 'filter', fields: 'fields', include: 'include', page: 'page', sort: 'sort' }
-const escapePointerSegment = segment => segment.replaceAll('~', '~0').replaceAll('/', '~1')
+const toPointer = segments => segments.map(segment => `/${segment.replaceAll('~', '~0').replaceAll('/', '~1')}`).join('')
 
 /** @param {unknown} field @returns {{ source?: { pointer: string } | { parameter: string } }} */
 function violationSource (field) {
   if (typeof field !== 'string' || field === '') return {}
   const segments = field.split('.')
   if (segments[0] === 'queryParams') segments.shift()
-  if (segments[0] === 'data') return { source: { pointer: `/${segments.map(escapePointerSegment).join('/')}` } }
-  if (segments[0] === 'document') return { source: { pointer: segments.slice(1).map(segment => `/${escapePointerSegment(segment)}`).join('') } }
+  if (segments[0] === 'data') return { source: { pointer: toPointer(segments) } }
+  if (segments[0] === 'document') return { source: { pointer: toPointer(segments.slice(1)) } }
   const parameter = Object.hasOwn(QUERY_PARAMETERS, segments[0]) ? QUERY_PARAMETERS[segments[0]] : undefined
   return parameter ? { source: { parameter: `${parameter}${segments.slice(1).map(segment => `[${segment}]`).join('')}` } } : {}
 }

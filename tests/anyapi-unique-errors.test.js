@@ -4,16 +4,15 @@ import { createServer } from 'node:http'
 import { once } from 'node:events'
 import express from 'express'
 import { createTestDatabase, databaseClient } from './helpers/test-database.js'
-import { createJsonApiDocument } from './helpers/test-utils.js'
+import { causesOf, createJsonApiDocument } from './helpers/test-utils.js'
 import { storageMode } from './helpers/storage-mode.js'
 import { createUniqueFieldsApi } from './fixtures/api-configs.js'
 import { RestApiBulkWriteUnsupportedError, RestApiUniqueViolationError } from '../index.js'
 
 const cause = error => error?.cause ?? error
 // The refusal however many write errors wrap it; each copies its code and details.
-const innermost = error => error?.cause ? innermost(error.cause) : error
 const violation = (field, value) => error => {
-  const refusal = innermost(error)
+  const refusal = causesOf(error).at(-1)
   assert.equal(error.details?.field, field)
   assert.ok(refusal instanceof RestApiUniqueViolationError, `${error?.name}: ${error?.message}`)
   assert.equal(error.code, 'REST_API_UNIQUE_VIOLATION')
@@ -57,6 +56,13 @@ describe(`AnyAPI unique violations (${databaseClient})`, () => {
     await assert.rejects(api.resources.contacts.patch({
       id: old.data.id, document: { data: { type: 'contacts', id: old.data.id, attributes: { obsolete_at: null } } }
     }), violation('email', 'cy@example.com'))
+    // A date slot's stored value, as a read returns it.
+    const met = await post({ met_at: '2026-03-01T10:20:30.123Z', obsolete_at: '2026-01-01T00:00:00.000Z' })
+    await post({ met_at: '2026-03-01T10:20:30.123Z' })
+    const metAt = (await api.resources.contacts.get({ id: met.data.id })).data.attributes.met_at
+    await assert.rejects(api.resources.contacts.patch({
+      id: met.data.id, document: { data: { type: 'contacts', id: met.data.id, attributes: { obsolete_at: null } } }
+    }), violation('met_at', metAt))
 
     // Many rows: the value when one row names the field, otherwise none.
     await assert.rejects(api.resources.contacts.postMany({ data: [{ phone: '1' }, { email: 'ann@example.com' }] }), violation('email', 'ann@example.com'))

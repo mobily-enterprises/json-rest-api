@@ -5,7 +5,7 @@ import { serializableTransaction } from '../../../../lib/knex-transaction.js'
 import { cloneRequestHeaders } from './request-helpers.js'
 import { RestApiPreconditionFailedError, RestApiValidationError, RestApiWriteError } from '../../../../lib/rest-api-errors.js'
 import { createStrongEntityTag, matchesIfMatch, parseIfMatch } from './http-validators.js'
-import { getOperationDiagnosticContext, getWriteOutcome, isRestApiError, wrapWriteError } from '../../../../lib/error-context.js'
+import { causeChain, getOperationDiagnosticContext, getWriteOutcome, isRestApiError, wrapWriteError } from '../../../../lib/error-context.js'
 import { createEnhancedLogger } from '../../../../lib/enhanced-logger.js'
 import {
   determineResponseStatus,
@@ -173,7 +173,7 @@ const SERIALIZATION_FAILURE_ERRNOS = new Set([1020, 1213])
  */
 function asLostRace (error, target) {
   if (error?.transactionOutcome === 'committed') return error
-  for (let current = error, depth = 0; current && depth < 10; current = current.cause, depth++) {
+  for (const current of causeChain(error)) {
     const code = String(current.code ?? '')
     if (SERIALIZATION_FAILURE_CODES.has(code) || SERIALIZATION_FAILURE_ERRNOS.has(current.errno) || code.startsWith('SQLITE_BUSY')) {
       const failure = new RestApiPreconditionFailedError(target)

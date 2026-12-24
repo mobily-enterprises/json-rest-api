@@ -4,16 +4,15 @@ import express from 'express'
 import request from 'supertest'
 import { createConformanceFixture } from './fixtures/conformance.js'
 import { createDeclaredUniqueApi } from './fixtures/api-configs.js'
-import { createJsonApiDocument } from './helpers/test-utils.js'
+import { causesOf, createJsonApiDocument } from './helpers/test-utils.js'
 import { storageMode } from './helpers/storage-mode.js'
 import { RestApiUniqueViolationError } from '../index.js'
 
 // The refusal however many write errors wrap it; each copies its code and details.
-const innermost = error => error?.cause ? innermost(error.cause) : error
 const violation = field => error => {
   assert.equal(error.code, 'REST_API_UNIQUE_VIOLATION', `${error?.name}: ${error?.message}`)
   assert.equal(error.details?.field, field)
-  const refusal = innermost(error)
+  const refusal = causesOf(error).at(-1)
   assert.ok(refusal instanceof RestApiUniqueViolationError, `${refusal?.name}: ${refusal?.message}`)
   assert.equal(refusal.subtype, 'conflict')
   assert.equal(refusal.details.resourceType, 'badges')
@@ -69,7 +68,7 @@ describe(`Declared unique fields (${storageMode.mode})`, () => {
       await post({ code: 'A1', label: 'gold' })
       await assert.rejects(post({ code: 'B2', label: 'gold' }), error => {
         assert.notEqual(error.code, 'REST_API_UNIQUE_VIOLATION')
-        assert.ok(['23505', 'ER_DUP_ENTRY', 'SQLITE_CONSTRAINT_UNIQUE'].includes(innermost(error).code), `${error.name}: ${error.message}`)
+        assert.ok(['23505', 'ER_DUP_ENTRY', 'SQLITE_CONSTRAINT_UNIQUE'].includes(causesOf(error).at(-1).code), `${error.name}: ${error.message}`)
         return true
       })
     } finally {

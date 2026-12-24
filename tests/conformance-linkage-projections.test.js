@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { createConformanceFixture } from './fixtures/conformance.js'
 import { seedStorageAdapterRecords } from './fixtures/api-configs.js'
 import { storageMode } from './helpers/storage-mode.js'
+import { causesOf } from './helpers/test-utils.js'
 import { createStorageAdapter } from '../plugins/core/lib/storage/storage-adapter.js'
 
 describe(`Reverse linkage row width (${storageMode.mode})`, () => {
@@ -115,10 +116,7 @@ describe(`Reverse linkage row width (${storageMode.mode})`, () => {
 
   it('propagates a linkage filter failure without returning partial results', async () => {
     const failure = new Error('Linkage filter failed')
-    await assert.rejects(read('get', 'jsonapi', undefined, { linkageFailure: failure }), error => {
-      while (error && error !== failure) error = error.cause
-      return error === failure
-    })
+    await assert.rejects(read('get', 'jsonapi', undefined, { linkageFailure: failure }), error => causesOf(error).includes(failure))
     check(await read('get', 'jsonapi'), 'get', 'jsonapi')
   })
 })

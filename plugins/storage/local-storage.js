@@ -65,7 +65,8 @@ export class LocalStorage {
     let basename, extension
 
     // Extract and validate extension
-    const originalExt = path.extname(file.filename).toLowerCase()
+    const filenameExt = path.extname(file.filename)
+    const originalExt = filenameExt.toLowerCase()
     if (this.preserveExtension && originalExt) {
       extension = originalExt
     } else {
@@ -92,7 +93,7 @@ export class LocalStorage {
       case 'original':
         // Sanitized original filename
         basename = this.sanitizeFilename(
-          path.basename(file.filename, path.extname(file.filename))
+          path.basename(file.filename, filenameExt)
         )
         break
 

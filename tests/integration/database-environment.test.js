@@ -103,10 +103,14 @@ describe(`Disposable database (${databaseClient}, ${storageMode.mode})`, () => {
         reading.catch(() => {})
       } finally { release() }
       await writing
-      assert.equal(typeof Number((await reading).count), 'number')
+      // A server's second connection may read before the commit.
+      const count = Number((await reading).count)
+      assert.ok(count === 0 || count === 1, `pool_probe count ${count}`)
       if (databaseClient === 'better-sqlite3') {
         // Each connection to ':memory:' opens an empty database, so there is only one, and it is never reaped.
         assert.deepEqual([knex.client.pool.min, knex.client.pool.max], [1, 1])
+        // The read waited for that connection, so it sees the committed row.
+        assert.equal(count, 1)
       }
     } finally { await database.close() }
   })

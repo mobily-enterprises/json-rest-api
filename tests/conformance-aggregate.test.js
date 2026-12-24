@@ -362,14 +362,16 @@ describe(`Resource aggregates (${storageMode.mode})`, () => {
     assert.deepEqual(result.data, [{ internal: 3 * sales.length }])
   })
 
-  // The aggregate statements an operation sends: those naming the first measure.
-  const aggregateStatements = async (run) => {
+  // The statements an operation sends, or those whose SQL matches `pattern`.
+  const statementsDuring = async (run, pattern) => {
     const statements = []
-    const listener = query => { if (/ as ["`]m0["`]/.test(query.sql)) statements.push(query) }
+    const listener = query => { if (!pattern || pattern.test(query.sql)) statements.push(query) }
     fixture.knex.on('query', listener)
     try { await run() } finally { fixture.knex.off('query', listener) }
     return statements
   }
+  // The aggregate statements an operation sends: those naming the first measure.
+  const aggregateStatements = run => statementsDuring(run, / as ["`]m0["`]/)
 
   it('answers alike whether its filters join another table or not, under row policies and ownership', async () => {
     // A filter on the customer's name joins customers, so the aggregate groups the rows whose
@@ -481,14 +483,6 @@ describe(`Resource aggregates (${storageMode.mode})`, () => {
     assert.deepEqual(many, few, `rows read beside 500 other rows: ${few.read}; beside 5,000: ${many.read}`)
   })
 
-  // Every statement an operation sends.
-  const statementsDuring = async (run) => {
-    const sql = []
-    const listener = query => sql.push(query.sql)
-    fixture.knex.on('query', listener)
-    try { return { result: await run(), sql } } finally { fixture.knex.off('query', listener) }
-  }
-
   it('totals a product of fields in one statement, however many rows it multiplies', async () => {
     let next = 1000
     const written = []
@@ -510,7 +504,8 @@ describe(`Resource aggregates (${storageMode.mode})`, () => {
     // A product with a decimal factor keeps the database's exact value: a string where the column is DECIMAL or NUMERIC.
     const exactDecimals = !storageMode.isAnyApi() && databaseClient !== 'better-sqlite3'
     const measure = async () => {
-      const { result, sql } = await statementsDuring(() => aggregate({ measures, queryParams: { filters: { region: 'west' } } }))
+      let result
+      const sql = (await statementsDuring(async () => { result = await aggregate({ measures, queryParams: { filters: { region: 'west' } } }) })).map(query => query.sql)
       const [{ priced, ...numbers }] = result.data
       const closed = written.filter(row => row.closed)
       const value = sum(written.map(row => row.units * row.amount))

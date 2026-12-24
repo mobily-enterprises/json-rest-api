@@ -4,7 +4,7 @@
  * } from './lifecycle-types.js' */
 import { rejectRemovedOptions, resolveFormat } from '../lib/querying-writing/response-options.js'
 import { RestApiResourceError } from '../../../lib/rest-api-errors.js'
-import { findRelationshipDefinition } from '../lib/querying-writing/relationship-contracts.js'
+import { requireRelationshipDefinition } from '../lib/querying-writing/relationship-contracts.js'
 import { buildRelationshipUrl } from '../lib/querying/url-helpers.js'
 import { requireExistingResourceId } from '../lib/querying-writing/resource-id-normalization.js'
 import { linkageOf } from '../lib/querying/query-constraint.js'
@@ -31,15 +31,7 @@ export default async function getRelationshipMethod ({ params, context: callerCo
   callerContext.db = callerContext.transaction || api.knex.instance
   const context = /** @type {RelationshipContext} */ (callerContext)
 
-  // Validate the relationship exists
-  const relDef = findRelationshipDefinition(context.schemaInfo, context.relationshipName)
-
-  if (!relDef) {
-    throw new RestApiResourceError(
-      `Relationship '${context.relationshipName}' not found on resource '${scopeName}'`,
-      { subtype: 'relationship_not_found' }
-    )
-  }
+  const relDef = requireRelationshipDefinition(context.schemaInfo, context.relationshipName, scopeName)
 
   // Check permissions
   await runHooks('checkPermissions')

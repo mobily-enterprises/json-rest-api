@@ -6,7 +6,7 @@ import { lockRelationshipParent } from '../lib/writing/relationship-processor.js
 import { advanceResourceVersion } from '../lib/writing/resource-version.js'
 import { beginWriteTransaction } from '../../../lib/error-context.js'
 import { rejectRemovedOptions, resolveFormat } from '../lib/querying-writing/response-options.js'
-import { findRelationshipDefinition } from '../lib/querying-writing/relationship-contracts.js'
+import { requireRelationshipDefinition } from '../lib/querying-writing/relationship-contracts.js'
 import { RestApiResourceError, RestApiValidationError } from '../../../lib/rest-api-errors.js'
 import {
   commitOwnedTransaction,
@@ -69,13 +69,7 @@ export default async function deleteRelationshipMethod ({ params, context: calle
 
   try {
     // Validate
-    const relDef = findRelationshipDefinition(context.schemaInfo, context.relationshipName)
-    if (!relDef) {
-      throw new RestApiResourceError(
-        `Relationship '${context.relationshipName}' not found on resource '${scopeName}'`,
-        { subtype: 'relationship_not_found' }
-      )
-    }
+    const relDef = requireRelationshipDefinition(context.schemaInfo, context.relationshipName, scopeName)
 
     if (relDef.type !== 'hasMany' && relDef.type !== 'manyToMany') {
       throw new RestApiValidationError(

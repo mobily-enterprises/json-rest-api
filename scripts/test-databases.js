@@ -53,7 +53,7 @@ const files = requestedFiles.length
   : selected === 'redis'
     ? ['tests/integration/socketio-lifecycle.test.js', 'tests/integration/socketio-redis.test.js']
     : ['scripts/measure-query-baseline.js', 'tests/integration/database-environment.test.js', ...await databaseTests()]
-// --list prints the files a run would take, as `jskit test --list` does, and runs nothing.
+// --list prints the files a run would take and their count, and starts no database.
 if (listing) {
   for (const file of files) console.log(file)
   console.log(`Total: ${files.length} file(s)`)

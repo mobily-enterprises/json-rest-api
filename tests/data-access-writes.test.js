@@ -16,6 +16,7 @@ import { storageMode } from './helpers/storage-mode.js'
 import { createTestDatabase, databaseClient } from './helpers/test-database.js'
 import { holdManagedTransaction } from './helpers/transaction-completion.js'
 import { connectionId, waitForLockWait } from './helpers/lock-wait.js'
+import { causesOf } from './helpers/test-utils.js'
 import { createDataAccessFixture, seedLedger, workspaceA, workspaceB } from './fixtures/data-access-api.js'
 import { createLockVersionDeclarationApi } from './fixtures/api-configs.js'
 
@@ -267,12 +268,7 @@ describe(`Many-row writes (${storageMode.mode})`, () => {
         }, workspaceA())
         assert.deepEqual(ignored.data.map(item => String(item.id)), ['8'])
         // Row 1's id under other keys, and another workspace's row 2's: a duplicate each, never skipped.
-        const duplicate = (error) => {
-          for (let cause = error; cause; cause = cause.cause) {
-            if (['23505', 'ER_DUP_ENTRY', 'SQLITE_CONSTRAINT_PRIMARYKEY', 'SQLITE_CONSTRAINT_UNIQUE'].includes(cause.code)) return true
-          }
-          return false
-        }
+        const duplicate = error => causesOf(error).some(cause => ['23505', 'ER_DUP_ENTRY', 'SQLITE_CONSTRAINT_PRIMARYKEY', 'SQLITE_CONSTRAINT_UNIQUE'].includes(cause.code))
         for (const id of ['1', '2']) {
           await assert.rejects(labels.postMany({ data: [{ id, name: 'other', color: 'white' }], onConflict: byName('ignore') }, workspaceA()), duplicate, id)
         }

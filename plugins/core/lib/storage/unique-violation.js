@@ -1,7 +1,9 @@
 import { RestApiUniqueViolationError, RestApiWriteError } from '../../../../lib/rest-api-errors.js'
+import { causeChain } from '../../../../lib/error-context.js'
 
 /**
- * The value a write gave `field`: from its one input record that names it, otherwise null.
+ * Whether a write's input records name `field` (`named`), and the value its
+ * one record that names it gave (`value`), otherwise null.
  * @param {any} params
  * @param {string | undefined} field
  */
@@ -45,7 +47,7 @@ export function violatedUniqueField (error, schemaInfo, adapter) {
   if (!fieldsByColumn.size) return undefined
   const table = adapter.getTableName()
   const relation = table.split('.').pop()
-  for (let current = error, depth = 0; current && depth < 10; current = current.cause, depth++) {
+  for (const current of causeChain(error)) {
     const text = String(current.message ?? '')
     let column
     if (current.code === '23505' && current.table === relation) {

@@ -12,6 +12,13 @@ export function assertWriteFailure (error, options = {}) {
   return true
 }
 
+/** `error` and each error it was caused by, in order, stopping before a repeat. */
+export function causesOf (error) {
+  const chain = []
+  for (let current = error; current && !chain.includes(current); current = current.cause) chain.push(current)
+  return chain
+}
+
 /**
  * Validates that a response follows JSON:API structure
  */

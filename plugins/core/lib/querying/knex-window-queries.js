@@ -38,8 +38,9 @@ export function includeLimitFor (scopeName, scopes, includeConfig = {}) {
 export function limitRowsPerParent (query, { db, columns, parentColumn, orderColumn, limit, windowFunctions }) {
   if (windowFunctions === false) return query.orderBy(orderColumn)
   query.select(db.raw('ROW_NUMBER() OVER (PARTITION BY ?? ORDER BY ?? ASC) as ??', [parentColumn, orderColumn, ROW_NUMBER_KEY]))
-  return db.select(columns.map(column => `_limited_per_parent.${column}`)).from(query.as('_limited_per_parent'))
-    .where(`_limited_per_parent.${ROW_NUMBER_KEY}`, '<=', limit).orderBy(`_limited_per_parent.${ROW_NUMBER_KEY}`)
+  // The outer SELECT is the one that runs, so it takes the read options (bigint and date handling) itself.
+  return applyDatabaseReadOptions(db.select(columns.map(column => `_limited_per_parent.${column}`)).from(query.as('_limited_per_parent'))
+    .where(`_limited_per_parent.${ROW_NUMBER_KEY}`, '<=', limit).orderBy(`_limited_per_parent.${ROW_NUMBER_KEY}`))
 }
 
 // Apply ordering and limits after target/pivot visibility has constrained the query.

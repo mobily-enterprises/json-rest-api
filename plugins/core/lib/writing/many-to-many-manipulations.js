@@ -101,10 +101,10 @@ const insertMissingPivotRecords = async (trx, { tableName, idColumn, foreignKey,
     // The requested IDs are distinct database identities, so only a stored row
     // that matched none of them as written can be another ID's spelling under
     // the column's collation; without one, every other ID is new. The rows are
-    // locked above; one statement matches the spellings.
+    // locked above; one statement, read with the same lock, matches the spellings.
     const unmatched = batch.filter(id => !existingIds.has(id))
     const stored = respelled && unmatched.length
-      ? await storedSpellings(trx, () => trx(tableName).where(foreignKey, resourceId), otherKey, unmatched)
+      ? await storedSpellings(trx, () => trx(tableName).where(foreignKey, resourceId), otherKey, unmatched, { lock: query => query.forUpdate() })
       : []
     const toAdd = unmatched.filter((_id, position) => stored[position] === undefined)
       .map(id => ({ [foreignKey]: resourceId, [otherKey]: id }))

@@ -13,6 +13,7 @@ import { databaseClient } from './helpers/test-database.js'
 import { connectionId, waitForLockWait } from './helpers/lock-wait.js'
 import { NOWAIT_MYSQL_CODE, holdManagedTransaction } from './helpers/transaction-completion.js'
 import { createDataAccessFixture, seedLedger, workspaceA, workspaceB } from './fixtures/data-access-api.js'
+import { causesOf } from './helpers/test-utils.js'
 
 const cause = error => error?.cause ?? error
 const isA = Class => error => cause(error) instanceof Class
@@ -643,8 +644,10 @@ describe(`Row locks and claims (${storageMode.mode})`, { skip: tableOnly }, () =
     const named = transaction => entries.patchWhere({ filters: { code: 'E1', accountName: 'A visible' }, data: { amount: 999 }, returning: 'count', transaction }, workspaceA())
     if (isMysql) {
       // The write and the transaction around it each wrap the refusal.
-      const root = error => error?.cause ? root(error.cause) : error
-      const refused = error => root(error) instanceof RestApiValidationError && root(error).details.violations.some(violation => violation.rule === 'selection_cross_table')
+      const refused = error => {
+        const root = causesOf(error).at(-1)
+        return root instanceof RestApiValidationError && root.details.violations.some(violation => violation.rule === 'selection_cross_table')
+      }
       // Refused whatever the data: also when no row matches.
       for (const write of [
         named,

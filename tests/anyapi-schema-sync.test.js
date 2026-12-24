@@ -4,7 +4,7 @@ import { once } from 'node:events'
 import { createServer } from 'node:http'
 import express from 'express'
 import { createTestDatabase, databaseClient } from './helpers/test-database.js'
-import { createJsonApiDocument, createRelationship, resourceIdentifier } from './helpers/test-utils.js'
+import { causesOf, createJsonApiDocument, createRelationship, createToManyRelationship, resourceIdentifier } from './helpers/test-utils.js'
 import { storageMode } from './helpers/storage-mode.js'
 import { createAnyApiFieldEvolutionApi } from './fixtures/api-configs.js'
 import { AnyapiRegistry } from '../plugins/core/lib/anyapi/anyapi-registry.js'
@@ -35,8 +35,7 @@ const versionOf = async (knex, resource = 'items') => Number((await knex('any_re
 const post = (api, attributes) => api.resources.items.post({ document: createJsonApiDocument('items', attributes) })
 // A validation refusal of `field` as an attribute the server does not know.
 const refusesUnknownAttribute = field => error => {
-  const chain = []
-  for (let current = error; current && !chain.includes(current); current = current.cause) chain.push(current)
+  const chain = causesOf(error)
   assert.ok(chain.some(current => current.code === 'REST_API_VALIDATION' &&
     current.details?.violations?.some(violation => violation.field === `data.attributes.${field}`)),
   chain.map(current => `${current.name} ${current.code}: ${current.message} ${JSON.stringify(current.details)}`).join(' <- '))
@@ -155,6 +154,22 @@ syncCase('runtime fields whose callbacks no code supplies are hidden, not served
 
   const declared = await server(knex, { fields: { coded: { type: 'string', nullable: true, storage: { serialize } } } })
   assert.equal((await declared.resources.items.get({ id: created.data.id })).data.attributes.coded, 'stored:secret')
+})
+
+syncCase('a sortable list whose fields are all hidden still refuses every other sort', async (knex) => {
+  const first = await server(knex)
+  await first.resources.items.addKnexFields({
+    fields: { coded: { type: 'string', nullable: true, storage: { serialize: value => value == null ? null : `stored:${value}` } } }
+  })
+  await post(first, { name: 'Value', coded: 'secret' })
+
+  const restarted = await server(knex, { sortableFields: ['coded'] })
+  await assert.rejects(restarted.resources.items.query({ queryParams: { sort: ['name'] } }), error => {
+    assert.equal(error.code, 'REST_API_VALIDATION', error.message)
+    assert.match(error.message, /Field 'name' is not sortable/)
+    return true
+  })
+  assert.equal((await restarted.resources.items.query({ queryParams: { sort: ['-id'] } })).data.length, 1)
 })
 
 syncCase('another server reloads a runtime field with its search schema', async (knex) => {
@@ -289,7 +304,7 @@ syncCase('a stored resource loads with its polymorphic, hasMany, many-to-many an
   const tag = await create('tags', { name: 'Tag' })
   const item = await create('items', { name: 'Item' }, {
     group: createRelationship(resourceIdentifier('groups', group.data.id)),
-    tags: createRelationship([resourceIdentifier('tags', tag.data.id)])
+    tags: createToManyRelationship([resourceIdentifier('tags', tag.data.id)])
   })
   const note = await create('notes', { body: 'About the item' }, { subject: createRelationship(resourceIdentifier('items', item.data.id)) })
 

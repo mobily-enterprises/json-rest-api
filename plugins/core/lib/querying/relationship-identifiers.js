@@ -37,7 +37,7 @@ export const cappedLinkage = (linkage, limit, { context, scope, scopeName, id, r
  * Loads relationship identifiers for all hasMany, hasOne and manyToMany relationships without fetching full related records.
  *
  * ## Purpose
- * This function ensures that all hasMany relationships (one-to-many, many-to-many, and polymorphic)
+ * This function ensures that hasMany (one-to-many and polymorphic), hasOne and manyToMany relationships
  * always return resource identifiers in the JSON:API response, even when the related resources
  * are not included via the ?include parameter.
  *
@@ -58,7 +58,7 @@ export const cappedLinkage = (linkage, limit, { context, scope, scopeName, id, r
  * - Lists at most the relationship's include limit per parent (includeLimitFor), first by id,
  *   reading one row more to tell a cut list (meta.hasMore); getRelationship (linkageOf) reads all
  * - Populates the relationship data with resource identifiers: `{ type: 'resource', id: '123' }`
- * - Handles all relationship types: one-to-many, many-to-many, and polymorphic
+ * - Handles one-to-many, one-to-one, many-to-many and polymorphic relationships
  * - Works for both JSON:API and simplified modes (transformation happens elsewhere)
  *
  * ## When it runs
@@ -93,7 +93,7 @@ export const loadRelationshipIdentifiers = async (records, scopeName, scopes, kn
     return { query: limitRowsPerParent(query, { db: knex, columns, parentColumn, orderColumn, limit: limit + 1, windowFunctions: capabilities?.windowFunctions }), limit }
   }
 
-  // Process each reverse relationship
+  // Process each hasMany, hasOne and manyToMany relationship
   for (const [relName, relDef] of Object.entries(relationships)) {
     const reverse = relDef.type === 'hasMany' || relDef.type === 'hasOne'
     if (requestedFields !== null && !requestedFields.includes(relName)) continue
@@ -232,17 +232,17 @@ export const loadRelationshipIdentifiers = async (records, scopeName, scopes, kn
           record[RELATIONSHIPS_KEY] = {}
         }
 
-        const ids = idsMap[String(getFieldValueForScope(scopes, scopeName, record, 'id'))] || []
+        const id = String(getFieldValueForScope(scopes, scopeName, record, 'id'))
         const targetType = relDef.target || relName
 
-        const linkage = ids.map(id => ({ type: targetType, id }))
+        const linkage = (idsMap[id] || []).map(childId => ({ type: targetType, id: childId }))
         // Several rows for a hasOne parent: the last one wins, as in the hasOne include and AnyAPI storage.
         if (relDef.type === 'hasOne') {
           record[RELATIONSHIPS_KEY][relName] = { data: linkage.at(-1) || null }
           return
         }
         record[RELATIONSHIPS_KEY][relName] = cappedLinkage(linkage, limit, {
-          context: requestContext || {}, scope: scopes[scopeName], scopeName, id: String(getFieldValueForScope(scopes, scopeName, record, 'id')), relationshipName: relName
+          context: requestContext || {}, scope: scopes[scopeName], scopeName, id, relationshipName: relName
         })
       })
     }

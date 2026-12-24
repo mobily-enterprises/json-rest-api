@@ -1,6 +1,6 @@
 // @ts-check
 /** @import { StorageFieldDefinition } from '../storage/storage-types.js' */
-import { RestApiValidationError } from '../../../../lib/rest-api-errors.js'
+import { RestApiResourceError, RestApiValidationError } from '../../../../lib/rest-api-errors.js'
 import { wrapUnexpectedError } from '../../../../lib/error-context.js'
 import { RELATIONSHIP_CAPABILITIES } from './database-capabilities.js'
 
@@ -24,6 +24,21 @@ export function getPolymorphicLinkage ({ type, id, types, scopeName, relationshi
 export const findRelationshipDefinition = (schemaInfo, relationshipName) => {
   const relationships = schemaInfo.outputRelationships || {}
   return Object.hasOwn(relationships, relationshipName) ? relationships[relationshipName] || null : null
+}
+
+/**
+ * The relationship a relationship route names; an unknown name is refused as relationship_not_found.
+ * @template {StorageFieldDefinition} Definition
+ * @param {{ outputRelationships?: Record<string, Definition> }} schemaInfo
+ * @param {string} relationshipName
+ * @param {string} scopeName
+ */
+export const requireRelationshipDefinition = (schemaInfo, relationshipName, scopeName) => {
+  const relDef = findRelationshipDefinition(schemaInfo, relationshipName)
+  if (!relDef) {
+    throw new RestApiResourceError(`Relationship '${relationshipName}' not found on resource '${scopeName}'`, { subtype: 'relationship_not_found' })
+  }
+  return relDef
 }
 
 /** @param {StorageFieldDefinition | null} [relDef] */

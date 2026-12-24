@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { createConformanceFixture } from './fixtures/conformance.js'
 import { createIdConformanceApi, seedStorageAdapterRecords, seedUnqueriedIdConformanceApi } from './fixtures/api-configs.js'
 import { storageMode } from './helpers/storage-mode.js'
-import { createJsonApiDocument } from './helpers/test-utils.js'
+import { causesOf, createJsonApiDocument } from './helpers/test-utils.js'
 import { createStorageAdapter } from '../plugins/core/lib/storage/storage-adapter.js'
 import { holdManagedTransaction } from './helpers/transaction-completion.js'
 
@@ -143,10 +143,7 @@ describe(`Sparse relationship hydration (${storageMode.mode})`, () => {
     const failure = new Error('Requested linkage failed')
     const value = await read('groups', 'get', 'jsonapi', { fields: { groups: 'name' } }, { identifierFailure: failure })
     assert.equal(value.data.attributes.name, 'Group 1')
-    await assert.rejects(read('groups', 'get', 'jsonapi', { fields: { groups: 'members' } }, { identifierFailure: failure }), error => {
-      while (error && error !== failure) error = error.cause
-      return error === failure
-    })
+    await assert.rejects(read('groups', 'get', 'jsonapi', { fields: { groups: 'members' } }, { identifierFailure: failure }), error => causesOf(error).includes(failure))
   })
 
   it('reads pending included references in a borrowed transaction and preserves rollback', async () => {
@@ -196,10 +193,7 @@ describe(`Sparse relationship hydration (${storageMode.mode})`, () => {
           returning: 'full',
           format: 'jsonapi',
           queryParams: { fields: { groups: 'name', items: 'name' }, include: ['members'] }
-        }, { includeFailure: failure }), error => {
-          while (error && error !== failure) error = error.cause
-          return error === failure
-        })
+        }, { includeFailure: failure }), error => causesOf(error).includes(failure))
         const value = await read('groups', 'get', 'jsonapi', { fields: { groups: 'name' } }, undefined, transaction)
         assert.equal(value.data.attributes.name, borrowed ? 'Changed' : 'Group 1')
         if (borrowed) assert.equal(transaction.isCompleted(), false)

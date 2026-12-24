@@ -1,7 +1,7 @@
 import { after, before, beforeEach, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { createTestDatabase, databaseClient } from './helpers/test-database.js'
-import { createJsonApiDocument } from './helpers/test-utils.js'
+import { causesOf, createJsonApiDocument } from './helpers/test-utils.js'
 import { storageMode } from './helpers/storage-mode.js'
 import { createAnyApiFieldEvolutionApi } from './fixtures/api-configs.js'
 import { RestApiUniqueViolationError } from '../index.js'
@@ -14,9 +14,8 @@ const base = {
   owner: { type: 'string', nullable: true },
   gone_at: { type: 'dateTime', nullable: true }
 }
-const innermost = error => error?.cause ? innermost(error.cause) : error
 const sharedValue = (field, value) => error => {
-  const refusal = innermost(error)
+  const refusal = causesOf(error).at(-1)
   assert.ok(refusal instanceof RestApiUniqueViolationError, `${error?.name}: ${error?.message}`)
   assert.equal(error.code, 'REST_API_UNIQUE_VIOLATION')
   assert.equal(refusal.details.field, field)
@@ -132,7 +131,7 @@ describe(`AnyAPI unique fields on populated resources (${databaseClient})`, () =
     await post(api, { code: 'A', owner: 'u1' })
     const before = await state()
     const naming = (field, option) => error => {
-      const refusal = innermost(error)
+      const refusal = causesOf(error).at(-1)
       assert.equal(refusal.code, 'REST_API_VALIDATION', `${error?.name}: ${error?.message}`)
       assert.match(refusal.message, new RegExp(`'items\\.${field}' cannot be retired.*'items\\.code'.*unique\\.${option}`))
       return true

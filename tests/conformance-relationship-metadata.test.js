@@ -6,6 +6,7 @@ import { createIdConformanceApi } from './fixtures/api-configs.js'
 import { createConformanceFixture } from './fixtures/conformance.js'
 import { storageMode } from './helpers/storage-mode.js'
 import { holdManagedTransaction } from './helpers/transaction-completion.js'
+import { causesOf } from './helpers/test-utils.js'
 
 const tables = { memberships: 'conformance_memberships', items: 'conformance_items', groups: 'conformance_groups' }
 
@@ -35,21 +36,15 @@ async function setSubject (fixture, itemId, type, targetId, transaction) {
 }
 
 function assertStoredTypeError (error) {
-  const chain = []
-  while (error && !chain.includes(error)) {
-    chain.push(error)
-    error = error.cause
-  }
-  assert.ok(chain.some(error => error.context?.phase === 'relationshipData' &&
-    error.context.scopeName === 'items' && error.context.relationshipName === 'subject'))
+  assert.ok(causesOf(error).some(current => current.context?.phase === 'relationshipData' &&
+    current.context.scopeName === 'items' && current.context.relationshipName === 'subject'))
   return true
 }
 
 // The include of `relationshipName` fails naming that relationship, for the
 // reverse field it could not find: not for some other reason on the way.
 const missingReverseMetadata = (relationshipName, missing) => error => {
-  const chain = []
-  for (let current = error; current && !chain.includes(current); current = current.cause) chain.push(current)
+  const chain = causesOf(error)
   const described = chain.map(current => `${current.name}: ${current.message} ${JSON.stringify(current.context)}`).join(' <- ')
   assert.ok(chain.some(current => current.context?.phase === 'include' && current.context.includeName === relationshipName), described)
   assert.ok(chain.some(current => current.message.includes(missing)), described)

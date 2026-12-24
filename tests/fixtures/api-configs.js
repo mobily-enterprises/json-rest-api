@@ -802,7 +802,8 @@ const UNIQUE_FIELD_RESOURCES = {
     email: { type: 'email', nullable: true, unique: { ignoreCase: true, liveWhenNull: 'obsolete_at' } },
     badge: { type: 'integer', nullable: true, unique: true },
     phone: { type: 'string', nullable: true, search: true },
-    obsolete_at: { type: 'dateTime', nullable: true }
+    obsolete_at: { type: 'dateTime', nullable: true },
+    met_at: { type: 'dateTime', nullable: true, unique: { liveWhenNull: 'obsolete_at' } }
   },
   // One badge per contact (a one-to-one link), each label once per contact.
   badges: {

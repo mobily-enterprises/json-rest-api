@@ -232,7 +232,10 @@ export const RestApiAnyapiKnexPlugin = {
       let { named, value } = givenUniqueValue(params, field)
       // A write that did not name the field (bringing a record back) clashes with its stored value.
       if (!named && mapping && params?.id !== undefined && !Array.isArray(params?.document?.data ?? params?.data)) {
-        value = await readCanonicalSlotValue(db, getDescriptor(scopeName), { id: String(params.id), slot: mapping.value_slot }).catch(() => null)
+        const stored = await readCanonicalSlotValue(db, getDescriptor(scopeName), { id: String(params.id), slot: mapping.value_slot }).catch(() => null)
+        // As a read would return it: SQLite keeps dates as epoch milliseconds, MySQL slots as driver values.
+        const definition = api.resources[scopeName]?.vars.schemaInfo?.schemaStructure?.[field]
+        value = definition ? normalizeStoredFieldValue(stored, definition, { fieldName: field, resourceType: scopeName }) : stored
       }
       return asUniqueViolationError(error, { resourceType: scopeName, resourceId: params?.id, field, value })
     }
@@ -306,10 +309,9 @@ export const RestApiAnyapiKnexPlugin = {
           try {
             await api.addResource(name, declaration)
           } catch (error) {
-            // A failed registration must not leave a half-published resource behind.
+            // addResource unregisters a refused resource; its storage state goes too.
             storageLoaded.delete(name)
             declarations.delete(name)
-            delete api.resources[name]
             inverseVersionsChanged(api)
             throw error
           }

@@ -49,9 +49,7 @@ export const ExpressPlugin = {
     const httpValidators = expressOptions.httpValidators ?? false
     if (typeof httpValidators !== 'boolean') throw new TypeError('httpValidators must be a boolean')
 
-    // Get mountPath from options (this is now a transport concern)
-    const mountPath = expressOptions.mountPath || ''
-    const basePath = mountPath.replace(/\/+$/, '')
+    const mountPath = (expressOptions.mountPath || '').replace(/\/+$/, '')
     const publicBaseUrl = expressOptions.publicBaseUrl || ''
     const strictContentType = expressOptions.strictContentType !== false
     const requestSizeLimit = expressOptions.requestSizeLimit || '1mb'
@@ -60,7 +58,7 @@ export const ExpressPlugin = {
     vars.transport = {
       type: 'express',
       matchAll: '*', // Express wildcard pattern for matching all routes
-      mountPath: basePath, // Resource routes start with it
+      mountPath, // Resource routes start with it
       publicBaseUrl
     }
 
@@ -105,7 +103,7 @@ export const ExpressPlugin = {
     const router = expressOptions.router || express.Router()
     const notFoundRouter = express.Router()
 
-    const isApiPath = path => !basePath || path === basePath || path.startsWith(`${basePath}/`)
+    const isApiPath = path => !mountPath || path === mountPath || path.startsWith(`${mountPath}/`)
     const allowsMultipart = () => expressOptions.enableFileUploads !== false && !!api.rest?.fileDetectors?.length
     const ensureContext = (req, res) => {
       if (!req.context || !req.transportData) {
@@ -122,7 +120,7 @@ export const ExpressPlugin = {
           request: req,
           reply: res,
           source: 'express',
-          mountPath: basePath,
+          mountPath,
           publicBaseUrl,
           requestData,
           createContext,
@@ -261,7 +259,7 @@ export const ExpressPlugin = {
               transportData,
               routeMeta,
               helpers,
-              mountPath: basePath,
+              mountPath,
               publicBaseUrl,
               runHooks
             })

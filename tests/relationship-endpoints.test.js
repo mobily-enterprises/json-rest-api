@@ -343,13 +343,14 @@ describe('Relationship Endpoints Plugin', () => {
       for (const operation of ['getRelationship', 'getRelated', 'postRelationship', 'patchRelationship', 'deleteRelationship']) {
         await assert.rejects(books[operation]({ ...params }), { subtype: 'relationship_not_found' }, operation)
       }
-      assert.deepEqual(relationshipContexts.filter(entry => entry.method === 'patchRelationship'), [])
+      assert.deepEqual(relationshipContexts, [], 'no relationship operation reached checkPermissions')
     })
 
     it('refuses an unknown relationship name as relationship_not_found before reading or writing anything', async () => {
       const relationshipData = [resourceIdentifier('authors', author1Id)]
       const links = await countRecords(knex, 'basic_book_authors')
       for (const method of ['getRelated', 'getRelationship', 'postRelationship', 'deleteRelationship']) {
+        const writes = method === 'postRelationship' || method === 'deleteRelationship'
         const statements = []
         const record = ({ sql }) => { if (!/^(begin|commit|rollback)\b/i.test(sql)) statements.push(sql) }
         knex.on('query', record)
@@ -357,10 +358,10 @@ describe('Relationship Endpoints Plugin', () => {
           await assert.rejects(api.resources.books[method]({
             id: book1Id,
             relationshipName: 'nonexistent',
-            ...(method.endsWith('Relationship') && method !== 'getRelationship' ? { relationshipData } : {})
+            ...(writes ? { relationshipData } : {})
           }), error => {
             // Write methods wrap the refusal in a RestApiWriteError whose cause it is.
-            const refusal = method.endsWith('Relationship') && method !== 'getRelationship' ? error.cause : error
+            const refusal = writes ? error.cause : error
             assert.ok(refusal instanceof RestApiResourceError, `${method}: ${error.name}: ${error.message}`)
             assert.equal(refusal.subtype, 'relationship_not_found', method)
             assert.equal(refusal.message, "Relationship 'nonexistent' not found on resource 'books'")

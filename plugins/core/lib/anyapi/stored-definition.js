@@ -87,7 +87,9 @@ export const composeResourceOptions = ({ declaration = {}, stored = null, local 
   const options = { ...declaration, schema }
   if (Object.keys(searchSchema).length || declaration.searchSchema) options.searchSchema = searchSchema
   if (hidden.size && Array.isArray(declaration.sortableFields)) {
-    options.sortableFields = declaration.sortableFields.filter(field => !hidden.has(String(field).replace(/^-/, '')))
+    const sortable = declaration.sortableFields.filter(field => !hidden.has(String(field).replace(/^-/, '')))
+    // An empty list would make every field sortable; id is sortable, listed or not.
+    options.sortableFields = sortable.length || !declaration.sortableFields.length ? sortable : ['id']
   }
   return { options, hidden: [...hidden], hiddenFilters: [...hiddenFilters] }
 }

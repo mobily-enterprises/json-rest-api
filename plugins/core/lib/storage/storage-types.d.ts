@@ -501,7 +501,7 @@ export interface DataOperationScope {
 
 export interface DataOperationApi {
   resources: Record<string, DataOperationScope>
-  knex: { instance: StorageDatabase }
+  knex: { instance: StorageDatabase, capabilities?: DatabaseCapabilities }
 }
 
 export interface DataSortDescriptor {

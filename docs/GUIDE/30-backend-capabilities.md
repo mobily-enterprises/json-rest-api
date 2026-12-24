@@ -16,7 +16,7 @@ Node 24 or later is required; verification runs on Node 24 only.
 | Combination | Verification and limits |
 | --- | --- |
 | SQLite through `better-sqlite3` | Verified with SQLite 3.49.2. Ordering helpers require SQLite 3.30 or later. Concurrent writers can fail with busy/snapshot conflicts; the library does not make SQLite a multi-writer database. |
-| PostgreSQL through `pg` | Verified by `npm run test:databases:proven` (PostgreSQL 18 for the 3.0 features) and in CI on PostgreSQL 16. Native precision, constraints, transaction visibility and failure paths have dedicated checks. |
+| PostgreSQL through `pg` | Verified by `npm run test:databases:proven` on PostgreSQL 18 and in CI on PostgreSQL 16. Native precision, constraints, transaction visibility and failure paths have dedicated checks. |
 | MariaDB through `mysql2` | Verified by `npm run test:databases:proven` on MariaDB 11.4. DDL can implicitly commit and is not treated as an atomic rollbackable migration. |
 | MySQL through `mysql2` | Supported in code and run by a CI job on MySQL 8, but not proven yet: the test environment has no MySQL server. It shares MariaDB's code paths except the `insertId` read-back below. DDL can implicitly commit. |
 | MSSQL, Oracle and other Knex clients | Unverified, including dialects with branches in capability helpers. Those branches are not a support guarantee. |

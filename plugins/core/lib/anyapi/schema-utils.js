@@ -265,8 +265,18 @@ export const ensureAnyApiSchema = async (knex, { slots, indexedSlots } = {}) => 
   )
 
   // Writes always set logical_id, so only rows from before the column lack one:
-  // they take their row number, in one statement, when the column is added.
-  if (addedLogicalId) {
+  // they take their row number, in one statement. A later start asks first
+  // whether one still lacks it (an upgrade can stop between the two, as MySQL
+  // commits DDL on its own). It asks per stored resource: rows of a tenant and
+  // resource with no config row are never served. Each probe seeks the
+  // (tenant_id, resource, logical_id) unique index, where NULL is indexed on
+  // every supported database, so the cost follows the resources, not the records.
+  const missingLogicalId = async () => !created && (await layout.columns('any_resource_configs')) &&
+    await knex({ c: 'any_resource_configs' })
+      .whereExists(knex({ r: 'any_records' }).select(knex.raw('1'))
+        .whereColumn('r.tenant_id', 'c.tenant_id').whereColumn('r.resource', 'c.resource').whereNull('r.logical_id'))
+      .first(knex.raw('1 as ??', ['missing']))
+  if (addedLogicalId || await missingLogicalId()) {
     const text = { mysql: 'char', pg: 'varchar' }[databaseFamily(knex)] || 'text'
     await knex('any_records').whereNull('logical_id').update({ logical_id: knex.raw(`cast(?? as ${text})`, ['id']) })
   }

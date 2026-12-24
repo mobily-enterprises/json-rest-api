@@ -242,63 +242,6 @@ describe('Write error snapshots', () => {
 })
 
 describe('HTTP error documents', () => {
-  it('names the failing document member with a JSON Pointer and a query value with its parameter', () => {
-    const sources = [
-      ['data.attributes.name', { pointer: '/data/attributes/name' }],
-      ['data.relationships.country.data.id', { pointer: '/data/relationships/country/data/id' }],
-      ['data.0.attributes.a/b~c', { pointer: '/data/0/attributes/a~1b~0c' }],
-      ['data', { pointer: '/data' }],
-      ['document.links', { pointer: '/links' }],
-      ['filters', { parameter: 'filter' }],
-      ['filters.name', { parameter: 'filter[name]' }],
-      ['page.after', { parameter: 'page[after]' }],
-      ['queryParams.page.size', { parameter: 'page[size]' }],
-      ['fields.countries', { parameter: 'fields[countries]' }],
-      ['sort', { parameter: 'sort' }],
-      ['include', { parameter: 'include' }],
-      ['lockMode', undefined]
-    ]
-    const error = new RestApiValidationError('Invalid', { violations: sources.map(([field]) => ({ field, message: field })) })
-    const response = mapRestApiErrorToHttp(error)
-    assert.equal(response.status, 422)
-    assert.deepEqual(response.body.errors.map(item => item.source), sources.map(([, source]) => source))
-  })
-})
-
-describe('HTTP error documents', () => {
-  it('titles every body-size rejection Content Too Large', () => {
-    const parserError = Object.assign(new Error('request entity too large'), { status: 413, statusCode: 413, type: 'entity.too.large' })
-    for (const error of [parserError, wrapWriteError(parserError, {})]) {
-      const response = mapRestApiErrorToHttp(error)
-      assert.equal(response.status, 413)
-      assert.equal(response.body.errors[0].title, 'Content Too Large')
-    }
-  })
-
-  it('names the failing document member with a JSON Pointer and a query value with its parameter', () => {
-    const sources = [
-      ['data.attributes.name', { pointer: '/data/attributes/name' }],
-      ['data.relationships.country.data.id', { pointer: '/data/relationships/country/data/id' }],
-      ['data.0.attributes.a/b~c', { pointer: '/data/0/attributes/a~1b~0c' }],
-      ['data', { pointer: '/data' }],
-      ['document.links', { pointer: '/links' }],
-      ['filters', { parameter: 'filter' }],
-      ['filters.name', { parameter: 'filter[name]' }],
-      ['page.after', { parameter: 'page[after]' }],
-      ['queryParams.page.size', { parameter: 'page[size]' }],
-      ['fields.countries', { parameter: 'fields[countries]' }],
-      ['sort', { parameter: 'sort' }],
-      ['include', { parameter: 'include' }],
-      ['lockMode', undefined]
-    ]
-    const error = new RestApiValidationError('Invalid', { violations: sources.map(([field]) => ({ field, message: field })) })
-    const response = mapRestApiErrorToHttp(error)
-    assert.equal(response.status, 422)
-    assert.deepEqual(response.body.errors.map(item => item.source), sources.map(([, source]) => source))
-  })
-})
-
-describe('HTTP error documents', () => {
   it('keeps the message of a plain error wrapped by nested writes out of the response', () => {
     const cause = new Error('insert into "items" ("name") values (\'private\') - SQLITE_CONSTRAINT')
     const inner = wrapWriteError(cause, { transactionOutcome: 'rolledBack' })

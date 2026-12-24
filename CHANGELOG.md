@@ -26,8 +26,8 @@ These change behaviour an application may rely on; each was a defect or an unenf
   resources instead. AnyAPI storage is unaffected.
 - `lockVersionField` must name a field with a `defaultTo` (or `required: true`) that is not `nullable`; rows created
   without a value held NULL, which no update advanced. Such declarations throw at `addResource`.
-- A `put` that omits a stored polymorphic belongs-to relationship is refused with `RestApiValidationError`, as an omitted
-  ordinary belongs-to already was. Before, the link was kept silently.
+- A `put` that omits a stored polymorphic belongs-to relationship is refused with `RestApiValidationError`, as an
+  omitted ordinary belongs-to already was. Before, the link was kept silently.
 - A cross-table filter path whose resource is reached through two relationships or foreign keys is refused as
   ambiguous. Before, it joined through the first one.
 - Ordinary table storage returns `hasOne` linkage without an include, as AnyAPI storage already did.
@@ -55,8 +55,8 @@ These change behaviour an application may rely on; each was a defect or an unenf
 - On AnyAPI storage, a `hasMany`/`hasOne` whose `foreignKey` is a belongs-to naming a type other than the owner is
   refused at registration (`reverse_relationship_key`); it returned nothing before. A stored definition with one is
   refused when loaded. Table storage is unchanged.
-- On PostgreSQL, upserts no longer pick a deferrable unique constraint as their arbiter; they refuse with
-  `RestApiBulkWriteUnsupportedError`.
+- On PostgreSQL, upserts no longer pick a deferrable unique constraint as their arbiter; when no other unique index
+  covers the keys they refuse with `RestApiBulkWriteUnsupportedError` instead of a raw `ON CONFLICT` error.
 
 ### Added
 
@@ -67,7 +67,6 @@ These change behaviour an application may rely on; each was a defect or an unenf
   floating-point field keeps the database's exact value, as a decimal sum does.
 - A batch hook, `beforeMergePostMany`, runs before a `postMany` upsert updates its matched rows, with their ids in
   `context.mergedIds`; Socket.IO uses it to report merged rows as `resource.updated`.
-- `generateKnexMigrationDiff` takes a `timestamps` option, which the resource method passes from the resource.
 
 ### Fixed
 
@@ -90,27 +89,30 @@ These change behaviour an application may rely on; each was a defect or an unenf
   non-text columns.
 - Inside a transaction on MySQL/MariaDB, a write's `returning: 'full'` response no longer shows a to-one link as `null`
   when its target was committed after the transaction's first read.
-- `queryAll` without a sort, and many-row writes with `returning: 'full'`, no longer fail with "Field 'id' is not
-  sortable" when `sortableFields` leave out `id`.
+- `id` is always sortable, listed in `sortableFields` or not, so `queryAll` without a sort and many-row writes with
+  `returning: 'full'` no longer fail with "Field 'id' is not sortable".
 - `query`, `post`, `put` and `patch` no longer change the `queryParams` object the caller passes in.
 - `patchMany`/`patchWhereIds`/`patchWhere` no longer spend CPU that grows with the square of the rows when permission
   hooks are installed; `patchMany`/`patchWhereIds`/`deleteMany` on resources without autofilter owners report a row
-  deleted after the visibility read as not found instead of as written.
+  deleted after the visibility read as not found instead of as written (on MySQL/MariaDB with one more locking read
+  per chunk).
 - Many-row patches of a positioned resource that change a grouping field are refused instead of keeping the old
   position key in the new group.
 - `claim` on MySQL/MariaDB no longer keeps rows it did not take locked, which could leave other workers with nothing.
 - Socket.IO subscriptions with equal filters, auth and context share one query before and after each write, and an
   upsert's merged rows are announced as updates, including one the merge moves out of a filter.
-- Relationship writes naming targets in another ID spelling match them in one query per target type instead of one per
-  ID.
+- Relationship writes naming targets in another ID spelling match them in one query per target type (per 200 IDs)
+  instead of one per ID.
 - `patchRelationship` answers an unknown relationship as `relationship_not_found` before running permission hooks.
 - A failed `api.addResource` no longer leaves the resource registered.
 - `formatError` and `formatErrorSummary` render a thrown string, number, bigint or symbol as the message.
-- `LocalStorage` applies `allowedExtensions` to extensions taken from the MIME type, and the `original` strategy
-  lower-cases the extension. A file without a MIME type fails a typed field with a 422 instead of a TypeError.
+- `LocalStorage` applies `allowedExtensions` to extensions taken from the MIME type (and the `.bin` fallback), and the
+  `original` strategy no longer keeps an upper-case extension in the name (`Photo.JPG` is stored as `Photo.jpg`). A file
+  without a MIME type fails a typed field with a 422 instead of a TypeError.
 - `RowPolicyPlugin` no longer breaks resources without `rowPolicy` added before it; lock reads also lock SELECTs nested
   in a row policy subquery's set-operation members.
-- `modify()` callbacks on a read-only `scopedQuery` view can no longer reach the Knex client or replace the source table.
+- `modify()` callbacks on a read-only `scopedQuery` view can no longer reach the Knex client or replace the source
+  table.
 - HTTP: a 500 from a write nested in a transaction (every `If-Match` write) no longer shows the database or hook
   message.
 - Express: `middleware.beforeAll` runs once per API request, only under `mountPath`. Express and Fastify: a `mountPath`
@@ -128,11 +130,12 @@ These change behaviour an application may rely on; each was a defect or an unenf
   too; `moveAnyApiFieldSlot` to a pool with no indexed slots names the setting that adds them;
   `getDescriptor().belongsTo[alias].field` names the stored field.
 - `generateKnexMigrationDiff` treats a `primary: true` ID as not null and alters primary columns without dropping NOT
-  NULL; SQLite snapshots no longer invent check constraints from identifiers containing "check" and read enum values
-  containing parentheses.
+  NULL; for a resource with `timestamps: true` it no longer reports `created_at`/`updated_at` as undeclared (nor drops
+  them with `allowDropColumns`), and the exported function takes the same `timestamps` option; SQLite snapshots no
+  longer invent check constraints from identifiers containing "check" and read enum values containing parentheses.
 - Types: `RestApiLockOutsideTransactionError.type`, plugin `addHook`'s `{ batch: true }`, `JsonRestApi#addRoute`,
-  `AnyapiRegistry`'s public methods, `query-constraint.d.ts`'s exports, and declarations for the
-  `BulkOperationsPlugin` and `PositioningPlugin` path imports.
+  `AnyapiRegistry`'s public methods, `query-constraint.d.ts`'s exports, a `manyToMany`'s optional `target`, and
+  declarations for the `BulkOperationsPlugin` and `PositioningPlugin` path imports.
 - The AnyAPI temporal migration example adds `clearAnyApiTemporalSourceSlots`, and guide 33 adds the step that empties
   the old date slots once the copy is verified.
 
@@ -143,11 +146,14 @@ These change behaviour an application may rely on; each was a defect or an unenf
   the databases actually proven (SQLite, PostgreSQL, MariaDB); API reference examples corrected; guide 30 states that
   AnyAPI and SQLite keep `time` values with more than 6 fractional digits that native columns refuse; making a field
   unique on AnyAPI makes writes to that resource wait while its keys are recomputed; guide 34 states that in a lock
-  read a row policy's `union` members read from the snapshot on MySQL/MariaDB.
+  read a row policy's `union` members read from the snapshot on MySQL/MariaDB, and what a MySQL/MariaDB `claim` costs
+  behind rows other workers hold; the v3 guide's 3.1.6 notes say that under AnyAPI storage any resource write forgets
+  remembered link checks; the row-policies guide says `column(field, { scopeName })` qualifies with the scope name;
+  the positioning guide gives the import path of its offline utilities.
 - `npm run test:public-types` checks that every `json-rest-api/<path>` import in the packed docs names a shipped file.
-- The native database runner runs every test that opens a database; CI runs the native job on MariaDB 11.4 too and an
-  `examples` job for every documentation and example check; the Publish workflow refuses a commit whose Verify run has
-  not passed.
+- The native database runner runs every test that opens a database (`--list` prints the selection); CI runs the native
+  job on MariaDB 11.4 too and an `examples` job for every documentation and example check; the Publish workflow refuses
+  a commit whose Verify run has not passed.
 - Repository: `.env` files are git-ignored; historical agent instruction files under `old/` no longer load as current.
 
 ## 3.7.1

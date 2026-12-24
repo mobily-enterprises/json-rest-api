@@ -2,7 +2,7 @@ import { after, before, beforeEach, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { createTestDatabase, databaseClient } from './helpers/test-database.js'
 import { waitForLockedStatement } from './helpers/lock-wait.js'
-import { createJsonApiDocument } from './helpers/test-utils.js'
+import { causesOf, createJsonApiDocument } from './helpers/test-utils.js'
 import { storageMode } from './helpers/storage-mode.js'
 import { createAnyApiFieldEvolutionApi } from './fixtures/api-configs.js'
 import { RestApiUniqueViolationError } from '../index.js'
@@ -12,9 +12,8 @@ const tenant = 'field_evolution'
 const native = databaseClient !== 'better-sqlite3'
 const plain = { code: { type: 'string', nullable: true, indexed: true, search: true } }
 const unique = { code: { ...plain.code, unique: true } }
-const innermost = error => error?.cause ? innermost(error.cause) : error
 const sharedValue = value => error => {
-  const refusal = innermost(error)
+  const refusal = causesOf(error).at(-1)
   assert.ok(refusal instanceof RestApiUniqueViolationError, `${error?.name}: ${error?.message}`)
   assert.equal(refusal.details.field, 'code')
   assert.equal(refusal.details.value, value)
@@ -101,7 +100,7 @@ describe(`AnyAPI unique fields with concurrent servers (${databaseClient})`, () 
       open.finish(transaction => post(writer, 'dup', transaction))
     }
     // PostgreSQL refuses the old snapshot's lock (a serialization failure); MySQL reads the new mapping and the key clashes.
-    await assert.rejects(open.done, error => error.code === 'REST_API_UNIQUE_VIOLATION' || innermost(error).code === '40001')
+    await assert.rejects(open.done, error => error.code === 'REST_API_UNIQUE_VIOLATION' || causesOf(error).at(-1).code === '40001')
     assert.deepEqual(await codes(), ['dup'])
   })
 })

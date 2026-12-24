@@ -778,6 +778,47 @@ describe('WebSocket/Socket.IO Plugin', () => {
         socket.close()
       }
     })
+
+    it('an upsert that merges a row costs the same statements with 1 and 50 identical subscriptions', async () => {
+      const token = await createToken({ userId: 'test-user', role: 'user' }, 'test-secret-key')
+      const socket = ioClient(`http://localhost:${server.address().port}`, { path: '/api/socket.io', auth: { token } })
+      try {
+        await waitForSocketEvent(socket, 'connect', 5000, 'connect_error')
+        const created = await api.resources.countries.postMany({ data: [{ name: 'Cost', code: 'CU' }], returning: 'minimal' })
+        const id = String(created.data[0].id)
+        const notifications = []
+        socket.on('subscription.update', value => notifications.push(value))
+        const subscribe = async count => {
+          for (let index = 0; index < count; index++) {
+            const response = await socket.timeout(5000).emitWithAck('subscribe', { resource: 'countries', filters: { name: 'Cost' } })
+            assert.ok(response.success, JSON.stringify(response))
+          }
+        }
+        const upsert = async () => {
+          let statements = 0
+          const count = () => { statements++ }
+          knex.on('query', count)
+          try {
+            await api.resources.countries.postMany({ data: [{ id, name: 'Cost', code: 'CU' }], onConflict: { keys: ['id'], action: 'merge' } })
+          } finally { knex.removeListener('query', count) }
+          await drainSocketEvents(socket)
+          const delivered = new Set(notifications.map(item => item.subscriptionId)).size
+          notifications.length = 0
+          return { statements, delivered }
+        }
+
+        // The first upsert also reads the unique indexes that cover its conflict keys.
+        await upsert()
+        await subscribe(1)
+        const one = await upsert()
+        await subscribe(49)
+        const fifty = await upsert()
+        assert.deepEqual([one.delivered, fifty.delivered], [1, 50], 'every subscription is notified of the merge')
+        assert.equal(fifty.statements, one.statements)
+      } finally {
+        socket.close()
+      }
+    })
   })
 
   describe('Many-row notifications', () => {

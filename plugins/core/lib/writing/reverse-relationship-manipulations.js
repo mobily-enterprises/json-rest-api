@@ -32,11 +32,11 @@ export async function updateReverseRelationship ({ api, helpers, context, scopeN
 
   const adapter = helpers.getStorageAdapter(targetType)
   const children = () => {
-    const children = adapter.buildBaseQuery({ transaction: context.transaction })
+    const rows = adapter.buildBaseQuery({ transaction: context.transaction })
     for (const [field, value] of Object.entries(parentValues)) {
-      children.where(adapter.translateColumn(field), adapter.translateFilterValue(field, value))
+      rows.where(adapter.translateColumn(field), adapter.translateFilterValue(field, value))
     }
-    return children
+    return rows
   }
   const query = children()
   if (context.transaction) query.forUpdate()

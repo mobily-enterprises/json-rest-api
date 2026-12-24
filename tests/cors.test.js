@@ -34,7 +34,6 @@ describe('CORS Plugin Tests', { timeout: 30000 }, () => {
     let baseUrlApp
 
     before(async () => {
-      // Create a new API instance with Express configured with a baseUrl
       baseUrlApp = express()
       baseUrlApi = await createCorsBaseUrlApi(knex)
 
@@ -43,7 +42,6 @@ describe('CORS Plugin Tests', { timeout: 30000 }, () => {
         credentials: true
       })
 
-      // Mount the routes
       baseUrlApi.http.express.mount(baseUrlApp)
     })
 
@@ -79,7 +77,6 @@ describe('CORS Plugin Tests', { timeout: 30000 }, () => {
         .set('Origin', 'https://example.com')
         .set('Access-Control-Request-Method', 'POST')
 
-      // This will tell us if the wildcard '*' route is working with baseUrl
       assert.equal(response.status, 204)
       assert.equal(response.headers['access-control-allow-origin'], 'https://example.com')
     })

@@ -26,7 +26,6 @@ function requireCanonicalResourceId (row, descriptor) {
   return id
 }
 
-/** @param {CanonicalDataDependencies} dependencies */
 /**
  * The value one slot holds for a record of a canonical resource, or null.
  * @param {import('knex').Knex | import('knex').Knex.Transaction} db
@@ -35,12 +34,13 @@ function requireCanonicalResourceId (row, descriptor) {
  */
 export async function readCanonicalSlotValue (db, descriptor, { id, slot }) {
   const { canonical } = descriptor
-  const row = await db(canonical.tableName)
+  const row = await applyDatabaseReadOptions(db(canonical.tableName)
     .where({ [canonical.tenantColumn]: descriptor.tenant, [canonical.resourceColumn]: descriptor.resource, [canonical.logicalIdColumn]: id })
-    .first(slot)
+    .first(slot))
   return row?.[slot] ?? null
 }
 
+/** @param {CanonicalDataDependencies} dependencies */
 export function createCanonicalDataHelpers ({
   api, knex, getScopeStorageAdapter, getDescriptor, linkStore,
   buildIncludes, attachReverseRelationships, attachManyToManyRelationships,
@@ -195,16 +195,15 @@ export function createCanonicalDataHelpers ({
         return insertedRowId
       }
       const generatedLogicalId = String(insertedRowId)
-      const taken = context.db(canonical.tableName).select('id')
+      // A plain read, not a subquery of the update: on MySQL/MariaDB a locking
+      // read there would lock the index gap and block concurrent inserts. The
+      // unique index still refuses an ID a client takes in between.
+      const taken = await context.db(canonical.tableName).first('id')
         .where({ [canonical.tenantColumn]: descriptor.tenant, [canonical.resourceColumn]: descriptor.resource, [logicalIdColumn]: generatedLogicalId })
-        // A limited derived table, so MySQL reads it before the update.
-        .limit(1)
-        .as('taken')
-      const updated = await context.db(canonical.tableName)
-        .where({ id: insertedRowId })
-        .whereNotExists(function () { this.select('id').from(taken) })
-        .update({ [logicalIdColumn]: generatedLogicalId })
-      if (Number(updated) === 1) return generatedLogicalId
+      if (!taken) {
+        await context.db(canonical.tableName).where({ id: insertedRowId }).update({ [logicalIdColumn]: generatedLogicalId })
+        return generatedLogicalId
+      }
       await context.db(canonical.tableName).where({ id: insertedRowId }).delete()
       insertedRowId = await insert()
     }

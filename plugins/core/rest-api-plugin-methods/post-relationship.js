@@ -16,7 +16,7 @@ import {
 } from './common.js'
 import { createPivotRecords } from '../lib/writing/many-to-many-manipulations.js'
 import { updateReverseRelationship } from '../lib/writing/reverse-relationship-manipulations.js'
-import { findRelationshipDefinition } from '../lib/querying-writing/relationship-contracts.js'
+import { requireRelationshipDefinition } from '../lib/querying-writing/relationship-contracts.js'
 import {
   normalizeRelationshipIdentifiers,
   requireExistingResourceId
@@ -46,13 +46,7 @@ export default async function postRelationshipMethod ({ params, context: callerC
   const context = /** @type {WriteRelationshipContext} */ (callerContext)
 
   try {
-    const relDef = findRelationshipDefinition(context.schemaInfo, context.relationshipName)
-    if (!relDef) {
-      throw new RestApiResourceError(
-        `Relationship '${context.relationshipName}' not found on resource '${scopeName}'`,
-        { subtype: 'relationship_not_found' }
-      )
-    }
+    const relDef = requireRelationshipDefinition(context.schemaInfo, context.relationshipName, scopeName)
 
     if (relDef.type !== 'hasMany' && relDef.type !== 'manyToMany') {
       throw new RestApiValidationError(
