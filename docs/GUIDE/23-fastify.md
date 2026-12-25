@@ -7,10 +7,11 @@ chapter_label: "23"
 # 23. Fastify integration
 
 `json-rest-api` includes a Fastify connector. Integration tests exercise
-Fastify with ordinary Knex and canonical AnyAPI storage on SQLite, and the
-driver-aware conformance suites (`tests/conformance-*.test.js` in a source
-checkout) run Fastify and Express on each native database `npm run test:databases`
-selects. The current
+Fastify with ordinary Knex and canonical AnyAPI storage on SQLite, and a
+selection of driver-aware conformance suites (authorization, includes, sorting,
+HTTP validators, response and relationship metadata, schema enrichment and
+versioned many-row writes, in `tests/conformance-*.test.js` of a source checkout)
+run Fastify and Express on each native database the database runner selects. The current
 verification runtime is Node 24; see [backend capabilities](30-backend-capabilities.md)
 for the supported matrix and limits.
 
@@ -173,7 +174,8 @@ connector cannot install it after receiving an existing Fastify instance.
 ## Executed coverage
 
 `tests/http-connectors-parity.test.js` exercises real Fastify injection and
-Express 4/5 request handling against both storage modes. It checks resource CRUD,
+Express 4/5 request handling against both storage modes, on SQLite only (it
+builds its own in-memory database, so the native runner does not change it). It checks resource CRUD,
 PUT creation/replacement, relationship routes, includes, sparse fields,
 pagination links, scalar coercion/nulls, defaults, headers, trusted URL overrides,
 validation, parsing, body limits, content negotiation, asynchronous request-hook

@@ -277,7 +277,8 @@ outer unit. Resource and many-row completion hooks run after confirmed
 owner completion. Rolled-back
 units do not flush queued notifications. Explicit callbacks are tested with
 repeated changes to the same record, callback/caught-write/caught-SQL failures,
-and rejected completion hooks on both storage modes and all three databases.
+and rejected completion hooks on both storage modes, on SQLite, PostgreSQL and
+MariaDB (MySQL is not proven yet; see [real databases](../contributing.md#real-databases-and-redis)).
 Direct raw transaction completion is no longer a supported library-write
 notification path.
 
@@ -316,7 +317,20 @@ See [Socket.IO delivery guarantees](https://socket.io/docs/v4/delivery-guarantee
 
 Optional Redis setup accepts the options used by Redis's `createClient`, for
 example `startSocketServer(server, { redis: { url: 'redis://localhost:6379' } })`.
-Install `redis` and `@socket.io/redis-adapter` when using it. Subscription state
+Install `redis` and `@socket.io/redis-adapter` when using it. `redisAdapter`
+(in plugin options or `startSocketServer` options, which win) is passed to the
+adapter's `createAdapter`; its `key` is the prefix of the adapter's pub/sub
+channels, `socket.io` by default. Servers reach each other only when they share
+a key, so several applications can share one Redis server, each with its own:
+
+```js
+await api.use(SocketIOPlugin, {
+  redis: { url: 'redis://localhost:6379' },
+  redisAdapter: { key: 'billing' }
+})
+```
+
+Subscription state
 survives the JSON encoding used by the adapter's `fetchSockets` responses.
 The [real Redis tests](../contributing.md#real-databases-and-redis) exercise two Socket.IO servers
 sharing SQLite, in both storage modes, over polling and WebSocket. They cover

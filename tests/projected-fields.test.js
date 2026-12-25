@@ -1,8 +1,6 @@
 import { describe, it, before, beforeEach, after } from 'node:test'
 import assert from 'node:assert/strict'
-import { JsonRestApi } from '../lib/runtime/json-rest-api.js'
 import knexLib from 'knex'
-import { LabelPlugin, QueryProjectionsPlugin, RestApiKnexPlugin, RestApiPlugin } from '../index.js'
 import {
   cleanTables,
   createJsonApiDocument,
@@ -10,8 +8,9 @@ import {
   resourceIdentifier,
   validateJsonApiStructure,
 } from './helpers/test-utils.js'
-import { createProjectedFieldsApi } from './fixtures/api-configs.js'
+import { createProjectedFieldsApi, createProjectionDeclarationApi } from './fixtures/api-configs.js'
 
+// SQLite on purpose: the projections concatenate with ||, which MySQL and MariaDB read as OR.
 const knex = knexLib({
   client: 'better-sqlite3',
   connection: {
@@ -79,22 +78,6 @@ describe('Query Projections', () => {
 
     testData.books = [bookOne.data, bookTwo.data]
   })
-
-  async function createEphemeralProjectionApi (resourceName, resourceOptions) {
-    const api = new JsonRestApi({
-      name: `${resourceName}-projection-test-api`,
-    })
-
-    await api.use(RestApiPlugin, {
-      format: 'plain',
-      returning: 'full'
-    })
-    await api.use(QueryProjectionsPlugin)
-    await api.use(RestApiKnexPlugin, { knex })
-    await api.addResource(resourceName, resourceOptions)
-
-    return api
-  }
 
   it('should return query projection fields by default and ignore query projection input on writes', async () => {
     const created = await api.resources.authors.post({
@@ -232,9 +215,20 @@ describe('Query Projections', () => {
 
     assert.deepEqual(seenIds, testData.expectedAuthorOrder)
     assert.equal(new Set(seenIds).size, seenIds.length, 'cursor pagination should not duplicate records')
-    assert.ok(firstCursor?.includes('full_name:'), 'cursor should encode query projection sort field')
-    assert.ok(firstCursor?.includes('id:'), 'cursor should append id as deterministic tie-breaker')
+    assert.ok(firstCursor, 'the first page links the next')
     assert.deepEqual(seenFirstNames, ['Aaron', 'Alex', 'Alex', 'Bella'])
+
+    // The cursor carries the projection sort value and the id tie-breaker: one without either is refused.
+    for (const cursor of [`id:${testData.authors[0].id}`, 'full_name:Alex%20Carter']) {
+      await assert.rejects(api.resources.authors.query({
+        queryParams: { sort: ['full_name'], page: { size: 1, after: cursor } },
+        format: 'jsonapi'
+      }), error => {
+        assert.equal(error.code, 'REST_API_VALIDATION')
+        assert.match(error.message, /Cursor.*missing.*sort field/i)
+        return true
+      }, cursor)
+    }
   })
 
   it('should allow sorting by a normallyHidden query projection field without returning it by default', async () => {
@@ -256,26 +250,8 @@ describe('Query Projections', () => {
   })
 
   it('should reject query projection expressions that return plain SQL strings', async () => {
-    const stringApi = await createEphemeralProjectionApi('string_projection_authors', {
-      schema: {
-        id: { type: 'id' },
-        first_name: { type: 'string', required: true },
-        last_name: { type: 'string', required: true }
-      },
-      queryFields: {
-        full_name: {
-          type: 'string',
-          select: () => "trim(coalesce(first_name, '') || ' ' || coalesce(last_name, ''))"
-        }
-      },
-      tableName: 'projected_authors_string_expr'
-    })
-
-    await stringApi.resources.string_projection_authors.createKnexTable()
-    await knex('projected_authors_string_expr').insert({
-      first_name: 'Nina',
-      last_name: 'Simone'
-    })
+    const stringApi = await createProjectionDeclarationApi(knex, { declaration: 'plainString' })
+    await stringApi.resources.string_projection_authors.post({ format: 'plain', returning: 'none', data: { first_name: 'Nina', last_name: 'Simone' } })
 
     await assert.rejects(
       () => stringApi.resources.string_projection_authors.query({
@@ -288,53 +264,14 @@ describe('Query Projections', () => {
 
   it('should reject query projection names that conflict with relationship names', async () => {
     await assert.rejects(
-      () => createEphemeralProjectionApi('conflicting_projection_authors', {
-        schema: {
-          id: { type: 'id' },
-          name: { type: 'string', required: true }
-        },
-        queryFields: {
-          books: {
-            type: 'string',
-            select: ({ knex }) => knex.raw("'X'")
-          }
-        },
-        relationships: {
-          books: { type: 'hasMany', target: 'books', foreignKey: 'author_id' }
-        },
-        tableName: 'projected_authors_conflict'
-      }),
+      () => createProjectionDeclarationApi(knex, { declaration: 'relationshipConflict' }),
       /conflicts with an existing schema/
     )
   })
 
   it('should reject query projection names that conflict with computed fields injected by plugins', async () => {
-    const labeledApi = new JsonRestApi({
-      name: 'label-projection-conflict-api',
-    })
-
-    await labeledApi.use(RestApiPlugin, {
-      format: 'plain',
-
-    })
-    await labeledApi.use(LabelPlugin)
-    await labeledApi.use(QueryProjectionsPlugin)
-    await labeledApi.use(RestApiKnexPlugin, { knex })
-
     await assert.rejects(
-      () => labeledApi.addResource('labeled_projection_authors', {
-        schema: {
-          id: { type: 'id' },
-          name: { type: 'string', required: true }
-        },
-        queryFields: {
-          label: {
-            type: 'string',
-            select: ({ knex }) => knex.raw("'X'")
-          }
-        },
-        tableName: 'projected_authors_label_conflict'
-      }),
+      () => createProjectionDeclarationApi(knex, { declaration: 'labelConflict' }),
       /conflicts with an existing schema, computed, or relationship name/
     )
   })

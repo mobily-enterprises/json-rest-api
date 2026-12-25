@@ -14,20 +14,20 @@ export async function checkCapabilities (database) {
   const query = applyInsertReturning(database('items').insert({ name: 'Example' }), { id: database.raw('??', ['record_key']) })
   await query
 
-  // @ts-expect-error A connection configuration is not an initialized database.
+  // @ts-expect-error TS2345 A connection configuration is not an initialized database.
   getDatabaseCapabilities({ client: 'pg' })
-  // @ts-expect-error A diagnostic logger needs a callable warning sink.
+  // @ts-expect-error TS2322 A diagnostic logger needs a callable warning sink.
   getDatabaseInfo(database, { warn: true })
-  // @ts-expect-error A version observation must contain a string version.
+  // @ts-expect-error TS2322 A version observation must contain a string version.
   supportsWindowFunctions(database, { version: 8 })
   /** @type {'transaction'} */
-  // @ts-expect-error Different backends use different schema completion mechanisms.
+  // @ts-expect-error TS2322 Different backends use different schema completion mechanisms.
   const assumedTransactional = schema.fieldAlteration
-  // @ts-expect-error Text storage has no fixed fractional-digit limit.
+  // @ts-expect-error TS18047 Text storage has no fixed fractional-digit limit.
   temporal.timeFractionDigits.toFixed()
-  // @ts-expect-error Shared capability constants cannot be mutated by a caller.
+  // @ts-expect-error TS2540 Shared capability constants cannot be mutated by a caller.
   capabilities.relationships.declaredCardinalities.hasMany = 'one'
-  // @ts-expect-error Returning columns are names or SQL expressions, not numbers.
+  // @ts-expect-error TS2345 Returning columns are names or SQL expressions, not numbers.
   applyInsertReturning(database('items').insert({}), { id: 42 })
   return { supported, assumedTransactional }
 }

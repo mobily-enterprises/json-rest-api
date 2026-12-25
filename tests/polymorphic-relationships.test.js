@@ -1,6 +1,5 @@
 import { describe, it, before, after, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
-import knexLib from 'knex'
 import { createExtendedApi } from './fixtures/api-configs.js'
 import {
   validateJsonApiStructure,
@@ -9,27 +8,25 @@ import {
   createRelationship
 } from './helpers/test-utils.js'
 
-// Create Knex instance for tests
-const knex = knexLib({
-  client: 'better-sqlite3',
-  connection: {
-    filename: ':memory:'
-  },
-  useNullAsDefault: true
-})
+import { createTestDatabase } from './helpers/test-database.js'
+import { storageMode } from './helpers/storage-mode.js'
+
+let database, knex
 
 // API instance
 let api
 
 describe('Polymorphic Relationship Operations', () => {
   before(async () => {
+    database = await createTestDatabase()
+    knex = database.knex
     // Initialize API
     api = await createExtendedApi(knex)
   })
 
   after(async () => {
     // Close database connection
-    await knex.destroy()
+    try { await database?.close() } finally { storageMode.clearRegistry(knex) }
   })
 
   describe('Creating Reviews with Polymorphic Relationships', () => {
@@ -41,107 +38,46 @@ describe('Polymorphic Relationship Operations', () => {
       ])
     })
 
-    it('should create a review for a book', async () => {
-      // Create a country first
-      const country = await api.resources.countries.post({
-        document: createJsonApiDocument('countries', {
-          name: 'USA',
-          code: 'US'
+    const parents = {
+      books: async () => {
+        const country = await api.resources.countries.post({ document: createJsonApiDocument('countries', { name: 'USA', code: 'US' }) })
+        return api.resources.books.post({
+          document: createJsonApiDocument('books', { title: 'Test Book' }, { country: createRelationship({ type: 'countries', id: country.data.id }) })
         })
-      })
-
-      // Create a book
-      const book = await api.resources.books.post({
-        document: createJsonApiDocument('books', {
-          title: 'Test Book'
-        }, {
-          country: createRelationship({ type: 'countries', id: country.data.id })
+      },
+      authors: () => api.resources.authors.post({ document: createJsonApiDocument('authors', { name: 'Jane Doe' }) }),
+      publishers: async () => {
+        const country = await api.resources.countries.post({ document: createJsonApiDocument('countries', { name: 'UK', code: 'GB' }) })
+        return api.resources.publishers.post({
+          document: createJsonApiDocument('publishers', { name: 'Test Publisher' }, { country: createRelationship({ type: 'countries', id: country.data.id }) })
         })
-      })
-
-      // Create a review for the book
-      const review = await api.resources.reviews.post({
-        document: createJsonApiDocument('reviews', {
-          rating: 5,
-          title: 'Great book!',
-          content: 'This is an excellent book about testing.',
-          reviewer_name: 'John Doe'
-        }, {
-          reviewable: createRelationship({ type: 'books', id: book.data.id })
+      }
+    }
+    for (const [type, createParent] of Object.entries(parents)) {
+      it(`should create a review for a ${type.slice(0, -1)} and store its linkage`, async () => {
+        const parent = await createParent()
+        const review = await api.resources.reviews.post({
+          document: createJsonApiDocument('reviews', {
+            rating: 5,
+            title: 'Review',
+            content: `A review of a ${type.slice(0, -1)}.`,
+            reviewer_name: 'John Doe'
+          }, {
+            reviewable: createRelationship({ type, id: parent.data.id })
+          })
         })
+
+        validateJsonApiStructure(review)
+        assert.equal(review.data.type, 'reviews')
+        assert.equal(review.data.attributes.rating, 5)
+        // Polymorphic fields are no longer in attributes, they're in relationships
+        assert.deepEqual(review.data.relationships.reviewable.data, { type, id: String(parent.data.id) })
+
+        // The stored linkage, read back
+        const fetched = await api.resources.reviews.get({ id: review.data.id })
+        assert.deepEqual(fetched.data.relationships.reviewable.data, { type, id: String(parent.data.id) })
       })
-
-      validateJsonApiStructure(review)
-      assert.equal(review.data.type, 'reviews')
-      assert.equal(review.data.attributes.rating, 5)
-      assert.deepEqual(review.data.relationships.reviewable.data, { type: 'books', id: String(book.data.id) })
-
-      // The stored linkage, read back
-      const fetched = await api.resources.reviews.get({ id: review.data.id })
-      assert.deepEqual(fetched.data.relationships.reviewable.data, { type: 'books', id: String(book.data.id) })
-    })
-
-    it('should create a review for an author', async () => {
-      // Create an author
-      const author = await api.resources.authors.post({
-        document: createJsonApiDocument('authors', {
-          name: 'Jane Doe'
-        })
-      })
-
-      // Create a review for the author
-      const review = await api.resources.reviews.post({
-        document: createJsonApiDocument('reviews', {
-          rating: 4,
-          title: 'Talented author',
-          content: 'Love this author\'s writing style!',
-          reviewer_name: 'Book Lover'
-        }, {
-          reviewable: createRelationship({ type: 'authors', id: author.data.id })
-        })
-      })
-
-      validateJsonApiStructure(review)
-      // Polymorphic fields are no longer in attributes, they're in relationships
-      assert.equal(review.data.relationships.reviewable.data.type, 'authors')
-      assert.equal(review.data.relationships.reviewable.data.id, String(author.data.id))
-    })
-
-    it('should create a review for a publisher', async () => {
-      // Create a country
-      const country = await api.resources.countries.post({
-        document: createJsonApiDocument('countries', {
-          name: 'UK',
-          code: 'GB'
-        })
-      })
-
-      // Create a publisher
-      const publisher = await api.resources.publishers.post({
-        document: createJsonApiDocument('publishers', {
-          name: 'Test Publisher'
-        }, {
-          country: createRelationship({ type: 'countries', id: country.data.id })
-        })
-      })
-
-      // Create a review for the publisher
-      const review = await api.resources.reviews.post({
-        document: createJsonApiDocument('reviews', {
-          rating: 3,
-          title: 'Good publisher',
-          content: 'They publish quality books.',
-          reviewer_name: 'Industry Expert'
-        }, {
-          reviewable: createRelationship({ type: 'publishers', id: publisher.data.id })
-        })
-      })
-
-      validateJsonApiStructure(review)
-      // Polymorphic fields are no longer in attributes, they're in relationships
-      assert.equal(review.data.relationships.reviewable.data.type, 'publishers')
-      assert.equal(review.data.relationships.reviewable.data.id, String(publisher.data.id))
-    })
+    }
 
     it('should fail to create review with invalid reviewable_type', async () => {
       const country = await api.resources.countries.post({
@@ -294,6 +230,10 @@ describe('Polymorphic Relationship Operations', () => {
 
       assert(includedAuthor)
       assert.equal(includedAuthor.attributes.name, 'German Author')
+
+      // Without include, each review still lists its linkage.
+      const linkage = (await api.resources.reviews.query({ queryParams: { sort: ['id'] } })).data.map(review => review.relationships.reviewable.data)
+      assert.deepEqual(linkage, [{ type: 'books', id: String(book.data.id) }, { type: 'authors', id: String(author.data.id) }])
     })
   })
 

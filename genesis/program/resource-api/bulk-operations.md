@@ -15,6 +15,6 @@ BulkOperationsPlugin exposes the many-row writes over HTTP for clients that cann
 - For each resource, before its ordinary routes, it registers under the transport mount path:
   - `POST /{scope}/bulk` with `{ data: [resources] }` runs `postMany` (`format: 'jsonapi'`, `returning: 'full'`) and responds 201 with the records.
   - `PATCH /{scope}/bulk` with `{ data: [resources with id] }` runs `patchMany` and responds 200 with the records.
-  - `DELETE /{scope}/bulk` with `{ data: [{ type, id }] }` runs `deleteMany` (`returning: 'minimal'`) and responds 200 with the deleted identifiers; each entry's `type` must equal the scope.
+  - `DELETE /{scope}/bulk` with `{ data: [{ type, id }] }` runs `deleteMany` (`returning: 'minimal'`) and responds 200 with the deleted identifiers; each entry's `type` must equal the scope and its `id` be set, else `RestApiValidationError` naming `data.<index>` (pointer `/data/<index>`).
 - Bodies must have a non-empty `data` array of at most `maxBulkOperations` entries, and any query parameter is refused; violations throw `RestApiValidationError` before any write.
 - Each request is all-or-nothing, as the underlying many-row method is.

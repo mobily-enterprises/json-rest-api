@@ -35,16 +35,7 @@ export const resolveFieldInfo = (descriptor, field) => {
     }
   }
 
-  const belongsToInfo = descriptor.belongsTo?.[field]
-  if (belongsToInfo?.idColumn) {
-    const schemaField = findSchemaFieldByAlias(descriptor, field)
-    return {
-      column: belongsToInfo.idColumn,
-      definition: schemaField?.definition || null,
-      isRelationship: true,
-    }
-  }
-
+  // A relationship alias names its id field, whose slot is the relationship's id column.
   const aliasField = findSchemaFieldByAlias(descriptor, field)
   if (aliasField) {
     const fieldEntry = descriptor.fields?.[aliasField.fieldName]

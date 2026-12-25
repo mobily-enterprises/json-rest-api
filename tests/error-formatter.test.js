@@ -89,6 +89,15 @@ describe('Diagnostic metadata accessors', () => {
     })
   }
 
+  // What each output keeps when the accessor throws: the message wherever it can be read, and a marker for the
+  // fields the full format serializes (code and details; name and stack are not among them)
+  const throwingAccessorOutput = {
+    name: { message: 'Original failure', marked: false, summary: 'Original failure', loggedOriginal: [true, true] },
+    message: { message: '[Error reading message: null]', marked: false, summary: '[Error reading message: null]', loggedOriginal: [false, false] },
+    stack: { message: 'Original failure', marked: false, summary: 'Original failure', loggedOriginal: [true, true] },
+    code: { message: 'Original failure', marked: true, summary: 'Original failure | code: [Error reading code: null]', loggedOriginal: [true, true] },
+    details: { message: 'Original failure', marked: true, summary: 'Original failure', loggedOriginal: [true, true] }
+  }
   for (const field of ['name', 'message', 'stack', 'code', 'details']) {
     it(`contains a throwing ${field} accessor in full and summary diagnostics`, () => {
       const error = new Error('Original failure')
@@ -101,6 +110,16 @@ describe('Diagnostic metadata accessors', () => {
       logger.logError('Failed', error)
       logger.logValidationError('Failed', error)
       assert.equal(calls.length, 2)
+      // The output keeps what could be read and marks the field that threw
+      const full = formatErrorString(error)
+      const summary = formatErrorSummary(error)
+      const logged = calls.map(args => JSON.stringify(args))
+      assert.deepEqual({
+        message: JSON.parse(full).message,
+        marked: /Error serializing/.test(full),
+        summary,
+        loggedOriginal: logged.map(line => line.includes('Original failure'))
+      }, throwingAccessorOutput[field])
     })
   }
 

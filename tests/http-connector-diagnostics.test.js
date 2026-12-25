@@ -1,20 +1,20 @@
 import { after, before, beforeEach, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import express from 'express'
-import fastify from 'fastify'
-import request from 'supertest'
 import { createConformanceFixture } from './fixtures/conformance.js'
 import { createConnectorParityApi, createSchemaEnrichmentApi } from './fixtures/api-configs.js'
 import { storageMode } from './helpers/storage-mode.js'
-import { databaseClient } from './helpers/test-database.js'
+import { databaseClient, useRefusalDatabase } from './helpers/test-database.js'
+import { connectorClient, createConnectorApp } from './helpers/http.js'
 import { RestApiValidationError } from '../lib/rest-api-errors.js'
 
 for (const connector of ['express', 'fastify']) {
   describe(`HTTP diagnostic route metadata ${connector} (${storageMode.mode})`, () => {
-    let fixture, app
+    let fixture, app, connectorApp
     const logs = []
     before(async () => {
-      app = connector === 'express' ? express() : fastify()
+      connectorApp = await createConnectorApp(connector)
+      app = connectorApp.app
       const capture = (...args) => logs.push(args)
       fixture = await createConformanceFixture({
         createApi: createConnectorParityApi,
@@ -23,14 +23,12 @@ for (const connector of ['express', 'fastify']) {
       })
     })
     beforeEach(async () => { await fixture.reset(); logs.length = 0 })
-    after(async () => { if (connector === 'fastify') await app?.close(); await fixture?.close() })
+    after(async () => { await connectorApp?.close(); await fixture?.close() })
 
     it('logs the route template without request IDs or query strings', async () => {
       const url = '/api/countries/987654321?note=PRIVATE_URL_VALUE'
-      const response = connector === 'express'
-        ? await request(app).get(url).set('Accept', 'application/vnd.api+json')
-        : await app.inject({ method: 'GET', url, headers: { accept: 'application/vnd.api+json' } })
-      assert.equal(response.statusCode, 404)
+      const response = await connectorClient(app, connector).send('GET', url, { headers: { accept: 'application/vnd.api+json' } })
+      assert.equal(response.status, 404)
       const diagnostic = logs.find(args => /HTTP request error|Fastify request error/.test(args[0]))?.[1]
       assert.ok(diagnostic)
       assert.equal(diagnostic.url, undefined)
@@ -48,15 +46,13 @@ for (const connector of ['express', 'fastify']) {
       const name = 'Private Duplicate Name'
       const body = JSON.stringify({ data: { type: 'countries', attributes: { name, code: 'PD' } } })
       const headers = { accept: 'application/vnd.api+json', 'content-type': 'application/vnd.api+json' }
-      const post = () => connector === 'express'
-        ? request(app).post('/api/countries').set(headers).send(body)
-        : app.inject({ method: 'POST', url: '/api/countries', headers, payload: body })
+      const post = () => connectorClient(app, connector).send('POST', '/api/countries', { body, headers })
       await fixture.knex.schema.alterTable('connector_countries', table => table.unique(['name'], { indexName: 'connector_countries_name_once' }))
       try {
-        assert.ok([201, 204].includes((await post()).statusCode))
+        assert.ok([201, 204].includes((await post()).status))
         const response = await post()
-        const text = connector === 'express' ? response.text : response.body
-        assert.equal(response.statusCode, 500, text)
+        const { text } = response
+        assert.equal(response.status, 500, text)
         assert.equal(JSON.parse(text).errors[0].detail, 'An unexpected error occurred')
         const logged = JSON.stringify(logs)
         for (const output of [text, logged]) assert.ok(!output.includes(name), output)
@@ -71,14 +67,15 @@ for (const connector of ['express', 'fastify']) {
 
 for (const connector of ['express', 'fastify']) {
   describe(`HTTP diagnostic sink failures ${connector} (${storageMode.mode})`, () => {
-    let fixture, app, sinkMode, responseContext, rejectWrite, rejectRead, readFailure
+    let fixture, app, connectorApp, sinkMode, responseContext, rejectWrite, rejectRead, readFailure
     const sinkFailure = new Error('Diagnostic sink failed')
     const writeFailure = new RestApiValidationError('Original write rejection', {
       violations: [{ field: 'data.attributes.name', message: 'Original name rejection' }]
     })
     const httpDiagnostics = []
     before(async () => {
-      app = connector === 'express' ? express() : fastify()
+      connectorApp = await createConnectorApp(connector)
+      app = connectorApp.app
       const capture = (...args) => {
         if (!/HTTP request error|Fastify request error/.test(args[0])) return
         httpDiagnostics.push(args)
@@ -109,7 +106,7 @@ for (const connector of ['express', 'fastify']) {
       readFailure = undefined
       httpDiagnostics.length = 0
     })
-    after(async () => { if (connector === 'fastify') await app?.close(); await fixture?.close() })
+    after(async () => { await connectorApp?.close(); await fixture?.close() })
 
     for (const failureMode of ['throw', 'reject']) {
       for (const method of ['GET', 'POST']) {
@@ -118,15 +115,10 @@ for (const connector of ['express', 'fastify']) {
           const url = method === 'GET' ? '/api/items/987654321' : '/api/items'
           const headers = { accept: 'application/vnd.api+json', 'content-type': 'application/vnd.api+json' }
           const body = { data: { type: 'items', attributes: { name: 'Attempted write' } } }
-          let response
-          if (connector === 'express') {
-            const operation = request(app)[method.toLowerCase()](url).set(headers).timeout({ response: 1500, deadline: 3000 })
-            response = await (method === 'POST' ? operation.send(body) : operation)
-          } else {
-            response = await app.inject({ method, url, headers, ...(method === 'POST' ? { payload: body } : {}) })
-          }
-          const payload = connector === 'express' ? response.body : response.json()
-          assert.equal(response.statusCode, method === 'GET' ? 404 : 422, JSON.stringify(payload))
+          const response = await connectorClient(app, connector, { timeout: { response: 1500, deadline: 3000 } })
+            .send(method, url, { headers, ...(method === 'POST' ? { body } : {}) })
+          const payload = response.body
+          assert.equal(response.status, method === 'GET' ? 404 : 422, JSON.stringify(payload))
           assert.equal(response.headers['content-type'], 'application/vnd.api+json')
           assert.equal(httpDiagnostics.length, 1)
           assert.deepEqual(responseContext.cleanupErrors.filter(entry => entry.during === 'httpError'), [
@@ -152,11 +144,10 @@ for (const connector of ['express', 'fastify']) {
         readFailure = failure
         sinkMode = 'reject'
         const url = `/api/items/${item.id}`
-        const response = connector === 'express'
-          ? await request(app).get(url).set('Accept', 'application/vnd.api+json').timeout({ response: 1500, deadline: 3000 })
-          : await app.inject({ method: 'GET', url, headers: { accept: 'application/vnd.api+json' } })
-        const payload = connector === 'express' ? response.body : response.json()
-        assert.equal(response.statusCode, 500)
+        const response = await connectorClient(app, connector, { timeout: { response: 1500, deadline: 3000 } })
+          .send('GET', url, { headers: { accept: 'application/vnd.api+json' } })
+        const payload = response.body
+        assert.equal(response.status, 500)
         assert.equal(response.headers['content-type'], 'application/vnd.api+json')
         assert.equal(payload.errors[0].title, 'Internal Server Error')
         assert.ok(!JSON.stringify(payload).includes('Cannot read properties'))
@@ -169,6 +160,8 @@ for (const connector of ['express', 'fastify']) {
 }
 
 describe(`Express route registration diagnostics (${storageMode.mode})`, () => {
+  // Each registration is refused, so the nine share one database.
+  const database = useRefusalDatabase()
   const unreadable = new Error('Original registration failure')
   Object.defineProperty(unreadable, 'message', { get () { throw new Error('Message inspection failed') } })
   Object.defineProperty(unreadable, 'stack', { get () { throw new Error('Stack inspection failed') } })
@@ -179,21 +172,17 @@ describe(`Express route registration diagnostics (${storageMode.mode})`, () => {
         router.get = () => { throw routeFailure }
         let writes = 0
         let diagnostic
-        await assert.rejects(createConformanceFixture({
-          createApi: createSchemaEnrichmentApi,
-          tables: { items: 'schema_enrichment_items' },
-          apiOptions: {
-            app: express(),
-            connector: 'express',
-            connectorOptions: { router },
-            logging: {
-              logger: {
-                error: (message, metadata) => {
-                  writes++
-                  diagnostic = metadata
-                  if (sinkMode === 'throw') throw new Error('Registration diagnostic failed')
-                  if (sinkMode === 'reject') return Promise.reject(new Error('Registration diagnostic failed'))
-                }
+        await assert.rejects(createSchemaEnrichmentApi(database.knex, {
+          app: express(),
+          connector: 'express',
+          connectorOptions: { router },
+          logging: {
+            logger: {
+              error: (message, metadata) => {
+                writes++
+                diagnostic = metadata
+                if (sinkMode === 'throw') throw new Error('Registration diagnostic failed')
+                if (sinkMode === 'reject') return Promise.reject(new Error('Registration diagnostic failed'))
               }
             }
           }
@@ -211,10 +200,11 @@ describe(`Express route registration diagnostics (${storageMode.mode})`, () => {
 
 for (const connector of ['express', 'fastify']) {
   describe(`HTTP diagnostic route metadata ${connector}: field redaction (${storageMode.mode})`, () => {
-    let fixture, app
+    let fixture, app, connectorApp
     const logs = []
     before(async () => {
-      app = connector === 'express' ? express() : fastify()
+      connectorApp = await createConnectorApp(connector)
+      app = connectorApp.app
       const capture = (...args) => logs.push(args)
       fixture = await createConformanceFixture({
         createApi: createSchemaEnrichmentApi,
@@ -238,13 +228,11 @@ for (const connector of ['express', 'fastify']) {
       })
     })
     beforeEach(async () => { await fixture.reset(); logs.length = 0 })
-    after(async () => { if (connector === 'fastify') await app?.close(); await fixture?.close() })
+    after(async () => { await connectorApp?.close(); await fixture?.close() })
     it('redacts structured hidden error details in the connector event', async () => {
       const body = { data: { type: 'items', attributes: { name: 'Visible', accessKey: 'PRIVATE_INPUT_DIAGNOSTIC' } } }
-      const response = connector === 'express'
-        ? await request(app).post('/api/items').set('Content-Type', 'application/vnd.api+json').send(body)
-        : await app.inject({ method: 'POST', url: '/api/items', headers: { 'content-type': 'application/vnd.api+json' }, payload: body })
-      assert.equal(response.statusCode, 500)
+      const response = await connectorClient(app, connector).send('POST', '/api/items', { body, headers: { 'content-type': 'application/vnd.api+json' } })
+      assert.equal(response.status, 500)
       const diagnostic = logs.find(args => /HTTP request error|Fastify request error/.test(args[0]))
       assert.ok(diagnostic)
       assert.equal(diagnostic[1].scopeName, 'items')

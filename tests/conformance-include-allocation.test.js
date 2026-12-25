@@ -35,24 +35,32 @@ for (const [strategy, limit] of [['standard', 20], ['window', 20], ['standard', 
     const seed = async (type, records) => {
       for (let offset = 0; offset < records.length; offset += 100) await seedStorageAdapterRecords(fixture.knex, fixture.api.resources[type].vars.schemaInfo, records.slice(offset, offset + 100))
     }
+    // The tests share one seed; ensure() reseeds after a test that changed it, and a
+    // write the fixture does not see calls seeding.changed().
+    let seeding
+    before(() => {
+      seeding = fixture.seedOnce(async () => {
+        await seed('groups', [...targets, { id: '100000', name: 'Root' }])
+        await seed('items', parents.map(id => ({ id, name: 'Parent', groupId: '100000' })))
+        const pairs = [...targets.map(({ id }) => ({ parent: parents[0], child: id })), ...targets.slice(100).map(({ id }) => ({ parent: parents[1], child: id }))]
+        // Repeated physical edges must not change include limits or child counts.
+        pairs.push(...Array.from({ length: 30 }, () => ({ parent: parents[0], child: '2' })))
+        if (storageMode.isAnyApi()) {
+          await fixture.api.anyapi.links.attachMany({ scopeName: 'items', relName: 'groups', relData: [{ type: 'groups', id: '1' }], context: { id: parents[0], db: fixture.knex } })
+          const { id, ...template } = await fixture.knex('any_links').first()
+          const parentColumn = template.left_resource === 'items' ? 'left_id' : 'right_id'
+          const targetColumn = parentColumn === 'left_id' ? 'right_id' : 'left_id'
+          await seedCanonicalLinkRows(fixture.knex, pairs.slice(1).map(({ parent, child }, index) => {
+            const row = { ...template, [parentColumn]: parent, [targetColumn]: child }
+            return index % 2 ? row : { ...row, relationship: row.inverse_relationship, inverse_relationship: row.relationship, left_resource: row.right_resource, left_id: row.right_id, right_resource: row.left_resource, right_id: row.left_id }
+          }))
+        } else await seed('memberships', pairs.map(({ parent, child }) => ({ itemId: parent, groupId: child })))
+        calls.length = 0
+      })
+    })
     beforeEach(async () => {
-      await fixture.reset()
-      await seed('groups', [...targets, { id: '100000', name: 'Root' }])
-      await seed('items', parents.map(id => ({ id, name: 'Parent', groupId: '100000' })))
-      const pairs = [...targets.map(({ id }) => ({ parent: parents[0], child: id })), ...targets.slice(100).map(({ id }) => ({ parent: parents[1], child: id }))]
-      // Repeated physical edges must not change include limits or child counts.
-      pairs.push(...Array.from({ length: 30 }, () => ({ parent: parents[0], child: '2' })))
-      if (storageMode.isAnyApi()) {
-        await fixture.api.anyapi.links.attachMany({ scopeName: 'items', relName: 'groups', relData: [{ type: 'groups', id: '1' }], context: { id: parents[0], db: fixture.knex } })
-        const { id, ...template } = await fixture.knex('any_links').first()
-        const parentColumn = template.left_resource === 'items' ? 'left_id' : 'right_id'
-        const targetColumn = parentColumn === 'left_id' ? 'right_id' : 'left_id'
-        await seedCanonicalLinkRows(fixture.knex, pairs.slice(1).map(({ parent, child }, index) => {
-          const row = { ...template, [parentColumn]: parent, [targetColumn]: child }
-          return index % 2 ? row : { ...row, relationship: row.inverse_relationship, inverse_relationship: row.relationship, left_resource: row.right_resource, left_id: row.right_id, right_resource: row.left_resource, right_id: row.left_id }
-        }))
-      } else await seed('memberships', pairs.map(({ parent, child }) => ({ itemId: parent, groupId: child })))
       calls.length = 0
+      await seeding.ensure()
     })
     after(async () => { await fixture?.close() })
     const expected = (parent, removed = []) => {
@@ -134,6 +142,7 @@ for (const [strategy, limit] of [['standard', 20], ['window', 20], ['standard', 
     if (strategy === 'standard' && limit === null) {
       for (const borrowed of [false, true]) {
         it(`propagates second mapping-batch failures during full PATCH (${borrowed ? 'borrowed' : 'owned'})`, async t => {
+          seeding.changed()
           const unit = borrowed ? await holdManagedTransaction(fixture.api) : undefined
           const transaction = unit?.transaction
           const failure = new RestApiValidationError('Mapping batch failed')
@@ -182,13 +191,20 @@ describe(`Included parent-map batches (${storageMode.mode})`, () => {
     fixture = await createConformanceFixture({ createApi: createIdConformanceApi, apiOptions: { idType: 'string', idColumnType: 'bigint' }, tables: { memberships: 'conformance_memberships', items: 'conformance_items', groups: 'conformance_groups' } })
     adapter = createStorageAdapter({ knex: fixture.knex, schemaInfo: fixture.api.resources.items.vars.schemaInfo })
   })
+  // The tests share one seed; ensure() reseeds after a test that changed it, and a
+  // write the fixture does not see calls seeding.changed().
+  let seeding
+  before(() => {
+    seeding = fixture.seedOnce(async () => {
+      for (let offset = 0; offset < ids.length; offset += 100) {
+        const batch = ids.slice(offset, offset + 100)
+        await seedStorageAdapterRecords(fixture.knex, fixture.api.resources.groups.vars.schemaInfo, batch.map(id => ({ id, name: 'Parent' })))
+        await seedStorageAdapterRecords(fixture.knex, fixture.api.resources.items.vars.schemaInfo, batch.map(id => ({ id, groupId: id, subjectId: '1', name: 'Child' })))
+      }
+    })
+  })
   beforeEach(async () => {
-    await fixture.reset()
-    for (let offset = 0; offset < ids.length; offset += 100) {
-      const batch = ids.slice(offset, offset + 100)
-      await seedStorageAdapterRecords(fixture.knex, fixture.api.resources.groups.vars.schemaInfo, batch.map(id => ({ id, name: 'Parent' })))
-      await seedStorageAdapterRecords(fixture.knex, fixture.api.resources.items.vars.schemaInfo, batch.map(id => ({ id, groupId: id, subjectId: '1', name: 'Child' })))
-    }
+    await seeding.ensure()
   })
   after(async () => { await fixture?.close() })
   const fetch = async (parentIds, childIds, childField = 'id') => {
@@ -235,6 +251,7 @@ describe(`Included parent-map batches (${storageMode.mode})`, () => {
   })
 
   it('keeps adjacent signed 64-bit child IDs distinct', async () => {
+    seeding.changed()
     const large = ['9223372036854775806', '9223372036854775807']
     await seedStorageAdapterRecords(fixture.knex, fixture.api.resources.groups.vars.schemaInfo, large.map(id => ({ id, name: 'Parent' })))
     await seedStorageAdapterRecords(fixture.knex, fixture.api.resources.items.vars.schemaInfo, large.map(id => ({ id, groupId: id, name: 'Child' })))

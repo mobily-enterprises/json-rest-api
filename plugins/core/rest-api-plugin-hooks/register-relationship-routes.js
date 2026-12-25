@@ -1,5 +1,22 @@
 import { parseJsonApiQuery } from '../lib/querying-writing/connectors-query-parser.js'
 
+// The method checks the linkage inside a resource document, naming it
+// data.relationships.<name>.data; the route body has it at data.
+function atRouteBody (error, relationshipName) {
+  const details = error?.code === 'REST_API_VALIDATION' ? error.details : undefined
+  if (!details || typeof details !== 'object') return error
+  const linkage = `data.relationships.${relationshipName}.data`
+  const move = field => typeof field === 'string' && (field === linkage || field.startsWith(`${linkage}.`))
+    ? `data${field.slice(linkage.length)}`
+    : field
+  error.details = {
+    ...details,
+    ...(Array.isArray(details.fields) ? { fields: details.fields.map(move) } : {}),
+    ...(Array.isArray(details.violations) ? { violations: details.violations.map(violation => ({ ...violation, field: move(violation?.field) })) } : {})
+  }
+  return error
+}
+
 export default async function registerRelationshipRoutes ({ context, api, log }) {
   const { scopeName } = context
   const basePath = api.resources[scopeName].vars.transport?.mountPath || ''
@@ -26,7 +43,11 @@ export default async function registerRelationshipRoutes ({ context, api, log })
         methodParams.relationshipData = body.data
       }
 
-      return await scope[methodName](methodParams, context)
+      try {
+        return await scope[methodName](methodParams, context)
+      } catch (error) {
+        throw atRouteBody(error, params.relationshipName)
+      }
     }
   }
 

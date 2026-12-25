@@ -1,39 +1,21 @@
 import { describe, it, before, beforeEach, after } from 'node:test'
 import assert from 'node:assert/strict'
-import knexLib from 'knex'
-import { JsonRestApi } from '../lib/runtime/json-rest-api.js'
-
-import {
-  RestApiAnyapiKnexPlugin,
-  RestApiKnexPlugin,
-  RestApiPlugin,
-} from '../index.js'
-import { ensureAnyApiSchema } from '../plugins/core/lib/anyapi/schema-utils.js'
+import { PUT_CREATE_TENANT, createPutCreateParityApi } from './fixtures/api-configs.js'
 import {
   cleanTables,
   validateJsonApiStructure,
 } from './helpers/test-utils.js'
 import { storageMode } from './helpers/storage-mode.js'
+import { createTestDatabase } from './helpers/test-database.js'
 
-const knex = knexLib({
-  client: 'better-sqlite3',
-  connection: {
-    filename: ':memory:'
-  },
-  useNullAsDefault: true
-})
+let database
+let knex
 
-const tenantId = 'put_create_parity_tenant'
+const tenantId = PUT_CREATE_TENANT
 const profilesTable = 'put_create_profiles'
 const accountsTable = 'put_create_accounts'
 
 let api
-
-const registerTable = (tableName, resourceName) => {
-  if (storageMode.isAnyApi()) {
-    storageMode.registerTable(knex, tableName, resourceName, tenantId)
-  }
-}
 
 const findStoredRow = async (tableName, resourceName, idColumn, id) => {
   if (storageMode.isAnyApi()) {
@@ -73,54 +55,15 @@ const countStoredRows = async (tableName, resourceName, idColumn, id) => {
 
 describe(`PUT create parity (${storageMode.mode})`, () => {
   before(async () => {
-    if (storageMode.isAnyApi()) {
-      storageMode.clearRegistry(knex)
-      storageMode.setCurrentTenant(tenantId)
-      await ensureAnyApiSchema(knex)
-    }
-
-    api = new JsonRestApi({
-      name: 'put-create-parity-test',
-    })
-
-    await api.use(RestApiPlugin, {
-      format: 'jsonapi',
-      returning: 'full',
-      sortableFields: ['id', 'account_id', 'name', 'code']
-    })
-
-    if (storageMode.isAnyApi()) {
-      await api.use(RestApiAnyapiKnexPlugin, { knex, tenantId })
-    } else {
-      await api.use(RestApiKnexPlugin, { knex })
-    }
-
-    await api.addResource('profiles', {
-      tableName: profilesTable,
-      schema: {
-        id: { type: 'id' },
-        name: { type: 'string', required: true },
-        code: { type: 'string', required: true },
-      }
-    })
-    await api.resources.profiles.createKnexTable()
-    registerTable(profilesTable, 'profiles')
-
-    await api.addResource('accounts', {
-      tableName: accountsTable,
-      idProperty: 'account_id',
-      schema: {
-        name: { type: 'string', required: true },
-        code: { type: 'string', required: true },
-      }
-    })
-    await api.resources.accounts.createKnexTable()
-    registerTable(accountsTable, 'accounts')
+    database = await createTestDatabase()
+    knex = database.knex
+    if (storageMode.isAnyApi()) storageMode.clearRegistry(knex)
+    api = await createPutCreateParityApi(knex)
   })
 
   after(async () => {
     await api?.release()
-    await knex.destroy()
+    await database?.close()
     if (storageMode.isAnyApi()) {
       storageMode.clearRegistry(knex)
     }
@@ -152,6 +95,9 @@ describe(`PUT create parity (${storageMode.mode})`, () => {
 
     const stored = await findStoredRow(profilesTable, 'profiles', 'id', 101)
     assert(stored, 'PUT create should persist a row')
+    assert.equal(await countStoredRows(profilesTable, 'profiles', 'id', 101), 1)
+    const fetched = await api.resources.profiles.get({ id: '101', format: 'jsonapi' })
+    assert.deepEqual(fetched.data.attributes, { name: 'Created Profile', code: 'CP' })
   })
 
   it('creates and then replaces a missing resource through PUT with a custom id property', async () => {
@@ -201,5 +147,18 @@ describe(`PUT create parity (${storageMode.mode})`, () => {
     assert.equal(fetched.data.attributes.name, 'Replaced Account')
     assert.equal(fetched.data.attributes.code, 'RA')
     assert.equal(fetched.data.attributes.account_id, undefined)
+  })
+
+  it('persists an explicit POST id on a custom id property the schema does not declare', async () => {
+    const created = await api.resources.accounts.post({ format: 'plain', data: { id: '7', name: 'Posted Account', code: 'PA' } })
+    assert.equal(created.id, '7')
+    assert.equal(created.name, 'Posted Account')
+    assert.equal(created.account_id, undefined)
+
+    const stored = await findStoredRow(accountsTable, 'accounts', 'account_id', 7)
+    assert.equal(String(storageMode.isAnyApi() ? stored.logical_id : stored.account_id), '7')
+    if (!storageMode.isAnyApi()) assert.equal(stored.name, 'Posted Account')
+    const fetched = await api.resources.accounts.get({ id: '7', format: 'plain' })
+    assert.deepEqual({ id: fetched.id, name: fetched.name, code: fetched.code }, { id: '7', name: 'Posted Account', code: 'PA' })
   })
 })

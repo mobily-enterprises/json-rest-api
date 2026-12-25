@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { createConformanceFixture } from './fixtures/conformance.js'
 import { createSchemaEnrichmentApi } from './fixtures/api-configs.js'
 import { storageMode } from './helpers/storage-mode.js'
+import { useRefusalDatabase } from './helpers/test-database.js'
 import { parseJsonApiQuery } from '../plugins/core/lib/querying-writing/connectors-query-parser.js'
 
 const tables = { items: 'schema_enrichment_items' }
@@ -158,12 +159,12 @@ for (const defaultSort of ['-name', ['-name'], [], null]) {
 }
 
 describe(`Invalid default sorts (${storageMode.mode})`, () => {
+  // Each declaration fails while its resource registers, before its table is
+  // created, so one database serves every case.
+  const database = useRefusalDatabase()
   for (const defaultSort of [{ field: 'name', direction: 'desc' }, { column: 'name' }, true, 1, ['name', {}]]) {
     it(`rejects ${JSON.stringify(defaultSort)} during initialization`, async () => {
-      await assert.rejects(async () => {
-        const fixture = await createConformanceFixture({ createApi: createSchemaEnrichmentApi, tables, apiOptions: { resourceOptions: { defaultSort } } })
-        await fixture.close()
-      }, /defaultSort.*string/i)
+      await assert.rejects(createSchemaEnrichmentApi(database.knex, { resourceOptions: { defaultSort } }), /defaultSort.*string/i)
     })
   }
 })

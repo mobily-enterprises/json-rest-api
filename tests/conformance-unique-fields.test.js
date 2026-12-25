@@ -44,6 +44,9 @@ describe(`Declared unique fields (${storageMode.mode})`, () => {
     await assert.rejects(fixture.api.transaction(async transaction => badges().post({
       transaction, document: createJsonApiDocument('badges', { code: 'B2' })
     })), violation('code'))
+    await assert.rejects(badges().patchMany({ data: [{ id: second.data.id, code: 'A1' }] }), violation('code'))
+    await assert.rejects(badges().patchWhereIds({ ids: [second.data.id], data: { code: 'A1' } }), violation('code'))
+    await assert.rejects(badges().patchWhere({ all: true, data: { code: 'A1' } }), violation('code'))
     const stored = await badges().query({ queryParams: { sort: ['code'] } })
     assert.deepEqual(stored.data.map(record => [record.id, record.attributes.code, record.attributes.number]), [
       [first.data.id, 'A1', 7],

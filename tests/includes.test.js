@@ -1,6 +1,5 @@
 import { describe, it, before, beforeEach, after } from 'node:test'
 import assert from 'node:assert/strict'
-import knexLib from 'knex'
 import { createBasicApi, createExtendedApi } from './fixtures/api-configs.js'
 import {
   REST_API_FIELDSET_ERROR_CODE,
@@ -15,14 +14,10 @@ import {
   createToManyRelationship
 } from './helpers/test-utils.js'
 
-// Create Knex instance for tests
-const knex = knexLib({
-  client: 'better-sqlite3',
-  connection: {
-    filename: ':memory:'
-  },
-  useNullAsDefault: true
-})
+import { createTestDatabase } from './helpers/test-database.js'
+import { storageMode } from './helpers/storage-mode.js'
+
+let database, knex
 
 // API instances that persist across tests
 let basicApi
@@ -30,6 +25,8 @@ let extendedApi
 
 describe('Include/Sideloading Operations', () => {
   before(async () => {
+    database = await createTestDatabase()
+    knex = database.knex
     // Initialize APIs once
     basicApi = await createBasicApi(knex)
     extendedApi = await createExtendedApi(knex)
@@ -37,7 +34,7 @@ describe('Include/Sideloading Operations', () => {
 
   after(async () => {
     // Close database connection to allow tests to exit
-    await knex.destroy()
+    try { await database?.close() } finally { storageMode.clearRegistry(knex) }
   })
 
   describe('Single-Level Includes', () => {
@@ -165,6 +162,8 @@ describe('Include/Sideloading Operations', () => {
       const includedTypes = result.included.map(r => r.type)
       assert(includedTypes.includes('publishers'))
       assert(includedTypes.includes('countries'))
+      assert.deepEqual(result.included.map(r => `${r.type}:${r.id}`).sort(),
+        [`countries:${testData.country.id}`, `publishers:${testData.publisher.id}`].sort())
     })
 
     it('should preserve typed fieldset errors across included relationships', async () => {
@@ -326,6 +325,9 @@ describe('Include/Sideloading Operations', () => {
       // Verify no duplicates
       const countryResources = result.included.filter(r => r.type === 'countries')
       assert.equal(countryResources.length, 1, 'Should not duplicate country resource')
+      assert.deepEqual(result.included.map(r => `${r.type}:${r.id}`).sort(), [
+        `authors:${authorResult.data.id}`, `countries:${testData.country.id}`, `publishers:${testData.publisher.id}`
+      ].sort())
     })
   })
 
@@ -405,18 +407,21 @@ describe('Include/Sideloading Operations', () => {
       // Verify main resource has only requested fields
       assert(result.data.attributes.title)
       assert(result.data.attributes.isbn)
+      assert.deepEqual(Object.keys(result.data.attributes).sort(), ['isbn', 'title'])
       assert(!result.data.attributes.pages, 'Should not include pages')
       assert(!result.data.attributes.price, 'Should not include price')
 
       // Verify included resources have only requested fields
       const publisher = result.included.find(r => r.type === 'publishers')
       assert(publisher.attributes.name)
+      assert.deepEqual(Object.keys(publisher.attributes), ['name'])
       assert(!publisher.attributes.founded_year, 'Should not include founded_year')
       assert(!publisher.attributes.website, 'Should not include website')
 
       const country = result.included.find(r => r.type === 'countries')
       assert(country.attributes.name)
       assert(country.attributes.code)
+      assert.deepEqual(Object.keys(country.attributes).sort(), ['code', 'name'])
       assert(!country.attributes.capital, 'Should not include capital')
       assert(!country.attributes.population, 'Should not include population')
     })

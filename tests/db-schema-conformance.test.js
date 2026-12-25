@@ -17,6 +17,17 @@ function loadMigration (source) {
   return exports
 }
 
+// The database's refusal of a write, by the kind of constraint it breaks, on each driver.
+const CONSTRAINT_CODES = {
+  unique: ['23505', 'ER_DUP_ENTRY', 'SQLITE_CONSTRAINT_UNIQUE', 'SQLITE_CONSTRAINT_PRIMARYKEY'],
+  foreignKey: ['23503', 'ER_NO_REFERENCED_ROW_2', 'SQLITE_CONSTRAINT_FOREIGNKEY'],
+  // A CHECK, enum or SET column refusing a value.
+  value: ['23514', 'ER_CHECK_CONSTRAINT_VIOLATED', 'ER_CONSTRAINT_FAILED', 'WARN_DATA_TRUNCATED', 'SQLITE_CONSTRAINT_CHECK']
+}
+// MariaDB reports a failed CHECK as errno 4025, which mysql2 names no code for.
+const CONSTRAINT_ERRNOS = { unique: [], foreignKey: [], value: [4025] }
+const violates = kind => error => CONSTRAINT_CODES[kind].includes(error?.code) || CONSTRAINT_ERRNOS[kind].includes(error?.errno)
+
 function assertEmptyPlan (diff) {
   for (const [key, entries] of Object.entries(diff.plan)) assert.deepEqual(entries, [], key)
 }
@@ -152,40 +163,38 @@ describe(`Real table schema and migration contracts (${databaseClient}, regular 
     })
   }
 
-  if (databaseClient === 'mysql2') {
-    for (const columns of ['label(10)', '(lower(label))', 'label DESC']) {
-      it(`rejects an unrepresentable MySQL index on ${columns}`, async () => {
-        await create({ structure: { label: { type: 'string' } } })
-        const index = db.raw(`CREATE INDEX guarded_label ON ${tableName} (${columns})`)
-        // MariaDB has no functional key parts, so such an index cannot reach a snapshot there.
-        const version = (await db.raw('SELECT VERSION() AS version'))[0][0].version
-        if (columns.startsWith('(') && /mariadb/i.test(version)) {
-          await assert.rejects(index, { code: 'ER_PARSE_ERROR' })
-          return
-        }
-        await index
-        await assert.rejects(snapshot(), /Index 'guarded_label'.*simple column-index snapshot/)
-      })
-    }
-    for (const method of ['direct', 'generated']) {
-      it(`creates, inspects and alters a native SET with escaped values (${method})`, async () => {
-        const schema = { structure: { flags: { type: 'string', setValues: ['featured', "O'Brien", 'Path\\Leaf'], defaultTo: 'featured' } } }
-        if (method === 'direct') await create(schema)
-        else await loadMigration(generateKnexMigration(tableName, schema, schemaOptions)).up(db)
-        await db(tableName).insert({ record_key: 1 })
-        await db(tableName).insert({ record_key: 2, flags: "O'Brien,Path\\Leaf" })
-        assert.deepEqual((await db(tableName).orderBy(idColumn)).map(row => row.flags), ['featured', "O'Brien,Path\\Leaf"])
-        assert.deepEqual((await snapshot()).columns.find(column => column.name === 'flags').setValues, schema.structure.flags.setValues)
-        assertEmptyPlan(diff(await snapshot(), schema))
-        const desired = { structure: { flags: { ...schema.structure.flags, setValues: [...schema.structure.flags.setValues, 'archived'] } } }
-        if (method === 'direct') await alterKnexFields(db, tableName, desired)
-        else await loadMigration(diff(await snapshot(), desired).migration).up(db)
-        await db(tableName).insert({ flags: 'archived' })
-        await assert.rejects(db(tableName).insert({ flags: 'invalid' }))
-        assert.deepEqual((await db(tableName).orderBy(idColumn)).map(row => row.flags), ['featured', "O'Brien,Path\\Leaf", 'archived'])
-        assertEmptyPlan(diff(await snapshot(), desired))
-      })
-    }
+  for (const columns of ['label(10)', '(lower(label))', 'label DESC']) {
+    it(`rejects an unrepresentable MySQL index on ${columns}`, { skip: databaseClient !== 'mysql2' && 'MySQL and MariaDB only: npm run test:databases:proven runs it' }, async () => {
+      await create({ structure: { label: { type: 'string' } } })
+      const index = db.raw(`CREATE INDEX guarded_label ON ${tableName} (${columns})`)
+      // MariaDB has no functional key parts, so such an index cannot reach a snapshot there.
+      const version = (await db.raw('SELECT VERSION() AS version'))[0][0].version
+      if (columns.startsWith('(') && /mariadb/i.test(version)) {
+        await assert.rejects(index, { code: 'ER_PARSE_ERROR' })
+        return
+      }
+      await index
+      await assert.rejects(snapshot(), /Index 'guarded_label'.*simple column-index snapshot/)
+    })
+  }
+  for (const method of ['direct', 'generated']) {
+    it(`creates, inspects and alters a native SET with escaped values (${method})`, { skip: databaseClient !== 'mysql2' && 'MySQL and MariaDB only: npm run test:databases:proven runs it' }, async () => {
+      const schema = { structure: { flags: { type: 'string', setValues: ['featured', "O'Brien", 'Path\\Leaf'], defaultTo: 'featured' } } }
+      if (method === 'direct') await create(schema)
+      else await loadMigration(generateKnexMigration(tableName, schema, schemaOptions)).up(db)
+      await db(tableName).insert({ record_key: 1 })
+      await db(tableName).insert({ record_key: 2, flags: "O'Brien,Path\\Leaf" })
+      assert.deepEqual((await db(tableName).orderBy(idColumn)).map(row => row.flags), ['featured', "O'Brien,Path\\Leaf"])
+      assert.deepEqual((await snapshot()).columns.find(column => column.name === 'flags').setValues, schema.structure.flags.setValues)
+      assertEmptyPlan(diff(await snapshot(), schema))
+      const desired = { structure: { flags: { ...schema.structure.flags, setValues: [...schema.structure.flags.setValues, 'archived'] } } }
+      if (method === 'direct') await alterKnexFields(db, tableName, desired)
+      else await loadMigration(diff(await snapshot(), desired).migration).up(db)
+      await db(tableName).insert({ flags: 'archived' })
+      await assert.rejects(db(tableName).insert({ flags: 'invalid' }), violates('value'))
+      assert.deepEqual((await db(tableName).orderBy(idColumn)).map(row => row.flags), ['featured', "O'Brien,Path\\Leaf", 'archived'])
+      assertEmptyPlan(diff(await snapshot(), desired))
+    })
   }
 
   it('requires a target dialect when a standalone migration needs SQL-sensitive literals', () => {
@@ -225,8 +234,8 @@ describe(`Real table schema and migration contracts (${databaseClient}, regular 
     assert.ok(change.warnings.some(warning => /Foreign key 'fk_schema_parent_pair'.*Skipping automatic drop/.test(warning)))
     await loadMigration(change.migration).up(db)
     assert.deepEqual(await snapshot(), current)
-    await assert.rejects(db(tableName).insert({ tenant_ref: 1, user_ref: 10, label: 'Duplicate' }))
-    await assert.rejects(db(tableName).insert({ tenant_ref: 1, user_ref: 20, label: 'Orphan' }))
+    await assert.rejects(db(tableName).insert({ tenant_ref: 1, user_ref: 10, label: 'Duplicate' }), violates('unique'))
+    await assert.rejects(db(tableName).insert({ tenant_ref: 1, user_ref: 20, label: 'Orphan' }), violates('foreignKey'))
   })
 
   it('only removes undeclared constraints with their explicit drop options', async () => {
@@ -251,7 +260,7 @@ describe(`Real table schema and migration contracts (${databaseClient}, regular 
     assert.ok(change.warnings.some(warning => /Foreign key 'fk_schema_parent_pair'.*Skipping automatic drop/.test(warning)))
     await loadMigration(change.migration).up(db)
     await db(tableName).insert({ tenant_ref: 1, user_ref: 10, label: 'Duplicate now allowed' })
-    await assert.rejects(db(tableName).insert({ tenant_ref: 1, user_ref: 20, label: 'Still an orphan' }))
+    await assert.rejects(db(tableName).insert({ tenant_ref: 1, user_ref: 20, label: 'Still an orphan' }), violates('foreignKey'))
     assert.equal((await snapshot()).foreignKeys[0].name, 'fk_schema_parent_pair')
   })
 
@@ -322,19 +331,17 @@ describe(`Real table schema and migration contracts (${databaseClient}, regular 
     }
   })
 
-  if (databaseClient !== 'better-sqlite3') {
-    it('warns before narrowing a bigint column to integer', async () => {
-      await db.schema.createTable(tableName, table => {
-        table.increments(idColumn).primary()
-        table.bigInteger('count')
-      })
-      await db(tableName).insert({ count: '2147483648' })
-      const change = diff(await snapshot(), { structure: { count: { type: 'integer' } } })
-      assert.deepEqual(change.plan.alterColumns.map(column => column.name), ['count'])
-      assert.ok(change.warnings.some(warning => /count.*narrows bigint to integer.*overflow/.test(warning)))
-      assert.equal(String((await db(tableName).first()).count), '2147483648')
+  it('warns before narrowing a bigint column to integer', { skip: databaseClient === 'better-sqlite3' && 'PostgreSQL, MySQL and MariaDB only: npm run test:databases:proven runs it' }, async () => {
+    await db.schema.createTable(tableName, table => {
+      table.increments(idColumn).primary()
+      table.bigInteger('count')
     })
-  }
+    await db(tableName).insert({ count: '2147483648' })
+    const change = diff(await snapshot(), { structure: { count: { type: 'integer' } } })
+    assert.deepEqual(change.plan.alterColumns.map(column => column.name), ['count'])
+    assert.ok(change.warnings.some(warning => /count.*narrows bigint to integer.*overflow/.test(warning)))
+    assert.equal(String((await db(tableName).first()).count), '2147483648')
+  })
 
   it('replaces a supporting composite index while retaining foreign-key enforcement', async () => {
     const initial = await createCompositeSchema()
@@ -345,7 +352,7 @@ describe(`Real table schema and migration contracts (${databaseClient}, regular 
     assert.ok(change.warnings.some(warning => /Index 'idx_schema_child_pair'.*dropped and recreated/.test(warning)))
     await loadMigration(change.migration).up(db)
     assert.deepEqual(await db(tableName).first(), { record_key: 1, tenant_ref: 1, user_ref: 10, label: 'Preserved' })
-    await assert.rejects(db(tableName).insert({ tenant_ref: 1, user_ref: 20 }))
+    await assert.rejects(db(tableName).insert({ tenant_ref: 1, user_ref: 20 }), violates('foreignKey'))
     await db('schema_parents').where({ tenant_key: 1 }).update({ user_key: 11 })
     assert.equal((await db(tableName).first()).user_ref, 11)
     assertEmptyPlan(diff(await snapshot(), desired))
@@ -359,7 +366,7 @@ describe(`Real table schema and migration contracts (${databaseClient}, regular 
     const change = diff(current, desired)
     assert.ok(change.warnings.some(warning => /Foreign key 'fk_schema_parent_pair'.*dropped and recreated/.test(warning)))
     await loadMigration(change.migration).up(db)
-    await assert.rejects(db(tableName).insert({ tenant_ref: 1, user_ref: 20 }))
+    await assert.rejects(db(tableName).insert({ tenant_ref: 1, user_ref: 20 }), violates('foreignKey'))
     await db('schema_parents').where({ tenant_key: 2 }).delete()
     assert.equal((await db(tableName)).length, 1)
     await db('schema_parents').where({ tenant_key: 1 }).delete()
@@ -375,7 +382,7 @@ describe(`Real table schema and migration contracts (${databaseClient}, regular 
       foreignKeys: [{ ...initial.foreignKeys[0], deleteRule: 'CASCADE' }]
     }
     await loadMigration(diff(await snapshot(), desired).migration).up(db)
-    await assert.rejects(db(tableName).insert({ tenant_ref: 1, user_ref: 20 }))
+    await assert.rejects(db(tableName).insert({ tenant_ref: 1, user_ref: 20 }), violates('foreignKey'))
     await db('schema_parents').where({ tenant_key: 1 }).delete()
     assert.equal((await db(tableName)).length, 0)
     assertEmptyPlan(diff(await snapshot(), desired))
@@ -385,11 +392,11 @@ describe(`Real table schema and migration contracts (${databaseClient}, regular 
     const initial = await createCompositeSchema()
     const unique = { ...initial, indexes: [{ ...initial.indexes[0], unique: true }] }
     await loadMigration(diff(await snapshot(), unique).migration).up(db)
-    await assert.rejects(db(tableName).insert({ tenant_ref: 1, user_ref: 10, label: 'Duplicate' }))
+    await assert.rejects(db(tableName).insert({ tenant_ref: 1, user_ref: 10, label: 'Duplicate' }), violates('unique'))
     const desired = { ...initial, indexes: [] }
     await loadMigration(generateKnexMigrationDiff(tableName, await snapshot(), desired, { ...schemaOptions, allowDropIndexes: true }).migration).up(db)
     await db(tableName).insert({ tenant_ref: 1, user_ref: 10, label: 'Allowed' })
-    await assert.rejects(db(tableName).insert({ tenant_ref: 1, user_ref: 20 }))
+    await assert.rejects(db(tableName).insert({ tenant_ref: 1, user_ref: 20 }), violates('foreignKey'))
     assertEmptyPlan(diff(await snapshot(), desired))
   })
 
@@ -443,7 +450,7 @@ describe(`Real table schema and migration contracts (${databaseClient}, regular 
         const desired = { structure: { role: { ...schema.structure.role, enum: ['Admin', ...values.slice(1)] } } }
         await loadMigration(diff(await snapshot(), desired).migration).up(db)
         await db(tableName).insert({ role: 'Admin' })
-        await assert.rejects(db(tableName).insert({ role: 'Owner' }))
+        await assert.rejects(db(tableName).insert({ role: 'Owner' }), violates('value'))
         assertEmptyPlan(diff(await snapshot(), desired))
       }
     })
@@ -461,7 +468,7 @@ describe(`Real table schema and migration contracts (${databaseClient}, regular 
         const id = type === 'string' ? 'opaque-0' : 0
         await db(tableName).insert({ [idColumn]: id, name: 'Stored' })
         assert.equal((await db(tableName).first())[idColumn], id)
-        await assert.rejects(db(tableName).insert({ [idColumn]: id, name: 'Duplicate' }))
+        await assert.rejects(db(tableName).insert({ [idColumn]: id, name: 'Duplicate' }), violates('unique'))
         const current = await snapshot()
         assert.deepEqual(current.primaryKeyColumns, [idColumn])
         assert.equal(current.columns.find(column => column.name === idColumn).autoIncrement, false)
@@ -470,22 +477,20 @@ describe(`Real table schema and migration contracts (${databaseClient}, regular 
     }
 
     // SQLite alters by rebuilding the table; the servers alter the column in place.
-    if (databaseClient !== 'better-sqlite3') {
-      it(`alters a primary string ID that is not declared required and keeps it the key (${method})`, async () => {
-        const schema = length => ({ structure: { id: { type: 'string', primary: true, maxLength: length, storage: { column: idColumn } }, name: { type: 'string' } } })
-        if (method === 'direct') await create(schema(64))
-        else await loadMigration(generateKnexMigration(tableName, schema(64), schemaOptions)).up(db)
-        await db(tableName).insert({ [idColumn]: 'opaque-0', name: 'Stored' })
-        const change = diff(await snapshot(), schema(80))
-        assert.deepEqual(change.plan.alterColumns.map(column => column.name), [idColumn])
-        await loadMigration(change.migration).up(db)
-        const current = await snapshot()
-        assert.deepEqual(current.primaryKeyColumns, [idColumn])
-        assert.equal(current.columns.find(column => column.name === idColumn).nullable, false)
-        assert.deepEqual((await db(tableName)).map(row => row[idColumn]), ['opaque-0'])
-        assertEmptyPlan(diff(current, schema(80)))
-      })
-    }
+    it(`alters a primary string ID that is not declared required and keeps it the key (${method})`, { skip: databaseClient === 'better-sqlite3' && 'PostgreSQL, MySQL and MariaDB only: npm run test:databases:proven runs it' }, async () => {
+      const schema = length => ({ structure: { id: { type: 'string', primary: true, maxLength: length, storage: { column: idColumn } }, name: { type: 'string' } } })
+      if (method === 'direct') await create(schema(64))
+      else await loadMigration(generateKnexMigration(tableName, schema(64), schemaOptions)).up(db)
+      await db(tableName).insert({ [idColumn]: 'opaque-0', name: 'Stored' })
+      const change = diff(await snapshot(), schema(80))
+      assert.deepEqual(change.plan.alterColumns.map(column => column.name), [idColumn])
+      await loadMigration(change.migration).up(db)
+      const current = await snapshot()
+      assert.deepEqual(current.primaryKeyColumns, [idColumn])
+      assert.equal(current.columns.find(column => column.name === idColumn).nullable, false)
+      assert.deepEqual((await db(tableName)).map(row => row[idColumn]), ['opaque-0'])
+      assertEmptyPlan(diff(current, schema(80)))
+    })
 
     it(`rejects implicit numeric allocation for an opaque ID before producing DDL (${method})`, async () => {
       const schema = { structure: { id: { type: 'string', storage: { column: idColumn } } } }
@@ -609,7 +614,7 @@ describe(`Real table schema and migration contracts (${databaseClient}, regular 
     assert.deepEqual(change.plan.addCheckConstraints, [])
     assert.ok(change.warnings.some(warning => /check constraint alteration.*ck_schema_role/.test(warning)))
     await loadMigration(change.migration).up(db)
-    await assert.rejects(db(tableName).insert({ role: 'Owner' }))
+    await assert.rejects(db(tableName).insert({ role: 'Owner' }), violates('value'))
   })
 
   it('executes enum changes on native databases and reports SQLite rebuild requirements', async () => {
@@ -622,14 +627,14 @@ describe(`Real table schema and migration contracts (${databaseClient}, regular 
       assert.deepEqual(change.plan.alterColumns, [])
       assert.ok(change.warnings.some(warning => /enum alteration.*role.*SQLite requires a table rebuild/.test(warning)))
       await loadMigration(change.migration).up(db)
-      await assert.rejects(db(tableName).insert({ role: 'Admin' }))
+      await assert.rejects(db(tableName).insert({ role: 'Admin' }), violates('value'))
       assert.deepEqual((await db(tableName)).map(row => row.role), ['Member'])
       return
     }
     await loadMigration(change.migration).up(db)
     await db(tableName).insert({ role: 'Admin' })
     assert.deepEqual((await db(tableName).orderBy(idColumn)).map(row => row.role), ['Member', 'Admin'])
-    await assert.rejects(db(tableName).insert({ role: 'Owner' }))
+    await assert.rejects(db(tableName).insert({ role: 'Owner' }), violates('value'))
     assertEmptyPlan(diff(await snapshot(), desired))
   })
 
@@ -650,7 +655,7 @@ describe(`Real table schema and migration contracts (${databaseClient}, regular 
     await loadMigration(change.migration).up(db)
     await db(tableName).insert({ record_key: 2 })
     assert.deepEqual((await db(tableName).orderBy(idColumn)).map(row => row.role), ['Member', 'Owner'])
-    await assert.rejects(db(tableName).insert({ role: 'Invalid' }))
+    await assert.rejects(db(tableName).insert({ role: 'Invalid' }), violates('value'))
     assertEmptyPlan(diff(await snapshot(), desired))
     if (databaseClient === 'better-sqlite3') {
       const table = await db('sqlite_master').where({ type: 'table', name: tableName }).first('sql')
@@ -658,28 +663,50 @@ describe(`Real table schema and migration contracts (${databaseClient}, regular 
     }
   })
 
-  if (databaseClient !== 'better-sqlite3') {
-    it('preserves existing values and constraints after rejected enum narrowing in a transaction', async () => {
-      const initial = { structure: { role: { type: 'string', enum: ['Owner', 'Member'], defaultTo: 'Member' } } }
-      await create(initial)
-      await db(tableName).insert({ role: 'Owner' })
-      const desired = { structure: { role: { type: 'string', enum: ['Admin', 'Member'], defaultTo: 'Member' } } }
-      const change = diff(await snapshot(), desired)
-      await assert.rejects(db.transaction(trx => loadMigration(change.migration).up(trx)), { code: databaseClient === 'pg' ? '23514' : 'WARN_DATA_TRUNCATED' })
-      assert.deepEqual((await db(tableName)).map(row => row.role), ['Owner'])
-      await assert.rejects(db(tableName).insert({ role: 'Admin' }))
-      assertEmptyPlan(diff(await snapshot(), initial))
-    })
-  }
+  it('preserves existing values and constraints after rejected enum narrowing in a transaction', { skip: databaseClient === 'better-sqlite3' && 'PostgreSQL, MySQL and MariaDB only: npm run test:databases:proven runs it' }, async () => {
+    const initial = { structure: { role: { type: 'string', enum: ['Owner', 'Member'], defaultTo: 'Member' } } }
+    await create(initial)
+    await db(tableName).insert({ role: 'Owner' })
+    const desired = { structure: { role: { type: 'string', enum: ['Admin', 'Member'], defaultTo: 'Member' } } }
+    const change = diff(await snapshot(), desired)
+    await assert.rejects(db.transaction(trx => loadMigration(change.migration).up(trx)), { code: databaseClient === 'pg' ? '23514' : 'WARN_DATA_TRUNCATED' })
+    assert.deepEqual((await db(tableName)).map(row => row.role), ['Owner'])
+    await assert.rejects(db(tableName).insert({ role: 'Admin' }), violates('value'))
+    assertEmptyPlan(diff(await snapshot(), initial))
+  })
 
-  if (databaseClient === 'pg') {
-    it('reports a partial index instead of treating it as an ordinary index', async () => {
-      await create({ structure: { label: { type: 'string' } } })
-      await db.raw('CREATE INDEX partial_schema_label ON ?? (label) WHERE label IS NOT NULL', [tableName])
-      await assert.rejects(snapshot, /partial_schema_label.*simple column-index snapshot/)
-      assert.equal(await db.schema.hasTable(tableName), true)
-    })
-  }
+  it('reports a partial index instead of treating it as an ordinary index', { skip: databaseClient !== 'pg' && 'PostgreSQL only: npm run test:databases:pg runs it' }, async () => {
+    await create({ structure: { label: { type: 'string' } } })
+    await db.raw('CREATE INDEX partial_schema_label ON ?? (label) WHERE label IS NOT NULL', [tableName])
+    await assert.rejects(snapshot, /partial_schema_label.*simple column-index snapshot/)
+    assert.equal(await db.schema.hasTable(tableName), true)
+  })
+
+  it('refuses a uuid column, an exclusion constraint and a foreign key into another schema', { skip: databaseClient !== 'pg' && 'PostgreSQL only: npm run test:databases:pg runs it' }, async () => {
+    const elsewhere = `${tableName}_elsewhere`
+    await db.raw('CREATE SCHEMA ??', [elsewhere])
+    try {
+      await db.raw('CREATE TABLE ??.parents (id integer PRIMARY KEY)', [elsewhere])
+      const refusals = []
+      for (const columns of [
+        'record_key integer PRIMARY KEY, token uuid',
+        'record_key integer PRIMARY KEY, CONSTRAINT schema_records_exclusive EXCLUDE USING btree (record_key WITH =)',
+        `record_key integer PRIMARY KEY, parent_id integer CONSTRAINT schema_records_elsewhere REFERENCES "${elsewhere}".parents (id)`
+      ]) {
+        await db.schema.dropTableIfExists(tableName)
+        await db.raw(`CREATE TABLE ?? (${columns})`, [tableName])
+        refusals.push(await snapshot().then(() => 'no refusal', error => error.message))
+      }
+      assert.deepEqual(refusals, [
+        'Unsupported column type "uuid" for column "token".',
+        "Constraint 'schema_records_exclusive' cannot be represented by this table snapshot.",
+        "Constraint 'schema_records_elsewhere' cannot be represented by this table snapshot."
+      ])
+    } finally {
+      await db.schema.dropTableIfExists(tableName)
+      await db.raw('DROP SCHEMA ?? CASCADE', [elsewhere])
+    }
+  })
 
   it('adds mapped fields with static defaults without evaluating function defaults', async () => {
     await create({ structure: { displayName: { type: 'string', maxLength: 80, required: true } } })
@@ -708,24 +735,22 @@ describe(`Real table schema and migration contracts (${databaseClient}, regular 
     assertEmptyPlan(diff(await snapshot(), desired))
   })
 
-  if (databaseClient !== 'better-sqlite3') {
-    it('executes a precision-only migration and preserves stored timestamps and times', async () => {
-      const initial = { structure: { observedAt: { type: 'dateTime', temporalPrecision: 3 }, atTime: { type: 'time', temporalPrecision: 3 } } }
-      await create(initial)
-      await db(tableName).insert({ observed_at: '2024-02-29 23:59:59.987', at_time: '12:34:56.123' })
-      const before = await db(tableName).first()
-      const desired = { structure: { observedAt: { type: 'dateTime' }, atTime: { type: 'time' } } }
-      const change = diff(await snapshot(), desired)
-      assert.deepEqual(change.plan.alterColumns.map(column => column.name), ['at_time', 'observed_at'])
-      await loadMigration(change.migration).up(db)
-      assert.deepEqual(await db(tableName).first(), { ...before, at_time: databaseClient === 'mysql2' ? '12:34:56.123000' : '12:34:56.123' })
-      const result = await snapshot()
-      for (const name of ['at_time', 'observed_at']) assert.equal(result.columns.find(column => column.name === name).datetimePrecision, 6)
-      assertEmptyPlan(diff(result, desired))
-      const reduction = diff(result, initial)
-      assert.ok(reduction.warnings.some(warning => /observed_at.*precision.*6.*3/.test(warning)))
-    })
-  }
+  it('executes a precision-only migration and preserves stored timestamps and times', { skip: databaseClient === 'better-sqlite3' && 'PostgreSQL, MySQL and MariaDB only: npm run test:databases:proven runs it' }, async () => {
+    const initial = { structure: { observedAt: { type: 'dateTime', temporalPrecision: 3 }, atTime: { type: 'time', temporalPrecision: 3 } } }
+    await create(initial)
+    await db(tableName).insert({ observed_at: '2024-02-29 23:59:59.987', at_time: '12:34:56.123' })
+    const before = await db(tableName).first()
+    const desired = { structure: { observedAt: { type: 'dateTime' }, atTime: { type: 'time' } } }
+    const change = diff(await snapshot(), desired)
+    assert.deepEqual(change.plan.alterColumns.map(column => column.name), ['at_time', 'observed_at'])
+    await loadMigration(change.migration).up(db)
+    assert.deepEqual(await db(tableName).first(), { ...before, at_time: databaseClient === 'mysql2' ? '12:34:56.123000' : '12:34:56.123' })
+    const result = await snapshot()
+    for (const name of ['at_time', 'observed_at']) assert.equal(result.columns.find(column => column.name === name).datetimePrecision, 6)
+    assertEmptyPlan(diff(result, desired))
+    const reduction = diff(result, initial)
+    assert.ok(reduction.warnings.some(warning => /observed_at.*precision.*6.*3/.test(warning)))
+  })
 
   it('replaces a named foreign key before adding its changed definition', async () => {
     await createKnexTable(db, { tableName: 'schema_parents' }, { structure: { name: { type: 'string' } } })

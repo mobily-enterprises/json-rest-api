@@ -1,16 +1,17 @@
 import { after, before, beforeEach, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { createTestDatabase } from './helpers/test-database.js'
-import { createReverseRelationshipApi, seedReverseRelationshipRecord } from './fixtures/api-configs.js'
-import { cleanTables, countRecords } from './helpers/test-utils.js'
+import { createConformanceFixture } from './fixtures/conformance.js'
+import { createMisconfiguredRelationshipApi, createReverseRelationshipApi, seedReverseRelationshipRecord, seedStorageAdapterRecords } from './fixtures/api-configs.js'
+import { causesOf, countRecords, refusalOf } from './helpers/test-utils.js'
 import { storageMode } from './helpers/storage-mode.js'
 import { RestApiResourceError } from '../lib/rest-api-errors.js'
 import { holdManagedTransaction } from './helpers/transaction-completion.js'
 
 for (const childIdProperty of ['id', 'key']) {
   describe(`Reverse relationship writes, child ID ${childIdProperty} (${storageMode.mode})`, () => {
+    let fixture
     let knex
-    let database
     let api
     let parent
     let otherParent
@@ -30,10 +31,13 @@ for (const childIdProperty of ['id', 'key']) {
     }, context)
 
     before(async () => {
-      database = await createTestDatabase()
-      knex = database.knex
-      api = await createReverseRelationshipApi(knex, { childIdProperty })
-      assert.equal(api.anyapi ? 'anyapi' : 'knex', storageMode.mode)
+      fixture = await createConformanceFixture({
+        createApi: createReverseRelationshipApi,
+        apiOptions: { childIdProperty },
+        tables: Object.fromEntries(['children', 'profiles', 'requiredChildren', 'comments', 'parents', 'others'].map(name => [name, `reverse_${name}`]))
+      })
+      knex = fixture.knex
+      api = fixture.api
       await api.customize({
         hooks: {
           checkPermissions: {
@@ -54,17 +58,25 @@ for (const childIdProperty of ['id', 'key']) {
         }
       })
     })
-    after(async () => {
-      try { await database?.close() } finally { storageMode.clearRegistry(knex) }
-    })
+    after(async () => { await fixture?.close() })
+    // The fixed parents and children go straight to storage, no test asserts how they were written.
+    // Their IDs start at 1001 so that records the tests create through the API, which take generated
+    // IDs from 1, never collide with them.
+    const store = async (type, rows) => {
+      await seedStorageAdapterRecords(knex, api.resources[type].vars.schemaInfo, rows)
+      return rows.map(({ id }) => ({ type, id }))
+    }
     beforeEach(async () => {
-      await cleanTables(knex, ['children', 'profiles', 'requiredChildren', 'comments', 'parents', 'others'].map(name => `reverse_${name}`))
-      parent = await seed('parents', 'Parent')
-      otherParent = await seed('parents', 'Other parent')
-      owned = []
-      for (let index = 0; index < 4; index++) owned.push(await seed('children', `Owned ${index}`, { parent: relationship(parent) }))
-      foreign = await seed('children', 'Foreign', { parent: relationship(otherParent) })
-      free = await seed('children', 'Free')
+      await fixture.reset()
+      ;[parent, otherParent] = await store('parents', [{ id: '1001', name: 'Parent' }, { id: '1002', name: 'Other parent' }])
+      const stored = await store('children', [
+        ...[0, 1, 2, 3].map(index => ({ id: String(1001 + index), name: `Owned ${index}`, parentId: parent.id })),
+        { id: '1005', name: 'Foreign', parentId: otherParent.id },
+        { id: '1006', name: 'Free', parentId: null }
+      ])
+      owned = stored.slice(0, 4)
+      foreign = stored[4]
+      free = stored[5]
       childWrites.length = 0
     })
 
@@ -280,3 +292,110 @@ for (const childIdProperty of ['id', 'key']) {
     })
   })
 }
+
+describe(`Relationships a call cannot follow (${storageMode.mode})`, () => {
+  let database
+  let api
+  const records = {}
+  before(async () => {
+    database = await createTestDatabase()
+    api = await createMisconfiguredRelationshipApi(database.knex)
+    // A full answer would read the misconfigured relationships back.
+    for (const type of ['mis_haunted', 'mis_via', 'mis_keyed', 'mis_parents', 'mis_children', 'mis_notes']) {
+      records[type] = (await api.resources[type].post({ document: { data: { type, attributes: { name: type } } }, returning: 'minimal' })).data
+    }
+  })
+  after(async () => {
+    try { await database?.close() } finally { if (database) storageMode.clearRegistry(database.knex) }
+  })
+
+  const refused = (subtype, message) => error => {
+    const failure = refusalOf(error, RestApiResourceError)
+    assert.ok(failure, `expected a RestApiResourceError, got ${error?.name}: ${error?.message}`)
+    assert.equal(failure.subtype, subtype)
+    assert.equal(failure.message, message)
+    return true
+  }
+  const child = () => ({ type: 'mis_children', id: records.mis_children.id })
+  const unchanged = async () => {
+    assert.equal((await api.resources.mis_children.get({ id: records.mis_children.id })).data.relationships.parent.data, null)
+  }
+
+  it('names a related type that was never registered, on reads and writes', async () => {
+    const missing = refused('related_type_not_found', "Related resource type 'mis_ghosts' not found")
+    await assert.rejects(api.resources.mis_haunted.getRelated({ id: records.mis_haunted.id, relationshipName: 'ghost' }), missing)
+    await assert.rejects(api.resources.mis_haunted.postRelationship({ id: records.mis_haunted.id, relationshipName: 'ghosts', relationshipData: [{ type: 'mis_ghosts', id: '1' }] }), missing)
+  })
+
+  it('names a via that is not a polymorphic belongsTo listing the parent', async () => {
+    await assert.rejects(api.resources.mis_via.getRelated({ id: records.mis_via.id, relationshipName: 'plainVia' }),
+      refused('invalid_via_relationship', "Via relationship 'parent' not found or not polymorphic in 'mis_children'"))
+    for (const method of ['postRelationship', 'patchRelationship']) {
+      await assert.rejects(api.resources.mis_via[method]({ id: records.mis_via.id, relationshipName: 'plainVia', relationshipData: [child()] }),
+        refused('invalid_via_relationship', "Invalid reverse polymorphic relationship 'parent' on 'mis_children'"), method)
+    }
+    await unchanged()
+  })
+
+  it('names a foreign key the target does not have', async () => {
+    const wrongKey = refused('invalid_foreign_key', "Foreign key 'missingId' not found on 'mis_children'")
+    for (const method of ['postRelationship', 'patchRelationship']) {
+      await assert.rejects(api.resources.mis_keyed[method]({ id: records.mis_keyed.id, relationshipName: 'wrongKey', relationshipData: [child()] }), wrongKey, method)
+    }
+    await assert.rejects(api.resources.mis_keyed.post({
+      document: { data: { type: 'mis_keyed', attributes: { name: 'Another' }, relationships: { wrongKey: { data: [child()] } } } }, returning: 'minimal'
+    }), wrongKey)
+    await unchanged()
+    assert.equal(await countRecords(database.knex, 'mis_keyed'), 1, 'the refused post rolled back')
+  })
+
+  it('links a child whose foreign key has no belongsTo back to the parent through the attribute', async () => {
+    const note = records.mis_notes
+    const parent = records.mis_parents
+    const stored = async () => (await api.resources.mis_notes.get({ id: note.id })).data.attributes.parentId
+    await api.resources.mis_parents.postRelationship({ id: parent.id, relationshipName: 'notes', relationshipData: [{ type: 'mis_notes', id: note.id }] })
+    assert.equal(String(await stored()), String(parent.id))
+    await api.resources.mis_parents.deleteRelationship({ id: parent.id, relationshipName: 'notes', relationshipData: [{ type: 'mis_notes', id: note.id }] })
+    assert.equal(await stored(), null)
+  })
+})
+
+describe(`Plain relationship input refusals (${storageMode.mode})`, () => {
+  let database
+  let api
+  before(async () => {
+    database = await createTestDatabase()
+    api = await createReverseRelationshipApi(database.knex)
+  })
+  after(async () => {
+    try { await database?.close() } finally { if (database) storageMode.clearRegistry(database.knex) }
+  })
+
+  const refused = (field, rule, message) => error => {
+    const failure = causesOf(error).find(reason => reason?.code === 'REST_API_VALIDATION')
+    assert.ok(failure, `${error?.name}: ${error?.message}`)
+    assert.equal(failure.message, message)
+    assert.deepEqual(failure.details.violations.map(violation => [violation.field, violation.rule]), [[field, rule]])
+    return true
+  }
+
+  it('refuses a physical foreign key in plain input and names the relationship to use', async () => {
+    const parent = await seedReverseRelationshipRecord(api, 'parents', 'Parent')
+    await assert.rejects(api.resources.children.post({ data: { name: 'Child', parentId: parent.id } }),
+      refused('parentId', 'deprecated_foreign_key', "Foreign key field 'parentId' is no longer supported for relationship input. Use the relationship name 'parent' instead."))
+    assert.equal(await countRecords(database.knex, 'reverse_children'), 0)
+    const child = await api.resources.children.post({ data: { name: 'Child', parent: parent.id }, format: 'plain', returning: 'full' })
+    assert.equal(String(child.parent.id), String(parent.id))
+  })
+
+  it('refuses a polymorphic value that is not { id, _type } or null', async () => {
+    const parent = await seedReverseRelationshipRecord(api, 'parents', 'Subject')
+    for (const subject of [parent.id, { id: parent.id }, { _type: 'parents' }, [{ id: parent.id, _type: 'parents' }]]) {
+      await assert.rejects(api.resources.comments.post({ data: { name: 'Comment', subject } }),
+        refused('subject', 'polymorphic_format', "Invalid format for polymorphic relationship 'subject'. Expected { id: 'value', _type: 'type' } or null"), JSON.stringify(subject))
+    }
+    assert.equal(await countRecords(database.knex, 'reverse_comments'), 0)
+    const comment = await api.resources.comments.post({ data: { name: 'Comment', subject: { id: parent.id, _type: 'parents' } }, returning: 'full' })
+    assert.deepEqual(comment.data.relationships.subject.data, { type: 'parents', id: String(parent.id) })
+  })
+})

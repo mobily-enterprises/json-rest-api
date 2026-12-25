@@ -3,7 +3,8 @@ import assert from 'node:assert/strict'
 import { RestApiValidationError } from '../lib/rest-api-errors.js'
 import { processIncludes } from '../plugins/core/lib/querying/knex-process-includes.js'
 import { loadRelationshipIdentifiers } from '../plugins/core/lib/querying/relationship-identifiers.js'
-import { toJsonApiRecord } from '../plugins/core/lib/querying/knex-json-api-transformers-querying.js'
+import { buildJsonApiResponse, toJsonApiRecord } from '../plugins/core/lib/querying/knex-json-api-transformers-querying.js'
+import { includeLimitFor } from '../plugins/core/lib/querying/knex-window-queries.js'
 import { buildFieldSelection } from '../plugins/core/lib/querying-writing/knex-field-helpers.js'
 import { processIncludes as processIncludeTree } from '../plugins/core/lib/querying/knex-relationship-includes.js'
 
@@ -42,7 +43,8 @@ describe('Relationship metadata error boundaries', () => {
         const read = () => boundary === 'includes'
           ? processIncludes({}, records, { scopes: {}, log, context: { scopeName: 'items', queryParams: { include: ['subject'] } } })
           : loadRelationshipIdentifiers(records, 'items', {})
-        if (empty) await read()
+        // Empty work reads nothing, so the missing schema is never consulted: no included resources, no linkage.
+        if (empty) assert.deepEqual(await read(), boundary === 'includes' ? [] : undefined)
         else {
           await assert.rejects(read(), error => {
             assert.match(error.message, /Missing relationship schema for scope 'items'/)
@@ -131,4 +133,28 @@ describe('Include failures and secondary logging', () => {
       }
     }
   }
+})
+
+describe('Include limits and single-record responses', () => {
+  const target = vars => ({ items: { vars } })
+
+  it('takes a configured include limit as it is, or the target default capped by its maximum and 1000', () => {
+    assert.equal(includeLimitFor('items', target({}), {}), 20)
+    assert.equal(includeLimitFor('items', target({ queryDefaultLimit: 30, queryMaxLimit: 25 }), {}), 25)
+    assert.equal(includeLimitFor('items', target({ queryDefaultLimit: 5000, queryMaxLimit: 5000 }), {}), 1000)
+    assert.equal(includeLimitFor('items', target({ queryDefaultLimit: 5000, queryMaxLimit: 5000 }), { limit: 1500 }), 1500)
+    assert.equal(includeLimitFor('items', target({}), { limit: 0 }), 0)
+    for (const limit of [null, false]) assert.equal(includeLimitFor('items', target({}), { limit }), null)
+  })
+
+  it('refuses an include limit that is no non-negative integer, as compilation would', () => {
+    for (const limit of [-1, 1.5, '10']) {
+      assert.throws(() => includeLimitFor('items', target({}), { limit }), { message: 'Invalid include limit for items: expected a non-negative integer or null' }, String(limit))
+    }
+  })
+
+  it('refuses a single-resource response without its record', async () => {
+    await assert.rejects(buildJsonApiResponse(resource('items'), [], [], true, 'items', { queryParams: {} }), { message: 'A single-resource response requires a record' })
+    assert.deepEqual((await buildJsonApiResponse(resource('items'), [], [], false, 'items', { queryParams: {} })).data, [])
+  })
 })

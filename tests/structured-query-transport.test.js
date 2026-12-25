@@ -61,6 +61,15 @@ for (const connector of ['express', 'fastify']) {
           assert.equal(response.status, 422, JSON.stringify(document))
           assert.ok(document.errors.length > 0)
           assert.match(JSON.stringify(document.errors), /sort/i)
+          // Registration refuses a structured field in sortableFields, so a sort on one is refused as not
+          // sortable: one error, on the sort parameter, naming the field.
+          const field = sort.replace(/^-/, '')
+          assert.deepEqual(document.errors, [{
+            status: '422',
+            title: 'Validation Error',
+            detail: `Field '${field}' is not sortable. Sortable fields are: id, name, amount, obsolete.`,
+            source: { parameter: 'sort' }
+          }])
         }
       } finally { fixture.knex.off('query', onQuery) }
       assert.deepEqual(queries, [])

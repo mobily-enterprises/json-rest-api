@@ -332,13 +332,16 @@ Upserts cannot reach another owner's rows:
   then `patchMany` the rows the caller may change.
 - Only a match on the conflict keys counts. A row that clashes with an existing
   record on any other unique index, the primary key included, fails the batch.
-- `merge`, and `ignore` on MySQL and MariaDB, need a unique index whose
-  columns are all among the keys, and refuse the batch
-  (`RestApiBulkWriteUnsupportedError`) without one. Without it the keys could
-  match several records, and the locking read would examine, and on MySQL
-  lock, every row of the table. (`ignore` on PostgreSQL and SQLite needs a
-  unique index on exactly the keys, as `ON CONFLICT` does.) The first upsert
-  on a table reads its indexes once.
+- `merge` and `ignore` need a unique index whose columns are all among the
+  keys, and refuse the batch (`RestApiBulkWriteUnsupportedError`) without one.
+  Without it the keys could match several records, and the locking read would
+  examine, and on MySQL lock, every row of the table. The index on exactly the
+  keys is used when there is one. When the only one has fewer columns (the
+  keys add an ownership column, say), a row that clashes on it with a stored
+  record the keys do not match fails the batch: with `ignore`, as a `conflict`
+  error (409) on every database; with `merge`, as that conflict on PostgreSQL
+  and as the database's duplicate-key error on SQLite, MySQL and MariaDB. The
+  first upsert on a table reads its indexes once.
 
 `merge` reads the records that match the keys under a row lock, inserts the
 other rows with a plain INSERT and updates the matched records by id, a fixed

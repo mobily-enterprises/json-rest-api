@@ -8,6 +8,7 @@ import { causesOf, createJsonApiDocument } from './helpers/test-utils.js'
 import { storageMode } from './helpers/storage-mode.js'
 import { createUniqueFieldsApi } from './fixtures/api-configs.js'
 import { RestApiBulkWriteUnsupportedError, RestApiUniqueViolationError } from '../index.js'
+import { violatedUniqueKey } from '../plugins/core/lib/anyapi/unique-keys.js'
 
 const cause = error => error?.cause ?? error
 // The refusal however many write errors wrap it; each copies its code and details.
@@ -120,4 +121,13 @@ describe(`AnyAPI unique violations (${databaseClient})`, () => {
       await assert.rejects(upsert(), violation('email', 'ann@example.com'))
     }
   })
+})
+
+// MySQL reports some duplicates as ER_DUP_ENTRY_WITH_KEY_NAME (1586), with ER_DUP_ENTRY's (1062) message.
+it('reads the broken AnyAPI key from either MySQL duplicate error, through wrapping causes', () => {
+  for (const errno of [1062, 1586]) {
+    const error = new Error('write failed', { cause: Object.assign(new Error("Duplicate entry 'x' for key 'any_records.any_records_unique_key_3'"), { errno }) })
+    assert.equal(violatedUniqueKey(error), 3, String(errno))
+  }
+  assert.equal(violatedUniqueKey(Object.assign(new Error("Duplicate entry 'x' for key 'any_records.any_records_unique_key_3'"), { errno: 1064 })), null)
 })

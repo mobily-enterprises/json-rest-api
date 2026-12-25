@@ -1,8 +1,10 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { RestApiValidationError, RestApiWriteError } from '../lib/rest-api-errors.js'
-import { getBinaryDiagnostic, isRestApiError, withWriteOutcome, wrapUnexpectedError, wrapWriteError } from '../lib/error-context.js'
+import { beginWriteTransaction, causeChain, commitTransaction, getBinaryDiagnostic, isRestApiError, withWriteOutcome, wrapUnexpectedError, wrapWriteError } from '../lib/error-context.js'
 import { formatDiagnosticValue, formatError } from '../lib/error-formatter.js'
+import { throwMissingPackage } from '../lib/missing-package.js'
+import { createSystemContext } from '../lib/system-context.js'
 import { mapRestApiErrorToHttp } from '../plugins/core/connectors/lib/transport-http-helpers.js'
 import { buildTransportData, handleConnectorError } from '../plugins/core/connectors/lib/connector-core.js'
 
@@ -285,5 +287,55 @@ describe('HTTP error documents', () => {
     const response = mapRestApiErrorToHttp(error)
     assert.equal(response.status, 422)
     assert.deepEqual(response.body.errors.map(item => item.source), sources.map(([, source]) => source))
+  })
+})
+
+describe('Transaction ownership refusals', () => {
+  // Stands in for a Knex transaction: the ownership checks read only these members.
+  const transactionDouble = () => ({ on () {}, isCompleted: () => false })
+  const refusal = (message, fields) => error => {
+    assert.ok(error instanceof RestApiValidationError, String(error))
+    assert.equal(error.message, message)
+    assert.deepEqual(error.details?.fields, fields)
+    return true
+  }
+
+  it('refuses to own a write without a transaction factory', async () => {
+    await assert.rejects(beginWriteTransaction({}, null, undefined), refusal('No transaction factory is installed', []))
+  })
+
+  it('refuses a factory that hands back a transaction another context owns, and completion by a non-owner', async () => {
+    const transaction = transactionDouble()
+    const owner = {}
+    await beginWriteTransaction(owner, null, async () => transaction)
+    await assert.rejects(beginWriteTransaction({}, null, async () => transaction),
+      refusal('A transaction factory must create a new transaction, not return an existing owner', ['transaction']))
+    await assert.rejects(commitTransaction(transaction, {}), refusal('Only the transaction owner can complete it', ['transaction']))
+  })
+})
+
+describe('causeChain', () => {
+  it('stops after ten links of a cyclic or very deep cause', () => {
+    const cyclic = new Error('self')
+    cyclic.cause = cyclic
+    assert.equal([...causeChain(cyclic)].length, 10)
+    let deep = new Error('root')
+    for (let index = 0; index < 20; index++) deep = new Error(`level ${index}`, { cause: deep })
+    assert.equal([...causeChain(deep)].length, 10)
+  })
+})
+
+describe('Small runtime helpers', () => {
+  it('names the missing optional peer and how to install it', () => {
+    assert.throws(() => throwMissingPackage('busboy', 'express', 'It parses multipart uploads.'), {
+      message: "Plugin 'express' requires 'busboy'. Install it with npm install busboy. It parses multipart uploads."
+    })
+  })
+
+  it('refuses system context values that are not an object', () => {
+    for (const values of [null, [], 'x', 3]) {
+      assert.throws(() => createSystemContext('nightly job', values), { name: 'TypeError', message: 'createSystemContext values must be an object' }, String(values))
+    }
+    assert.deepEqual(Object.fromEntries(Object.entries(createSystemContext('nightly job', { tenant: 't1' }))), { tenant: 't1', system: true, systemReason: 'nightly job' })
   })
 })

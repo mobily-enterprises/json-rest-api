@@ -5,6 +5,7 @@ import request from 'supertest'
 import { createConformanceFixture } from './fixtures/conformance.js'
 import { createIdConformanceApi } from './fixtures/api-configs.js'
 import { storageMode } from './helpers/storage-mode.js'
+import { useRefusalDatabase } from './helpers/test-database.js'
 
 const create = (bulk, connectorOptions = {}) => createConformanceFixture({
   createApi: createIdConformanceApi,
@@ -13,6 +14,9 @@ const create = (bulk, connectorOptions = {}) => createConformanceFixture({
 })
 
 describe(`Bulk configuration (${storageMode.mode})`, () => {
+  // Each refused option fails while the bulk plugin installs, before any table is
+  // created, so one database serves every refusal.
+  const database = useRefusalDatabase()
   for (const [name, values] of [
     ['maxBulkOperations', [0, -1, 1.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1, '2', null]],
     ['defaultAtomic', [true, false]],
@@ -23,15 +27,12 @@ describe(`Bulk configuration (${storageMode.mode})`, () => {
   ]) {
     for (const value of values) {
       it(`rejects ${name}=${String(value)} during installation`, async () => {
-        let fixture
-        try {
-          await assert.rejects(async () => { fixture = await create({ [name]: value }) }, error => {
-            assert.equal(error.code, 'REST_API_VALIDATION')
-            assert.deepEqual(error.details.fields, [name])
-            assert.ok(error.message.includes(name), error.message)
-            return true
-          })
-        } finally { await fixture?.close() }
+        await assert.rejects(createIdConformanceApi(database.knex, { bulk: { [name]: value } }), error => {
+          assert.equal(error.code, 'REST_API_VALIDATION')
+          assert.deepEqual(error.details.fields, [name])
+          assert.ok(error.message.includes(name), error.message)
+          return true
+        })
       })
     }
   }

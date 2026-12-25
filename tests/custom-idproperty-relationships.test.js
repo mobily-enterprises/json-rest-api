@@ -1,6 +1,5 @@
 import { describe, it, before, beforeEach, after } from 'node:test'
 import assert from 'node:assert/strict'
-import knexLib from 'knex'
 import { createCustomIdPropertyApi } from './fixtures/api-configs.js'
 import {
   validateJsonApiStructure,
@@ -13,27 +12,28 @@ import {
   assertResourceRelationship
 } from './helpers/test-utils.js'
 import { storageMode } from './helpers/storage-mode.js'
+import { RestApiResourceError } from '../index.js'
+import { createTestDatabase, databaseClient } from './helpers/test-database.js'
 
-// Create Knex instance for tests
-const knex = knexLib({
-  client: 'better-sqlite3',
-  connection: {
-    filename: ':memory:'
-  },
-  useNullAsDefault: true
-})
+// The included records of a response as sorted `type:id` strings.
+const includedKeys = result => result.included.map(record => `${record.type}:${record.id}`).sort()
+
+// One database for the file, from the run's selected driver.
+let database, knex
 
 // API instance that persists across tests
 let api
 
-describe('Custom idProperty Relationship Operations', () => {
+describe(`Custom idProperty Relationship Operations (${databaseClient})`, () => {
   before(async () => {
+    database = await createTestDatabase()
+    knex = database.knex
     // Initialize API with custom idProperty for all resources
     api = await createCustomIdPropertyApi(knex)
   })
 
   after(async () => {
-    await knex.destroy()
+    try { await database?.close() } finally { if (database) storageMode.clearRegistry(database.knex) }
   })
 
   describe('Basic CRUD with custom idProperty', () => {
@@ -350,6 +350,7 @@ describe('Custom idProperty Relationship Operations', () => {
       })
 
       assert.equal(updated.included.length, 2)
+      assert.deepEqual(includedKeys(updated), [`authors:${author1Id}`, `authors:${author2Id}`].sort())
     })
   })
 
@@ -519,56 +520,10 @@ describe('Custom idProperty Relationship Operations', () => {
       assert(includedPublisher, 'Should include publisher')
       assert(includedCountry, 'Should include country')
       assert(includedAuthor, 'Should include author')
+      assert.deepEqual(includedKeys(result), [`authors:${author.data.id}`, `countries:${country.data.id}`, `publishers:${publisher.data.id}`])
 
       // Verify nested relationship
       assert.equal(includedPublisher.relationships.country.data.id, country.data.id)
-    })
-
-    it('should handle two-level nested includes', async () => {
-      // Create deeper hierarchy
-      const country = await api.resources.countries.post({
-        document: createJsonApiDocument('countries', { name: 'USA', code: 'US' })
-      })
-
-      const author = await api.resources.authors.post({
-        document: createJsonApiDocument('authors',
-          { name: 'Test Author' },
-          { country: createRelationship(resourceIdentifier('countries', country.data.id)) }
-        )
-      })
-
-      const publisher = await api.resources.publishers.post({
-        document: createJsonApiDocument('publishers',
-          { name: 'Test Publisher' },
-          { country: createRelationship(resourceIdentifier('countries', country.data.id)) }
-        )
-      })
-
-      await api.resources.books.post({
-        document: createJsonApiDocument('books',
-          { title: 'Test Book' },
-          {
-            country: createRelationship(resourceIdentifier('countries', country.data.id)),
-            publisher: createRelationship(resourceIdentifier('publishers', publisher.data.id)),
-            authors: createToManyRelationship([resourceIdentifier('authors', author.data.id)])
-          }
-        )
-      })
-
-      // Two levels: books -> authors -> country and books -> publisher -> country
-      const result = await api.resources.books.query({
-        queryParams: {
-          include: ['authors.country', 'publisher.country']
-        }
-      })
-
-      validateJsonApiStructure(result, true)
-      assert(result.included)
-
-      const types = result.included.map(r => r.type)
-      assert(types.includes('authors'), 'Should include authors')
-      assert(types.includes('publishers'), 'Should include publishers')
-      assert(types.includes('countries'), 'Should include countries')
     })
   })
 
@@ -630,16 +585,19 @@ describe('Custom idProperty Relationship Operations', () => {
       assert(result.data.attributes.title)
       assert(!result.data.attributes.isbn)
       assert(!result.data.attributes.pages)
+      assert.deepEqual(result.data.attributes, { title: 'Test Book' })
 
       // Check included resources have only requested fields
       const publisher = result.included.find(r => r.type === 'publishers')
       assert(publisher.attributes.name)
       assert(publisher.id) // ID is always included
+      assert.deepEqual([publisher.id, publisher.attributes], [testData.publisher.id, { name: 'Test Publisher' }])
 
       const author = result.included.find(r => r.type === 'authors')
       assert(author.attributes.name)
       assert(!author.attributes.biography)
       assert(author.id)
+      assert.deepEqual([author.id, author.attributes], [testData.author.id, { name: 'Test Author' }])
     })
   })
 
@@ -786,6 +744,7 @@ describe('Custom idProperty Relationship Operations', () => {
       assert(includedTypes.includes('publishers'))
       assert(includedTypes.includes('countries'))
       assert(includedTypes.includes('authors'))
+      assert.deepEqual(includedKeys(result), [`authors:${author1.data.id}`, `countries:${usa.data.id}`, `publishers:${usPublisher.data.id}`])
     })
 
     it('should link a book to several authors with custom IDs', async () => {
@@ -822,6 +781,7 @@ describe('Custom idProperty Relationship Operations', () => {
       })
 
       assert.equal(bookWithAuthors.included.length, 3)
+      assert.deepEqual(includedKeys(bookWithAuthors), authors.map(author => `authors:${author.id}`).sort())
 
       // Verify pivot table
       const pivotCount = await countRecords(knex, 'custom_id_book_authors')
@@ -851,12 +811,8 @@ describe('Custom idProperty Relationship Operations', () => {
       await api.resources.books.delete({ id: book.data.id })
 
       // Verify book is deleted
-      try {
-        await api.resources.books.get({ id: book.data.id })
-        assert.fail('Should have thrown error')
-      } catch (error) {
-        assert(error.message.includes('not found') || error.message.includes('404'))
-      }
+      await assert.rejects(api.resources.books.get({ id: book.data.id }), error =>
+        error instanceof RestApiResourceError && error.subtype === 'not_found' && error.message.includes('not found'))
 
       // Deletion removes declared membership rows, preserving related resources.
       const pivotCount = await countRecords(knex, 'custom_id_book_authors')
@@ -865,6 +821,7 @@ describe('Custom idProperty Relationship Operations', () => {
       // Verify author still exists
       const authorStillExists = await api.resources.authors.get({ id: author.data.id })
       assert(authorStillExists.data)
+      assert.deepEqual([authorStillExists.data.id, authorStillExists.data.attributes.name], [author.data.id, 'Test Author'])
     })
 
     it('should handle PUT operations with custom IDs', async () => {

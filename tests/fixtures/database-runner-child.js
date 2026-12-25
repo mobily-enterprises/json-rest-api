@@ -9,6 +9,8 @@ it('exercises runner cleanup with a live fixture', async () => {
     await fixture.seed('groups', { name: 'Runner cleanup' })
     console.log('DATABASE_RUNNER_CHILD_READY')
     if (process.env.JSON_REST_API_RUNNER_CASE === 'success') return
+    if (process.env.JSON_REST_API_RUNNER_CASE === 'knex-failure' && process.env.JSON_REST_API_STORAGE !== 'knex') return
+    // A deliberate hang: the parent test interrupts this child once it reports ready.
     if (process.env.JSON_REST_API_RUNNER_CASE === 'wait') await delay(60000)
     if (process.env.JSON_REST_API_RUNNER_CASE === 'wrong-driver') {
       const wrong = await createTestDatabase({ client: databaseClient === 'better-sqlite3' ? 'pg' : 'better-sqlite3' })

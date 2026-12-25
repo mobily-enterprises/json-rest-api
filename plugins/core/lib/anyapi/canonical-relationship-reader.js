@@ -209,8 +209,6 @@ export function createCanonicalRelationshipReader ({ api, knex, getDescriptor, g
         }
 
         if (childKeys.length > 0 && nestedResources.length > 0) {
-          await attachReverseRelationships({ resources: nestedResources, descriptor: targetDescriptor, context, includeTree: childTree })
-          await attachManyToManyRelationships({ resources: nestedResources, descriptor: targetDescriptor, context, includeTree: childTree })
           await collectIncludes({
             descriptor: targetDescriptor,
             resources: nestedResources,
@@ -286,8 +284,6 @@ export function createCanonicalRelationshipReader ({ api, knex, getDescriptor, g
           for (const [targetType, groupedResources] of resourcesByType.entries()) {
             const targetDescriptor = getDescriptor(targetType)
 
-            await attachReverseRelationships({ resources: groupedResources, descriptor: targetDescriptor, context, includeTree: childTree })
-            await attachManyToManyRelationships({ resources: groupedResources, descriptor: targetDescriptor, context, includeTree: childTree })
             await collectIncludes({
               descriptor: targetDescriptor,
               resources: groupedResources,
@@ -326,8 +322,9 @@ export function createCanonicalRelationshipReader ({ api, knex, getDescriptor, g
         const includeContext = { ...context, queryParams: { fields: context.queryParams?.fields, sort: buildEffectiveSortList(includeConfig.orderBy, { defaultSort: api.resources[targetDescriptor.resource].vars.defaultSort }) } }
         const selection = await applyIncludeFieldSelection({ query, resourceName: targetDescriptor.resource, tableName, context: includeContext })
         const filtered = await applyTargetScopeFilters({ query: selection.query, resourceName: targetDescriptor.resource, tableName, context })
+        // Several rows for a hasOne parent: ordered by target id, the last (highest) wins, as in table storage.
         const limited = reverseInfo.type === 'hasOne'
-          ? { query: filtered.query, parentColumn: groupingColumn, temporaryFields: [] }
+          ? { query: filtered.query.orderBy(`${tableName}.${getScopeStorageAdapter(targetDescriptor.resource).getIdColumn()}`), parentColumn: groupingColumn, temporaryFields: [] }
           : await applyIncludeQueryConfig({
             query: filtered.query,
             scopeName: targetDescriptor.resource,
@@ -355,8 +352,6 @@ export function createCanonicalRelationshipReader ({ api, knex, getDescriptor, g
           resource.relationships[relName] = { ...resource.relationships[relName], data: reverseInfo.type === 'hasOne' ? (children[0] || null) : children }
         }
         if (childKeys.length > 0 && nestedResources.length > 0) {
-          await attachReverseRelationships({ resources: nestedResources, descriptor: targetDescriptor, context, includeTree: childTree })
-          await attachManyToManyRelationships({ resources: nestedResources, descriptor: targetDescriptor, context, includeTree: childTree })
           await collectIncludes({ descriptor: targetDescriptor, resources: nestedResources, includeTree: childTree, context, includes })
         }
         continue
@@ -418,8 +413,6 @@ export function createCanonicalRelationshipReader ({ api, knex, getDescriptor, g
         }
 
         if (childKeys.length > 0 && nestedResources.length > 0) {
-          await attachReverseRelationships({ resources: nestedResources, descriptor: targetDescriptor, context, includeTree: childTree })
-          await attachManyToManyRelationships({ resources: nestedResources, descriptor: targetDescriptor, context, includeTree: childTree })
           await collectIncludes({
             descriptor: targetDescriptor,
             resources: nestedResources,
@@ -432,6 +425,8 @@ export function createCanonicalRelationshipReader ({ api, knex, getDescriptor, g
     }
   }
 
+  // Included resources carry belongsTo linkage and the to-many linkage their include path loads, nothing more,
+  // as table storage's loadRelationshipMetadata does: unrequested linkage could list fewer records than exist.
   const buildIncludes = async ({ parentResources, descriptor, context }) => {
     const includeTree = parseIncludeTree(context.queryParams?.include)
     if (Object.keys(includeTree).length === 0) return []
@@ -457,9 +452,11 @@ export function createCanonicalRelationshipReader ({ api, knex, getDescriptor, g
   const linkageLimit = ({ descriptor, relName, relType, targetDescriptor, only }) => only === undefined && relType !== 'hasOne'
     ? includeLimitFor(targetDescriptor.resource, api.resources, api.resources[descriptor.resource].vars.schemaInfo.schemaRelationships[relName]?.include)
     : null
-  const capLinkageQuery = (query, { columns, parentColumn, targetDescriptor, limit, db }) => {
-    if (limit === null) return query
+  const capLinkageQuery = (query, { columns, parentColumn, targetDescriptor, limit, db, hasOne = false }) => {
     const orderColumn = `${targetDescriptor.canonical.tableName}.${getScopeStorageAdapter(targetDescriptor.resource).getIdColumn()}`
+    // Several rows for a hasOne parent: ordered by target id, the last (highest) wins.
+    if (hasOne) return query.orderBy(orderColumn)
+    if (limit === null) return query
     return limitRowsPerParent(query, { db, columns, parentColumn, orderColumn, limit: limit + 1, windowFunctions: api.knex.capabilities?.windowFunctions })
   }
   const toManyLinkage = ({ descriptor, relName, context, resource, related, limit }) => cappedLinkage(related, limit, {
@@ -524,7 +521,7 @@ export function createCanonicalRelationshipReader ({ api, knex, getDescriptor, g
         queryPurpose: 'relationship-identifiers'
       })
       const limit = linkageLimit({ descriptor, relName, relType: relDef.type, targetDescriptor, only })
-      const rows = await applyDatabaseReadOptions(capLinkageQuery(scopedQueryState.query, { columns, parentColumn: `${tableName}.${parentColumn}`, targetDescriptor, limit, db }))
+      const rows = await applyDatabaseReadOptions(capLinkageQuery(scopedQueryState.query, { columns, parentColumn: `${tableName}.${parentColumn}`, targetDescriptor, limit, db, hasOne: relDef.type === 'hasOne' }))
 
       const grouped = rows.reduce((acc, row) => {
         const parentId = row[parentColumn]

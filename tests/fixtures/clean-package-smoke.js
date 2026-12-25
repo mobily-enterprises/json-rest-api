@@ -22,13 +22,33 @@ assert.deepEqual(Object.keys(library).sort(), [
 ])
 assert.equal((await import('json-rest-api/plugins/core/connectors/express-plugin.js')).ExpressPlugin, library.ExpressPlugin)
 assert.equal((await import('json-rest-api/plugins/storage/local-storage.js')).LocalStorage, library.LocalStorage)
+// Each module that needs a missing optional peer refuses with the install hint, naming the plugin and the peer.
+await assert.rejects(import('json-rest-api/plugins/core/rest-api-positioning-plugin.js'),
+  { message: /^Plugin 'positioning' requires 'fractional-indexing'\. Install it with npm install fractional-indexing\./ })
+await assert.rejects(import('json-rest-api/plugins/core/connectors/lib/busboy-detector.js'),
+  { message: /^Plugin 'express-connector' requires 'busboy'\. Install it with npm install busboy\./ })
+await assert.rejects(import('json-rest-api/plugins/core/connectors/lib/formidable-detector.js'),
+  { message: /^Plugin 'express-connector' requires 'formidable'\. Install it with npm install formidable\./ })
 
 if (process.argv[2] === 'core') {
   assert.throws(() => require.resolve('knex'), { code: 'MODULE_NOT_FOUND' })
   const api = new JsonRestApi({ name: 'clean-core' })
   await api.use(library.RestApiPlugin)
   await assert.rejects(api.use(library.ExpressPlugin), /express/i)
-  console.log('Clean core import and missing optional Express checks passed')
+  // Uploads load their parser on import; without the optional peer the import names the package to install.
+  for (const [file, peer, name] of [['busboy-detector.js', 'busboy', 'Busboy'], ['formidable-detector.js', 'formidable', 'Formidable']]) {
+    await assert.rejects(import(`json-rest-api/plugins/core/connectors/lib/${file}`), {
+      message: `Plugin 'express-connector' requires '${peer}'. Install it with npm install ${peer}. ${name} is required for multipart uploads. Install the optional ${peer} peer.`
+    })
+  }
+  // Storage and sockets load their peer when installed; without it the install names the package.
+  await assert.rejects(api.use(library.RestApiKnexPlugin, {}), {
+    message: "Plugin 'rest-api-knex' requires 'knex'. Install it with npm install knex. Knex.js is required for database operations. This is a peer dependency that allows you to control the version."
+  })
+  await assert.rejects(api.use(library.SocketIOPlugin), {
+    message: "Plugin 'socketio' requires 'socket.io'. Install it with npm install socket.io. Socket.IO is required for WebSocket support. This is a peer dependency."
+  })
+  console.log('Clean core import and missing optional Express, busboy, formidable, knex and socket.io checks passed')
 } else {
   const { default: knexFactory } = await import('knex')
   for (const mode of ['knex', 'anyapi']) {

@@ -15,18 +15,18 @@ declare const relationships: RelationshipMethods
 await relationships.getRelationship({ id: 1n, relationshipName: 'children' })
 void [core, http, cors]
 
-// @ts-expect-error HTTP validator opt-in is boolean.
+// @ts-expect-error TS2322 HTTP validator opt-in is boolean.
 const invalidHttp: HttpConnectorOptions = { httpValidators: 'true' }
-// @ts-expect-error The old representation configuration is removed.
+// @ts-expect-error TS2322 The old representation configuration is removed.
 const oldCore: RestApiPluginOptions = { simplified: true }
-// @ts-expect-error ID normalization is synchronous.
+// @ts-expect-error TS2322 ID normalization is synchronous.
 const asyncNormalizer: RestApiPluginOptions = { normalizeId: async () => '1' }
-// @ts-expect-error ID normalizers must return a supported scalar or missing value.
+// @ts-expect-error TS2322 ID normalizers must return a supported scalar or missing value.
 const objectNormalizer: RestApiPluginOptions = { normalizeId: () => ({ id: '1' }) }
-// @ts-expect-error An origin predicate returns a decision, not a replacement origin.
+// @ts-expect-error TS2322 An origin predicate returns a decision, not a replacement origin.
 const invalidOrigin: CorsPluginOptions = { origin: () => 'https://app.example.com' }
-// @ts-expect-error Header configuration uses arrays, not comma-separated strings.
+// @ts-expect-error TS2322 Header configuration uses arrays, not comma-separated strings.
 const invalidHeaders: CorsPluginOptions = { exposedHeaders: 'ETag' }
-// @ts-expect-error Direct BigInt IDs must be converted before use in linkage payloads.
+// @ts-expect-error TS2322 Direct BigInt IDs must be converted before use in linkage payloads.
 const invalidLinkage: InputResourceIdentifier = { type: 'items', id: 1n }
 void [invalidHttp, oldCore, asyncNormalizer, objectNormalizer, invalidOrigin, invalidHeaders, invalidLinkage]

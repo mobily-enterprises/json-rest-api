@@ -181,13 +181,6 @@ const validateHasManyRelationship = (relDef, relName, scopeName) => {
     }
   }
 
-  if (typeof relDef.foreignKey !== 'string') {
-    return {
-      valid: false,
-      error: `hasMany relationship foreignKey must be a string, got ${typeof relDef.foreignKey}`
-    }
-  }
-
   return { valid: true }
 }
 
@@ -227,13 +220,6 @@ const validateHasOneRelationship = (relDef, relName, scopeName) => {
     }
   }
 
-  if (typeof relDef.foreignKey !== 'string') {
-    return {
-      valid: false,
-      error: `hasOne relationship foreignKey must be a string, got ${typeof relDef.foreignKey}`
-    }
-  }
-
   return { valid: true }
 }
 
@@ -265,20 +251,6 @@ const validateManyToManyRelationship = (relDef, relName, scopeName) => {
     return {
       valid: false,
       error: 'manyToMany relationship requires otherKey to be specified. Add otherKey: \'<field_name>\' to the manyToMany configuration.'
-    }
-  }
-
-  if (typeof foreignKey !== 'string') {
-    return {
-      valid: false,
-      error: `manyToMany relationship foreignKey must be a string, got ${typeof foreignKey}`
-    }
-  }
-
-  if (typeof otherKey !== 'string') {
-    return {
-      valid: false,
-      error: `manyToMany relationship otherKey must be a string, got ${typeof otherKey}`
     }
   }
 

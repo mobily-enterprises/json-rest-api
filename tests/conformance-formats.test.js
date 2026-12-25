@@ -27,39 +27,42 @@ for (const defaultReturning of ['none', 'minimal', 'full']) {
         const params = overrideFormat ? { format } : {}
         const label = `${defaultReturning} returns, ${overrideFormat ? 'overridden' : 'default'} format`
 
-        it(`reads single records and collections with ${label}`, async () => {
-          const empty = await items.query({ ...params })
-          assert.deepEqual(empty.data, [])
-          const group = await fixture.seed('groups', { name: 'Group' })
-          const created = await fixture.seed('items', { name: 'Read', active: false, score: 0 }, {
-            group: { data: { type: 'groups', id: group.id } }
-          })
-          const getResult = await items.get({ ...params, id: created.id, queryParams: { include: ['group'] } })
-          const queryResult = await items.query({ ...params, queryParams: { include: ['group'] } })
-          assert.equal(queryResult.data.length, 1)
-          assert.ok(queryResult.links.self)
-          if (!simplified) {
-            validateJsonApiStructure(getResult)
-            validateJsonApiStructure(queryResult, true)
-          }
-          for (const record of [simplified ? getResult : getResult.data, queryResult.data[0]]) {
-            assert.equal(record.id, created.id)
-            assert.equal(simplified ? record.name : record.attributes.name, 'Read')
-            assert.equal(simplified ? record.active : record.attributes.active, false)
-            assert.equal(simplified ? record.score : record.attributes.score, 0)
-            if (simplified) {
-              assert.equal(record.attributes, undefined)
-              assert.equal(record.group.id, group.id)
-              assert.equal(record.group.name, 'Group')
-            } else {
-              assert.deepEqual(record.relationships.group.data, { type: 'groups', id: group.id })
+        // A read takes no returning option, so it runs under one default only.
+        if (defaultReturning === 'none') {
+          it(`reads single records and collections with ${label}`, async () => {
+            const empty = await items.query({ ...params })
+            assert.deepEqual(empty.data, [])
+            const group = await fixture.seed('groups', { name: 'Group' })
+            const created = await fixture.seed('items', { name: 'Read', active: false, score: 0 }, {
+              group: { data: { type: 'groups', id: group.id } }
+            })
+            const getResult = await items.get({ ...params, id: created.id, queryParams: { include: ['group'] } })
+            const queryResult = await items.query({ ...params, queryParams: { include: ['group'] } })
+            assert.equal(queryResult.data.length, 1)
+            assert.match(queryResult.links.self, /\/items(\?|$)/)
+            if (!simplified) {
+              validateJsonApiStructure(getResult)
+              validateJsonApiStructure(queryResult, true)
             }
-          }
-          if (!simplified) {
-            assert.equal(getResult.included[0].attributes.name, 'Group')
-            assert.equal(queryResult.included[0].attributes.name, 'Group')
-          }
-        })
+            for (const record of [simplified ? getResult : getResult.data, queryResult.data[0]]) {
+              assert.equal(record.id, created.id)
+              assert.equal(simplified ? record.name : record.attributes.name, 'Read')
+              assert.equal(simplified ? record.active : record.attributes.active, false)
+              assert.equal(simplified ? record.score : record.attributes.score, 0)
+              if (simplified) {
+                assert.equal(record.attributes, undefined)
+                assert.equal(record.group.id, group.id)
+                assert.equal(record.group.name, 'Group')
+              } else {
+                assert.deepEqual(record.relationships.group.data, { type: 'groups', id: group.id })
+              }
+            }
+            if (!simplified) {
+              assert.equal(getResult.included[0].attributes.name, 'Group')
+              assert.equal(queryResult.included[0].attributes.name, 'Group')
+            }
+          })
+        }
 
         for (const operation of ['post', 'put-create', 'put-replace', 'patch']) {
           const method = operation.startsWith('put') ? 'put' : operation

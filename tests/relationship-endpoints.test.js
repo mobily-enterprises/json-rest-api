@@ -2,27 +2,23 @@ import { describe, it, before, after, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
 import express from 'express'
 import request from 'supertest'
-import knexLib from 'knex'
 import {
   validateJsonApiStructure,
   cleanTables,
   createJsonApiDocument,
   createRelationship,
   resourceIdentifier,
-  countRecords
+  countRecords,
+  causesOf
 } from './helpers/test-utils.js'
 import { createBasicApi } from './fixtures/api-configs.js'
 import { holdManagedTransaction } from './helpers/transaction-completion.js'
-import { RestApiResourceError } from '../lib/rest-api-errors.js'
+import { RestApiResourceError, RestApiValidationError } from '../lib/rest-api-errors.js'
+import { createTestDatabase, databaseClient } from './helpers/test-database.js'
+import { storageMode } from './helpers/storage-mode.js'
 
-// Create Knex instance for tests
-const knex = knexLib({
-  client: 'better-sqlite3',
-  connection: {
-    filename: ':memory:'
-  },
-  useNullAsDefault: true
-})
+// One database for the file, from the run's selected driver.
+let database, knex
 
 // API instance that persists across tests
 let api
@@ -31,8 +27,10 @@ const relationshipCommitEvents = []
 const relationshipRollbackEvents = []
 const relationshipContexts = []
 
-describe('Relationship Endpoints Plugin', () => {
+describe(`Relationship Endpoints Plugin (${databaseClient})`, () => {
   before(async () => {
+    database = await createTestDatabase()
+    knex = database.knex
     // Initialize API with the relationships plugin
     app = express()
     api = await createBasicApi(knex, {
@@ -58,6 +56,13 @@ describe('Relationship Endpoints Plugin', () => {
             if (context.method?.endsWith('Relationship') || context.method === 'getRelated') {
               relationshipContexts.push({ method: context.method, marker: context.relationshipMarker })
             }
+          }
+        },
+        // Fails a relationship replacement after its links are written, when the caller asks.
+        finishPatchRelationship: {
+          functionName: 'relationship-fail-after-write',
+          handler: ({ context }) => {
+            if (context.failAfterWrite) throw new Error('failed after the links were written')
           }
         },
         afterCommit: {
@@ -89,8 +94,7 @@ describe('Relationship Endpoints Plugin', () => {
   })
 
   after(async () => {
-    // Close database connection
-    await knex.destroy()
+    try { await database?.close() } finally { if (database) storageMode.clearRegistry(database.knex) }
   })
 
   describe('Many-to-Many Relationship Endpoints', () => {
@@ -324,18 +328,6 @@ describe('Relationship Endpoints Plugin', () => {
       assert.equal(pivotCount, 2, 'Should have 2 pivot records')
     })
 
-    it('should handle errors when relationship does not exist', async () => {
-      await assert.rejects(
-        api.resources.books.getRelationship({
-          id: book1Id,
-          relationshipName: 'nonexistent'
-        }),
-        {
-          message: /Relationship 'nonexistent' not found/
-        }
-      )
-    })
-
     it('answers an unknown relationship as relationship_not_found in every relationship operation, before permission hooks', async () => {
       const books = api.resources.books
       const params = { id: book1Id, relationshipName: 'nonexistent', relationshipData: [] }
@@ -386,6 +378,25 @@ describe('Relationship Endpoints Plugin', () => {
           message: /Cannot POST to to-one relationship/
         }
       )
+    })
+
+    it('refuses DELETE on a to-one relationship and keeps its linkage', async () => {
+      await assert.rejects(
+        api.resources.books.deleteRelationship({
+          id: book1Id,
+          relationshipName: 'country',
+          relationshipData: resourceIdentifier('countries', countryId)
+        }),
+        error => {
+          const refusal = error.cause ?? error
+          assert.ok(refusal instanceof RestApiValidationError, `${error.name}: ${error.message}`)
+          assert.equal(refusal.message, "Cannot DELETE from to-one relationship 'country'")
+          assert.deepEqual(refusal.details.fields, ['data'])
+          return true
+        }
+      )
+      const book = await api.resources.books.get({ id: book1Id, format: 'jsonapi' })
+      assert.deepEqual(book.data.relationships.country.data, resourceIdentifier('countries', countryId))
     })
 
     it('should work with inverse relationship (authors to books)', async () => {
@@ -542,9 +553,11 @@ describe('Relationship Endpoints Plugin', () => {
     let bookId
     let authorId
 
-    const assertRelationshipIdValidationError = (error) => {
+    // A missing identifier id, refused naming the identifier's field.
+    const assertRelationshipIdValidationError = expected => (error) => {
       assert.equal(error.code, 'REST_API_VALIDATION')
       assert.match(error.message, /id/i)
+      assert.deepEqual({ message: error.message, fields: error.details?.fields }, expected)
       return true
     }
 
@@ -587,6 +600,7 @@ describe('Relationship Endpoints Plugin', () => {
           assert.equal(error.code, 'REST_API_VALIDATION')
           assert.match(error.message, /single resource identifier or null/)
           assert(error.details.fields.includes('data.relationships.country.data'))
+          assert.deepEqual(error.details.violations.map(violation => [violation.field, violation.rule]), [['data.relationships.country.data', 'INVALID_RELATIONSHIP_CARDINALITY']])
           return true
         }
       )
@@ -603,6 +617,7 @@ describe('Relationship Endpoints Plugin', () => {
           assert.equal(error.code, 'REST_API_VALIDATION')
           assert.match(error.message, /array of resource identifiers/)
           assert(error.details.fields.includes('data.relationships.authors.data'))
+          assert.deepEqual(error.details.violations.map(violation => [violation.field, violation.rule]), [['data.relationships.authors.data', 'INVALID_RELATIONSHIP_CARDINALITY']])
           return true
         }
       )
@@ -639,7 +654,7 @@ describe('Relationship Endpoints Plugin', () => {
           relationshipName: 'authors',
           relationshipData: [{ type: 'authors' }]
         }),
-        assertRelationshipIdValidationError
+        assertRelationshipIdValidationError({ message: 'Relationship resource identifiers must have an id.', fields: ['data'] })
       )
 
       await assert.rejects(
@@ -648,7 +663,7 @@ describe('Relationship Endpoints Plugin', () => {
           relationshipName: 'country',
           relationshipData: { type: 'countries' }
         }),
-        assertRelationshipIdValidationError
+        assertRelationshipIdValidationError({ message: 'Relationship resource identifiers must have an id.', fields: ['data'] })
       )
     })
 
@@ -663,6 +678,7 @@ describe('Relationship Endpoints Plugin', () => {
 
       assert.equal(response.status, 422)
       assert.match(response.body.errors?.[0]?.detail || '', /id/i)
+      assert.deepEqual([response.body.errors?.[0]?.detail, response.body.errors?.[0]?.source], ['Relationship resource identifiers must have an id.', { pointer: '/data' }])
     })
   })
 
@@ -738,6 +754,35 @@ describe('Relationship Endpoints Plugin', () => {
       assert(relationshipCommitEvents.every((event) => event.shouldCommit))
       assert(relationshipCommitEvents.every((event) => event.hasTransaction))
       assert.equal(relationshipRollbackEvents.length, 0)
+    })
+
+    it('rolls back a relationship replacement that fails after writing its links, keeping the links it had', async () => {
+      await api.resources.books.postRelationship({
+        id: bookId,
+        relationshipName: 'authors',
+        relationshipData: [resourceIdentifier('authors', authorId)]
+      })
+      const other = await api.resources.authors.post({
+        document: createJsonApiDocument('authors', { name: 'Other Author' }),
+        format: 'jsonapi'
+      })
+      relationshipCommitEvents.length = 0
+      const links = async () => ({
+        authors: (await api.resources.books.getRelationship({ id: bookId, relationshipName: 'authors' })).data.map(author => author.id),
+        rows: await countRecords(knex, 'basic_book_authors')
+      })
+      const before = await links()
+      assert.deepEqual(before, { authors: [authorId], rows: 1 })
+
+      await assert.rejects(api.resources.books.patchRelationship({
+        id: bookId,
+        relationshipName: 'authors',
+        relationshipData: [resourceIdentifier('authors', other.data.id)]
+      }, { failAfterWrite: true }), error => causesOf(error).some(current => current.message === 'failed after the links were written'))
+
+      assert.deepEqual(relationshipRollbackEvents.map(event => event.method), ['patchRelationship'])
+      assert.equal(relationshipCommitEvents.length, 0)
+      assert.deepEqual(await links(), before, 'the replacement left the existing link in place')
     })
 
     it('preserves afterRollback for failed relationship methods that own their transaction', async () => {

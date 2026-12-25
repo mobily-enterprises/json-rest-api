@@ -209,7 +209,7 @@ describe(`Prototype-named configuration (${storageMode.mode})`, () => {
   }
 
   for (const column of ['constructor', 'prototype', '__proto__']) {
-    it(`rejects unsupported physical Knex column ${column} before table creation`, async () => {
+    it(`rejects unsupported physical Knex column ${column} before table creation`, storageMode.only('knex', 'pins table storage'), async () => {
       let fixture
       try {
         await assert.rejects(async () => {
@@ -224,13 +224,13 @@ describe(`Prototype-named configuration (${storageMode.mode})`, () => {
         }, /unsupported Knex storage column.*storage.column/)
       } finally { await fixture?.close() }
     })
-    it(`rejects unsupported physical Knex column ${column} in adapters and generated migrations`, () => {
+    it(`rejects unsupported physical Knex column ${column} in adapters and generated migrations`, storageMode.only('knex', 'a unit check of table storage'), () => {
       const schemaStructure = { value: { type: 'string', storage: { column } } }
       const schemaInfo = { tableName: 'items', schemaStructure, storageInfo: buildStorageInfo({ schemaStructure }) }
       assert.throws(() => createStorageAdapter({ schemaInfo }), /unsupported Knex storage column/)
       assert.throws(() => generateKnexMigration('items', { structure: schemaStructure }), /unsupported Knex storage column/)
     })
-    it(`rejects unsupported Knex idProperty ${column}`, async () => {
+    it(`rejects unsupported Knex idProperty ${column}`, storageMode.only('knex', 'pins table storage'), async () => {
       let fixture
       try {
         await assert.rejects(async () => {

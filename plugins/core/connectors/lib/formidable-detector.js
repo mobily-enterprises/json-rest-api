@@ -11,9 +11,13 @@ try { formidable = (await import('formidable')).default } catch {
   throwMissingPackage('formidable', 'express-connector', 'Formidable is required for multipart uploads. Install the optional formidable peer.')
 }
 
+// Internal: the file system the detector uses, replaceable only by code that imports this key (tests).
+export const formidableFileSystem = Symbol('formidable file system')
+
 /** Buffer completed uploads, then remove this request's temporary directory. */
 export function createFormidableDetector (options = {}) {
-  const uploadDir = path.resolve(options.uploadDir || tmpdir())
+  const { [formidableFileSystem]: fileSystem = fs, ...parserOptions } = options
+  const uploadDir = path.resolve(parserOptions.uploadDir || tmpdir())
   return {
     name: 'formidable-multipart',
     detect: params => isMultipartContentType((params._httpReq || params._expressReq)?.headers?.['content-type']),
@@ -24,8 +28,8 @@ export function createFormidableDetector (options = {}) {
       const onAborted = () => rejectParsing?.(new RestApiPayloadError('Multipart request aborted'))
       req.once('aborted', onAborted)
       try {
-        await fs.mkdir(uploadDir, { recursive: true })
-        directory = await fs.mkdtemp(path.join(uploadDir, 'json-rest-upload-'))
+        await fileSystem.mkdir(uploadDir, { recursive: true })
+        directory = await fileSystem.mkdtemp(path.join(uploadDir, 'json-rest-upload-'))
         if (req.aborted) throw new RestApiPayloadError('Multipart request aborted')
         const form = formidable({
           maxFileSize: multipartLimits.fileSize,
@@ -35,7 +39,7 @@ export function createFormidableDetector (options = {}) {
           maxFieldsSize: multipartLimits.fieldSize * multipartLimits.fields,
           allowEmptyFiles: true,
           minFileSize: 0,
-          ...options,
+          ...parserOptions,
           uploadDir: directory
         })
         const entries = []
@@ -56,7 +60,7 @@ export function createFormidableDetector (options = {}) {
             filename: file.originalFilename || 'unknown',
             mimetype: file.mimetype || 'application/octet-stream',
             size: file.size,
-            data: await fs.readFile(file.filepath)
+            data: await fileSystem.readFile(file.filepath)
           })
         }
         result = { fields: Object.fromEntries(fields), files: Object.fromEntries(files) }
@@ -68,7 +72,7 @@ export function createFormidableDetector (options = {}) {
         req.removeListener('aborted', onAborted)
         if (failure) req.resume()
         if (directory) {
-          try { await fs.rm(directory, { recursive: true, force: true }) } catch (error) {
+          try { await fileSystem.rm(directory, { recursive: true, force: true }) } catch (error) {
             if (failure) failure.cleanupError = error
             else failure = error
           }

@@ -1,70 +1,33 @@
 import { describe, it, before, after, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
-import knexLib from 'knex'
 import {
   validateJsonApiStructure,
   cleanTables,
   createJsonApiDocument,
   assertResourceAttributes
 } from './helpers/test-utils.js'
-import { JsonRestApi } from '../lib/runtime/json-rest-api.js'
-import { RestApiPlugin } from '../plugins/core/rest-api-plugin.js'
-import { RestApiKnexPlugin } from '../plugins/core/rest-api-knex-plugin.js'
+import { createVirtualFieldsApi } from './fixtures/api-configs.js'
 
-// A fixed-backend fixture: the tests read raw SQLite rows to show virtual fields are never stored, so the AnyAPI and
-// native runs repeat the same SQLite run.
-const knex = knexLib({
-  client: 'better-sqlite3',
-  connection: {
-    filename: ':memory:'
-  },
-  useNullAsDefault: true
-})
+import { createTestDatabase } from './helpers/test-database.js'
+import { storageMode } from './helpers/storage-mode.js'
 
-// API instance that persists across ALL tests
+let database, knex
+
 let api
 
 describe('Virtual Fields Tests', () => {
-  // IMPORTANT: before() runs ONCE for the entire test suite
   before(async () => {
-    // Create a custom API with virtual fields
-    api = new JsonRestApi({
-      name: 'virtual-fields-test',
-    })
-
-    // Install plugins
-    await api.use(RestApiPlugin, {
-      format: 'jsonapi',
-      returning: 'full'
-    })
-    await api.use(RestApiKnexPlugin, { knex })
-
-    // Add a resource with virtual fields
-    await api.addResource('users', {
-      schema: {
-        id: { type: 'id' },
-        username: { type: 'string', required: true },
-        email: { type: 'string', required: true },
-        password: { type: 'string', required: true, hidden: true },
-        passwordConfirmation: { type: 'string', virtual: true },
-        termsAccepted: { type: 'boolean', virtual: true }
-      }
-    })
-
-    // Create table
-    await api.resources.users.createKnexTable()
+    database = await createTestDatabase()
+    knex = database.knex
+    api = await createVirtualFieldsApi(knex)
   })
 
-  // IMPORTANT: after() cleans up resources
   after(async () => {
-    // Always destroy knex connection to allow tests to exit
-    await knex.destroy()
+    try { await database?.close() } finally { storageMode.clearRegistry(knex) }
   })
 
-  // IMPORTANT: beforeEach() cleans data but does NOT recreate API
   beforeEach(async () => {
-    // Clean all tables - list ALL tables your tests use
-    await cleanTables(knex, ['users'])
+    await cleanTables(knex, ['virtual_users', 'virtual_products'])
   })
 
   describe('Virtual field validation', () => {
@@ -117,7 +80,7 @@ describe('Virtual Fields Tests', () => {
       const userId = createResult.data.id
 
       // Check database directly - virtual fields should not be stored
-      const dbRecord = await knex('users').where('id', userId).first()
+      const dbRecord = await knex('virtual_users').where('id', userId).first()
       assert.ok(dbRecord)
       assert.equal(dbRecord.username, 'testuser2')
       assert.equal(dbRecord.email, 'test2@example.com')
@@ -165,7 +128,7 @@ describe('Virtual Fields Tests', () => {
       assert.equal(patchResult.data.attributes.passwordConfirmation, 'newpassword')
 
       // Check database - passwordConfirmation should not be stored
-      const dbRecord = await knex('users').where('id', userId).first()
+      const dbRecord = await knex('virtual_users').where('id', userId).first()
       assert.ok(!('passwordConfirmation' in dbRecord))
     })
 
@@ -299,7 +262,7 @@ describe('Virtual Fields Tests', () => {
       })
 
       // Check database - virtual fields should not be stored
-      const dbRecord = await knex('users').where('id', userId).first()
+      const dbRecord = await knex('virtual_users').where('id', userId).first()
       assert.equal(dbRecord.username, 'updateduser')
       assert.equal(dbRecord.email, 'updated@example.com')
       assert.ok(!('passwordConfirmation' in dbRecord))
@@ -308,35 +271,6 @@ describe('Virtual Fields Tests', () => {
   })
 
   describe('Virtual fields vs computed fields', () => {
-    before(async () => {
-      // Add a resource with both virtual and computed fields
-      await api.addResource('products', {
-        schema: {
-          id: { type: 'id' },
-          name: { type: 'string', required: true },
-          price: { type: 'number', required: true },
-          cost: { type: 'number', required: true, normallyHidden: true },
-          priceInCents: { type: 'number', virtual: true },
-          discountCode: { type: 'string', virtual: true },
-          profitMargin: {
-            type: 'number',
-            computed: true,
-            dependencies: ['price', 'cost'],
-            compute: ({ attributes }) => {
-              if (!attributes.price || !attributes.cost) return null
-              return ((attributes.price - attributes.cost) / attributes.price * 100).toFixed(2)
-            }
-          }
-        }
-      })
-
-      await api.resources.products.createKnexTable()
-    })
-
-    beforeEach(async () => {
-      await cleanTables(knex, ['products'])
-    })
-
     it('should handle both virtual and computed fields correctly', async () => {
       // Create product with virtual fields
       const doc = createJsonApiDocument('products', {
@@ -365,7 +299,7 @@ describe('Virtual Fields Tests', () => {
       assert.ok(!('cost' in result.data.attributes))
 
       // Check database
-      const dbRecord = await knex('products').where('id', result.data.id).first()
+      const dbRecord = await knex('virtual_products').where('id', result.data.id).first()
       assert.equal(dbRecord.name, 'Test Product')
       assert.equal(dbRecord.price, 100)
       assert.equal(dbRecord.cost, 60) // Cost is stored in DB

@@ -65,7 +65,8 @@ for (const strategy of ['standard', 'window']) {
         it(`${method} traverses ${type}.${path} without duplicating primary resources or computations`, async () => {
           const document = await fixture.api.resources[type][method]({ id: '1', queryParams: { fields, include: [path], filters: { name: type === 'items' ? 'One' : 'Group' } } })
           const all = check(document)
-          assert.ok(all.length >= 2)
+          // The root, its first hop and the root's siblings back; a hasOne hop has no siblings.
+          assert.equal(all.length, path === 'firstItem.group' ? 2 : 3)
           assert.ok((document.included || []).every(row => row.type !== type || row.id !== '1'))
           const root = Array.isArray(document.data) ? document.data[0] : document.data
           const [first, second] = path.split('.')

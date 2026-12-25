@@ -6,23 +6,37 @@ import express from 'express'
 import { createTestDatabase, databaseClient } from './helpers/test-database.js'
 import { causesOf, createJsonApiDocument, createRelationship, createToManyRelationship, resourceIdentifier } from './helpers/test-utils.js'
 import { storageMode } from './helpers/storage-mode.js'
-import { createAnyApiFieldEvolutionApi } from './fixtures/api-configs.js'
+import { createAnyApiFieldEvolutionApi, emptyAnyApiTables } from './fixtures/api-configs.js'
 import { AnyapiRegistry } from '../plugins/core/lib/anyapi/anyapi-registry.js'
 import { ensureAnyApiSchema } from '../plugins/core/lib/anyapi/schema-utils.js'
+import { moveAnyApiFieldSlot } from '../index.js'
 
 const tenant = 'field_evolution'
 const note = { type: 'string', nullable: true, search: true }
 
-// Each case owns a database: these tests are about what several servers
-// sharing one set of metadata rows see.
-function syncCase (name, run, databaseOptions) {
+// These tests are about what several servers sharing one set of metadata rows see.
+// The file shares one database, emptied before each case; a case that changes the
+// table layout or needs a pool of several connections owns a database instead.
+let shared
+before(async () => {
+  shared = await createTestDatabase()
+  await ensureAnyApiSchema(shared.knex)
+})
+after(async () => {
+  try { await shared?.close() } finally { if (shared) storageMode.clearRegistry(shared.knex) }
+})
+
+function syncCase (name, run, { ownDatabase } = {}) {
   describe(`AnyAPI schema sync (${databaseClient}): ${name}`, () => {
     let database
-    before(async () => { database = await createTestDatabase(undefined, databaseOptions) })
+    before(async () => {
+      if (ownDatabase) database = await createTestDatabase(undefined, ownDatabase)
+      else await emptyAnyApiTables(shared.knex)
+    })
     after(async () => {
       try { await database?.close() } finally { if (database) storageMode.clearRegistry(database.knex) }
     })
-    it(name, async () => run(database.knex))
+    it(name, async () => run((database ?? shared).knex))
   })
 }
 
@@ -85,7 +99,7 @@ syncCase('concurrent field additions never share a slot', async (knex) => {
   const slots = await slotsOf(knex)
   assert.equal(new Set(Object.values(slots)).size, Object.keys(slots).length, `Shared slot in ${JSON.stringify(slots)}`)
   assert.equal(await versionOf(knex), 1 + Object.keys(slots).filter(name => ['first', 'second'].includes(name)).length)
-}, { concurrent: true, maxConnections: 4 })
+}, { ownDatabase: { concurrent: true, maxConnections: 4 } })
 
 syncCase('the metadata tables refuse two fields in one slot', async (knex) => {
   await server(knex)
@@ -101,7 +115,7 @@ syncCase('an upgrade refuses metadata whose fields already share a slot', async 
   const config = await knex('any_resource_configs').where({ tenant_id: tenant, resource: 'items' }).first()
   await knex('any_field_configs').insert({ resource_config_id: config.id, field_name: 'copy', slot_type: 'string', slot_index: 1, slot_column: 'string_1' })
   await assert.rejects(ensureAnyApiSchema(knex), /slot metadata repair required.*string_1/)
-})
+}, { ownDatabase: {} })
 
 for (const populated of [false, true]) {
   syncCase(`a server with the older declaration keeps runtime fields (${populated ? 'populated' : 'empty'})`, async (knex) => {
@@ -170,6 +184,52 @@ syncCase('a sortable list whose fields are all hidden still refuses every other 
     return true
   })
   assert.equal((await restarted.resources.items.query({ queryParams: { sort: ['-id'] } })).data.length, 1)
+
+  // An empty declared list means every field: hiding one keeps the others sortable.
+  const everyField = await server(knex, { sortableFields: [] })
+  assert.equal((await everyField.resources.items.query({ queryParams: { sort: ['name'] } })).data.length, 1)
+})
+
+syncCase('a declared field whose callbacks are not stored is hidden when the resource loads from storage', async (knex) => {
+  const serialize = value => value == null ? null : `stored:${value}`
+  const first = await server(knex, {
+    fields: { coded: { type: 'string', nullable: true, storage: { serialize } } },
+    searchSchema: {
+      coded: { type: 'string', filterOperator: '=' },
+      codedIs: { type: 'string', actualField: 'coded', filterOperator: '=' },
+      either: { type: 'string', oneOf: ['name', 'coded'], filterOperator: 'contains' },
+      named: { type: 'string', actualField: 'name', filterOperator: '=' }
+    }
+  })
+  const created = await post(first, { name: 'Value', coded: 'secret' })
+
+  const warnings = []
+  const loader = await server(knex, { declare: false, logger: { warn: (...args) => warnings.push(args) } })
+  const items = await loader.anyapi.loadResource('items')
+  const warning = warnings.find(([message]) => /hides stored fields/.test(String(message)))?.[1]
+  assert.deepEqual(warning?.fields, ['coded'])
+  assert.deepEqual([...warning.filters].sort(), ['coded', 'codedIs', 'either'])
+  assert.equal(Object.hasOwn((await items.get({ id: created.data.id })).data.attributes, 'coded'), false)
+  for (const filter of ['coded', 'codedIs', 'either']) {
+    await assert.rejects(items.query({ queryParams: { filters: { [filter]: 'stored:secret' } } }), { code: 'REST_API_VALIDATION' }, filter)
+  }
+  assert.equal((await items.query({ queryParams: { filters: { named: 'Value' } } })).data.length, 1)
+  await assert.rejects(post(loader, { name: 'Other', coded: 'plain' }), refusesUnknownAttribute('coded'))
+})
+
+// JSON holds no Infinity or NaN, so such a value counts as code the stored row cannot carry.
+syncCase('a declared field holding a number JSON cannot store is hidden when the resource loads from storage', async (knex) => {
+  const first = await server(knex, { fields: { ceiling: { type: 'number', nullable: true, max: Infinity } } })
+  const created = await post(first, { name: 'Value', ceiling: 5 })
+
+  const warnings = []
+  const loader = await server(knex, { declare: false, logger: { warn: (...args) => warnings.push(args) } })
+  const items = await loader.anyapi.loadResource('items')
+  const warning = warnings.find(([message]) => /hides stored fields/.test(String(message)))?.[1]
+  assert.deepEqual(warning?.fields, ['ceiling'])
+  const read = await items.get({ id: created.data.id })
+  assert.equal(read.data.attributes.name, 'Value')
+  assert.equal(Object.hasOwn(read.data.attributes, 'ceiling'), false)
 })
 
 syncCase('another server reloads a runtime field with its search schema', async (knex) => {
@@ -231,6 +291,38 @@ syncCase('schema checks pick up changes without notifications', async (knex) => 
   await assert.rejects(lazy.transaction(async transaction => lazy.resources.items.post({
     document: createJsonApiDocument('items', { name: 'Inside', other: 'value' }), transaction
   })), refusesUnknownAttribute('other'), 'A caller transaction never reloads from metadata it may not have committed')
+})
+
+// Neither alias is a schema field or a filter, so the sort resolves it through the stored descriptor.
+syncCase('a listed sortable alias sorts by the slot of the field it names', async (knex) => {
+  const api = await server(knex, {
+    fields: {
+      groupId: { type: 'id', belongsTo: 'groups', as: 'group', nullable: true },
+      code: { type: 'string', nullable: true, as: 'label' }
+    },
+    sortableFields: ['name', 'group', 'label']
+  })
+  const groups = []
+  for (const name of ['G1', 'G2', 'G3']) groups.push((await api.resources.groups.post({ document: createJsonApiDocument('groups', { name }) })).data.id)
+  for (const [name, group, code] of [['a', 2, 'q'], ['b', 0, 'r'], ['c', 1, 'p']]) {
+    await api.resources.items.post({ document: createJsonApiDocument('items', { name, code }, { group: createRelationship(resourceIdentifier('groups', groups[group])) }) })
+  }
+  const names = async sort => (await api.resources.items.query({ queryParams: { sort: [sort] } })).data.map(item => item.attributes.name)
+  assert.deepEqual(await names('group'), ['b', 'c', 'a'])
+  assert.deepEqual(await names('-group'), ['a', 'c', 'b'])
+  assert.deepEqual(await names('label'), ['c', 'a', 'b'])
+  assert.deepEqual(await names('-label'), ['b', 'a', 'c'])
+  // A cursor carries the alias's value, the group's id as a string, and continues after it.
+  for (const [sort, expected] of [['group', ['b', 'c', 'a']], ['-label', ['b', 'a', 'c']]]) {
+    const seen = []
+    let after
+    do {
+      const page = await api.resources.items.query({ queryParams: { sort: [sort], page: { size: 1, ...(after ? { after } : {}) } } })
+      seen.push(...page.data.map(item => item.attributes.name))
+      after = page.meta.pagination.cursor?.next
+    } while (after && seen.length < 4)
+    assert.deepEqual(seen, expected, sort)
+  }
 })
 
 syncCase('a server with no declarations loads stored resources on demand', async (knex) => {
@@ -368,6 +460,72 @@ syncCase('stored resources whose options need code are not loaded from storage',
   assert.equal(Object.hasOwn(empty.resources, 'scored'), false)
 })
 
+syncCase('a failing onSchemaChanged is logged and the committed change stands', async (knex) => {
+  const errors = []
+  const api = await server(knex, {
+    logger: { error: (...args) => errors.push(args) },
+    pluginOptions: { onSchemaChanged: change => { if (change.version > 1) throw new Error('bus down') } }
+  })
+  const version = await versionOf(knex)
+  await api.resources.items.addKnexFields({ fields: { note } })
+  assert.equal(await versionOf(knex), version + 1)
+  assert.ok(Object.hasOwn(await slotsOf(knex), 'note'))
+  const logged = errors.find(([message]) => message === 'AnyAPI onSchemaChanged failed')
+  assert.ok(logged, JSON.stringify(errors.map(([message]) => message)))
+  assert.deepEqual([logged[1].tenant, logged[1].scopeName, logged[1].version], [tenant, 'items', version + 1])
+  assert.match(JSON.stringify(logged[1]), /bus down/)
+})
+
+syncCase('the plugin refuses invalid options before touching storage', async (knex) => {
+  const refusals = [
+    [{ onSchemaChanged: 'x' }, 'AnyapiKnexPlugin onSchemaChanged must be a function'],
+    [{ schemaCheckInterval: -1 }, 'AnyapiKnexPlugin schemaCheckInterval must be a non-negative number of milliseconds'],
+    [{ schemaCheckInterval: Number.NaN }, 'AnyapiKnexPlugin schemaCheckInterval must be a non-negative number of milliseconds'],
+    [{ schemaCheckInterval: '10' }, 'AnyapiKnexPlugin schemaCheckInterval must be a non-negative number of milliseconds']
+  ]
+  for (const [pluginOptions, message] of refusals) {
+    await assert.rejects(server(knex, { pluginOptions: { ensureSchema: false, ...pluginOptions } }), error => {
+      assert.equal(error.message, message)
+      return true
+    })
+  }
+  await assert.rejects(server(null, { pluginOptions: { ensureSchema: false } }), { message: 'AnyapiKnexPlugin requires a knex instance' })
+  // Its own empty database: the refusals come before any table is created.
+  assert.equal(await knex.schema.hasTable('any_resource_configs'), false)
+}, { ownDatabase: {} })
+
+syncCase('loading refuses a nameless or definitionless resource, and a reload of a removed one is not found', async (knex) => {
+  const first = await server(knex)
+  const empty = await server(knex, { declare: false })
+  await assert.rejects(empty.anyapi.loadResource(''), { name: 'TypeError', message: 'loadResource requires a resource name' })
+  await knex('any_resource_configs').where({ tenant_id: tenant, resource: 'groups' }).update({ definition_json: null })
+  await assert.rejects(empty.anyapi.loadResource('groups'), {
+    message: "AnyAPI resource 'groups' has no stored definition; declare it in code or register it again with this version"
+  })
+  assert.equal(Object.hasOwn(empty.resources, 'groups'), false)
+
+  const config = await knex('any_resource_configs').where({ tenant_id: tenant, resource: 'items' }).first()
+  await knex('any_field_configs').where({ resource_config_id: config.id }).delete()
+  await knex('any_relationship_configs').where({ resource_config_id: config.id }).delete()
+  await knex('any_resource_configs').where({ id: config.id }).delete()
+  await assert.rejects(first.resources.items.reloadSchema(), error => {
+    assert.equal(error.subtype, 'not_found', error.message)
+    assert.equal(error.message, "Resource 'items' is not registered in AnyAPI storage")
+    return true
+  })
+})
+
+// A running server keeps its declaration; a migration that moves the field back to a plain slot reaches it as a reload.
+syncCase('a declared indexed field moved to a plain slot is reported when a running server reloads', async (knex) => {
+  const warnings = []
+  const running = await server(knex, { fields: { code: { type: 'string', nullable: true, indexed: true } }, logger: { warn: (...args) => warnings.push(args) } })
+  await moveAnyApiFieldSlot(knex, { tenant, resource: 'items', field: 'code', indexed: false })
+  await running.resources.items.reloadSchema()
+  const warning = warnings.find(([message]) => /declares indexed fields stored in unindexed slots/.test(String(message)))
+  assert.ok(warning, JSON.stringify(warnings.map(([message]) => message)))
+  assert.deepEqual(warning[1].fields, ['code'])
+})
+
 syncCase('tenant instances share one registry and leave the shared connection open', async (knex) => {
   const registry = new AnyapiRegistry({ knex, cacheSize: 2 })
   const first = await server(knex, { tenantId: 'tenant_a', pluginOptions: { registry, ownsKnex: false } })
@@ -402,6 +560,17 @@ syncCase('tenants created at once register without deadlocks', async (knex) => {
   assert.equal(Number(configs.count), tenants.length * 2)
 })
 
+// Separate registries model separate servers starting at once. On a native pool their
+// inserts of the same new resource race; in-memory SQLite runs them one after another.
+syncCase('servers that create the same new resource at once both get it', async (knex) => {
+  await ensureAnyApiSchema(knex)
+  const definition = { tenant, resource: 'raced', schema: { id: { type: 'id' }, name: { type: 'string' } } }
+  const descriptors = await Promise.all(Array.from({ length: 4 }, () => new AnyapiRegistry({ knex }).registerResource(definition)))
+  for (const descriptor of descriptors) assert.deepEqual(descriptor.fields, descriptors[0].fields)
+  const rows = await knex('any_resource_configs').where({ tenant_id: tenant, resource: 'raced' })
+  assert.deepEqual(rows.map(row => Number(row.schema_version)), [1])
+}, databaseClient === 'better-sqlite3' ? undefined : { concurrent: true, maxConnections: 4 })
+
 syncCase('a migration raises slot limits for every server', async (knex) => {
   const api = await server(knex)
   const registry = api.anyapi.registry
@@ -422,7 +591,7 @@ syncCase('a migration raises slot limits for every server', async (knex) => {
   assert.ok(Object.keys(await knex('any_records').columnInfo()).includes('string_12'), 'Lower counts never drop columns')
   await assert.rejects(ensureAnyApiSchema(knex, { slots: { string: 0 } }), /positive integer/)
   await assert.rejects(ensureAnyApiSchema(knex, { slots: { text: 3 } }), /Unknown AnyAPI slot pool/)
-})
+}, { ownDatabase: {} })
 
 syncCase('many-row writes pick up changes too', async (knex) => {
   const first = await server(knex)

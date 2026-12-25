@@ -24,19 +24,19 @@ export async function checkTransactionContextContracts (database) {
   const read = withAvailableContext(/** @param {{ context: TransactionContext, id: string }} request */ request => request.id)
   read({ context, id: 'book-1' }).toUpperCase()
 
-  // @ts-expect-error Only resolved transactions may complete.
+  // @ts-expect-error TS2345 Only resolved transactions may complete.
   await commitTransaction(database, context)
-  // @ts-expect-error Factory results must be owned transactions, not database handles.
+  // @ts-expect-error TS2345 Factory results must be owned transactions, not database handles.
   await beginWriteTransaction(context, null, async () => database)
-  // @ts-expect-error Completion cannot use an invented outcome.
+  // @ts-expect-error TS2322 Completion cannot use an invented outcome.
   context.transactionOutcome = 'successful'
-  // @ts-expect-error Completion hooks must be callable.
+  // @ts-expect-error TS2345 Completion hooks must be callable.
   await beginWriteTransaction(context, null, owner => createKnexTransaction(database, owner), 'afterCommit')
-  // @ts-expect-error Finalizers must be callbacks, not already-started promises.
+  // @ts-expect-error TS2345 Finalizers must be callbacks, not already-started promises.
   onTransactionFinished(transaction, Promise.resolve())
-  // @ts-expect-error Generic read wrappers retain their actual request fields.
+  // @ts-expect-error TS2345 Generic read wrappers retain their actual request fields.
   read({ context })
-  // @ts-expect-error The transaction callback result remains numeric.
+  // @ts-expect-error TS2339 The transaction callback result remains numeric.
   value.toUpperCase()
 }
 
@@ -44,8 +44,8 @@ export async function checkTransactionContextContracts (database) {
 export function checkTransactionStateContracts (state) {
   state.phase = 'finishing'
   state.inFlight.get(state.owner)?.resolve()
-  // @ts-expect-error Internal lifecycle phases differ from acknowledged SQL outcomes.
+  // @ts-expect-error TS2322 Internal lifecycle phases differ from acknowledged SQL outcomes.
   state.phase = 'committed'
-  // @ts-expect-error A participant must identify its context and completion hook.
+  // @ts-expect-error TS2345 A participant must identify its context and completion hook.
   state.participants.push({ operationIndex: 0 })
 }

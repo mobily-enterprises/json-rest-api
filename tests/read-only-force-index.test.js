@@ -1,10 +1,9 @@
 import { after, before, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import knexLib from 'knex'
-import { AutoFilterPlugin, RestApiPlugin, RestApiScopedQueryReadOnlyError, RowPolicyPlugin, readOnlyQueryBuilder } from '../index.js'
-import { JsonRestApi } from '../lib/runtime/json-rest-api.js'
+import { RestApiScopedQueryReadOnlyError, readOnlyQueryBuilder } from '../index.js'
 import { lockConditionSubqueries } from '../plugins/core/lib/querying/subquery-locks.js'
-import { useStoragePlugin } from './fixtures/api-configs.js'
+import { FORCE_INDEX_OWNER_INDEX, createForceIndexApi, seedForceIndexApi } from './fixtures/api-configs.js'
 import { NOWAIT_MYSQL_CODE } from './helpers/transaction-completion.js'
 import { storageMode } from './helpers/storage-mode.js'
 import { createTestDatabase, databaseClient } from './helpers/test-database.js'
@@ -126,66 +125,20 @@ describe('A read-only view\'s forceIndex (compiled)', () => {
   })
 })
 
-// Units a caller sees through stored paths: the policy reads the paths of the
-// caller's workspace, nested in a whereIn, through a read-only view of the
-// table (as an owned-table reader builds) or a scoped query (as a join source).
-// The one index on the paths' owner leaves the unit read out, so for an owner
-// that holds nearly every path the planner scans the table.
-const FI_TABLES = ['fi_units', 'fi_paths']
-const OWNER_INDEX = 'fi_paths_owner'
+// Units a caller sees through stored paths, through a read-only view or a scoped
+// query of the paths (createForceIndexApi).
+const OWNER_INDEX = FORCE_INDEX_OWNER_INDEX
 
-async function pathed ({ query, context, db, column, system, api }) {
-  if (system) return true
-  const paths = context.nested === 'scoped'
-    ? (await api.resources.fi_paths.scopedQuery({ transaction: db, alias: 'p' }, { scopeValues: context.scopeValues })).query.select('p.unit_id')
-    : readOnlyQueryBuilder(db('fi_paths')).select('unit_id').where('workspace_id', context.scopeValues.workspaceId)
-  query.whereIn(column('id'), context.forced ? paths.forceIndex(OWNER_INDEX) : paths)
-  return true
-}
-
-describe(`A lock read nesting a hinted view locks only the owner's rows (${databaseClient})`, { skip: storageMode.isAnyApi() && 'needs table storage' }, () => {
+describe(`A lock read nesting a hinted view locks only the owner's rows (${databaseClient})`, storageMode.only('knex', 'needs table storage'), () => {
   const isMysql = databaseClient === 'mysql2'
   let database
   let api
   let otherPaths
   before(async () => {
     database = await createTestDatabase(undefined, { maxConnections: 4 })
-    api = new JsonRestApi({ name: 'force-index-test-api' })
-    await api.use(RestApiPlugin, { format: 'plain', returning: 'full', queryMaxLimit: 100 })
-    await useStoragePlugin(api, database.knex, { storage: 'knex' })
-    await api.use(RowPolicyPlugin, { policies: { pathed } })
-    await api.use(AutoFilterPlugin, {
-      resolvers: { workspace: ({ context }) => context.scopeValues?.workspaceId },
-      presets: { workspace: { filters: [{ field: 'workspace_id', resolver: 'workspace' }] } }
-    })
-    await api.addResource('fi_paths', {
-      schema: {
-        id: { type: 'id' },
-        workspace_id: { type: 'string', required: true, max: 40 },
-        unit_id: { type: 'integer', required: true },
-        depth: { type: 'integer', required: true }
-      },
-      autofilter: 'workspace',
-      indexes: [{ columns: ['workspace_id'], name: OWNER_INDEX }],
-      tableName: 'fi_paths'
-    })
-    await api.addResource('fi_units', {
-      schema: { id: { type: 'id' }, workspace_id: { type: 'string', required: true, max: 40 }, name: { type: 'string', required: true, max: 40 } },
-      autofilter: 'workspace',
-      rowPolicy: 'pathed',
-      indexes: [{ columns: ['workspace_id', 'name'] }],
-      tableName: 'fi_units'
-    })
-    for (const table of FI_TABLES) await api.resources[table].createKnexTable()
-    const { knex } = database
-    await knex('fi_units').insert([1, 2, 3].map(id => ({ id, workspace_id: 'ws-a', name: `U${id}` })).concat({ id: 4, workspace_id: 'ws-b', name: 'U4' }))
-    // The other owner's two paths sit between the caller's, so a scan of the table passes them.
-    const paths = (from, count) => Array.from({ length: count }, (_, index) => ({ workspace_id: 'ws-a', unit_id: 1 + (from + index) % 3, depth: from + index }))
-    await knex('fi_paths').insert(paths(0, 150))
-    await knex('fi_paths').insert([{ workspace_id: 'ws-b', unit_id: 4, depth: 0 }, { workspace_id: 'ws-b', unit_id: 4, depth: 1 }])
-    await knex('fi_paths').insert(paths(150, 150))
-    if (isMysql) await knex.raw('analyze table fi_paths, fi_units')
-    otherPaths = (await knex('fi_paths').where({ workspace_id: 'ws-b' }).orderBy('id').pluck('id')).map(String)
+    api = await createForceIndexApi(database.knex)
+    otherPaths = await seedForceIndexApi(database.knex)
+    if (isMysql) await database.knex.raw('analyze table fi_paths, fi_units')
   })
   after(async () => { await database?.close() })
 

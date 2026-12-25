@@ -1,7 +1,8 @@
 import { after, before, beforeEach, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { createConformanceFixture } from './fixtures/conformance.js'
-import { createSchemaEnrichmentApi } from './fixtures/api-configs.js'
+import { createSchemaEnrichmentApi, registerSchemaDeclaration } from './fixtures/api-configs.js'
+import { useRefusalDatabase } from './helpers/test-database.js'
 import { storageMode } from './helpers/storage-mode.js'
 import { assertWriteFailure, createJsonApiDocument } from './helpers/test-utils.js'
 import { parseIncludeTree } from '../plugins/core/lib/querying/include-query-helpers.js'
@@ -34,6 +35,8 @@ const configurations = [
 ]
 
 describe(`Relationship alias types (${storageMode.mode})`, () => {
+  // Every test here builds an API that registration refuses, so they share one database.
+  const refusals = useRefusalDatabase()
   for (const [label, as] of [['number', 7], ['boolean', true], ['array', ['owner']], ['object', { name: 'owner' }]]) {
     for (const enriched of [false, true]) {
       it(`rejects a ${label} alias in ${enriched ? 'enriched' : 'authored'} schema`, async () => {
@@ -41,12 +44,7 @@ describe(`Relationship alias types (${storageMode.mode})`, () => {
         const apiOptions = enriched
           ? { hooks: { 'schema:enrich': { functionName: 'invalid-alias', handler: ({ context }) => { context.fields.ownerId = definition } } } }
           : { fields: { ownerId: definition } }
-        let fixture
-        try {
-          await assert.rejects(async () => {
-            fixture = await createConformanceFixture({ createApi: createSchemaEnrichmentApi, tables, apiOptions })
-          }, /relationship alias.*items\.ownerId.*must be a string/i)
-        } finally { await fixture?.close() }
+        await assert.rejects(createSchemaEnrichmentApi(refusals.knex, apiOptions), /relationship alias.*items\.ownerId.*must be a string/i)
       })
     }
   }
@@ -84,49 +82,41 @@ describe(`Relationship mapping name types (${storageMode.mode})`, () => {
 })
 
 describe(`Enriched relationship backing names (${storageMode.mode})`, () => {
+  // Every test here builds an API that registration refuses, so they share one database.
+  const refusals = useRefusalDatabase()
   for (const [type, option] of [['hasMany', 'foreignKey'], ['hasOne', 'foreignKey'], ['manyToMany', 'foreignKey'], ['manyToMany', 'otherKey']]) {
     it(`rejects an array ${type} ${option} introduced by enrichment`, async () => {
-      let fixture
-      try {
-        await assert.rejects(async () => {
-          fixture = await createConformanceFixture({
-            createApi: createSchemaEnrichmentApi,
-            tables,
-            apiOptions: {
-              hooks: {
-                'computedSchema:enrich': {
-                  functionName: 'invalid-backing-name',
-                  handler: ({ context }) => {
-                    context.schemaRelationships.owner = { type, target: 'items', through: 'links', foreignKey: 'ownerId', otherKey: 'itemId', [option]: ['ownerId'] }
-                  }
-                }
-              }
+      await assert.rejects(createSchemaEnrichmentApi(refusals.knex, {
+        hooks: {
+          'computedSchema:enrich': {
+            functionName: 'invalid-backing-name',
+            handler: ({ context }) => {
+              context.schemaRelationships.owner = { type, target: 'items', through: 'links', foreignKey: 'ownerId', otherKey: 'itemId', [option]: ['ownerId'] }
             }
-          })
-        }, new RegExp(`relationship.*items\\.owner.*${option}.*must be a string`, 'i'))
-      } finally { await fixture?.close() }
+          }
+        }
+      }), new RegExp(`relationship.*items\\.owner.*${option}.*must be a string`, 'i'))
     })
   }
 })
 
 describe(`Belongs-to target types (${storageMode.mode})`, () => {
+  // Every test here builds an API that registration refuses, so they share one database.
+  const refusals = useRefusalDatabase()
   for (const enriched of [false, true]) {
     it(`rejects an array belongsTo target in ${enriched ? 'enriched' : 'authored'} schema`, async () => {
       const definition = { type: 'id', belongsTo: ['items'], as: 'owner', nullable: true }
       const apiOptions = enriched
         ? { hooks: { 'schema:enrich': { functionName: 'invalid-belongs-to', handler: ({ context }) => { context.fields.ownerId = definition } } } }
         : { fields: { ownerId: definition } }
-      let fixture
-      try {
-        await assert.rejects(async () => {
-          fixture = await createConformanceFixture({ createApi: createSchemaEnrichmentApi, tables, apiOptions })
-        }, /items\.ownerId.*belongsTo.*must be a string/i)
-      } finally { await fixture?.close() }
+      await assert.rejects(createSchemaEnrichmentApi(refusals.knex, apiOptions), /items\.ownerId.*belongsTo.*must be a string/i)
     })
   }
 })
 
 describe(`Enriched polymorphic declarations (${storageMode.mode})`, () => {
+  // Every test here builds an API that registration refuses, so they share one database.
+  const refusals = useRefusalDatabase()
   const valid = { types: ['items'], typeField: 'subjectType', idField: 'subjectId' }
   for (const [label, override] of [
     ['empty target list', { types: [] }],
@@ -139,68 +129,49 @@ describe(`Enriched polymorphic declarations (${storageMode.mode})`, () => {
     ['array identifier', { idField: ['subjectId'] }]
   ]) {
     it(`rejects a ${label} introduced by enrichment`, async () => {
-      let fixture
-      try {
-        await assert.rejects(async () => {
-          fixture = await createConformanceFixture({
-            createApi: createSchemaEnrichmentApi,
-            tables,
-            apiOptions: {
-              hooks: {
-                'computedSchema:enrich': {
-                  functionName: 'invalid-polymorphic-shape',
-                  handler: ({ context }) => {
-                    context.schemaRelationships.subject = { belongsToPolymorphic: { ...valid, ...override } }
-                  }
-                }
-              }
+      await assert.rejects(createSchemaEnrichmentApi(refusals.knex, {
+        hooks: {
+          'computedSchema:enrich': {
+            functionName: 'invalid-polymorphic-shape',
+            handler: ({ context }) => {
+              context.schemaRelationships.subject = { belongsToPolymorphic: { ...valid, ...override } }
             }
-          })
-        }, /Invalid polymorphic relationship 'subject' in scope 'items': belongsToPolymorphic\./)
-      } finally { await fixture?.close() }
+          }
+        }
+      }), /Invalid polymorphic relationship 'subject' in scope 'items': belongsToPolymorphic\./)
     })
   }
 })
 
 describe(`Enriched reverse relationship requirements (${storageMode.mode})`, () => {
+  // Every test here builds an API that registration refuses, so they share one database.
+  const refusals = useRefusalDatabase()
   for (const [type, missing] of [
     ['hasMany', 'target'], ['hasMany', 'foreignKey'],
     ['hasOne', 'target'], ['hasOne', 'foreignKey'],
     ['manyToMany', 'through'], ['manyToMany', 'foreignKey'], ['manyToMany', 'otherKey']
   ]) {
     it(`rejects ${type} without ${missing} after enrichment`, async () => {
-      let fixture
-      try {
-        await assert.rejects(async () => {
-          fixture = await createConformanceFixture({
-            createApi: createSchemaEnrichmentApi,
-            tables,
-            apiOptions: {
-              hooks: {
-                'computedSchema:enrich': {
-                  functionName: 'incomplete-reverse-relationship',
-                  handler: ({ context }) => {
-                    context.schemaRelationships.owner = { type, target: 'items', through: 'links', foreignKey: 'ownerId', otherKey: 'itemId', [missing]: undefined }
-                  }
-                }
-              }
+      await assert.rejects(createSchemaEnrichmentApi(refusals.knex, {
+        hooks: {
+          'computedSchema:enrich': {
+            functionName: 'incomplete-reverse-relationship',
+            handler: ({ context }) => {
+              context.schemaRelationships.owner = { type, target: 'items', through: 'links', foreignKey: 'ownerId', otherKey: 'itemId', [missing]: undefined }
             }
-          })
-        }, new RegExp(`Invalid ${type} relationship 'owner' in scope 'items':.*${missing}`))
-      } finally { await fixture?.close() }
+          }
+        }
+      }), new RegExp(`Invalid ${type} relationship 'owner' in scope 'items':.*${missing}`))
     })
   }
 })
 
 describe(`Rejected field namespace declarations (${storageMode.mode})`, () => {
+  // Every test here builds an API that registration refuses, so they share one database.
+  const refusals = useRefusalDatabase()
   for (const [label, apiOptions] of configurations) {
     it(`rejects a ${label} before compiling away its name`, async () => {
-      let fixture
-      try {
-        await assert.rejects(async () => {
-          fixture = await createConformanceFixture({ createApi: createSchemaEnrichmentApi, tables, apiOptions })
-        }, /__proto__|own.*(field|declaration)|prototype.*(map|declaration)/i)
-      } finally { await fixture?.close() }
+      await assert.rejects(createSchemaEnrichmentApi(refusals.knex, apiOptions), /__proto__|own.*(field|declaration)|prototype.*(map|declaration)/i)
       assert.equal(Object.hasOwn(Object.prototype, 'safe_value'), false)
     })
   }
@@ -214,26 +185,17 @@ describe(`Rejected field namespace declarations (${storageMode.mode})`, () => {
   ]) {
     for (const style of ['own', 'inherited']) {
       it(`rejects ${style} declarations introduced by ${hook}.${member}`, async () => {
-        let fixture
-        try {
-          await assert.rejects(async () => {
-            fixture = await createConformanceFixture({
-              createApi: createSchemaEnrichmentApi,
-              tables,
-              apiOptions: {
-                hooks: {
-                  [hook]: {
-                    functionName: 'inject-invalid-field-name',
-                    handler: ({ context }) => {
-                      if (style === 'own') Object.defineProperty(context[member], '__proto__', { value: definition, enumerable: true })
-                      else Object.setPrototypeOf(context[member], definition)
-                    }
-                  }
-                }
+        await assert.rejects(createSchemaEnrichmentApi(refusals.knex, {
+          hooks: {
+            [hook]: {
+              functionName: 'inject-invalid-field-name',
+              handler: ({ context }) => {
+                if (style === 'own') Object.defineProperty(context[member], '__proto__', { value: definition, enumerable: true })
+                else Object.setPrototypeOf(context[member], definition)
               }
-            })
-          }, /__proto__|own.*(field|declaration)|prototype.*(map|declaration)/i)
-        } finally { await fixture?.close() }
+            }
+          }
+        }), /__proto__|own.*(field|declaration)|prototype.*(map|declaration)/i)
       })
     }
   }
@@ -271,26 +233,21 @@ describe(`Field additions and table declaration maps (${storageMode.mode})`, () 
       assert.throws(() => buildStorageInfo({ schemaStructure: fields() }), /__proto__|own field declarations/)
       assert.throws(() => generateKnexMigration('items', { structure: fields() }), /__proto__|own field declarations/)
     })
-    if (storageMode.mode === 'anyapi') {
-      it(`rejects ${style} invalid search additions before allocating canonical fields`, async () => {
-        const schemaInfo = fixture.api.resources.items.vars.schemaInfo
-        await assert.rejects(fixture.api.resources.items.addKnexFields({ fields: { added: { type: 'string' } }, searchSchema: style === 'own' ? named(search) : { __proto__: search } }), /__proto__|own field declarations/)
-        assert.equal(fixture.api.resources.items.vars.schemaInfo, schemaInfo)
-        assert.equal(Object.hasOwn(schemaInfo.schemaStructure, 'added'), false)
-      })
-    }
+    it(`rejects ${style} invalid search additions before allocating canonical fields`, { skip: storageMode.mode !== 'anyapi' && 'canonical field allocation exists only in canonical storage; covered by npm run test:anyapi' }, async () => {
+      const schemaInfo = fixture.api.resources.items.vars.schemaInfo
+      await assert.rejects(fixture.api.resources.items.addKnexFields({ fields: { added: { type: 'string' } }, searchSchema: style === 'own' ? named(search) : { __proto__: search } }), /__proto__|own field declarations/)
+      assert.equal(fixture.api.resources.items.vars.schemaInfo, schemaInfo)
+      assert.equal(Object.hasOwn(schemaInfo.schemaStructure, 'added'), false)
+    })
   }
 })
 
 describe(`Resource-name contract (${storageMode.mode})`, () => {
+  // Every test here builds an API that registration refuses, so they share one database.
+  const refusals = useRefusalDatabase()
   for (const resourceName of ['__proto__', 'constructor', 'prototype']) {
     it(`rejects reserved resource ${resourceName}`, async () => {
-      let fixture
-      try {
-        await assert.rejects(async () => {
-          fixture = await createConformanceFixture({ createApi: createSchemaEnrichmentApi, tables, apiOptions: { resourceName } })
-        }, { name: 'TypeError', message: `Invalid name '${resourceName}'` })
-      } finally { await fixture?.close() }
+      await assert.rejects(createSchemaEnrichmentApi(refusals.knex, { resourceName }), { name: 'TypeError', message: `Invalid name '${resourceName}'` })
     })
   }
   for (const resourceName of ['toString', 'valueOf', 'hasOwnProperty']) {
@@ -309,52 +266,50 @@ describe(`Resource-name contract (${storageMode.mode})`, () => {
   }
 })
 
-if (storageMode.mode === 'anyapi') {
-  describe('Canonical registry field namespace', () => {
-    let fixture, registry, tenant
-    before(async () => {
-      fixture = await createConformanceFixture({
-        createApi: createSchemaEnrichmentApi,
-        tables,
-        apiOptions: {
-          fields: { ownerId: { type: 'id', belongsTo: 'items', as: 'owner', nullable: true } }
-        }
-      })
-      registry = fixture.api.anyapi.registry
-      tenant = fixture.api.anyapi.tenantId
+describe('Canonical registry field namespace', storageMode.only('anyapi', 'the canonical registry exists only in canonical storage'), () => {
+  let fixture, registry, tenant
+  before(async () => {
+    fixture = await createConformanceFixture({
+      createApi: createSchemaEnrichmentApi,
+      tables,
+      apiOptions: {
+        fields: { ownerId: { type: 'id', belongsTo: 'items', as: 'owner', nullable: true } }
+      }
     })
-    beforeEach(async () => { await fixture.reset(); await fixture.seed('items', { name: 'Preserved' }) })
-    after(async () => fixture?.close())
-    it('rejects direct registry allocation before writing metadata', async () => {
-      const before = await registry.getDescriptor(tenant, 'items')
-      await assert.rejects(registry.allocateField({ tenant, resource: 'items', fieldName: '__proto__', definition: { type: 'string' } }), /__proto__/)
-      assert.deepEqual(await registry.getDescriptor(tenant, 'items'), before)
-      assert.equal(await fixture.count('items'), 1)
-    })
-    for (const style of ['own', 'inherited']) {
-      it(`rejects ${style} declarations through direct registry registration`, async () => {
-        await assert.rejects(registry.registerResource({ tenant, resource: 'invalid', schema: style === 'own' ? named(field) : { __proto__: field } }), /__proto__|own field declarations/)
-        assert.equal(await fixture.knex('any_resource_configs').where({ tenant_id: tenant, resource: 'invalid' }).first(), undefined)
-      })
-    }
-    for (const [table, column] of [['any_field_configs', 'field_name'], ['any_relationship_configs', 'alias']]) {
-      it(`rejects an invalid persisted ${column} before publishing a descriptor`, async () => {
-        const row = await fixture.knex(table).first()
-        try {
-          await fixture.knex(table).where('id', row.id).update({ [column]: '__proto__' })
-          registry.invalidateDescriptor(tenant, 'items')
-          await assert.rejects(registry.getDescriptor(tenant, 'items'), /__proto__/)
-          assert.equal(await fixture.count('items'), 1)
-        } finally {
-          await fixture.knex(table).where('id', row.id).update({ [column]: row[column] })
-          registry.invalidateDescriptor(tenant, 'items')
-          // Restore the pre-test cache state as well as the metadata row.
-          await registry.getDescriptor(tenant, 'items')
-        }
-      })
-    }
+    registry = fixture.api.anyapi.registry
+    tenant = fixture.api.anyapi.tenantId
   })
-}
+  beforeEach(async () => { await fixture.reset(); await fixture.seed('items', { name: 'Preserved' }) })
+  after(async () => fixture?.close())
+  it('rejects direct registry allocation before writing metadata', async () => {
+    const before = await registry.getDescriptor(tenant, 'items')
+    await assert.rejects(registry.allocateField({ tenant, resource: 'items', fieldName: '__proto__', definition: { type: 'string' } }), /__proto__/)
+    assert.deepEqual(await registry.getDescriptor(tenant, 'items'), before)
+    assert.equal(await fixture.count('items'), 1)
+  })
+  for (const style of ['own', 'inherited']) {
+    it(`rejects ${style} declarations through direct registry registration`, async () => {
+      await assert.rejects(registry.registerResource({ tenant, resource: 'invalid', schema: style === 'own' ? named(field) : { __proto__: field } }), /__proto__|own field declarations/)
+      assert.equal(await fixture.knex('any_resource_configs').where({ tenant_id: tenant, resource: 'invalid' }).first(), undefined)
+    })
+  }
+  for (const [table, column] of [['any_field_configs', 'field_name'], ['any_relationship_configs', 'alias']]) {
+    it(`rejects an invalid persisted ${column} before publishing a descriptor`, async () => {
+      const row = await fixture.knex(table).first()
+      try {
+        await fixture.knex(table).where('id', row.id).update({ [column]: '__proto__' })
+        registry.invalidateDescriptor(tenant, 'items')
+        await assert.rejects(registry.getDescriptor(tenant, 'items'), /__proto__/)
+        assert.equal(await fixture.count('items'), 1)
+      } finally {
+        await fixture.knex(table).where('id', row.id).update({ [column]: row[column] })
+        registry.invalidateDescriptor(tenant, 'items')
+        // Restore the pre-test cache state as well as the metadata row.
+        await registry.getDescriptor(tenant, 'items')
+      }
+    })
+  }
+})
 
 describe(`Null-prototype declaration maps (${storageMode.mode})`, () => {
   it('compiles own schema, search and projection fields', async () => {
@@ -516,6 +471,51 @@ describe(`Polymorphic prototype-named resources and aliases (${storageMode.mode}
       const result = await fixture.api.resources[resourceName].get({ id: parent.id, format, queryParams: { include: ['constructor'] } })
       if (format === 'plain') assert.equal(Object.hasOwn(result, 'constructor'), false)
       else assert.deepEqual(result.data.relationships.constructor.data, null)
+    })
+  }
+})
+
+describe(`Relationship and projection declaration refusals (${storageMode.mode})`, () => {
+  // Every test here builds an API that registration refuses, so they share one database.
+  const database = useRefusalDatabase()
+
+  const select = ({ knex }) => knex.raw('?', ['x'])
+  const relationship = (name, definition) => ({ relationships: { [name]: definition } })
+  const polymorphic = override => relationship('subject', { belongsToPolymorphic: { types: ['items'], typeField: 'subjectType', idField: 'subjectId', ...override } })
+  for (const [label, options, message] of [
+    ['a belongsTo without as', { schema: { ownerId: { type: 'id', belongsTo: 'items', nullable: true } } },
+      "Field 'ownerId' in resource 'items' has belongsTo: 'items' but is missing the required 'as' property."],
+    // The namespace check refuses it before compileQueryFields would.
+    ['queryFields that are not an object', { queryFields: [] }, "Invalid query fields in 'items': Expected an object with own field declarations and a plain or null prototype."],
+    ['a query field that is not an object', { queryFields: { total: 5 } }, "Query field 'total' in scope 'items' must be an object."],
+    ['a query field named like a schema field', { queryFields: { name: { type: 'string', select } } }, "Query field 'name' in scope 'items' conflicts with an existing schema, computed, or relationship name."],
+    ['a query field without a type', { queryFields: { total: { select } } }, "Query field 'total' in scope 'items' must have a type."],
+    ['a query field without select()', { queryFields: { total: { type: 'string' } } }, "Query field 'total' in scope 'items' must define a select() function."],
+    ['a hasMany without target', relationship('kids', { type: 'hasMany', foreignKey: 'parentId' }),
+      "Invalid hasMany relationship 'kids' in scope 'items': hasMany relationship requires 'target' to be specified."],
+    ['a hasMany without foreignKey', relationship('kids', { type: 'hasMany', target: 'items' }),
+      "Invalid hasMany relationship 'kids' in scope 'items': hasMany relationship requires foreignKey to be specified. Add foreignKey: '<field_name>' to the relationship definition."],
+    ['a hasOne without target', relationship('kid', { type: 'hasOne', foreignKey: 'parentId' }),
+      "Invalid hasOne relationship 'kid' in scope 'items': hasOne relationship requires 'target' to be specified."],
+    ['a hasOne without foreignKey', relationship('kid', { type: 'hasOne', target: 'items' }),
+      "Invalid hasOne relationship 'kid' in scope 'items': hasOne relationship requires foreignKey to be specified. Add foreignKey: '<field_name>' to the relationship definition."],
+    ['a manyToMany without through', relationship('tags', { type: 'manyToMany', target: 'items', foreignKey: 'itemId', otherKey: 'tagId' }),
+      "Invalid manyToMany relationship 'tags' in scope 'items': manyToMany relationship requires 'through' table to be specified"],
+    ['a manyToMany without foreignKey', relationship('tags', { type: 'manyToMany', target: 'items', through: 'items', otherKey: 'tagId' }),
+      "Invalid manyToMany relationship 'tags' in scope 'items': manyToMany relationship requires foreignKey to be specified. Add foreignKey: '<field_name>' to the manyToMany configuration."],
+    ['a manyToMany without otherKey', relationship('tags', { type: 'manyToMany', target: 'items', through: 'items', foreignKey: 'itemId' }),
+      "Invalid manyToMany relationship 'tags' in scope 'items': manyToMany relationship requires otherKey to be specified. Add otherKey: '<field_name>' to the manyToMany configuration."],
+    ['polymorphic types that are empty', polymorphic({ types: [] }), "Invalid polymorphic relationship 'subject' in scope 'items': belongsToPolymorphic.types must be a non-empty array"],
+    ['polymorphic types that hold an empty name', polymorphic({ types: ['items', ''] }), "Invalid polymorphic relationship 'subject' in scope 'items': belongsToPolymorphic.types must contain non-empty strings"],
+    ['a polymorphic relationship without typeField', polymorphic({ typeField: undefined }), "Invalid polymorphic relationship 'subject' in scope 'items': belongsToPolymorphic.typeField must be specified"],
+    ['a polymorphic relationship without idField', polymorphic({ idField: undefined }), "Invalid polymorphic relationship 'subject' in scope 'items': belongsToPolymorphic.idField must be specified"],
+    ['a polymorphic type that is not registered', polymorphic({ types: ['items', 'ghosts'] }), "Invalid polymorphic relationship 'subject' in scope 'items': Polymorphic type 'ghosts' is not a registered scope"]
+  ]) {
+    it(`refuses ${label}`, async () => {
+      await assert.rejects(registerSchemaDeclaration(database.knex, options), error => {
+        assert.ok(error.message.startsWith(message), `${error.message}\nexpected it to start with\n${message}`)
+        return true
+      })
     })
   }
 })

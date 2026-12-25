@@ -46,7 +46,9 @@ describe(`distinctValues (${storageMode.mode})`, () => {
 
   it('lists the distinct values ascending after a cursor, with more right at limit and limit + 1', async () => {
     await seedEvents([['bot'], ['alice'], ['carol'], ['alice'], ['bot'], [null], ['dave'], ['bot']])
-    await events.distinctValues({ field: 'actor' }, workspaceA())
+    // Only the first call's result is checked; the statement count is asserted
+    // for the calls after it, each one statement.
+    assert.deepEqual(await events.distinctValues({ field: 'actor' }, workspaceA()), { values: ['alice', 'bot', 'carol', 'dave'], more: false })
 
     assert.deepEqual(await measured({ field: 'actor' }, workspaceA()), { values: ['alice', 'bot', 'carol', 'dave'], more: false })
     assert.deepEqual(await measured({ field: 'actor', limit: 4 }, workspaceA()), { values: ['alice', 'bot', 'carol', 'dave'], more: false })

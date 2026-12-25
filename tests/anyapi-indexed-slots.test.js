@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { createTestDatabase, databaseClient } from './helpers/test-database.js'
 import { createJsonApiDocument, createRelationship, resourceIdentifier } from './helpers/test-utils.js'
 import { storageMode } from './helpers/storage-mode.js'
-import { createAnyApiFieldEvolutionApi } from './fixtures/api-configs.js'
+import { createAnyApiFieldEvolutionApi, emptyAnyApiTables } from './fixtures/api-configs.js'
 import { AnyapiRegistry } from '../plugins/core/lib/anyapi/anyapi-registry.js'
 import { ensureAnyApiSchema } from '../plugins/core/lib/anyapi/schema-utils.js'
 import { listKnexTableIndexes } from '../plugins/core/lib/dbIntrospection.js'
@@ -14,7 +14,17 @@ const upTo = (count, name) => Array.from({ length: count }, (_, index) => `${nam
 const DEFAULT_INDEXED = [...upTo(20, 'indexed_string'), ...upTo(10, 'indexed_number'), ...upTo(5, 'indexed_date')]
 const RELATIONSHIP_SLOTS = [1, 2, 3, 4, 5].map(index => `rel_${index}_id`)
 
-// Each case owns a database, because the cases change the table layout.
+// A layoutCase owns a database, because it changes the table layout or needs a pool of
+// several connections. The other cases share one database, emptied before each.
+let shared
+before(async () => {
+  shared = await createTestDatabase()
+  await ensureAnyApiSchema(shared.knex)
+})
+after(async () => {
+  try { await shared?.close() } finally { if (shared) storageMode.clearRegistry(shared.knex) }
+})
+
 function layoutCase (name, run, databaseOptions) {
   describe(`AnyAPI indexed slots (${databaseClient}): ${name}`, () => {
     let database
@@ -23,6 +33,13 @@ function layoutCase (name, run, databaseOptions) {
       try { await database?.close() } finally { if (database) storageMode.clearRegistry(database.knex) }
     })
     it(name, async () => run(database.knex))
+  })
+}
+
+function sharedCase (name, run) {
+  describe(`AnyAPI indexed slots (${databaseClient}): ${name}`, () => {
+    before(async () => emptyAnyApiTables(shared.knex))
+    it(name, async () => run(shared.knex))
   })
 }
 
@@ -109,7 +126,7 @@ layoutCase('logical IDs are filled in one statement, once, when the column is ad
   assert.match(await explain(knex, lookup), /any_records_tenant_resource_logical_id_unique/)
 })
 
-layoutCase('a start fills the logical IDs an interrupted upgrade left empty', async (knex) => {
+sharedCase('a start fills the logical IDs an interrupted upgrade left empty', async (knex) => {
   await ensureAnyApiSchema(knex)
   // An upgrade that added the column and stopped before filling it (MySQL commits DDL on its own).
   await knex('any_resource_configs').insert({ tenant_id: tenant, resource: 'legacy', schema_json: '{}', relationships_json: '{}' })
@@ -122,7 +139,7 @@ layoutCase('a start fills the logical IDs an interrupted upgrade left empty', as
   assert.deepEqual(rows.map(row => row.logical_id), rows.map((row, index) => index === 3 ? 'kept' : String(row.id)))
 })
 
-layoutCase('indexed fields take indexed slots and keep them', async (knex) => {
+sharedCase('indexed fields take indexed slots and keep them', async (knex) => {
   const fields = {
     code: { type: 'string', nullable: true, indexed: true, search: true },
     rank: { type: 'integer', nullable: true, indexed: true },
@@ -172,7 +189,7 @@ layoutCase('indexed pools refuse what they cannot hold', async (knex) => {
   assert.equal(descriptor.fields.done.slot, 'indexed_boolean_1')
 })
 
-layoutCase('indexed strings hold 255 characters on every database', async (knex) => {
+sharedCase('indexed strings hold 255 characters on every database', async (knex) => {
   const api = await server(knex, { fields: { code: { type: 'string', nullable: true, indexed: true } } })
   // Each emoji is one character to the database and two UTF-16 units to JavaScript.
   const widest = '😀'.repeat(255)
@@ -187,7 +204,7 @@ layoutCase('indexed strings hold 255 characters on every database', async (knex)
   assert.equal((await api.resources.items.get({ id: created.data.id })).data.attributes.code, widest)
 })
 
-layoutCase('filters on indexed fields and parent ids use their indexes', async (knex) => {
+sharedCase('filters on indexed fields and parent ids use their indexes', async (knex) => {
   const api = await server(knex, {
     fields: {
       code: { type: 'string', nullable: true, indexed: true, search: true },
@@ -249,7 +266,7 @@ layoutCase('existing tables gain indexed slots and indexes without losing data',
   assert.equal((await slotsOf(knex)).code, 'indexed_string_1')
 }, { maxConnections: 4 })
 
-layoutCase('migrateField copies a field into an indexed slot', async (knex) => {
+sharedCase('migrateField copies a field into an indexed slot', async (knex) => {
   const api = await server(knex, { fields: { note: { type: 'string', nullable: true }, memo: { type: 'string', nullable: true } } })
   const first = await post(api, { name: 'A', note: 'alpha', memo: 'm'.repeat(300) })
   await post(api, { name: 'B', note: null })
@@ -275,6 +292,11 @@ layoutCase('concurrent servers never share an indexed slot', async (knex) => {
   })))
   // SQLite refuses concurrent writers instead of queueing them.
   if (native) assert.deepEqual(results.map(result => result.reason?.message ?? result.status), Array(4).fill('fulfilled'))
+  else {
+    for (const result of results.filter(result => result.status === 'rejected')) {
+      assert.match(String(result.reason?.cause?.code || result.reason?.code), /SQLITE_BUSY/, result.reason?.message)
+    }
+  }
   const keys = Object.entries(await slotsOf(knex)).filter(([name]) => name.startsWith('key')).map(([, slot]) => slot)
   assert.ok(keys.length >= 1)
   assert.equal(new Set(keys).size, keys.length)

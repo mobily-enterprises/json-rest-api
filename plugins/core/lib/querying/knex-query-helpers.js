@@ -7,6 +7,28 @@ import { resolveSortField } from './query-field-sort-helpers.js'
 import { databaseIdentityExpression } from '../querying-writing/database-value-normalizers.js'
 import { databaseFamily } from '../querying-writing/database-capabilities.js'
 
+/**
+ * Whether a field's column holds text: on AnyAPI the id, belongsTo, id and string slots; in a table, a string field.
+ * @param {Record<string, any>} scopes @param {any} adapterUtils @param {string} scopeName @param {string} field
+ */
+const storedAsText = (scopes, adapterUtils, scopeName, field) => {
+  const definition = scopes[scopeName]?.vars?.schemaInfo?.schemaStructure?.[field]
+  if (adapterUtils.fetchStorageAdapter(scopeName)?.isCanonical()) {
+    return field === 'id' || Boolean(definition?.belongsTo) || ['id', 'string'].includes(definition?.type)
+  }
+  return definition?.type === 'string'
+}
+
+/**
+ * The two sides of an id comparison, `??` each. PostgreSQL compares no text with a number,
+ * so there a numeric side met by a text one is compared by its text.
+ * @param {any} db @param {boolean} leftText @param {boolean} rightText
+ */
+const idComparison = (db, leftText, rightText) => {
+  const cast = databaseFamily(db) === 'pg' && leftText !== rightText
+  return [cast && !leftText ? 'cast(?? as text)' : '??', cast && !rightText ? 'cast(?? as text)' : '??']
+}
+
 const referenceVisibility = Symbol('referenceVisibility')
 // Text operators match the value as written. LIKE gives %, _ and its escape
 // character a meaning of their own, so each is escaped with a backslash that the
@@ -69,8 +91,11 @@ async function resolveSearchColumns (references, { scopes, context, adapterUtils
     const targetAlias = alias === '__jra_reference' ? '__jra_reference_target' : '__jra_reference'
     for (const target of targets) {
       const state = await buildSearchJoinQuery({ scopeName: target, scopes, context, adapterUtils, db })
+      const targetId = adapterUtils.translateColumn(target, 'id', targetAlias)
+      const referenceId = adapterUtils.translateColumn(scopeName, idField, alias)
+      const [targetSide, referenceSide] = idComparison(db, storedAsText(scopes, adapterUtils, target, 'id'), storedAsText(scopes, adapterUtils, scopeName, idField))
       const selection = db.queryBuilder().from(state.query.as(targetAlias)).select(db.raw('1'))
-        .whereColumn(adapterUtils.translateColumn(target, 'id', targetAlias), adapterUtils.translateColumn(scopeName, idField, alias))
+        .whereRaw(`${targetSide} = ${referenceSide}`, [targetId, referenceId])
       if (typeField) selection.where(adapterUtils.translateColumn(scopeName, typeField, alias), adapterUtils.translateFilterValue(scopeName, typeField, target))
       selections.push(selection)
     }
@@ -554,6 +579,13 @@ export const crossTableFiltersHook = async (hookParams, dependencies) => {
 
   const resolveFieldColumn = field => columns.get(field)
 
+  /** Whether an `alias.field` token's column holds text. @param {string} token */
+  const tokenStoredAsText = token => {
+    const [alias, ...fieldParts] = token.trim().split('.')
+    const scope = fieldParts.length ? aliasScopeMap.get(alias) || scopeName : scopeName
+    return storedAsText(scopes, adapterUtils, scope, fieldParts.length ? fieldParts.join('.') : alias)
+  }
+
   const normalizeFieldValue = (field, value) => {
     if (field.includes('.')) {
       const qualified = fieldPathMap.get(field) || field
@@ -596,7 +628,9 @@ export const crossTableFiltersHook = async (hookParams, dependencies) => {
         const rightToken = idMatch[2].trim()
         const leftColumn = translateQualifiedColumn(leftToken)
         const rightColumn = translateQualifiedColumn(rightToken)
-        this.andOn(leftColumn, rightColumn)
+        // A polymorphic id may be text where the id it names is a number, or the reverse.
+        const [leftSide, rightSide] = idComparison(db, tokenStoredAsText(leftToken), tokenStoredAsText(rightToken))
+        this.andOn(db.raw(leftSide, [leftColumn]), db.raw(rightSide, [rightColumn]))
       }
     })
   }

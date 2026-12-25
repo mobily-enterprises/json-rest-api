@@ -52,7 +52,10 @@ describe(`Stored file handles (${storageMode.mode})`, () => {
       }
     })
   }
+})
 
+// Unit checks of the value normalizer: no database.
+describe('File value normalization', storageMode.only('knex', 'a unit check with no storage'), () => {
   it('decodes file bytes without changing blobs, nulls, missing fields or the input', () => {
     const expected = '\uFEFF/uploads/été-😀.png'
     const bytes = Buffer.from(expected)
@@ -452,34 +455,32 @@ describe(`File cleanup failure boundaries (${storageMode.mode})`, () => {
       assert.equal(await fixture.count('documents'), 0)
     })
 
-    if (databaseClient === 'pg') {
-      for (const deleteFailure of [false, true]) {
-        it(`${format} cleans uploads after a PostgreSQL commit rolls back with ${deleteFailure ? 'failed' : 'successful'} file deletion`, async () => {
-          probe = { abortCommit: true, deleteFailure }
-          await prepare()
-          const context = {}
-          let error
-          try {
-            try { await post(format, context) } catch (caught) { error = caught }
-            assert.equal(probe.completion.command, 'ROLLBACK')
-            assert.equal(probe.completion.resolved, true)
-            assert.equal(probe.completion.commits, 1)
-            assert.equal(probe.completion.rollbacks, 0)
-          } finally { await probe.completion?.close() }
-          assert.equal(await fixture.count('documents'), 0)
-          assert.ok(error instanceof Error, 'Uploaded writes must reject a confirmed rollback')
-          assert.match(error.message, /rolled back instead of committed/i)
-          assert.equal(context.error, error.cause)
-          assert.equal(context.transactionCommitted, false)
-          assert.deepEqual(deleted, stored)
-          assert.deepEqual(cleaned, temporary)
-          assert.equal(await exists(stored[0]), deleteFailure)
-          assert.equal(await exists(stored[1]), false)
-          for (const path of temporary) assert.equal(await exists(path), false)
-          assert.deepEqual(context.cleanupErrors, deleteFailure ? [{ phase: 'uploadedFileCleanup', field: 'attachment', error: cleanupError }] : [])
-          assert.deepEqual(context.fileHandlingUploads.map(upload => upload.url), deleteFailure ? [stored[0]] : [])
-        })
-      }
+    for (const deleteFailure of [false, true]) {
+      it(`${format} cleans uploads after a PostgreSQL commit rolls back with ${deleteFailure ? 'failed' : 'successful'} file deletion`, { skip: databaseClient !== 'pg' && 'needs a PostgreSQL commit that rolls back; covered by npm run test:databases:pg' }, async () => {
+        probe = { abortCommit: true, deleteFailure }
+        await prepare()
+        const context = {}
+        let error
+        try {
+          try { await post(format, context) } catch (caught) { error = caught }
+          assert.equal(probe.completion.command, 'ROLLBACK')
+          assert.equal(probe.completion.resolved, true)
+          assert.equal(probe.completion.commits, 1)
+          assert.equal(probe.completion.rollbacks, 0)
+        } finally { await probe.completion?.close() }
+        assert.equal(await fixture.count('documents'), 0)
+        assert.ok(error instanceof Error, 'Uploaded writes must reject a confirmed rollback')
+        assert.match(error.message, /rolled back instead of committed/i)
+        assert.equal(context.error, error.cause)
+        assert.equal(context.transactionCommitted, false)
+        assert.deepEqual(deleted, stored)
+        assert.deepEqual(cleaned, temporary)
+        assert.equal(await exists(stored[0]), deleteFailure)
+        assert.equal(await exists(stored[1]), false)
+        for (const path of temporary) assert.equal(await exists(path), false)
+        assert.deepEqual(context.cleanupErrors, deleteFailure ? [{ phase: 'uploadedFileCleanup', field: 'attachment', error: cleanupError }] : [])
+        assert.deepEqual(context.fileHandlingUploads.map(upload => upload.url), deleteFailure ? [stored[0]] : [])
+      })
     }
 
     it(`${format} preserves committed uploads if the commit wrapper rejects after completion`, async () => {

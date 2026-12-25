@@ -78,7 +78,13 @@ describe(`Disposable database (${databaseClient}, ${storageMode.mode})`, () => {
         assert.equal(await hasKnexTableIndex(transaction, 'any_records', index), true)
         await transaction('any_records').insert({ tenant_id: 'index-test', resource: 'groups', logical_id: '1' })
       })
-      await assert.rejects(database.knex('any_records').insert({ tenant_id: 'index-test', resource: 'groups', logical_id: '1' }))
+      // Refused by that index, not by any other error.
+      const duplicate = {
+        'better-sqlite3': error => error.code === 'SQLITE_CONSTRAINT_UNIQUE' && /any_records\.tenant_id, any_records\.resource, any_records\.logical_id/.test(error.message),
+        pg: error => error.code === '23505' && error.constraint === index,
+        mysql2: error => error.code === 'ER_DUP_ENTRY' && error.message.includes(index)
+      }[databaseClient]
+      await assert.rejects(database.knex('any_records').insert({ tenant_id: 'index-test', resource: 'groups', logical_id: '1' }), duplicate)
       assert.equal((await database.knex('any_records').count('* as count').first()).count.toString(), '1')
     } finally { await database.close() }
   })
@@ -96,22 +102,24 @@ describe(`Disposable database (${databaseClient}, ${storageMode.mode})`, () => {
         held()
         await released
       })
+      const countRows = async () => Number((await knex('pool_probe').count('* as count').first()).count)
       let reading
       try {
         await holding
-        reading = knex('pool_probe').count('* as count').first().then(row => row)
+        reading = countRows()
         reading.catch(() => {})
+        // A server's second connection reads while the transaction is open, and does not see its row.
+        if (databaseClient !== 'better-sqlite3') assert.equal(await reading, 0)
       } finally { release() }
       await writing
-      // A server's second connection may read before the commit.
-      const count = Number((await reading).count)
+      const count = await reading
       assert.ok(count === 0 || count === 1, `pool_probe count ${count}`)
       if (databaseClient === 'better-sqlite3') {
         // Each connection to ':memory:' opens an empty database, so there is only one, and it is never reaped.
         assert.deepEqual([knex.client.pool.min, knex.client.pool.max], [1, 1])
         // The read waited for that connection, so it sees the committed row.
         assert.equal(count, 1)
-      }
+      } else assert.equal(await countRows(), 1)
     } finally { await database.close() }
   })
 })

@@ -54,3 +54,22 @@ describe('Explicit table-schema input', () => {
     })
   }
 })
+
+it('refuses table metadata a migration cannot represent, naming what is wrong', () => {
+  const title = { title: { type: 'string', nullable: true } }
+  const cases = [
+    [{ structure: title, indexes: [null] }, {}, "Index metadata for table 't' must be an object."],
+    [{ structure: title, indexes: [{ columns: [' '] }] }, {}, 'Index 1 must define at least one column.'],
+    [{ structure: title, foreignKeys: ['title'] }, {}, "Foreign key metadata for table 't' must be an object."],
+    [{ structure: title, foreignKeys: [{ columns: ['title'] }] }, {}, "Foreign key 1 on table 't' requires referencedTableName."],
+    [{ structure: title, checkConstraints: [[]] }, {}, "Check constraint metadata for table 't' must be an object."],
+    [{ structure: title, checkConstraints: [{ clause: ' ' }] }, {}, "Check constraint 1 on table 't' requires a clause."],
+    [{ structure: { flags: { type: 'string', setValues: [' '] } } }, { dialect: 'mysql2' }, 'setValues must contain at least one value.'],
+    [{ structure: { data: { type: 'blob', maxBytes: 70000 } } }, {}, "Field 'data' is a blob of more than 64 KiB, whose MySQL column type a migration needs an explicit dialect to choose."],
+    [{ structure: { title: { type: 'string', defaultTo: [() => 'x'] } } }, {}, 'Cannot generate deterministic migrations for function defaults.'],
+    [{ structure: { title: { type: 'string', defaultTo: { value: undefined } } } }, {}, 'Cannot generate a migration literal from undefined.']
+  ]
+  for (const [schema, options, message] of cases) {
+    assert.throws(() => generateKnexMigration('t', schema, options), { message }, message)
+  }
+})

@@ -73,3 +73,30 @@ it('rejects malformed typed filters and retains final-occurrence/prototype rules
   assert.equal(Object.hasOwn(filters, '__proto__'), true)
   assert.equal(Object.getOwnPropertyDescriptor(filters, '__proto__').value, null)
 })
+
+it('keeps empty and non-numeric page values as text for the page contract, and ignores empty bracket keys', () => {
+  assert.deepEqual(parseJsonApiQuery('page[size]=&page[number]=%20').page, { size: '', number: ' ' })
+  assert.deepEqual(parseJsonApiQuery('page[size]=abc&page[number]=1e1').page, { size: 'abc', number: 10 })
+  assert.deepEqual(parseJsonApiQuery('page[after]=7').page, { after: '7' })
+  const empty = parseJsonApiQuery('filter[]=x&fields[]=name&page[]=1')
+  assert.deepEqual([empty.filters, empty.fields, empty.page], [{}, {}, {}])
+})
+
+it('refuses the removed input names in a query string', () => {
+  for (const name of ['inputRecord', 'inputRecords']) {
+    assert.throws(() => parseJsonApiQuery(`${name}=1&sort=name`), error => {
+      assert.equal(error.code, 'REST_API_VALIDATION')
+      assert.equal(error.message, `Removed input options: ${name}. Use data or document.`)
+      assert.deepEqual(error.details.fields, [name])
+      return true
+    })
+  }
+})
+
+it('serializes a Date filter as its ISO text, and a list holding one as JSON', () => {
+  assert.equal(serializeJsonApiQuery({ filters: { since: new Date(0) } }), 'filter%5Bsince%5D=1970-01-01T00%3A00%3A00.000Z')
+  assert.deepEqual(parseJsonApiQuery(serializeJsonApiQuery({ filters: { since: new Date(0) } })).filters, { since: '1970-01-01T00:00:00.000Z' })
+  assert.deepEqual(parseJsonApiQuery(serializeJsonApiQuery({ filters: { during: [new Date(0), new Date(1000)] } })).filters,
+    { during: ['1970-01-01T00:00:00.000Z', '1970-01-01T00:00:01.000Z'] })
+  assert.equal(serializeJsonApiQuery({ page: { after: new Date(0) } }), 'page%5Bafter%5D=1970-01-01T00%3A00%3A00.000Z')
+})

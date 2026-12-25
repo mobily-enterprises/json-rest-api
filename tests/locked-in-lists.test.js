@@ -185,7 +185,13 @@ describe(`A locking read's long IN lists on ${databaseClient}`, { skip: database
     // MySQL 8.4 reads a list naming two fifths of a small table through the
     // whole primary key, which FORCE INDEX allows, and holds every row; MariaDB
     // reads the listed rows (see the scoped-reads guide).
-    if (!mariadb) t.todo('MySQL scans the whole primary key for a list naming two fifths of the table')
+    // T37.4, the owner's decision: MySQL 8.4 holds every row here, a MySQL-only defect, and no MySQL server is
+    // attached to the test machines, so it cannot be seen red. `npm run test:databases` with MySQL (mysql2) covers
+    // it once one is; fix it then. MariaDB's run (npm run test:databases:proven) proves the behavior meanwhile.
+    if (!mariadb) {
+      t.skip('MySQL-only defect: MySQL 8.4 holds the whole primary key for a list naming two fifths of the table, and no MySQL server is attached (T37.4); covered by npm run test:databases with mysql2 once one is')
+      return
+    }
     const { answered, plans, held } = await whileLocked('il_stages', async transaction => lockRelationshipTargets(fixture.api, transaction.db ?? transaction,
       fixture.stages.slice(0, 999).map(id => ({ type: 'il_stages', id }))), await stageRows())
     assert.equal(answered, 999)

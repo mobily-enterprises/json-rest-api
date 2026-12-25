@@ -6,14 +6,13 @@ import {
   RestApiValidationError,
   createSystemContext
 } from '../index.js'
+import { causesOf, refusalOf } from './helpers/test-utils.js'
 import { storageMode } from './helpers/storage-mode.js'
 import { databaseClient } from './helpers/test-database.js'
 import { connectionId, waitForLockWait } from './helpers/lock-wait.js'
 import { createDataAccessFixture, seedLedger, workspaceA, workspaceB } from './fixtures/data-access-api.js'
 
-const cause = error => error?.cause ?? error
-const isA = Class => error => cause(error) instanceof Class
-const refusedAs = rule => error => isA(RestApiValidationError)(error) && JSON.stringify(cause(error).details).includes(rule)
+const refusedAs = rule => error => JSON.stringify(refusalOf(error, RestApiValidationError)?.details ?? null).includes(rule)
 const serverDatabase = databaseClient !== 'better-sqlite3'
 const isMysql = databaseClient === 'mysql2'
 const isPostgres = databaseClient === 'pg'
@@ -41,11 +40,11 @@ describe(`Locking aggregate (${storageMode.mode})`, () => {
   it('is refused by AnyAPI storage, which has no row locks', { skip: !storageMode.isAnyApi() && 'AnyAPI only' }, async () => {
     await seedLedger(fixture)
     await fixture.api.transaction(async transaction => {
-      await assert.rejects(totals(transaction), error => isA(RestApiBulkWriteUnsupportedError)(error) && /no row locks/.test(cause(error).message))
+      await assert.rejects(totals(transaction), error => /no row locks/.test(refusalOf(error, RestApiBulkWriteUnsupportedError)?.message))
     })
   })
 
-  describe('on table storage', { skip: storageMode.isAnyApi() && 'locks need table storage' }, () => {
+  describe('on table storage', storageMode.only('knex', 'locks need table storage'), () => {
     // B starts while A holds its locks; A runs `write` and commits while B waits.
     const whileWaiting = async ({ hold, waiter, write = async () => {} }) => {
       let reportWaiter
@@ -67,7 +66,7 @@ describe(`Locking aggregate (${storageMode.mode})`, () => {
       await seedLedger(fixture)
       const entries = fixture.api.resources.da_entries
       await assert.rejects(entries.aggregate({ measures: TOTALS, lockMode: 'share' }, workspaceA()), error =>
-        isA(RestApiLockOutsideTransactionError)(error) && cause(error).message === "aggregate on 'da_entries' needs a transaction from api.transaction")
+        refusalOf(error, RestApiLockOutsideTransactionError)?.message === "aggregate on 'da_entries' needs a transaction from api.transaction")
       await fixture.api.transaction(async transaction => {
         await assert.rejects(totals(transaction, workspaceA(), { groupBy: ['status'] }), refusedAs('lock_aggregate_group'))
         await assert.rejects(totals(transaction, workspaceA(), { lockMode: 'exclusive' }), refusedAs('lock_mode'))
@@ -98,7 +97,7 @@ describe(`Locking aggregate (${storageMode.mode})`, () => {
         }
         // A system context has no ownership condition: MySQL needs an index that starts with a filtered column.
         const system = totals(transaction, createSystemContext('ledger close'))
-        if (isMysql) await assert.rejects(system, error => isA(RestApiBulkWriteUnsupportedError)(error) && /^aggregate on 'da_entries' is not supported: .*add a visible index of 'da_entries' that starts with a column the filters compare/.test(cause(error).message))
+        if (isMysql) await assert.rejects(system, error => /^aggregate on 'da_entries' is not supported: .*add a visible index of 'da_entries' that starts with a column the filters compare/.test(refusalOf(error, RestApiBulkWriteUnsupportedError)?.message))
         else assert.deepEqual(await system, { rows: 9, total: 450, open: 8 })
       })
     })
@@ -185,7 +184,7 @@ describe(`Locking aggregate (${storageMode.mode})`, () => {
       const local = await createDataAccessFixture({ databaseOptions: { concurrent: true, maxConnections: 4 } })
       try {
         await seedLedger(local)
-        const busy = error => /SQLITE_BUSY|database is locked/.test(`${cause(error)?.code} ${cause(error)?.message}`)
+        const busy = error => causesOf(error).some(reason => /SQLITE_BUSY|database is locked/.test(`${reason?.code} ${reason?.message}`))
         const otherWrite = () => local.knex.transaction(other => other('da_entries').where({ id: 7 }).update({ amount: 1 }))
         await local.api.transaction(async transaction => {
           const result = await local.api.resources.da_entries.aggregate({ measures: TOTALS, lockMode: 'share', transaction }, workspaceA())

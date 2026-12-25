@@ -1447,7 +1447,8 @@ canonicalFieldsMap: {
 ```
 
 `tests/anyapi-temporal-migration.test.js` executes this example and the standard
-precision DDL on SQLite, PostgreSQL and MySQL, with fresh API initialization,
+precision DDL on SQLite, PostgreSQL and MariaDB (`npm run test:databases:proven`;
+MySQL itself only where a MySQL server runs, such as CI's MySQL job), with fresh API initialization,
 overlapping logical IDs in two tenants, relationships, nulls, exact filters,
 forward/backward cursors, failed conversions and caller rollback. These are
 isolated synthetic migrations. Verify the conversion against a copy of each
@@ -1799,7 +1800,7 @@ PostgreSQL seed/import jobs that write explicit IDs into sequence-backed keys
 must synchronize the sequence before later generated-ID inserts. Explicit IDs
 do not advance that sequence. Keep synchronization in the seed/import workflow.
 Both ordinary and custom ID columns are exercised with actual
-PostgreSQL/MySQL generated inserts and all return modes.
+PostgreSQL and MariaDB generated inserts (MySQL in CI's MySQL job) and all return modes.
 
 Resource and relationship URLs, including POST's Location header, now encode
 the ID as one path segment. Pass the original ID to resource methods; follow
@@ -2024,7 +2025,8 @@ dependencies; their raw values remain omitted from resource output.
 
 SQLite ordering now uses native `NULLS FIRST/LAST`, preserving the public null
 placement and cursor results while allowing existing ordering indexes to help.
-The verified engine is SQLite 3.49.2; SQLite engines older than 3.30 are no longer
+The verified engine is the SQLite that the locked `better-sqlite3` bundles
+(3.53.4 in `better-sqlite3` 13.0.3); SQLite engines older than 3.30 are no longer
 supported by these ordering helpers. PostgreSQL/MySQL ordering is unchanged.
 No payload or cursor migration is needed. Optional index choices and the existing
 migration paths belong in reviewed [schema migrations](21-schema-and-migrations.md).

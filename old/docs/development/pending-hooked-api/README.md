@@ -1,3 +1,5 @@
+> Historical record, superseded: its commands, counts, paths, test evidence and API names describe 2026-09 work, not the current project, and its relative links may point at pre-archive paths. Do not follow it; see `old/README.md`, and [tests/README.md](../../../../tests/README.md) for how the current suite runs.
+
 # Pending hooked-api thrown-value fix
 
 This is a tested upstream patch against `hooked-api` 1.0.24, **not an installed

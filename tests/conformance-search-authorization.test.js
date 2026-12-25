@@ -45,71 +45,76 @@ for (const hiddenBy of ['policy', 'workspace']) {
         }
       })
     })
+    // Most tests only read, so they share one seeding (fixture.seedOnce); a test that writes other than
+    // through the fixture calls changesSeed() first.
+    let seeding
+    const changesSeed = () => seeding?.changed()
     beforeEach(async () => {
-      await fixture.reset()
-      created.length = 0
-      team = await post('teams', 'Visible team')
-      hiddenTeam = await post('teams', 'Hidden team', {}, true)
-      group = await post('groups', 'Visible group', { team: linkage(team) })
-      hiddenGroup = await post('groups', 'Hidden group', { team: linkage(team) }, true)
-      hiddenTeamGroup = await post('groups', 'Other group', { team: linkage(hiddenTeam) })
-      item = await post('items', 'Visible item', { group: linkage(group) })
-      hiddenGroupItem = await post('items', 'Primary match', { group: linkage(hiddenGroup) })
-      hiddenTeamItem = await post('items', 'Other item', { group: linkage(hiddenTeamGroup) })
-      orphan = await post('items', 'Orphan')
-      await post('items', 'Hidden item', { group: linkage(group) }, true)
-      await post('notes', 'Visible subject', { subject: linkage(group) })
-      await post('notes', 'Hidden subject', { subject: linkage(hiddenGroup) })
-      await post('notes', 'Hidden path', { subject: linkage(hiddenGroupItem) })
-      if (hiddenBy === 'workspace') {
-        for (const record of created) {
-          const adapter = fixture.api.knex.helpers.getStorageAdapter(record.type)
-          await adapter.buildBaseQuery().where(adapter.getIdColumn(), record.id).update({
-            [adapter.translateColumn('access_group')]: 'group-a', [adapter.translateColumn('workspace_id')]: 'workspace-b'
-          })
+      seeding ??= fixture.seedOnce(async () => {
+        created.length = 0
+        team = await post('teams', 'Visible team')
+        hiddenTeam = await post('teams', 'Hidden team', {}, true)
+        group = await post('groups', 'Visible group', { team: linkage(team) })
+        hiddenGroup = await post('groups', 'Hidden group', { team: linkage(team) }, true)
+        hiddenTeamGroup = await post('groups', 'Other group', { team: linkage(hiddenTeam) })
+        item = await post('items', 'Visible item', { group: linkage(group) })
+        hiddenGroupItem = await post('items', 'Primary match', { group: linkage(hiddenGroup) })
+        hiddenTeamItem = await post('items', 'Other item', { group: linkage(hiddenTeamGroup) })
+        orphan = await post('items', 'Orphan')
+        await post('items', 'Hidden item', { group: linkage(group) }, true)
+        await post('notes', 'Visible subject', { subject: linkage(group) })
+        await post('notes', 'Hidden subject', { subject: linkage(hiddenGroup) })
+        await post('notes', 'Hidden path', { subject: linkage(hiddenGroupItem) })
+        if (hiddenBy === 'workspace') {
+          for (const record of created) {
+            const adapter = fixture.api.knex.helpers.getStorageAdapter(record.type)
+            await adapter.buildBaseQuery().where(adapter.getIdColumn(), record.id).update({
+              [adapter.translateColumn('access_group')]: 'group-a', [adapter.translateColumn('workspace_id')]: 'workspace-b'
+            })
+          }
         }
-      }
+      })
+      await seeding.ensure()
     })
     after(async () => { await fixture?.close() })
 
-    if (storageMode.isAnyApi()) {
-      it('isolates joined and polymorphic targets with overlapping foreign-scope IDs', async () => {
-        const transaction = await fixture.knex.transaction()
-        try {
-          for (const [type, record] of [['groups', group], ['teams', team]]) {
-            const schemaInfo = fixture.api.resources[type].vars.schemaInfo
-            for (const descriptor of [
-              { ...schemaInfo.descriptor, tenant: 'outside_search_tenant' },
-              { ...schemaInfo.descriptor, resource: `outside_search_${type}` }
-            ]) {
-              await seedStorageAdapterRecords(transaction, { ...schemaInfo, descriptor }, [{
-                id: record.id,
-                name: `Outside ${type}`,
-                note: null,
-                access_group: 'group-a',
-                workspace_id: 'workspace-a',
-                ...(type === 'groups' ? { team_id: team.id } : {})
-              }])
-            }
-          }
-          for (const [type, field, outside, visible, expectedName] of [
-            ['items', 'groupName', 'Outside groups', 'Visible group', 'Visible item'],
-            ['items', 'teamName', 'Outside teams', 'Visible team', 'Visible item'],
-            ['notes', 'subjectName', 'Outside groups', 'Visible group', 'Visible subject'],
-            ['notes', 'subjectTeam', 'Outside teams', 'Visible team', 'Visible subject']
+    it('isolates joined and polymorphic targets with overlapping foreign-scope IDs', { skip: !storageMode.isAnyApi() && 'foreign-scope canonical rows exist only in canonical storage; covered by npm run test:anyapi' }, async () => {
+      changesSeed()
+      const transaction = await fixture.knex.transaction()
+      try {
+        for (const [type, record] of [['groups', group], ['teams', team]]) {
+          const schemaInfo = fixture.api.resources[type].vars.schemaInfo
+          for (const descriptor of [
+            { ...schemaInfo.descriptor, tenant: 'outside_search_tenant' },
+            { ...schemaInfo.descriptor, resource: `outside_search_${type}` }
           ]) {
-            const read = value => fixture.api.resources[type].query({ transaction, queryParams: { filters: { [field]: value }, page: { number: 1, size: 20 } } }, viewer)
-            const excluded = await read(outside)
-            assert.deepEqual(excluded.data, [])
-            assert.equal(excluded.meta.pagination.total, 0)
-            const included = await read(visible)
-            assert.deepEqual(included.data.map(row => row.attributes.name), [expectedName])
-            assert.equal(included.meta.pagination.total, 1)
+            await seedStorageAdapterRecords(transaction, { ...schemaInfo, descriptor }, [{
+              id: record.id,
+              name: `Outside ${type}`,
+              note: null,
+              access_group: 'group-a',
+              workspace_id: 'workspace-a',
+              ...(type === 'groups' ? { team_id: team.id } : {})
+            }])
           }
-          assert.equal(transaction.isCompleted(), false)
-        } finally { await transaction.rollback() }
-      })
-    }
+        }
+        for (const [type, field, outside, visible, expectedName] of [
+          ['items', 'groupName', 'Outside groups', 'Visible group', 'Visible item'],
+          ['items', 'teamName', 'Outside teams', 'Visible team', 'Visible item'],
+          ['notes', 'subjectName', 'Outside groups', 'Visible group', 'Visible subject'],
+          ['notes', 'subjectTeam', 'Outside teams', 'Visible team', 'Visible subject']
+        ]) {
+          const read = value => fixture.api.resources[type].query({ transaction, queryParams: { filters: { [field]: value }, page: { number: 1, size: 20 } } }, viewer)
+          const excluded = await read(outside)
+          assert.deepEqual(excluded.data, [])
+          assert.equal(excluded.meta.pagination.total, 0)
+          const included = await read(visible)
+          assert.deepEqual(included.data.map(row => row.attributes.name), [expectedName])
+          assert.equal(included.meta.pagination.total, 1)
+        }
+        assert.equal(transaction.isCompleted(), false)
+      } finally { await transaction.rollback() }
+    })
 
     for (const format of ['jsonapi', 'plain']) {
       it(`filters reference IDs through target visibility, including relationship aliases (${format})`, async () => {
@@ -150,8 +155,14 @@ for (const hiddenBy of ['policy', 'workspace']) {
         assertIds(await query('notes', { subjectReferenceText: `0${team.id}` }, viewer, format), [])
       })
       it(`filters polymorphic backing ID/type fields through visible linkage (${format})`, async () => {
+        // Table storage numbers each table from 1, so the item and the hidden group, each the second
+        // of its type, share an ID and a bare subject_id filter matches the visible note about the
+        // item; canonical storage numbers records across resources, so nothing visible matches.
+        // Neither matches the concealed note about the hidden group.
+        const sharedId = fixture.storage === 'knex'
+        assert.equal(hiddenGroupItem.id === hiddenGroup.id, sharedId)
         const byId = await query('notes', { subject_id: hiddenGroup.id }, viewer, format)
-        assert.deepEqual(byId.data.map(row => format === 'plain' ? row.name : row.attributes.name), hiddenGroupItem.id === hiddenGroup.id ? ['Hidden path'] : [])
+        assert.deepEqual(byId.data.map(row => format === 'plain' ? row.name : row.attributes.name), sharedId ? ['Hidden path'] : [])
         assertIds(await query('notes', { subject_id: hiddenGroup.id, subject_type: 'groups' }, viewer, format), [])
         for (const field of ['subject_type', 'eitherSubject']) {
           const result = await query('notes', { [field]: 'groups' }, viewer, format)
@@ -194,6 +205,7 @@ for (const hiddenBy of ['policy', 'workspace']) {
       assertIds(await query('items', { groupNote: null }), [item, hiddenGroupItem, hiddenTeamItem, orphan])
     })
     it('filters reverse joins before matching and counting parents', async () => {
+      changesSeed()
       assertIds(await query('groups', { itemName: 'Hidden item' }), [])
       assertIds(await query('groups', { itemName: 'Visible item' }), [group])
       assertIds(await query('teams', { groupName: 'Hidden group' }), [])
@@ -211,6 +223,7 @@ for (const hiddenBy of ['policy', 'workspace']) {
       ]) await assert.rejects(query(type, filters, { ...viewer, denyQueryScope: deniedScope }), { code: 'REST_API_RESOURCE', subtype: 'forbidden' })
     })
     it('keeps self-reference visibility correlated to the outer row', async () => {
+      changesSeed()
       const descendant = await post('teams', 'Visible descendant', { parent: linkage(team) })
       const adapter = fixture.api.knex.helpers.getStorageAdapter('teams')
       await adapter.buildBaseQuery().where(adapter.getIdColumn(), descendant.id).update({ [adapter.translateColumn('parent_id')]: hiddenTeam.id })
@@ -240,6 +253,7 @@ for (const hiddenBy of ['policy', 'workspace']) {
       })
     }
     it('masks reference fields on joined and polymorphic search targets', async () => {
+      changesSeed()
       assertIds(await query('items', { teamRef: hiddenTeam.id }), [])
       assertIds(await query('items', { teamRef: team.id }), [item])
       await post('notes', 'Visible group with hidden team', { subject: linkage(hiddenTeamGroup) })
@@ -273,6 +287,7 @@ for (const hiddenBy of ['policy', 'workspace']) {
       }
     })
     it('uses the borrowed transaction for joined visibility and leaves its outcome to the caller', async () => {
+      changesSeed()
       const transaction = await fixture.knex.transaction()
       try {
         const adapter = fixture.api.knex.helpers.getStorageAdapter('groups')
@@ -288,6 +303,7 @@ for (const hiddenBy of ['policy', 'workspace']) {
       assertIds(await query('items', { groupName: 'Visible group' }), [item])
     })
     it('stores and filters scalar ID attributes and retains canonical slot positions after reload', async () => {
+      changesSeed()
       const note = (await fixture.api.resources.notes.post({
         document: {
           data: {
@@ -408,7 +424,7 @@ for (const connector of ['express', 'fastify']) {
   })
 }
 
-describe('Regular reference column collation', () => {
+describe('Regular reference column collation', storageMode.only('knex', 'pins table storage'), () => {
   let fixture
   before(async () => {
     fixture = await createConformanceFixture({ storage: 'knex', createApi: createIdConformanceApi, apiOptions: { idType: 'string', referenceCollation: 'case-insensitive' } })

@@ -33,33 +33,33 @@ const claimed = await items.claim({ filters: { name: 'queued' }, sort: ['-rank']
 const lockedTotals = await items.aggregate({ measures: { rows: { count: '*' }, ranks: { sum: 'rank' } }, queryParams: { filters: { name: 'First' } }, lockMode: 'share', transaction })
 void [nothing, createdName, upsertedId, patchedName, deletedId, query, named, distinctNames, moreNames, allNames, locked, lockedWhere, claimed, lockedTotals.data[0]]
 
-// @ts-expect-error A scoped read's columns name at least one field.
+// @ts-expect-error TS2322 A scoped read's columns name at least one field.
 await items.scopedQuery({ columns: [] })
-// @ts-expect-error distinctValues lists one of the resource's fields.
+// @ts-expect-error TS2322 distinctValues lists one of the resource's fields.
 await items.distinctValues({ field: 'missing' })
 const products = await items.aggregate({ measures: { value: { sum: { multiply: ['rank', 'rank'] } }, mean: { avg: { multiply: ['rank', 'rank', 'rank'] }, where: { name: 'First' } } } })
 void products.data[0]
-// @ts-expect-error A product multiplies two or more fields.
+// @ts-expect-error TS2322 A product multiplies two or more fields.
 await items.aggregate({ measures: { value: { sum: { multiply: ['rank'] } } } })
-// @ts-expect-error Only sum and avg take a product.
+// @ts-expect-error TS2322 Only sum and avg take a product.
 await items.aggregate({ measures: { top: { max: { multiply: ['rank', 'rank'] } } } })
-// @ts-expect-error A locking aggregate takes a lock read's lock modes.
+// @ts-expect-error TS2322 A locking aggregate takes a lock read's lock modes.
 await items.aggregate({ measures: { rows: { count: '*' } }, lockMode: 'exclusive', transaction })
-// @ts-expect-error Many-row writes need a managed transaction from api.transaction.
+// @ts-expect-error TS2322 Many-row writes need a managed transaction from api.transaction.
 await items.postMany({ data: [{ name: 'Raw' }], transaction: raw })
-// @ts-expect-error Many-row writes are all-or-nothing; there is no atomic option.
+// @ts-expect-error TS2353 Many-row writes are all-or-nothing; there is no atomic option.
 await items.postMany({ data: [{ name: 'New' }], atomic: false })
-// @ts-expect-error Versioned resources refuse many-row writes, so there are no expected versions.
+// @ts-expect-error TS2353 Versioned resources refuse many-row writes, so there are no expected versions.
 await items.deleteMany({ ids: [1], expectedVersions: ['v1'] })
-// @ts-expect-error A delete returns nothing or identifiers.
+// @ts-expect-error TS2322 A delete returns nothing or identifiers.
 await items.deleteMany({ ids: [1], returning: 'full' })
-// @ts-expect-error Both input keys are ambiguous.
+// @ts-expect-error TS2345 Both input keys are ambiguous.
 await items.postMany({ data: [{ name: 'New' }], document: { data: [{ type: 'items' }] } })
-// @ts-expect-error patchMany rows need an id.
+// @ts-expect-error TS2322 patchMany rows need an id.
 await items.patchMany({ data: [{ name: 'No id' }] })
-// @ts-expect-error A shared patch carries no id.
+// @ts-expect-error TS2322 A shared patch carries no id.
 await items.patchWhereIds({ ids: [1], data: { id: 1, name: 'x' } })
-// @ts-expect-error Upsert keys are input fields.
+// @ts-expect-error TS2322 Upsert keys are input fields.
 await items.postMany({ data: [{ name: 'New' }], onConflict: { keys: ['missing'], action: 'ignore' } })
-// @ts-expect-error Writes return nothing unless returning asks for rows.
+// @ts-expect-error TS2339 Writes return nothing unless returning asks for rows.
 none.data

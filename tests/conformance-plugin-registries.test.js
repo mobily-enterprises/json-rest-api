@@ -3,17 +3,21 @@ import assert from 'node:assert/strict'
 import { createConformanceFixture } from './fixtures/conformance.js'
 import { createSchemaEnrichmentApi } from './fixtures/api-configs.js'
 import { storageMode } from './helpers/storage-mode.js'
+import { useRefusalDatabase } from './helpers/test-database.js'
 import { RestApiValidationError } from '../lib/rest-api-errors.js'
+import { JsonRestApi } from '../lib/runtime/json-rest-api.js'
+import { RestApiPlugin } from '../plugins/core/rest-api-plugin.js'
+import { AutoFilterPlugin } from '../plugins/core/rest-api-autofilter-plugin.js'
+import { RowPolicyPlugin } from '../plugins/core/rest-api-row-policy-plugin.js'
+import { PositioningPlugin } from '../plugins/core/rest-api-positioning-plugin.js'
 
 const tables = { items: 'schema_enrichment_items' }
 const createFixture = apiOptions => createConformanceFixture({ createApi: createSchemaEnrichmentApi, tables, apiOptions })
 
-async function rejectConfiguration (options, expected) {
-  let fixture
-  try {
-    await assert.rejects(async () => { fixture = await createFixture(options) }, expected)
-  } finally { await fixture?.close() }
-}
+// Each rejected registration fails before its table is created, so one database
+// serves every rejection case.
+const rejections = useRefusalDatabase()
+const rejectConfiguration = (options, expected) => assert.rejects(createSchemaEnrichmentApi(rejections.knex, options), expected)
 
 describe(`Resource query limits (${storageMode.mode})`, () => {
   it('rejects a default limit above the maximum at registration', async () => {
@@ -192,4 +196,40 @@ describe(`Compiled plugin metadata publication (${storageMode.mode})`, () => {
     const record = await fixture.seed('items', {})
     assert.equal(record.attributes.name, 'owned')
   })
+})
+
+describe(`Autofilter and row-policy declaration refusals (${storageMode.mode})`, () => {
+  const resolve = () => 'value'
+  for (const [title, options, message] of [
+    ['a resolver that is not a function', { autofilterOptions: { resolvers: { bad: 'value' } } }, "AutoFilter resolver 'bad' must be a function."],
+    ['a preset of the wrong shape', { autofilterOptions: { presets: { odd: 'value' } }, resourceOptions: { autofilter: 'odd' } }, "Autofilter preset 'odd' must be an array or an object with a filters array."],
+    ['a filter that is not an object', { autofilterOptions: {}, resourceOptions: { autofilter: ['name'] } }, "Invalid autofilter definition on resource 'items'."],
+    ['a filter without a field', { autofilterOptions: {}, resourceOptions: { autofilter: [{ resolve }] } }, "Autofilter definitions on resource 'items' must include a field."],
+    ['a virtual filter field', { autofilterOptions: {}, fields: { shadow: { type: 'string', virtual: true } }, resourceOptions: { autofilter: [{ field: 'shadow', resolve }] } }, "Autofilter field 'shadow' on resource 'items' must be a persisted field."],
+    ['a filter without a resolver', { autofilterOptions: {}, resourceOptions: { autofilter: [{ field: 'name' }] } }, "Autofilter field 'name' on resource 'items' must define a resolver."],
+    ['a non-boolean shared flag', { autofilterOptions: {}, resourceOptions: { autofilter: [{ field: 'name', resolve, shared: 'yes' }] } }, "Autofilter field 'name' on resource 'items' must set shared to true or false."],
+    ['a shared filter on a NOT NULL field', { autofilterOptions: {}, resourceOptions: { autofilter: [{ field: 'name', resolve, shared: true }] } }, "Autofilter field 'name' on resource 'items' is shared, so it must be nullable: NULL marks a shared row."],
+    ['an object with neither filters nor preset', { autofilterOptions: {}, resourceOptions: { autofilter: {} } }, "Autofilter definition for resource 'items' must include a filters array or preset."],
+    ['a definition of the wrong type', { autofilterOptions: {}, resourceOptions: { autofilter: 5 } }, "Invalid autofilter definition for resource 'items'."],
+    ['a row policy that is not a function', { rowPolicyOptions: { policies: { bad: 'value' } } }, "Row policy 'bad' must be a function."],
+    ['a row policy of the wrong type', { rowPolicyOptions: {}, resourceOptions: { rowPolicy: 5 } }, "Row policy for resource 'items' must be a registered policy name, a function, or false."]
+  ]) {
+    it(`refuses ${title}`, async () => {
+      await rejectConfiguration(options, { message })
+    })
+  }
+
+  for (const [name, plugin, message] of [
+    ['AutoFilterPlugin', AutoFilterPlugin, 'AutoFilterPlugin requires a storage plugin with knex support (rest-api-knex or rest-api-anyapi-knex).'],
+    ['RowPolicyPlugin', RowPolicyPlugin, 'RowPolicyPlugin requires a storage plugin with knex support (rest-api-knex or rest-api-anyapi-knex).'],
+    ['PositioningPlugin', PositioningPlugin, 'Positioning requires Knex storage']
+  ]) {
+    it(`refuses ${name} without storage, and on a storage plugin that gives no knex instance`, async () => {
+      const bare = new JsonRestApi({ name: `${name}-without-storage` })
+      await bare.use(RestApiPlugin)
+      await assert.rejects(bare.use(plugin), { message: `Plugin '${plugin.name}' requires rest-api-knex or rest-api-anyapi-knex` })
+      await bare.use({ name: 'rest-api-knex', install () {} })
+      await assert.rejects(bare.use(plugin), { message })
+    })
+  }
 })

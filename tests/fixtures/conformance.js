@@ -18,17 +18,21 @@ export async function createConformanceFixture ({
     const actualStorage = api.anyapi ? 'anyapi' : 'knex'
     if (actualStorage !== storage) throw new Error(`Expected ${storage} fixture, got ${actualStorage}`)
     const nextIds = new Map()
-    return {
+    const seedings = new Set()
+    const changed = () => { for (const seeding of seedings) if (!seeding.running) seeding.current = false }
+    const fixture = {
       api,
       knex,
       databaseName: database.name,
       storage: actualStorage,
       idOrder: actualStorage === 'anyapi' ? 'lexical' : 'numeric',
       async reset () {
+        changed()
         await cleanTables(knex, Object.values(tables), { storage })
         nextIds.clear()
       },
       async seed (type, attributes, relationships, { generatedId = false } = {}) {
+        changed()
         const id = (nextIds.get(type) || 0) + 1
         const inputRecord = createJsonApiDocument(type, attributes, relationships)
         if (!generatedId) inputRecord.data.id = String(id)
@@ -40,11 +44,30 @@ export async function createConformanceFixture ({
         if (!generatedId) nextIds.set(type, id)
         return created
       },
+      // A read-only test calls ensure() first: it resets and seeds only when a test changed the data. The
+      // fixture's seed() and reset() mark the seed changed; call changed() after a write made another way.
+      seedOnce (seedFn) {
+        const seeding = { current: false, running: false }
+        seedings.add(seeding)
+        return {
+          changed () { seeding.current = false },
+          async ensure () {
+            if (seeding.current) return
+            seeding.running = true
+            try {
+              await fixture.reset()
+              await seedFn()
+            } finally { seeding.running = false }
+            seeding.current = true
+          }
+        }
+      },
       count: type => countRecords(knex, tables[type], { storage }),
       async close () {
         try { await database.close() } finally { storageMode.clearRegistry(knex) }
       }
     }
+    return fixture
   } catch (error) {
     try { await database.close() } finally { storageMode.clearRegistry(knex) }
     throw error

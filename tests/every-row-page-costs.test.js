@@ -111,20 +111,6 @@ describe(`Every-row page costs (${storageMode.mode})`, () => {
     assert.ok(capped.statements >= 5 * large.statements, `${capped.statements} statements at 100 rows a page, ${large.statements} at 1,000`)
   })
 
-  it('checks a page linking 300 projects in one visibility query and hides the unreadable ones', async () => {
-    await seed(960)
-    const { result, statements, policy } = await measure(() => readEveryRow({ pageSizeLimit: 1000 }))
-    assert.equal(policy['policy_projects:relationship-identifiers'], 1)
-    assert.ok(statements <= 4, `one 960-row page costs ${statements} statements`)
-    const projectOf = row => row.relationships.project.data
-    for (const row of result) {
-      const projectId = (Number(row.id) - 1) % PROJECTS + 1
-      if (projectId > VISIBLE_PROJECTS) assert.equal(projectOf(row), null, `task ${row.id} links hidden project ${projectId}`)
-      else assert.deepEqual(projectOf(row), { type: 'policy_projects', id: String(projectId) })
-    }
-    assert.equal(result.filter(row => projectOf(row) === null).length, 90)
-  })
-
   it('refuses a pageSizeLimit that is not a positive integer', async () => {
     for (const pageSizeLimit of [0, -1, 1.5, '1000', null]) {
       await assert.rejects(
@@ -138,21 +124,41 @@ describe(`Every-row page costs (${storageMode.mode})`, () => {
     }
   })
 
-  it('keeps server calls without it and HTTP page sizes capped at queryMaxLimit', async () => {
-    await seed(960)
-    const server = await fixture.api.resources.policy_tasks.query({ queryParams: { page: { size: 500 } } }, { ...viewer })
-    assert.equal(server.data.length, 100)
-    assert.equal(server.meta.pagination.pageSize, 100)
-    assert.equal(server.meta.pagination.hasMore, true)
+  // Reads only: 960 rows, seeded again only after another test changed them.
+  describe('at 960 rows', () => {
+    let seeded
+    before(() => { seeded = fixture.seedOnce(() => seed(960)) })
 
-    // A query string cannot set the server-only parameter.
-    for (const query of ['page[size]=500', 'page[size]=500&pageSizeLimit=1000']) {
-      const response = await request(app).get(`/api/policy_tasks?${query}`)
-      assert.equal(response.statusCode, 200, query)
-      assert.equal(response.body.data.length, 100, query)
-      assert.equal(response.body.meta.pagination.pageSize, 100, query)
-      assert.equal(response.body.meta.pagination.hasMore, true, query)
-    }
+    it('checks a page linking 300 projects in one visibility query and hides the unreadable ones', async () => {
+      await seeded.ensure()
+      const { result, statements, policy } = await measure(() => readEveryRow({ pageSizeLimit: 1000 }))
+      assert.equal(policy['policy_projects:relationship-identifiers'], 1)
+      assert.ok(statements <= 4, `one 960-row page costs ${statements} statements`)
+      const projectOf = row => row.relationships.project.data
+      for (const row of result) {
+        const projectId = (Number(row.id) - 1) % PROJECTS + 1
+        if (projectId > VISIBLE_PROJECTS) assert.equal(projectOf(row), null, `task ${row.id} links hidden project ${projectId}`)
+        else assert.deepEqual(projectOf(row), { type: 'policy_projects', id: String(projectId) })
+      }
+      assert.equal(result.filter(row => projectOf(row) === null).length, 90)
+    })
+
+    it('keeps server calls without it and HTTP page sizes capped at queryMaxLimit', async () => {
+      await seeded.ensure()
+      const server = await fixture.api.resources.policy_tasks.query({ queryParams: { page: { size: 500 } } }, { ...viewer })
+      assert.equal(server.data.length, 100)
+      assert.equal(server.meta.pagination.pageSize, 100)
+      assert.equal(server.meta.pagination.hasMore, true)
+
+      // A query string cannot set the server-only parameter.
+      for (const query of ['page[size]=500', 'page[size]=500&pageSizeLimit=1000']) {
+        const response = await request(app).get(`/api/policy_tasks?${query}`)
+        assert.equal(response.statusCode, 200, query)
+        assert.equal(response.body.data.length, 100, query)
+        assert.equal(response.body.meta.pagination.pageSize, 100, query)
+        assert.equal(response.body.meta.pagination.hasMore, true, query)
+      }
+    })
   })
 })
 

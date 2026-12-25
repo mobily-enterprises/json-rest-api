@@ -35,7 +35,7 @@ for (const phase of ['beforeProcessing', 'finish', 'afterCommit']) {
         })
         assert.equal(await fixture.count('items'), phase === 'afterCommit' ? 1 : 0)
         if (failLogging) {
-          assert.ok(context.cleanupErrors.length >= 1)
+          assert.equal(context.cleanupErrors.length, 1)
           assert.ok(context.cleanupErrors.every(entry => entry.phase === 'logging' && entry.error === loggingError))
         }
       })

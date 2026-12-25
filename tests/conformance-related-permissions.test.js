@@ -1,4 +1,4 @@
-import { after, before, beforeEach, describe, it } from 'node:test'
+import { after, before, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import express from 'express'
 import fastify from 'fastify'
@@ -65,8 +65,10 @@ describe(`To-one related permission conformance (${storageMode.mode})`, () => {
   before(async () => {
     fixture = await createConformanceFixture({ createApi: createIdConformanceApi, tables })
     await installReadHooks(fixture.api)
+    // Every test reads, or writes inside a transaction it rolls back, so the
+    // rows are seeded once.
+    await seedRelated(fixture)
   })
-  beforeEach(async () => { await seedRelated(fixture) })
   after(async () => { await fixture?.close() })
 
   for (const [selection, queryParams] of Object.entries(queryOptions)) {
@@ -162,8 +164,9 @@ for (const connector of ['express', 'fastify']) {
         }
       })
       if (connector === 'fastify') await app.ready()
+      // Every test only reads, so the rows are seeded once.
+      await seedRelated(fixture)
     })
-    beforeEach(async () => { await seedRelated(fixture) })
     after(async () => {
       try { if (connector === 'fastify') await app?.close() } finally { await fixture?.close() }
     })

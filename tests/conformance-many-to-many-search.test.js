@@ -96,7 +96,7 @@ describe(`Many-to-many search (${storageMode.mode})`, () => {
     if (storageMode.mode === 'anyapi') {
       assert.equal((await fixture.api.resources.groups.query(params, { denyPivots: true })).data.length, 1)
     } else {
-      await assert.rejects(fixture.api.resources.groups.query(params, { denyPivots: true }), error => error instanceof RestApiResourceError)
+      await assert.rejects(fixture.api.resources.groups.query(params, { denyPivots: true }), error => error instanceof RestApiResourceError && error.subtype === 'forbidden' && error.message === 'Items denied')
     }
   })
 })

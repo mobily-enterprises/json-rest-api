@@ -210,20 +210,28 @@ describe(`Runtime customization and compiled cache ownership (${storageMode.mode
     for (const [key, contract] of contracts) assert.equal(schemaInfo.requestContractCache.get(key), contract, key)
   })
 
-  it('refreshes sort validation while retaining the unchanged storage adapter', async () => {
+  it('refreshes sort validation while retaining the unchanged storage adapter', async (t) => {
     const resource = fixture.api.resources.items
     const schemaInfo = resource.vars.schemaInfo
     const query = () => resource.query({ queryParams: { sort: ['amount'] } })
     assert.deepEqual((await query()).data.map(item => item.attributes.name), ['b', 'a'])
-    // Each set of sortable fields has its own query contract.
-    const hasQueryContract = fields => [...schemaInfo.requestContractCache.keys()].some(key => key.startsWith('query:') && key.endsWith(JSON.stringify(fields)))
+    // Each set of sortable fields compiles one query contract on first use, and reuses it after.
+    const compiled = t.mock.method(schemaInfo.requestContractCache, 'set')
+    const compilesDuring = async run => {
+      const before = compiled.mock.callCount()
+      await run()
+      return compiled.mock.callCount() - before
+    }
     const adapter = fixture.api.helpers.getStorageAdapter('items')
     resource.vars.sortableFields = ['name']
-    await assert.rejects(query(), { code: 'REST_API_VALIDATION' })
-    assert.ok(hasQueryContract(['name']))
+    assert.equal(await compilesDuring(() => assert.rejects(query(), { code: 'REST_API_VALIDATION' })), 1)
+    assert.equal(await compilesDuring(() => assert.rejects(query(), { code: 'REST_API_VALIDATION' })), 0)
+    // The fields the test started with, in another order: their contract is reused.
     resource.vars.sortableFields = ['amount', 'name']
-    assert.deepEqual((await query()).data.map(item => item.attributes.name), ['b', 'a'])
-    assert.ok(hasQueryContract(['amount', 'name']))
+    assert.equal(await compilesDuring(async () => assert.deepEqual((await query()).data.map(item => item.attributes.name), ['b', 'a'])), 0)
+    resource.vars.sortableFields = ['amount']
+    assert.equal(await compilesDuring(async () => assert.deepEqual((await query()).data.map(item => item.attributes.name), ['b', 'a'])), 1)
+    assert.equal(await compilesDuring(query), 0)
     assert.equal(fixture.api.helpers.getStorageAdapter('items'), adapter)
     assert.equal(resource.vars.schemaInfo, schemaInfo)
   })

@@ -464,7 +464,8 @@ function buildWriteDocumentContract (scopeName, schemaInfo, mode) {
 
   return {
     schema,
-    mode: mode === 'post' ? 'create' : mode === 'put' ? 'replace' : 'patch'
+    mode: mode === 'post' ? 'create' : mode === 'put' ? 'replace' : 'patch',
+    document: true
   }
 }
 
@@ -548,7 +549,8 @@ function buildRelationshipRouteBodyContract (operation) {
         cardinality: isPatch ? null : 'many'
       }
     }),
-    mode: 'replace'
+    mode: 'replace',
+    document: true
   }
 }
 
@@ -604,8 +606,13 @@ export function validateRequestContractOrThrow (contract, payload, message = 'Re
     return validatedObject
   }
 
+  // A document's members other than data are named document.<member>, so
+  // `{ "include": … }` is not read as the include query parameter.
+  const documentField = (/** @type {unknown} */ field) => contract.document && typeof field === 'string' && field.split('.')[0] !== 'data'
+    ? `document.${field}`
+    : field
   const violations = Object.values(errors).map((error) => ({
-    field: error.field,
+    field: documentField(error.field),
     rule: error.code || 'invalid_value',
     message: error.message
   }))
@@ -631,8 +638,11 @@ export function selectWriteInput (params) {
     }
     const unsupported = ['errors', 'included'].filter(key => Object.hasOwn(params.document, key))
     if (unsupported.length) {
-      throw new RestApiValidationError('Write documents do not support errors or included resources', {
-        fields: unsupported.map(key => `document.${key}`)
+      const message = 'Write documents do not support errors or included resources'
+      throw new RestApiValidationError(message, {
+        fields: unsupported.map(key => `document.${key}`),
+        // One per member, so each refusal names its own.
+        violations: unsupported.map(key => ({ field: `document.${key}`, rule: 'unsupported_member', message }))
       })
     }
   }

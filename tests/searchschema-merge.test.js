@@ -1,32 +1,30 @@
 import { describe, it, before, beforeEach, after } from 'node:test'
 import assert from 'node:assert/strict'
-import knexLib from 'knex'
 import {
   cleanTables,
+  refusedAt
 } from './helpers/test-utils.js'
 import { createSearchSchemaMergeApi } from './fixtures/api-configs.js'
 import { generateSearchSchemaFromSchema } from '../plugins/core/lib/querying-writing/schema-helpers.js'
 
-// Create Knex instance for tests - always use SQLite in-memory
-const knex = knexLib({
-  client: 'better-sqlite3',
-  connection: {
-    filename: ':memory:'
-  },
-  useNullAsDefault: true
-})
+import { createTestDatabase } from './helpers/test-database.js'
+import { storageMode } from './helpers/storage-mode.js'
+
+let database, knex
 
 describe('SearchSchema Merge Behavior', () => {
   let api
 
   before(async () => {
+    database = await createTestDatabase()
+    knex = database.knex
     // Create API instance once - NEVER in beforeEach
     api = await createSearchSchemaMergeApi(knex)
   })
 
   after(async () => {
     // Clean up - destroy connection
-    await knex.destroy()
+    try { await database?.close() } finally { storageMode.clearRegistry(knex) }
   })
 
   beforeEach(async () => {
@@ -49,14 +47,10 @@ describe('SearchSchema Merge Behavior', () => {
     assert.ok(searchSchema.structure, 'searchSchema should have structure')
 
     // Check that search:true fields were added
+    // Their default = operator is proved by the filtering test below
     assert.ok(searchSchema.structure.name, 'name field should be searchable')
-    assert.equal(searchSchema.structure.name.filterOperator || '=', '=', 'name should use default = operator')
-
     assert.ok(searchSchema.structure.description, 'description field should be searchable')
-    assert.equal(searchSchema.structure.description.filterOperator || '=', '=', 'description should use default = operator')
-
     assert.ok(searchSchema.structure.sku, 'sku field should be searchable')
-    assert.equal(searchSchema.structure.sku.filterOperator || '=', '=', 'sku should use default = operator')
 
     // Check that explicit searchSchema fields override search:true
     assert.ok(searchSchema.structure.price, 'price field should be searchable')
@@ -128,9 +122,41 @@ describe('SearchSchema Merge Behavior', () => {
           }
         })
       },
-      (error) => error?.code === 'REST_API_VALIDATION',
+      (error) => {
+        assert.equal(error?.code, 'REST_API_VALIDATION')
+        refusedAt('queryParams.filters.invalid_field', { rule: 'FIELD_NOT_ALLOWED' })(error)
+        assert.deepEqual(error.details?.violations?.map(({ field, rule }) => ({ field, rule })), [{ field: 'queryParams.filters.invalid_field', rule: 'FIELD_NOT_ALLOWED' }])
+        return true
+      },
       'Should reject fields that are not defined in searchSchema'
     )
+  })
+
+  it('filters by each merged search entry as its operator says', async () => {
+    const seeded = {}
+    for (const [key, attributes] of Object.entries({
+      widget: { name: 'Widget', description: 'Small part', price: 10, sku: 'W-1', status: 'active' },
+      widgetPro: { name: 'Widget Pro', description: 'Large part', price: 50, sku: 'W-2', status: 'inactive' },
+      gadget: { name: 'Gadget', description: 'Widget holder', price: 90, sku: 'G-1', status: 'archived' }
+    })) {
+      seeded[key] = (await api.resources.products.post({ document: { data: { type: 'products', attributes } } })).data.id
+    }
+    const ids = async filters => (await api.resources.products.query({ queryParams: { filters, sort: ['id'] } })).data.map(record => record.id)
+
+    // search: true fields take the default = operator
+    assert.deepEqual(await ids({ name: 'Widget' }), [seeded.widget])
+    assert.deepEqual(await ids({ description: 'Large part' }), [seeded.widgetPro])
+    assert.deepEqual(await ids({ sku: 'G-1' }), [seeded.gadget])
+    // searchSchema overrides price with between
+    assert.deepEqual(await ids({ price: [20, 90] }), [seeded.widgetPro, seeded.gadget])
+    // term matches like over name or description
+    assert.deepEqual(await ids({ term: 'Widget' }), [seeded.widget, seeded.widgetPro, seeded.gadget])
+    assert.deepEqual(await ids({ term: 'part' }), [seeded.widget, seeded.widgetPro])
+    // availability runs its own filter on status
+    assert.deepEqual(await ids({ availability: true }), [seeded.widget])
+    assert.deepEqual(await ids({ availability: false }), [seeded.widgetPro])
+    // status, searchable only through searchSchema, takes in
+    assert.deepEqual(await ids({ status: ['active', 'archived'] }), [seeded.widget, seeded.gadget])
   })
 
   it('should keep canonical belongsTo field keys searchable alongside relationship aliases', () => {

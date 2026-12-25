@@ -217,7 +217,8 @@ export function mapRestApiErrorToHttp (error) {
         status: '422',
         title: 'Validation Error',
         detail: error.message,
-        ...(error.details ? { source: error.details } : {})
+        // A JSON:API source names a pointer or parameter, never the error's own details.
+        ...violationSource(error.details?.fields?.[0])
       }]
     }
   } else if (error.code === 'REST_API_BULK_WRITE_UNSUPPORTED') {

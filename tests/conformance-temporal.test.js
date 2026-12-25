@@ -263,8 +263,15 @@ describe(`Shared temporal conformance (${storageMode.mode})`, () => {
           await assert.rejects(events[method]({
             ...(method === 'post' ? {} : { id: created.id }),
             format,
-            [format === 'plain' ? 'data' : 'document']: input(format, { name: 'Rejected', [field]: value })
-          }), { code: 'REST_API_VALIDATION' }, `${method} ${field}=${String(value)}`)
+            // A PUT names every stored field, so the stored day is not what it is refused for.
+            [format === 'plain' ? 'data' : 'document']: input(format, { name: 'Rejected', ...(method === 'put' ? { day: '2024-02-29' } : {}), [field]: value })
+          }), error => {
+            const label = `${method} ${field}=${String(value)}`
+            assert.equal(error.code, 'REST_API_VALIDATION', label)
+            // The violation names the field, under the input's own path.
+            assert.deepEqual(error.details?.violations?.map(violation => violation.field.split('.').at(-1)), [field], label)
+            return true
+          })
           assert.equal(await fixture.count('events'), 1)
           const kept = await events.get({ id: created.id, format: 'jsonapi' })
           assert.equal(kept.data.attributes.name, 'Keep')
@@ -278,7 +285,11 @@ describe(`Shared temporal conformance (${storageMode.mode})`, () => {
         for (const occurredAt of ['0000-01-01T00:00:00+01:00', '9999-12-31T23:59:59-01:00']) {
           await assert.rejects(events.post({
             format, returning, [format === 'plain' ? 'data' : 'document']: input(format, { name: 'Rejected', occurredAt })
-          }), { code: 'REST_API_VALIDATION' })
+          }), error => {
+            assert.equal(error.code, 'REST_API_VALIDATION')
+            assert.deepEqual(error.details?.violations?.map(violation => violation.field), ['data.attributes.occurredAt'])
+            return true
+          })
           assert.equal(await fixture.count('events'), 0)
         }
       }
@@ -394,38 +405,37 @@ describe(`Shared temporal conformance (${storageMode.mode})`, () => {
     })
   }
 
-  if (storageMode.mode === 'anyapi') {
-    it('rejects persisted calendar/time metadata that needs slot migration', async () => {
-      const registry = fixture.api.anyapi.registry
-      const descriptor = events.vars.schemaInfo.descriptor
-      const resource = await fixture.knex('any_resource_configs').where({ tenant_id: descriptor.tenant, resource: 'events' }).first()
-      for (const field of ['day', 'atTime']) {
-        const query = () => fixture.knex('any_field_configs').where({ resource_config_id: resource.id, field_name: field })
-        const original = await query().first()
-        try {
-          await query().update({ slot_type: 'date', slot_column: 'date_5', slot_index: 5 })
-          await assert.rejects(registry.getDescriptor(descriptor.tenant, 'events', { bypassCache: true }), /temporal storage migration required/)
-        } finally {
-          await query().update({ slot_type: original.slot_type, slot_column: original.slot_column, slot_index: original.slot_index })
-          registry.invalidateDescriptor(descriptor.tenant, 'events')
-        }
-        const restored = await registry.getDescriptor(descriptor.tenant, 'events')
-        assert.equal(restored.fields[field].slotType, 'string')
+  it('rejects persisted calendar/time metadata that needs slot migration', { skip: storageMode.mode !== 'anyapi' && 'canonical slot metadata exists only in canonical storage; covered by npm run test:anyapi' }, async () => {
+    const registry = fixture.api.anyapi.registry
+    const descriptor = events.vars.schemaInfo.descriptor
+    const resource = await fixture.knex('any_resource_configs').where({ tenant_id: descriptor.tenant, resource: 'events' }).first()
+    for (const field of ['day', 'atTime']) {
+      const query = () => fixture.knex('any_field_configs').where({ resource_config_id: resource.id, field_name: field })
+      const original = await query().first()
+      try {
+        await query().update({ slot_type: 'date', slot_column: 'date_5', slot_index: 5 })
+        await assert.rejects(registry.getDescriptor(descriptor.tenant, 'events', { bypassCache: true }), /temporal storage migration required/)
+      } finally {
+        await query().update({ slot_type: original.slot_type, slot_column: original.slot_column, slot_index: original.slot_index })
+        registry.invalidateDescriptor(descriptor.tenant, 'events')
       }
-    })
-
-    if (databaseClient !== 'better-sqlite3') {
-      it('rejects canonical timestamp columns that would discard fractional seconds', async () => {
-        try {
-          await fixture.knex.schema.alterTable('any_records', table => { table.dateTime('date_5', { precision: 0 }).alter() })
-          await assert.rejects(ensureAnyApiSchema(fixture.knex), /temporal storage migration required/)
-        } finally {
-          await fixture.knex.schema.alterTable('any_records', table => { table.dateTime('date_5', { precision: 6 }).alter() })
-        }
-        await ensureAnyApiSchema(fixture.knex)
-      })
+      const restored = await registry.getDescriptor(descriptor.tenant, 'events')
+      assert.equal(restored.fields[field].slotType, 'string')
     }
-  }
+  })
+
+  it('rejects canonical timestamp columns that would discard fractional seconds', {
+    skip: (storageMode.mode !== 'anyapi' && 'canonical timestamp columns exist only in canonical storage; covered by npm run test:databases:proven') ||
+      (databaseClient === 'better-sqlite3' && 'SQLite has no timestamp precision to alter; covered by npm run test:databases:proven')
+  }, async () => {
+    try {
+      await fixture.knex.schema.alterTable('any_records', table => { table.dateTime('date_5', { precision: 0 }).alter() })
+      await assert.rejects(ensureAnyApiSchema(fixture.knex), /temporal storage migration required/)
+    } finally {
+      await fixture.knex.schema.alterTable('any_records', table => { table.dateTime('date_5', { precision: 6 }).alter() })
+    }
+    await ensureAnyApiSchema(fixture.knex)
+  })
 
   for (const [field, raw, expected] of [
     ['occurredAt', '2024-02-29 23:59:59.123456', '2024-02-29T23:59:59.123456Z'],
@@ -604,7 +614,7 @@ describe(`Temporal write response completion (${storageMode.mode})`, () => {
   }
 })
 
-describe('Temporal driver and extension values', () => {
+describe('Temporal driver and extension values', storageMode.only('knex', 'a unit check with no storage'), () => {
   for (const [type, value, precision, expected] of [
     ['dateTime', new Date('2024-02-29T23:59:59.987Z'), 0, '2024-02-29T23:59:59Z'],
     ['dateTime', '2024-02-29T23:59:59.123456-00:30', 6, '2024-03-01T00:29:59.123456Z'],

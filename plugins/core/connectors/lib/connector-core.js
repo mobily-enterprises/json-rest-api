@@ -184,6 +184,11 @@ function asLostRace (error, target) {
   return error
 }
 
+/** @param {any} error */
+function isStaleSnapshot (error) {
+  return error?.transactionOutcome !== 'committed' && causeChain(error).some(current => current?.code === 'SQLITE_BUSY_SNAPSHOT')
+}
+
 export async function executeConnectorRoute ({
   api,
   httpValidators = false,
@@ -218,7 +223,7 @@ export async function executeConnectorRoute ({
   }
   let result
   if (conditionalWrite) {
-    result = await api.transaction(async transaction => {
+    const attempt = () => api.transaction(async transaction => {
       const readTransport = buildTransportData({ ...transportData.request, headers: cloneRequestHeaders(transportData.request.headers), method: 'GET', body: undefined })
       let readContext
       if (condition.wildcard) {
@@ -263,8 +268,14 @@ export async function executeConnectorRoute ({
       const result = await handler({ ...request, transaction, precondition })
       if (!preconditionPassed) throw new RestApiValidationError('Resource handler did not evaluate its HTTP precondition', { fields: ['headers.if-match'] })
       return result
-    }, { [serializableTransaction]: !condition.wildcard }).catch(error => {
-      throw condition.wildcard ? error : asLostRace(error, { resourceType: routeMeta.scopeName, resourceId: params.id })
+    }, { [serializableTransaction]: !condition.wildcard })
+    result = await attempt().catch(error => {
+      if (!condition.wildcard) throw asLostRace(error, { resourceType: routeMeta.scopeName, resourceId: params.id })
+      // A wildcard write needs only the current row. SQLite refuses a write from a transaction whose
+      // snapshot predates another connection's commit; the write starts again from the committed
+      // state, which is what a native database's write reads.
+      if (isStaleSnapshot(error)) return attempt()
+      throw error
     })
   } else {
     result = await handler(request)

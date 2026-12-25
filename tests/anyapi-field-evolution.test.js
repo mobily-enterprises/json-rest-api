@@ -3,15 +3,26 @@ import assert from 'node:assert/strict'
 import { createTestDatabase, databaseClient } from './helpers/test-database.js'
 import { cleanTables, createJsonApiDocument } from './helpers/test-utils.js'
 import { storageMode } from './helpers/storage-mode.js'
-import { createAnyApiFieldEvolutionApi } from './fixtures/api-configs.js'
+import { createAnyApiFieldEvolutionApi, emptyAnyApiTables } from './fixtures/api-configs.js'
+import { ensureAnyApiSchema } from '../plugins/core/lib/anyapi/schema-utils.js'
 import { applyDatabaseReadOptions } from '../plugins/core/lib/querying-writing/database-value-normalizers.js'
+
+// One database for the file: each case empties every AnyAPI table and starts its own server.
+let database
+before(async () => {
+  database = await createTestDatabase()
+  await ensureAnyApiSchema(database.knex)
+})
+after(async () => {
+  try { await database?.close() } finally { if (database) storageMode.clearRegistry(database.knex) }
+})
 
 function evolutionCase (name, run, options = {}) {
   describe(`AnyAPI field evolution (${databaseClient}, canonical storage): ${name}`, () => {
-    let database, fixture
+    let fixture
     before(async () => {
-      database = await createTestDatabase()
       const db = database.knex
+      await emptyAnyApiTables(db)
       const api = await createAnyApiFieldEvolutionApi(db, options)
       const registry = api.anyapi.registry
       fixture = {
@@ -30,9 +41,6 @@ function evolutionCase (name, run, options = {}) {
       }
     })
     beforeEach(async () => cleanTables(fixture.db, ['any_links', 'any_records'], { storage: 'knex' }))
-    after(async () => {
-      try { await database?.close() } finally { if (database) storageMode.clearRegistry(database.knex) }
-    })
     it(name, async () => run(fixture))
   })
 }
@@ -123,12 +131,12 @@ evolutionCase('rolls back a partially allocated batch and permits retry without 
 
 evolutionCase('rejects unknown map entries and existing fields before altering metadata', async ({ items, snapshot }) => {
   const before = await snapshot()
-  for (const params of [
-    { fields: { note: { type: 'string' } }, canonicalFieldsMap: { missing: 'string_3' } },
-    { fields: { name: { type: 'number' } } },
-    { fields: { id: { type: 'string' } } }
+  for (const [params, message] of [
+    [{ fields: { note: { type: 'string' } }, canonicalFieldsMap: { missing: 'string_3' } }, { message: 'canonicalFieldsMap contains unknown fields for addKnexFields: missing' }],
+    [{ fields: { name: { type: 'number' } } }, { message: "Field 'items.name' already exists" }],
+    [{ fields: { id: { type: 'string' } } }, { message: "Field 'items.id' already exists" }]
   ]) {
-    await assert.rejects(items.addKnexFields(params), /unknown fields|already exists/)
+    await assert.rejects(items.addKnexFields(params), message)
     assert.deepEqual(await snapshot(), before)
   }
 })
@@ -166,7 +174,8 @@ evolutionCase('rejects out-of-range canonical slots without changing persisted s
   const before = await snapshot()
   for (const canonicalField of ['string_0', 'string_11', 'string_01', 'rel_0_id', 'rel_6_id', 'rel_01_id']) {
     const definition = canonicalField.startsWith('rel') ? { type: 'id', belongsTo: 'groups', as: 'group' } : { type: 'string' }
-    await assert.rejects(registry.allocateField({ tenant: 'field_evolution', resource: 'items', fieldName: 'extra', definition, canonicalField }), /slot.*range|Invalid canonical|Invalid belongsTo/i)
+    const message = `${canonicalField.startsWith('rel') ? 'BelongsTo' : 'Canonical'} slot '${canonicalField}' is out of range`
+    await assert.rejects(registry.allocateField({ tenant: 'field_evolution', resource: 'items', fieldName: 'extra', definition, canonicalField }), { message })
     assert.deepEqual(await snapshot(), before)
   }
   await assert.rejects(registry.allocateField({
@@ -235,9 +244,9 @@ evolutionCase('keeps managed registry changes separate from published resource m
 })
 
 describe(`Published descriptors across tenant APIs (${databaseClient})`, () => {
-  let database, first, second
+  let first, second
   before(async () => {
-    database = await createTestDatabase()
+    await emptyAnyApiTables(database.knex)
     const fields = { groupId: { type: 'id', belongsTo: 'groups', as: 'group', nullable: true } }
     first = await createAnyApiFieldEvolutionApi(database.knex, {
       tenantId: 'first', fields, canonicalFieldsMap: { name: 'string_1', groupId: 'rel_1_id' }
@@ -253,9 +262,6 @@ describe(`Published descriptors across tenant APIs (${databaseClient})`, () => {
       await api.resources.items.post({ format: 'plain', data: { id: '1', name, group: '1' } })
       for (const resource of ['items', 'groups']) api.anyapi.registry.invalidateDescriptor(api.anyapi.tenantId, resource)
     }
-  })
-  after(async () => {
-    try { await database?.close() } finally { if (database) storageMode.clearRegistry(database.knex) }
   })
   for (const format of ['jsonapi', 'plain']) {
     it(`isolates overlapping resource IDs and different slot mappings (${format})`, async () => {

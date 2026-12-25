@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { createConformanceFixture } from './fixtures/conformance.js'
 import { createQueryConformanceApi, seedCanonicalLinkRows, seedStorageAdapterRecords } from './fixtures/api-configs.js'
 import { storageMode } from './helpers/storage-mode.js'
+import { causesOf } from './helpers/test-utils.js'
 
 const tables = { memberships: 'conformance_memberships', items: 'conformance_items', groups: 'conformance_groups' }
 const groupOptions = {
@@ -61,6 +62,22 @@ if (storageMode.mode === 'knex') {
       before(async () => {
         fixture = await createConformanceFixture({ createApi: createQueryConformanceApi, tables, apiOptions: { groupOptions, pivotOnDelete: rule } })
         if (fixture.knex.client.config.client === 'better-sqlite3') await fixture.knex.raw('PRAGMA foreign_keys = ON')
+        // Only a call that asks for it (context.vanish) loses its row, so the hook is
+        // registered once for every test.
+        await fixture.api.customize({
+          hooks: {
+            beforeDataCallDelete: {
+              functionName: 'member-deletion-vanish',
+              batch: true,
+              // As another writer's delete: under CASCADE the database removes the links itself.
+              handler: async ({ context }) => {
+                if (!context.vanish) return
+                if (rule === 'RESTRICT') await context.transaction('conformance_memberships').where('child_key', context.id).delete()
+                await context.transaction('conformance_items').where('id', context.id).delete()
+              }
+            }
+          }
+        })
       })
       beforeEach(async () => { await fixture.reset() })
       after(async () => { await fixture?.close() })
@@ -73,7 +90,8 @@ if (storageMode.mode === 'knex') {
         const sentinel = new Error('Rollback database probe')
         if (rule === 'RESTRICT') {
           await assert.rejects(fixture.knex('conformance_items').where('id', child.id).delete(), error => /foreign key/i.test(error.message))
-          await assert.rejects(fixture.api.resources.items.delete({ id: child.id }))
+          // The public delete is refused by the foreign key, not by any other failure.
+          await assert.rejects(fixture.api.resources.items.delete({ id: child.id }), error => causesOf(error).some(current => /foreign key/i.test(current.message)))
           assert.equal(await revision(), token)
           assert.equal(await fixture.count('items'), 1)
           assert.equal(await fixture.count('memberships'), 1)
@@ -92,26 +110,11 @@ if (storageMode.mode === 'knex') {
         }
       })
 
-      // Registers a hook, so it runs last.
       it('answers not found for a member whose row vanished before its delete, and advances no revision', async () => {
         const parent = await fixture.seed('groups', { name: 'Parent' })
         const child = await fixture.seed('items', { name: 'Child' }, { collections: { data: [{ type: 'groups', id: parent.id }] } })
         const revision = async () => (await fixture.api.resources.groups.get({ id: parent.id, format: 'plain' })).revision
         const token = await revision()
-        await fixture.api.customize({
-          hooks: {
-            beforeDataCallDelete: {
-              functionName: 'member-deletion-vanish',
-              batch: true,
-              // As another writer's delete: under CASCADE the database removes the links itself.
-              handler: async ({ context }) => {
-                if (!context.vanish) return
-                if (rule === 'RESTRICT') await context.transaction('conformance_memberships').where('child_key', context.id).delete()
-                await context.transaction('conformance_items').where('id', context.id).delete()
-              }
-            }
-          }
-        })
         await assert.rejects(fixture.api.resources.items.delete({ id: child.id }, { vanish: true }), error => {
           const cause = error.cause ?? error
           return cause.subtype === 'not_found' && cause.message === 'Resource not found'

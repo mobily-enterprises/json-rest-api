@@ -541,9 +541,9 @@ function resolveTableSchemaContext (schemaLike, options = {}) {
   }
 }
 
+// resolveTableSchemaContext has validated temporalPrecision.
 function timeColumnType (definition) {
   const precision = definition.temporalPrecision ?? 6
-  if (!Number.isInteger(precision) || precision < 0) throw new Error('Time column precision must be a non-negative integer.')
   return `time(${precision})`
 }
 
@@ -576,7 +576,8 @@ function mapTypeToKnex (table, columnName, definition, options = {}) {
       if (precision !== undefined && scale !== undefined) {
         return table.decimal(columnName, precision, scale)
       }
-      return table.float(columnName)
+      // A JavaScript number is a double; Knex's float is float(8,2) on MySQL and single precision on PostgreSQL.
+      return table.double(columnName)
 
     case 'integer':
       return unsigned === true ? table.integer(columnName).unsigned() : table.integer(columnName)
@@ -715,7 +716,7 @@ function buildColumnBuilderCode (columnName, definition, options = {}) {
         if (definition.precision !== undefined && definition.scale !== undefined) {
           line = `table.decimal(${quoteJsString(columnName)}, ${definition.precision}, ${definition.scale})`
         } else {
-          line = `table.float(${quoteJsString(columnName)})`
+          line = `table.double(${quoteJsString(columnName)})`
         }
         break
 

@@ -45,23 +45,28 @@ for (const direction of ['unpaired', 'forward', 'inverse']) {
       id: '100000', relationshipName, relationshipData: ids.map(identifier), transaction
     }, context)
     const rows = (transaction = fixture.knex) => transaction('any_links').orderBy('id')
-    beforeEach(async () => {
-      await fixture.reset()
-      await seed(ownerType, [{ id: '100000', name: 'Owner' }, { id: '100001', name: 'Other owner' }])
-      await seed(targetType, Array.from({ length: 206 }, (_, i) => ({ id: String(i + 1), name: `Target ${i + 1}` })))
-      await add(['1'])
-      const { id, ...row } = await fixture.knex('any_links').first()
-      template = row
-      targetColumn = row.left_resource === targetType ? 'left_id' : 'right_id'
-      await seedCanonicalLinkRows(fixture.knex, Array.from({ length: 500 }, (_, i) => ({ ...copy('1', i % 2 === 0), payload: JSON.stringify({ retained: i }) })))
+    // The tests share one seed; ensure() reseeds after a test that changed it, and a
+    // write the fixture does not see calls seeding.changed().
+    let seeding
+    before(() => {
+      seeding = fixture.seedOnce(async () => {
+        await seed(ownerType, [{ id: '100000', name: 'Owner' }, { id: '100001', name: 'Other owner' }])
+        await seed(targetType, Array.from({ length: 206 }, (_, i) => ({ id: String(i + 1), name: `Target ${i + 1}` })))
+        await add(['1'])
+        const { id, ...row } = await fixture.knex('any_links').first()
+        template = row
+        targetColumn = row.left_resource === targetType ? 'left_id' : 'right_id'
+        await seedCanonicalLinkRows(fixture.knex, Array.from({ length: 500 }, (_, i) => ({ ...copy('1', i % 2 === 0), payload: JSON.stringify({ retained: i }) })))
+      })
     })
+    beforeEach(async () => { await seeding.ensure() })
     after(async () => { await fixture?.close() })
     const measure = async operation => {
       const reads = []
       const capture = (result, query) => { if (Array.isArray(result) && isRead(query.sql)) reads.push({ rows: result.length, bindings: query.bindings.length }) }
       fixture.knex.on('query-response', capture)
       try { await operation() } finally { fixture.knex.off('query-response', capture) }
-      assert.ok(reads.length)
+      assert.ok(reads.length, 'no canonical link page read matched isRead: has its SELECT changed?')
       assert.ok(reads.every(read => read.rows <= 101 && read.bindings <= 216), JSON.stringify(reads))
       return reads
     }
@@ -85,37 +90,6 @@ for (const direction of ['unpaired', 'forward', 'inverse']) {
       } finally { await unit.rollback() }
       assert.deepEqual(await rows(), before)
     })
-
-    it('finds a retained target after duplicate pages and inserts only the missing target', async () => {
-      const other = { ...copy('1'), [targetColumn === 'left_id' ? 'right_id' : 'left_id']: '100001' }
-      await seedCanonicalLinkRows(fixture.knex, [{ ...copy('206', true), payload: '{"last":true}' }, other])
-      const before = await rows()
-      await measure(() => add(['1', '206', '205']))
-      const after = await rows()
-      assert.equal(after.length, before.length + 1)
-      assert.deepEqual(after.slice(0, before.length), before)
-      assert.equal(after.at(-1)[targetColumn], '205')
-    })
-
-    it('handles physical pages inside several requested-ID batches', async () => {
-      await seedCanonicalLinkRows(fixture.knex, Array.from({ length: 204 }, (_, i) => copy(String(i + 2), i % 2 === 0)))
-      const before = await rows()
-      await measure(() => add([...Array.from({ length: 205 }, (_, i) => String(i + 1)), '1', '205']))
-      assert.deepEqual(await rows(), before)
-    })
-
-    if (direction !== 'unpaired') {
-      it('repairs the first retained inverse marker without changing duplicate payloads', async () => {
-        const first = await fixture.knex('any_links').first()
-        await fixture.knex('any_links').where('id', first.id).update({ inverse_relationship: null })
-        const before = await rows()
-        await measure(() => add(['1']))
-        const after = await rows()
-        assert.equal(after[0].inverse_relationship, first.inverse_relationship)
-        assert.deepEqual({ ...after[0], inverse_relationship: null, updated_at: before[0].updated_at }, before[0])
-        assert.deepEqual(after.slice(1), before.slice(1))
-      })
-    }
 
     for (const borrowed of [false, true]) {
       it(`rejects a later read page after successful inserts with ${borrowed ? 'borrowed' : 'owned'} ownership`, async t => {
@@ -149,8 +123,43 @@ for (const direction of ['unpaired', 'forward', 'inverse']) {
       })
     }
 
+    it('finds a retained target after duplicate pages and inserts only the missing target', async () => {
+      seeding.changed()
+      const other = { ...copy('1'), [targetColumn === 'left_id' ? 'right_id' : 'left_id']: '100001' }
+      await seedCanonicalLinkRows(fixture.knex, [{ ...copy('206', true), payload: '{"last":true}' }, other])
+      const before = await rows()
+      await measure(() => add(['1', '206', '205']))
+      const after = await rows()
+      assert.equal(after.length, before.length + 1)
+      assert.deepEqual(after.slice(0, before.length), before)
+      assert.equal(after.at(-1)[targetColumn], '205')
+    })
+
+    it('handles physical pages inside several requested-ID batches', async () => {
+      seeding.changed()
+      await seedCanonicalLinkRows(fixture.knex, Array.from({ length: 204 }, (_, i) => copy(String(i + 2), i % 2 === 0)))
+      const before = await rows()
+      await measure(() => add([...Array.from({ length: 205 }, (_, i) => String(i + 1)), '1', '205']))
+      assert.deepEqual(await rows(), before)
+    })
+
+    if (direction !== 'unpaired') {
+      it('repairs the first retained inverse marker without changing duplicate payloads', async () => {
+        seeding.changed()
+        const first = await fixture.knex('any_links').first()
+        await fixture.knex('any_links').where('id', first.id).update({ inverse_relationship: null })
+        const before = await rows()
+        await measure(() => add(['1']))
+        const after = await rows()
+        assert.equal(after[0].inverse_relationship, first.inverse_relationship)
+        assert.deepEqual({ ...after[0], inverse_relationship: null, updated_at: before[0].updated_at }, before[0])
+        assert.deepEqual(after.slice(1), before.slice(1))
+      })
+    }
+
     if (databaseClient === 'mysql2') {
       it('resolves different stored spellings through database equality after paging', async () => {
+        seeding.changed()
         // Native fixtures use binary equality unless a case explicitly changes its columns.
         await fixture.knex.raw('ALTER TABLE ?? MODIFY ?? VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NULL', ['any_records', 'logical_id'])
         for (const column of ['left_id', 'right_id']) {

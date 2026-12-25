@@ -20,16 +20,16 @@ const utils = createStorageAdapterUtilities({})
 const unqualified: string = utils.translateColumn('users', 'id', null)
 void [options, inline, named, disabled, unqualified]
 
-// @ts-expect-error A policy must explicitly allow or deny after applying its predicate.
+// @ts-expect-error TS2322 A policy must explicitly allow or deny after applying its predicate.
 const missingDecision: RowPolicy = () => {}
-// @ts-expect-error A query builder is not an allow/deny decision.
+// @ts-expect-error TS2322 A query builder is not an allow/deny decision.
 const returnedQuery: RowPolicy = ({ query }) => query
-// @ts-expect-error Registry entries must be policies, not policy names.
+// @ts-expect-error TS2322 Registry entries must be policies, not policy names.
 const invalidRegistry: RowPolicyPluginOptions = { policies: { owner: 'owner' } }
-// @ts-expect-error True is a policy result, not resource policy configuration.
+// @ts-expect-error TS2322 True is a policy result, not resource policy configuration.
 const enabled: ResourceRowPolicy = true
 const invalidAlias: RowPolicy = ({ column }) => {
-  // @ts-expect-error Alias is a string or null for deliberately unqualified columns.
+  // @ts-expect-error TS2322 Alias is a string or null for deliberately unqualified columns.
   column('id', { alias: false })
   return true
 }

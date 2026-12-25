@@ -63,7 +63,11 @@ describe(`Large numeric identifier lists (${storageMode.mode})`, () => {
     const query = whereInIdentifiers(adapter.buildBaseQuery(), column, ids)
       .whereNot(column, '201').orderBy(adapter.translateColumn('name'), 'desc').limit(2)
     assert.deepEqual((await query).map(row => adapter.getFieldValue(row, 'name')), ['Group 33000', 'Group 00101'])
-    if (fixture.knex.client.config.client !== 'mysql2') assert.ok(query.toSQL().bindings.length <= 5)
+    // PostgreSQL and SQLite send the IDs as one array or JSON value; MySQL's text
+    // protocol has no bound-parameter limit, so it sends them as a plain IN list.
+    const bindings = query.toSQL().bindings.length
+    if (fixture.knex.client.config.client === 'mysql2') assert.ok(bindings <= new Set(ids).size + 5, `${bindings} bindings`)
+    else assert.ok(bindings <= 5, `${bindings} bindings`)
   })
 
   it('retains aliases, subqueries and a caller-owned transaction', async () => {
@@ -109,7 +113,8 @@ describe(`Large nested collection ID lists (${storageMode.mode})`, () => {
   before(async () => { fixture = await createFixture({ collectionInclude: { limit: null }, inverseMembership: true }) })
   beforeEach(async () => { await fixture.reset() })
   after(async () => { await fixture?.close() })
-  it('loads all parents through nested hasMany, hasOne, polymorphic and pivot queries', async () => {
+  // Time-limit exception: measured up to 23.4 s (SQLite AnyAPI on a 2-CPU test machine; 22.7 s on MariaDB AnyAPI); it seeds and reads 33,000 rows, the realistic size this proves.
+  it('loads all parents through nested hasMany, hasOne, polymorphic and pivot queries', { timeout: 60000 }, async () => {
     await seed(fixture, 'groups', [{ id: rootId, name: 'Parent' }])
     for (let offset = 0; offset < size; offset += 200) {
       const ids = Array.from({ length: Math.min(200, size - offset) }, (_, index) => String(offset + index + 1))

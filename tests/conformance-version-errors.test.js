@@ -50,8 +50,8 @@ describe(`Version conflict visibility (${storageMode.mode})`, () => {
 
   it('runs the observed success and commit hooks for an accepted conditional write', async () => {
     await fixture.api.resources.items.patch({ id: item.id, expectedVersion: item.attributes.revision, format: 'plain', data: { name: 'Accepted' } })
-    assert.ok(successfulWrites.includes('patch'))
-    assert.ok(commits.includes('patch'))
+    assert.deepEqual(successfulWrites, ['patch'])
+    assert.deepEqual(commits, ['patch'])
   })
 
   for (const method of ['patch', 'put', 'delete', 'postRelationship', 'patchRelationship', 'deleteRelationship']) {

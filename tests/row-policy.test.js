@@ -7,18 +7,17 @@ import {
   createJsonApiDocument,
   createRelationship,
   resourceIdentifier,
-  validateJsonApiStructure
+  validateJsonApiStructure,
+  refusalOf
 } from './helpers/test-utils.js'
 import { createLatePolicyPluginApi, createRowPolicyApi } from './fixtures/api-configs.js'
 import { createStorageAdapterUtilities } from '../plugins/core/lib/querying/storage-adapter-utils.js'
 
-const knex = knexLib({
-  client: 'better-sqlite3',
-  connection: {
-    filename: ':memory:'
-  },
-  useNullAsDefault: true
-})
+import { createTestDatabase } from './helpers/test-database.js'
+import { storageMode } from './helpers/storage-mode.js'
+import { RestApiResourceError } from '../lib/rest-api-errors.js'
+
+let database, knex
 
 let api
 const policyEvents = []
@@ -93,13 +92,15 @@ describe('RowPolicy Plugin', () => {
   })
 
   before(async () => {
+    database = await createTestDatabase()
+    knex = database.knex
     api = await createRowPolicyApi(knex, {
       onPolicy: (event) => policyEvents.push(event)
     })
   })
 
   after(async () => {
-    await knex.destroy()
+    try { await database?.close() } finally { storageMode.clearRegistry(knex) }
   })
 
   beforeEach(async () => {
@@ -327,8 +328,15 @@ describe('RowPolicy Plugin', () => {
         projectId: hiddenProject.data.id,
         context: groupContext('group-a')
       }),
-      (error) => error.code === 'REST_API_RESOURCE' || error.code === 'REST_API_VALIDATION'
+      (error) => {
+        // The target's row policy hides group B's project, so it reads as missing
+        const refusal = refusalOf(error, RestApiResourceError)
+        assert.deepEqual({ code: refusal?.code, subtype: refusal?.subtype, message: refusal?.message },
+          { code: 'REST_API_RESOURCE', subtype: 'not_found', message: `Cannot create relationship to non-existent policy_projects with id ${hiddenProject.data.id}` })
+        return true
+      }
     )
+    assert.equal(await countRecords(knex, 'row_policy_tasks'), 0, 'The refused task is not stored')
 
     assert(policyEvents.some((event) => event.queryPurpose === 'relationship-validation'))
   })

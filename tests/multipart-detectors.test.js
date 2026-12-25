@@ -2,12 +2,12 @@ import { before, beforeEach, after, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer, request as httpRequest } from 'node:http'
 import { once } from 'node:events'
-import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import request from 'supertest'
 import { createBusboyDetector } from '../plugins/core/connectors/lib/busboy-detector.js'
-import { createFormidableDetector } from '../plugins/core/connectors/lib/formidable-detector.js'
+import { createFormidableDetector, formidableFileSystem } from '../plugins/core/connectors/lib/formidable-detector.js'
 import { multipartBody, waitForPartialUpload } from './helpers/multipart.js'
 
 for (const parser of ['busboy', 'formidable']) {
@@ -93,6 +93,13 @@ for (const parser of ['busboy', 'formidable']) {
       assert.deepEqual(await readdir(directory), ['unrelated'])
     })
 
+    it('rejects a text part without a name', async () => {
+      assert.equal((await send([{ name: '', data: 'x' }])).status, 400)
+      assert.equal(error.code, 'REST_API_PAYLOAD')
+      assert.equal(error.message, 'Multipart fields must have a name')
+      assert.equal(result, undefined)
+    })
+
     it('rejects repeated file fields without keeping a first or last file', async () => {
       assert.equal((await send([file(), file()])).status, 400)
       assert.equal(error.code, 'REST_API_PAYLOAD')
@@ -138,6 +145,28 @@ for (const parser of ['busboy', 'formidable']) {
         assert.deepEqual(await readdir(directory), ['unrelated'])
       }
     })
+
+    if (parser === 'formidable') {
+      it('reports a temp-directory removal that fails, alone or beside the parse failure', async () => {
+        const refused = Object.assign(new Error('removal refused'), { code: 'EBUSY' })
+        const removals = []
+        // The real file system, except that removing the request's directory fails.
+        options = { [formidableFileSystem]: { mkdir, mkdtemp, readFile, rm: async target => { removals.push(target); throw refused } } }
+        try {
+          assert.equal((await send([{ name: 'title', data: 'Kept' }])).status, 500)
+          assert.equal(error, refused)
+          assert.equal(result, undefined)
+          assert.equal((await send([{ name: '', data: 'x' }])).status, 400)
+          assert.equal(error.message, 'Multipart fields must have a name')
+          assert.equal(error.cleanupError, refused)
+          assert.equal(removals.length, 2)
+          assert.ok(removals.every(target => path.dirname(target) === directory && path.basename(target).startsWith('json-rest-upload-')), JSON.stringify(removals))
+        } finally {
+          for (const target of removals) await rm(target, { recursive: true, force: true })
+        }
+        assert.deepEqual(await readdir(directory), ['unrelated'])
+      })
+    }
 
     it('settles an aborted real HTTP upload and removes partial temp files', { timeout: 5000 }, async () => {
       const controller = new AbortController()

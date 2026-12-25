@@ -4,7 +4,10 @@ import { RestApiValidationError } from '../lib/rest-api-errors.js'
 import { createAnyApiFieldEvolutionApi } from './fixtures/api-configs.js'
 import { createConformanceFixture } from './fixtures/conformance.js'
 import { assertWriteFailure, cleanTables } from './helpers/test-utils.js'
-import { databaseClient } from './helpers/test-database.js'
+import { createTestDatabase, databaseClient } from './helpers/test-database.js'
+import { storageMode } from './helpers/storage-mode.js'
+import { AnyapiRegistry } from '../plugins/core/lib/anyapi/anyapi-registry.js'
+import { readSlotPools } from '../plugins/core/lib/anyapi/schema-utils.js'
 import { abortTransactionBeforeCommit, interceptTransactionCompletion } from './helpers/transaction-completion.js'
 
 const tenant = 'field_evolution'
@@ -394,4 +397,81 @@ describe(`AnyAPI registry failures (${databaseClient}, canonical storage)`, () =
       })
     }
   }
+
+  it('keeps the most recently used descriptors when the cache is full', async () => {
+    const lru = new AnyapiRegistry({ knex: fixture.knex, cacheSize: 2 })
+    const key = resource => JSON.stringify([tenant, resource])
+    for (const resource of ['lru_a', 'lru_b']) await lru.registerResource({ tenant, resource, schema })
+    await lru.getDescriptor(tenant, 'lru_a')
+    await lru.registerResource({ tenant, resource: 'lru_c', schema })
+    assert.deepEqual([...lru.cache.keys()], [key('lru_a'), key('lru_c')])
+    const configReads = async resource => {
+      let count = 0
+      const listener = ({ sql }) => { if (/any_resource_configs/.test(sql)) count++ }
+      fixture.knex.on('query', listener)
+      try { await lru.getDescriptor(tenant, resource) } finally { fixture.knex.off('query', listener) }
+      return count
+    }
+    assert.equal(await configReads('lru_a'), 0)
+    assert.ok(await configReads('lru_b') > 0, 'The least recently used descriptor was evicted')
+  })
+
+  it('refuses registration maps that name non-stored fields or wrong slots, changing nothing', async () => {
+    const before = await snapshot()
+    const register = (fields, canonicalFieldMap) => registry.registerResource({ tenant, resource: 'mapped', schema: { ...schema, ...fields }, ...(canonicalFieldMap ? { canonicalFieldMap } : {}) })
+    const cases = [
+      [{ total: { type: 'number', computed: true } }, { name: 'string_1', total: 'number_1' }, "canonicalFieldsMap should not include computed field 'total'"],
+      [{ shown: { type: 'string', virtual: true } }, { name: 'string_1', shown: 'string_2' }, "canonicalFieldsMap should not include virtual field 'shown'"],
+      [{ groupId: extra }, { name: 'string_1', groupId: {} }, "canonicalFieldsMap for belongsTo field 'groupId' requires idSlot"],
+      [{}, { name: {} }, "canonicalFieldsMap for field 'name' must provide a slot column"],
+      [{}, { name: 'number_1' }, /^Canonical slot 'number_1' does not match expected type 'string' for field /],
+      [{ odd: { type: 'weird' } }, null, "Unsupported field type 'weird'"],
+      [{ subject: { belongsToPolymorphic: { types: ['groups'], typeField: 'subject_type', idField: 'subject_id' } } }, { name: 'string_1', subject: 'string_2' },
+        "canonicalFieldsMap should not include polymorphic field 'subject'"]
+    ]
+    for (const [fields, map, message] of cases) {
+      await assert.rejects(register(fields, map), error => {
+        const failure = typeof message === 'string' ? error.message === message : message.test(error.message)
+        assert.ok(failure, `${JSON.stringify(map)}: ${error.message}`)
+        return true
+      })
+      assert.deepEqual(await snapshot(), before)
+    }
+  })
+
+  it('refuses direct registry calls missing what they need', async () => {
+    assert.throws(() => new AnyapiRegistry({}), { message: 'AnyapiRegistry requires a knex instance' })
+    for (const cacheSize of [0, 1.5, '2']) {
+      assert.throws(() => new AnyapiRegistry({ knex: fixture.knex, cacheSize }), { message: 'AnyapiRegistry cacheSize must be a positive integer' })
+    }
+    const before = await snapshot()
+    const refusals = [
+      [() => registry.registerResource({ resource: 'r', schema }), 'AnyapiRegistry.registerResource requires a tenant string'],
+      [() => registry.registerResource({ tenant, resource: 7, schema }), 'AnyapiRegistry.registerResource requires a resource string'],
+      [() => registry.registerResource({ tenant, resource: 'r' }), 'AnyapiRegistry.registerResource requires a schema object'],
+      [() => registry.allocateField({ tenant, resource: 'items', fieldName: 'note' }), 'allocateField requires tenant, resource, fieldName, and definition'],
+      [() => registry.allocateFields({ tenant, resource: 'items', fields: {} }), 'allocateFields requires tenant, resource, and fields'],
+      [() => registry.allocateFields({ tenant, resource: 'items', fields: { note: {} } }), 'allocateFields requires a definition for each field'],
+      [() => registry.retireFields({ tenant, resource: 'items', fields: ['missing'] }), "Field 'items.missing' has no stored slot to retire"]
+    ]
+    for (const [call, message] of refusals) {
+      await assert.rejects(call(), error => {
+        assert.equal(error.message, message)
+        return true
+      })
+    }
+    await registry.allocateField({ tenant, resource: 'items', fieldName: 'groupId', definition: extra })
+    await assert.rejects(registry.retireFields({ tenant, resource: 'items', fields: ['groupId'] }), { message: "Field 'items.groupId' is a relationship and cannot be retired" })
+    assert.deepEqual((await snapshot()).any_resource_configs.map(row => row.resource), before.any_resource_configs.map(row => row.resource))
+    await assert.rejects(fixture.api.resources.items.alterKnexFields({ fields: { name: { type: 'string' } } }), { message: 'alterKnexFields is not supported by AnyAPI Knex plugin yet' })
+  })
+
+  it('refuses to read slots before the AnyAPI tables exist', async () => {
+    const empty = await createTestDatabase()
+    try {
+      await assert.rejects(readSlotPools(empty.knex), { message: 'AnyAPI storage tables are missing; run ensureAnyApiSchema in a migration' })
+    } finally {
+      try { await empty.close() } finally { storageMode.clearRegistry(empty.knex) }
+    }
+  })
 })

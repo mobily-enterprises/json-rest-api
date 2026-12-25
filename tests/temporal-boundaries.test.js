@@ -1,14 +1,15 @@
 import { after, before, beforeEach, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { applyFieldSetters, handleRecordReturnAfterWrite } from '../plugins/core/rest-api-plugin-methods/common.js'
-import knexLib from 'knex'
 import { createTemporalBoundaryApi } from './fixtures/api-configs.js'
 import { cleanTables, createJsonApiDocument } from './helpers/test-utils.js'
+import { createTestDatabase } from './helpers/test-database.js'
 import { mapRestApiErrorToHttp } from '../plugins/core/connectors/lib/transport-http-helpers.js'
 import { normalizeAttributes, normalizeRecordAttributes } from '../plugins/core/lib/querying-writing/database-value-normalizers.js'
 import { RestApiTemporalDataError } from '../lib/rest-api-errors.js'
 
-const knex = knexLib({ client: 'better-sqlite3', connection: { filename: ':memory:' }, useNullAsDefault: true })
+let database
+let knex
 let api
 let finishValue
 const document = (attributes = {}) => createJsonApiDocument('events', { name: 'Event', ...attributes })
@@ -20,6 +21,8 @@ const assertValidationError = (error) => {
 
 describe('Temporal storage and response boundaries', () => {
   before(async () => {
+    database = await createTestDatabase()
+    knex = database.knex
     api = await createTemporalBoundaryApi(knex)
     const handler = async ({ context }) => {
       if (finishValue === undefined || context.scopeName !== 'events') return
@@ -36,7 +39,7 @@ describe('Temporal storage and response boundaries', () => {
       }
     })
   })
-  after(async () => { await knex.destroy() })
+  after(async () => { await database?.close() })
   beforeEach(async () => {
     finishValue = undefined
     await cleanTables(knex, ['temporal_events', 'temporal_people'])
@@ -111,7 +114,7 @@ describe('Temporal storage and response boundaries', () => {
     }
   })
 
-  it('normalizes nested simplified to-many and polymorphic resources without changing ordinary objects', () => {
+  it('normalizes nested plain to-many and polymorphic resources without changing ordinary objects', () => {
     const date = new Date('2026-09-08T11:22:33.987Z')
     const child = { id: 'child', producedAt: date }
     const payload = {
@@ -194,9 +197,10 @@ describe('Temporal storage and response boundaries', () => {
     })
   }
 
-  for (const simplified of [false, true]) {
+  for (const format of ['jsonapi', 'plain']) {
+    const plain = format === 'plain'
     for (const method of ['post', 'put', 'patch']) {
-      it(`normalizes ${method} finish values and included resources with simplified=${simplified}`, async () => {
+      it(`normalizes ${method} finish values and included resources in format ${format}`, async () => {
         const person = await api.resources.people.post({ document: createJsonApiDocument('people', { name: 'Person' }) })
         const inputRecord = document()
         inputRecord.data.relationships = { person: { data: { type: 'people', id: person.data.id } } }
@@ -205,17 +209,17 @@ describe('Temporal storage and response boundaries', () => {
         finishValue = new Date('2026-09-08T11:22:33.987Z')
         const result = await api.resources.events[method]({
           ...(created ? { id: created.data.id } : {}),
-          [simplified ? 'data' : 'document']: simplified ? { ...inputRecord.data.attributes, person: person.data.id } : inputRecord,
+          [plain ? 'data' : 'document']: plain ? { ...inputRecord.data.attributes, person: person.data.id } : inputRecord,
           queryParams: { include: ['person'] },
-          format: (simplified) ? 'plain' : 'jsonapi'
+          format
         })
-        assert.equal((simplified ? result : result.data.attributes).producedAt, '2026-09-08T11:22:33Z')
-        assert.equal((simplified ? result.person : result.included[0].attributes).producedAt, '2026-09-08T11:22:33Z')
+        assert.equal((plain ? result : result.data.attributes).producedAt, '2026-09-08T11:22:33Z')
+        assert.equal((plain ? result.person : result.included[0].attributes).producedAt, '2026-09-08T11:22:33Z')
       })
     }
-    it(`rejects invalid finish values with simplified=${simplified}`, async () => {
+    it(`rejects invalid finish values in format ${format}`, async () => {
       finishValue = 'not-a-date'
-      await assert.rejects(api.resources.events.post({ [simplified ? 'data' : 'document']: simplified ? { name: 'Event' } : document(), format: simplified ? 'plain' : 'jsonapi' }), (error) => {
+      await assert.rejects(api.resources.events.post({ [plain ? 'data' : 'document']: plain ? { name: 'Event' } : document(), format }), (error) => {
         assert.equal(error.code, 'REST_API_TEMPORAL_DATA_INVALID')
         assert.equal(mapRestApiErrorToHttp(error).status, 500)
         return true

@@ -1,6 +1,5 @@
 import { describe, it, before, after, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
-import knexLib from 'knex'
 import {
   cleanTables,
   countRecords,
@@ -9,14 +8,10 @@ import {
   resourceIdentifier
 } from './helpers/test-utils.js'
 import { createBasicApi } from './fixtures/api-configs.js'
+import { createTestDatabase } from './helpers/test-database.js'
 
-const knex = knexLib({
-  client: 'better-sqlite3',
-  connection: {
-    filename: ':memory:'
-  },
-  useNullAsDefault: true
-})
+let database
+let knex
 
 let api
 let afterCommitFailureMethod = null
@@ -24,6 +19,8 @@ const rollbackEvents = []
 
 describe('Post-commit hook failure semantics', () => {
   before(async () => {
+    database = await createTestDatabase()
+    knex = database.knex
     api = await createBasicApi(knex, {
       apiName: 'post-commit-hook-test',
       tablePrefix: 'post_commit'
@@ -50,7 +47,7 @@ describe('Post-commit hook failure semantics', () => {
   })
 
   after(async () => {
-    await knex.destroy()
+    await database?.close()
   })
 
   beforeEach(async () => {

@@ -201,8 +201,8 @@ delete transaction. These two rules are tested on SQLite, PostgreSQL and MariaDB
 ## Verification
 
 The executable example and allocation/restart workflow run six checks in each
-storage mode on every database `npm run test:databases` selects (SQLite,
-PostgreSQL and MariaDB proven; MySQL in CI).
+storage mode on SQLite (`npm test` and `npm run test:anyapi`), on PostgreSQL and
+MariaDB (`npm run test:databases:proven`), and on MySQL in CI's MySQL job.
 Tests cover 103 rows across multiple pages, distinct initialization tokens,
 preservation of existing tokens, retry, rollback after late invalid data,
 caller-owned rollback, filtered records, overlapping canonical tenants/resources,

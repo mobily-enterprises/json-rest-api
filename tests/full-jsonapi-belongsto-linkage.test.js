@@ -1,36 +1,33 @@
 import { after, before, beforeEach, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import knexLib from 'knex'
 import { createCamelCaseBelongsToApi } from './fixtures/api-configs.js'
 import {
   createJsonApiDocument,
   createRelationship,
   resourceIdentifier,
-  assertResourceRelationship
+  assertResourceRelationship,
+  cleanTables
 } from './helpers/test-utils.js'
+import { createTestDatabase } from './helpers/test-database.js'
 
-const knex = knexLib({
-  client: 'better-sqlite3',
-  connection: {
-    filename: ':memory:'
-  },
-  useNullAsDefault: true
-})
+let database
+let knex
 
 let api
 
 describe('Full JSON:API belongsTo linkage', () => {
   before(async () => {
+    database = await createTestDatabase()
+    knex = database.knex
     api = await createCamelCaseBelongsToApi(knex)
   })
 
   after(async () => {
-    await knex.destroy()
+    await database?.close()
   })
 
   beforeEach(async () => {
-    await knex('camel_fk_publishers').delete()
-    await knex('camel_fk_countries').delete()
+    await cleanTables(knex, ['camel_fk_publishers', 'camel_fk_countries'])
   })
 
   const createCountry = async () => {

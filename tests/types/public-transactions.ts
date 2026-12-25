@@ -20,21 +20,21 @@ const result: number = await api.transaction(async transaction => {
 const synchronous: string = await api.transaction(() => 'result')
 void [result, synchronous]
 
-// @ts-expect-error Raw Knex transactions cannot own library writes.
+// @ts-expect-error TS2322 Raw Knex transactions cannot own library writes.
 await items.patch({ id: '1', data: { name: 'Changed' }, transaction: raw })
-// @ts-expect-error The same ownership rule applies to deletion.
+// @ts-expect-error TS2322 The same ownership rule applies to deletion.
 await items.delete({ id: '1', transaction: raw })
-// @ts-expect-error Relationship writes also require a managed owner.
+// @ts-expect-error TS2322 Relationship writes also require a managed owner.
 await relationships.postRelationship({ id: '1', relationshipName: 'children', relationshipData: [], transaction: raw })
-// @ts-expect-error Many-row writes cannot borrow an unmanaged transaction.
+// @ts-expect-error TS2322 Many-row writes cannot borrow an unmanaged transaction.
 await items.deleteMany({ ids: ['1'], transaction: raw })
 await api.transaction(async transaction => {
-  // @ts-expect-error Completion belongs to the library.
+  // @ts-expect-error TS2349 Completion belongs to the library.
   await transaction.commit()
-  // @ts-expect-error Throw from the callback to roll back.
+  // @ts-expect-error TS2349 Throw from the callback to roll back.
   await transaction.rollback()
-  // @ts-expect-error Child savepoints are not supported for managed writes.
+  // @ts-expect-error TS2349 Child savepoints are not supported for managed writes.
   await transaction.savepoint()
 })
-// @ts-expect-error The transaction method takes a callback, not an options object.
+// @ts-expect-error TS2353 The transaction method takes a callback, not an options object.
 await api.transaction({ callback: () => 42 })

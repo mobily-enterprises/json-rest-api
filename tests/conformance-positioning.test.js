@@ -169,6 +169,8 @@ describe(`Positioning transaction coordination (${databaseClient}, ${storageMode
       calculated = context => { if (context.racer === 'second') secondCalculated = true }
       pending = secondOperation(second.transaction, { racer: 'second' }).then(value => ({ value }), error => ({ error }))
       await started.promise
+      // The one fixed wait that stays: a window in which the second writer, already
+      // inside its operation, must not allocate while the first transaction is open.
       await delay(30)
       assert.equal(secondCalculated, false, 'The second connection must not allocate before the first transaction finishes')
       if (rollback) await first.rollback()

@@ -291,7 +291,7 @@ if (storageMode.isAnyApi()) {
   })
 }
 
-describe('Relationship validation with database ID equality', () => {
+describe('Relationship validation with database ID equality', storageMode.only('knex', 'pins table storage'), () => {
   let fixture
   before(async () => {
     fixture = await createConformanceFixture({ storage: 'knex', createApi: createIdConformanceApi, tables, apiOptions: { idType: 'string', idCaseInsensitive: true } })

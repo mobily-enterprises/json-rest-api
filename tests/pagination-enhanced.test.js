@@ -1,6 +1,5 @@
-import { describe, it, before, after, beforeEach } from 'node:test'
+import { describe, it, before, after } from 'node:test'
 import assert from 'node:assert/strict'
-import knexLib from 'knex'
 import {
   validateJsonApiStructure,
   cleanTables,
@@ -11,17 +10,25 @@ import {
 import { createPaginationApi } from './fixtures/api-configs.js'
 import { parseJsonApiQuery } from '../plugins/core/lib/querying-writing/connectors-query-parser.js'
 
-// Create Knex instance for tests
-const knex = knexLib({
-  client: 'better-sqlite3',
-  connection: {
-    filename: ':memory:'
-  },
-  useNullAsDefault: true
-})
+import { createTestDatabase } from './helpers/test-database.js'
+import { storageMode } from './helpers/storage-mode.js'
+
+let database, knex
 
 // API instance that persists across tests
 let api
+
+// Each block's tests only read, so its rows are seeded once, in one many-row write.
+const seedBooks = (countryId, count, title) => api.resources.books.postMany({
+  document: {
+    data: Array.from({ length: count }, (_, index) => ({
+      type: 'books',
+      attributes: { title: title(index + 1) },
+      relationships: { country: createRelationship(resourceIdentifier('countries', countryId)) }
+    }))
+  },
+  format: 'jsonapi'
+})
 
 const parseLinkQuery = (link) => {
   const url = new URL(link, 'https://example.test')
@@ -30,19 +37,21 @@ const parseLinkQuery = (link) => {
 
 describe('Enhanced Pagination Features', () => {
   before(async () => {
+    database = await createTestDatabase()
+    knex = database.knex
     // Initialize API once with pagination features
     api = await createPaginationApi(knex)
   })
 
   after(async () => {
     // Close database connection
-    await knex.destroy()
+    try { await database?.close() } finally { storageMode.clearRegistry(knex) }
   })
 
   describe('Self Links', () => {
     let countryId
 
-    beforeEach(async () => {
+    before(async () => {
       await cleanTables(knex, [
         'pagination_countries', 'pagination_publishers', 'pagination_books'
       ])
@@ -56,16 +65,7 @@ describe('Enhanced Pagination Features', () => {
       countryId = countryResult.data.id
 
       // Create some books
-      for (let i = 1; i <= 3; i++) {
-        const doc = createJsonApiDocument('books',
-          { title: `Book ${i}` },
-          { country: createRelationship(resourceIdentifier('countries', countryResult.data.id)) }
-        )
-        await api.resources.books.post({
-          document: doc,
-          format: 'jsonapi'
-        })
-      }
+      await seedBooks(countryResult.data.id, 3, i => `Book ${i}`)
     })
 
     it('should add self links to individual resources', async () => {
@@ -95,8 +95,7 @@ describe('Enhanced Pagination Features', () => {
       // Check individual resource links
       result.data.forEach(book => {
         assert(book.links, 'Each resource should have links')
-        assert(book.links.self, 'Each resource should have self link')
-        assert(book.links.self.startsWith('/books/'))
+        assert.equal(book.links.self, `/books/${book.id}`, 'Each resource should have a relative self link')
       })
 
       // Check top-level links
@@ -115,30 +114,8 @@ describe('Enhanced Pagination Features', () => {
       validateJsonApiStructure(result, true)
       assert(result.included, 'Should have included resources')
 
-      result.included.forEach(resource => {
-        assert(resource.links, 'Included resource should have links')
-        assert(resource.links.self, 'Included resource should have self link')
-        assert(resource.links.self.startsWith('/'))
-      })
-    })
-
-    it('should add relative self links when no URL prefix configured', async () => {
-      // URLs are now always relative unless overridden via context
-      const result = await api.resources.books.query({
-        queryParams: {},
-        format: 'jsonapi'
-      })
-
-      validateJsonApiStructure(result, true)
-
-      // Links should be present and relative
-      result.data.forEach(book => {
-        assert(book.links, 'Resources should have links')
-        assert(book.links.self, 'Each resource should have self link')
-        assert(book.links.self.startsWith('/books/'), 'Self link should be relative')
-      })
-      assert(result.links, 'Response should have top-level links')
-      assert(result.links.self.startsWith('/books'), 'Top-level self link should be relative')
+      assert.deepEqual(result.included.map(resource => resource.links?.self), [`/countries/${countryId}`],
+        'The one included country should have its self link')
     })
 
     it('should serialize collection self-link query parameters in JSON:API form', async () => {
@@ -175,7 +152,7 @@ describe('Enhanced Pagination Features', () => {
   })
 
   describe('Pagination Metadata', () => {
-    beforeEach(async () => {
+    before(async () => {
       await cleanTables(knex, [
         'pagination_countries', 'pagination_publishers', 'pagination_books'
       ])
@@ -188,16 +165,7 @@ describe('Enhanced Pagination Features', () => {
       })
 
       // Create 10 books for pagination testing
-      for (let i = 1; i <= 10; i++) {
-        const doc = createJsonApiDocument('books',
-          { title: `Book ${String(i).padStart(2, '0')}` },
-          { country: createRelationship(resourceIdentifier('countries', countryResult.data.id)) }
-        )
-        await api.resources.books.post({
-          document: doc,
-          format: 'jsonapi'
-        })
-      }
+      await seedBooks(countryResult.data.id, 10, i => `Book ${String(i).padStart(2, '0')}`)
     })
 
     it('should include pagination metadata in response', async () => {
@@ -263,8 +231,8 @@ describe('Enhanced Pagination Features', () => {
         format: 'jsonapi'
       })
 
-      assert(result.links.first)
-      assert(result.links.next)
+      assert.deepEqual(parseLinkQuery(result.links.first).page, { number: 1, size: 3 })
+      assert.deepEqual(parseLinkQuery(result.links.next).page, { number: 2, size: 3 })
       assert(!result.links.prev, 'First page should not have prev link')
     })
 
@@ -276,8 +244,8 @@ describe('Enhanced Pagination Features', () => {
         format: 'jsonapi'
       })
 
-      assert(result.links.first)
-      assert(result.links.prev)
+      assert.deepEqual(parseLinkQuery(result.links.first).page, { number: 1, size: 3 })
+      assert.deepEqual(parseLinkQuery(result.links.prev).page, { number: 3, size: 3 })
       assert(!result.links.next, 'Last page should not have next link')
     })
 
@@ -299,7 +267,7 @@ describe('Enhanced Pagination Features', () => {
   })
 
   describe('Cursor-based Pagination', () => {
-    beforeEach(async () => {
+    before(async () => {
       await cleanTables(knex, [
         'pagination_countries', 'pagination_publishers', 'pagination_books'
       ])
@@ -312,18 +280,7 @@ describe('Enhanced Pagination Features', () => {
       })
 
       // Create books
-      for (let i = 1; i <= 15; i++) {
-        const doc = createJsonApiDocument('books',
-          {
-            title: `Book ${String(i).padStart(2, '0')}`
-          },
-          { country: createRelationship(resourceIdentifier('countries', countryResult.data.id)) }
-        )
-        await api.resources.books.post({
-          document: doc,
-          format: 'jsonapi'
-        })
-      }
+      await seedBooks(countryResult.data.id, 15, i => `Book ${String(i).padStart(2, '0')}`)
     })
 
     it('should support cursor-based pagination with after parameter', async () => {
@@ -371,10 +328,9 @@ describe('Enhanced Pagination Features', () => {
       })
 
       assert(result.links)
-      assert(result.links.self)
-      assert(result.links.first)
-      assert(result.links.next)
-      assert(parseLinkQuery(result.links.next).page.after, 'Next link should include cursor parameter')
+      assert.deepEqual(parseLinkQuery(result.links.self).page, { size: 5 })
+      assert.deepEqual(parseLinkQuery(result.links.first).page, { size: 5 })
+      assert.equal(parseLinkQuery(result.links.next).page.after, result.meta.pagination.cursor.next, 'Next link should include cursor parameter')
     })
 
     it('should handle last page with cursor pagination', async () => {
@@ -407,7 +363,7 @@ describe('Enhanced Pagination Features', () => {
   })
 
   describe('Count Query Configuration', () => {
-    beforeEach(async () => {
+    before(async () => {
       await cleanTables(knex, [
         'pagination_countries', 'pagination_publishers', 'pagination_books'
       ])
@@ -420,16 +376,7 @@ describe('Enhanced Pagination Features', () => {
       })
 
       // Create books
-      for (let i = 1; i <= 20; i++) {
-        const doc = createJsonApiDocument('books',
-          { title: `Book ${i}` },
-          { country: createRelationship(resourceIdentifier('countries', countryResult.data.id)) }
-        )
-        await api.resources.books.post({
-          document: doc,
-          format: 'jsonapi'
-        })
-      }
+      await seedBooks(countryResult.data.id, 20, i => `Book ${i}`)
     })
 
     it('should include count by default', async () => {
@@ -440,7 +387,6 @@ describe('Enhanced Pagination Features', () => {
         format: 'jsonapi'
       })
 
-      assert(result.meta.pagination.total !== undefined)
       assert.equal(result.meta.pagination.total, 20)
       assert.equal(result.meta.pagination.pageCount, 4)
     })
@@ -495,7 +441,7 @@ describe('Enhanced Pagination Features', () => {
   describe('Combined Features', () => {
     let usCountryId
 
-    beforeEach(async () => {
+    before(async () => {
       await cleanTables(knex, [
         'pagination_countries', 'pagination_publishers', 'pagination_books'
       ])
@@ -515,18 +461,8 @@ describe('Enhanced Pagination Features', () => {
       }
 
       // Create books distributed across countries
-      let bookIndex = 1
-      for (const country of countries) {
-        for (let i = 0; i < 8; i++) {
-          const doc = createJsonApiDocument('books',
-            { title: `Book ${String(bookIndex++).padStart(2, '0')}` },
-            { country: createRelationship(resourceIdentifier('countries', country.id)) }
-          )
-          await api.resources.books.post({
-            document: doc,
-            format: 'jsonapi'
-          })
-        }
+      for (const [index, country] of countries.entries()) {
+        await seedBooks(country.id, 8, i => `Book ${String(index * 8 + i).padStart(2, '0')}`)
       }
     })
 
@@ -556,7 +492,7 @@ describe('Enhanced Pagination Features', () => {
 
       // Check filtering worked
       const countryIds = result.data.map(b => b.relationships.country.data.id)
-      assert(countryIds.every(id => id === countryIds[0]), 'All books should be from same country')
+      assert.deepEqual(countryIds, Array(5).fill(usCountryId), 'All books should be from the US')
 
       // Check includes worked
       assert(result.included)
@@ -565,7 +501,7 @@ describe('Enhanced Pagination Features', () => {
 
       // Check self links present
       result.data.forEach(book => {
-        assert(book.links.self)
+        assert.equal(book.links.self, `/books/${book.id}`)
       })
 
       const nextUrl = new URL(result.links.next, 'https://example.test')

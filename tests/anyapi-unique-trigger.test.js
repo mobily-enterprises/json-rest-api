@@ -5,11 +5,30 @@ import { storageMode } from './helpers/storage-mode.js'
 import { ensureAnyApiSchema } from '../plugins/core/lib/anyapi/schema-utils.js'
 import { listKnexTableIndexes } from '../plugins/core/lib/dbIntrospection.js'
 import { RestApiUniqueViolationError } from '../index.js'
+import { emptyAnyApiTables } from './fixtures/api-configs.js'
 
 // The trigger is storage below the API: these cases write any_unique_keys and
 // any_records directly, because what they prove is that the database fills
 // and enforces the keys whatever the writer knows.
 const KEYS = [1, 2, 3, 4, 5].map(index => `unique_key_${index}`)
+
+// A layoutCase owns a database, because it changes the table layout; a sharedCase
+// uses the file's database, emptied before it.
+let shared
+before(async () => {
+  shared = await createTestDatabase()
+  await ensureAnyApiSchema(shared.knex)
+})
+after(async () => {
+  try { await shared?.close() } finally { if (shared) storageMode.clearRegistry(shared.knex) }
+})
+
+function sharedCase (name, run) {
+  describe(`AnyAPI unique key trigger (${databaseClient}): ${name}`, () => {
+    before(async () => emptyAnyApiTables(shared.knex))
+    it(name, async () => run(shared.knex))
+  })
+}
 
 function layoutCase (name, run, options = {}) {
   describe(`AnyAPI unique key trigger (${databaseClient}): ${name}`, options, () => {
@@ -34,7 +53,7 @@ const keysOf = async (knex, logicalId) => {
 }
 const duplicate = error => /unique|duplicate/i.test(String(error?.message)) && /unique_key_1/.test(String(error?.message) + String(error?.constraint))
 
-layoutCase('new tables carry key columns, their unique indexes and the mapping table', async (knex) => {
+sharedCase('new tables carry key columns, their unique indexes and the mapping table', async (knex) => {
   await ensureAnyApiSchema(knex)
   const columns = Object.keys(await knex('any_records').columnInfo())
   for (const key of KEYS) assert.ok(columns.includes(key), key)
@@ -50,7 +69,7 @@ layoutCase('new tables carry key columns, their unique indexes and the mapping t
   assert.deepEqual(statements.filter(sql => /^\s*(create|drop|alter|lock)\b/i.test(sql)), [])
 })
 
-layoutCase('the trigger fills keys by case, emptiness, put-away rows and scope, and the index refuses duplicates', async (knex) => {
+sharedCase('the trigger fills keys by case, emptiness, put-away rows and scope, and the index refuses duplicates', async (knex) => {
   await ensureAnyApiSchema(knex)
   await resource(knex, 't1', 'people')
   await resource(knex, 't1', 'others')
@@ -61,8 +80,12 @@ layoutCase('the trigger fills keys by case, emptiness, put-away rows and scope, 
   await mapKey(knex, { tenant_id: 't2', resource: 'people', key_index: 1, field_name: 'email', value_slot: 'indexed_string_1', ignore_case: true, scope_slot_1: 'indexed_string_2', live_slot: 'date_1' })
 
   await insert(knex, { indexed_string_1: 'Alice@x', indexed_string_2: 'u1', number_1: 7 })
-  const [email, badge] = await keysOf(knex, '1')
+  const [email, badge, ...unmapped] = await keysOf(knex, '1')
   assert.ok(email && badge, 'live values get keys')
+  assert.equal(typeof email, 'string')
+  assert.equal(typeof badge, 'string')
+  assert.notEqual(email, badge, 'each mapping keys its own value')
+  assert.deepEqual(unmapped, [null, null, null], 'unmapped keys stay empty')
   await assert.rejects(insert(knex, { indexed_string_1: 'ALICE@X', indexed_string_2: 'u1' }), duplicate, 'case is ignored')
   await insert(knex, { indexed_string_1: 'ALICE@X', indexed_string_2: 'u2' })
   await insert(knex, { indexed_string_1: 'alice@x', indexed_string_2: 'u1', date_1: '2026-01-01 00:00:00' })
@@ -128,3 +151,71 @@ layoutCase('keys an older case fold wrote are rebuilt, or the start refuses nami
   await ensureAnyApiSchema(knex)
   await assert.rejects(insert(knex, { indexed_string_1: 'crème' }), duplicate, 'the stored key was rebuilt with the new fold')
 }, { skip: databaseClient !== 'pg' && 'only the PostgreSQL fold changed; MySQL and MariaDB already fold non-ASCII letters, SQLite folds ASCII only' })
+
+// Servers starting together all install the triggers; a native pool runs them at once.
+describe(`AnyAPI unique key trigger (${databaseClient}): servers that start together install one working trigger`, () => {
+  let database
+  before(async () => { database = await createTestDatabase(undefined, databaseClient === 'better-sqlite3' ? undefined : { concurrent: true, maxConnections: 6 }) })
+  after(async () => {
+    try { await database?.close() } finally { if (database) storageMode.clearRegistry(database.knex) }
+  })
+  it('servers that start together install one working trigger', async () => {
+    const { knex } = database
+    await ensureAnyApiSchema(knex)
+    await resource(knex, 't1', 'people')
+    await mapKey(knex, { tenant_id: 't1', resource: 'people', key_index: 1, field_name: 'code', value_slot: 'indexed_string_1' })
+    if (databaseClient === 'pg') {
+      // A stale body makes every starting server replace the function.
+      const { rows: [{ body }] } = await knex.raw("select prosrc as body from pg_proc where proname = 'any_records_unique_keys'")
+      await knex.raw(`create or replace function any_records_unique_keys() returns trigger language plpgsql as $jra$${body.replace(/v := lower\([^;]*\);/, 'v := lower(v);')}$jra$`)
+    } else if (databaseClient === 'mysql2') {
+      await knex.raw('drop trigger if exists any_records_unique_keys_insert')
+    }
+    const starts = await Promise.allSettled(Array.from({ length: 4 }, () => ensureAnyApiSchema(knex)))
+    assert.deepEqual(starts.map(start => start.status === 'fulfilled' ? 'fulfilled' : String(start.reason?.message)), Array(4).fill('fulfilled'))
+    await insert(knex, { indexed_string_1: 'same' })
+    await assert.rejects(insert(knex, { indexed_string_1: 'same' }), duplicate)
+  })
+})
+
+// A server whose start finds the function stale while another server is replacing it
+// waits for that server's transaction, then reads the function again before replacing it.
+describe(`AnyAPI unique key trigger (${databaseClient}): a start waits for one already replacing the function`, { skip: databaseClient !== 'pg' && 'PostgreSQL only: it holds the advisory lock a PostgreSQL start takes; npm run test:databases:pg runs it' }, () => {
+  let database
+  before(async () => { database = await createTestDatabase(undefined, { concurrent: true, maxConnections: 4 }) })
+  after(async () => {
+    try { await database?.close() } finally { if (database) storageMode.clearRegistry(database.knex) }
+  })
+  it('a start waits for one already replacing the function', async () => {
+    const { knex } = database
+    await ensureAnyApiSchema(knex)
+    await resource(knex, 't1', 'people')
+    await mapKey(knex, { tenant_id: 't1', resource: 'people', key_index: 1, field_name: 'code', value_slot: 'indexed_string_1' })
+    const { rows: [{ body }] } = await knex.raw("select prosrc as body from pg_proc where proname = 'any_records_unique_keys'")
+    const replace = (db, text) => db.raw(`create or replace function any_records_unique_keys() returns trigger language plpgsql as $jra$${text}$jra$`)
+    await replace(knex, body.replace(/v := lower\([^;]*\);/, 'v := lower(v);'))
+
+    // The other server, inside its start: it holds the lock and has replaced the function, uncommitted.
+    const other = await knex.transaction()
+    let start
+    try {
+      await other.raw("select pg_advisory_xact_lock(hashtext('json-rest-api:any_records_unique_keys'))")
+      await replace(other, body)
+      const { rows: [{ pid }] } = await other.raw('select pg_backend_pid() as pid')
+      start = ensureAnyApiSchema(knex).then(() => 'fulfilled', error => String(error?.message))
+      // Commit only once the start waits on the other server's transaction (a lock), never on time.
+      const deadline = Date.now() + 10000
+      while (!Number((await knex.raw('select count(*) as n from pg_stat_activity where ? = any(pg_blocking_pids(pid))', [pid])).rows[0].n)) {
+        assert.ok(Date.now() < deadline, 'the start never waited for the other server')
+        await new Promise(resolve => setImmediate(resolve))
+      }
+      await other.commit()
+    } catch (error) {
+      if (!other.isCompleted()) await other.rollback()
+      throw error
+    }
+    assert.equal(await start, 'fulfilled')
+    await insert(knex, { indexed_string_1: 'same' })
+    await assert.rejects(insert(knex, { indexed_string_1: 'same' }), duplicate)
+  })
+})

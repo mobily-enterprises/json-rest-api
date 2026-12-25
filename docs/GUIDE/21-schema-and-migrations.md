@@ -773,6 +773,11 @@ booleans, SQL null and BigInt literals. A function-valued `defaultTo` belongs to
 runtime validation: table creation and migration generation do not call it or
 freeze its result as a database default.
 
+A `number` field gets a double-precision column (`double` on MySQL and
+MariaDB, `double precision` on PostgreSQL, `float` on SQLite), which holds any
+JavaScript number; one that declares both `precision` and `scale` gets
+`decimal(precision, scale)`.
+
 New dateTime/time columns default to precision 6 unless `temporalPrecision` is
 declared. The time declaration explicitly includes its precision because the
 Knex PostgreSQL time builder does not apply the precision argument. SQLite's

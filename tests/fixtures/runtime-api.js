@@ -54,3 +54,8 @@ export async function createRouteProbeApi () {
   })
   return { api, routes }
 }
+
+// Declares one more resource on a probe API, as given, for registration refusals.
+export function addProbeResource (api, name, declaration) {
+  return api.addResource(name, declaration)
+}

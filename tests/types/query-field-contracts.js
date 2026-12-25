@@ -13,20 +13,20 @@ export async function checkProjectionContracts (db) {
   }, scope)
   const result = await buildQueryFieldRuntimes({ db, queryFields, queryFieldNames: ['total'] })
   result.get('total')?.sql.toUpperCase()
-  // @ts-expect-error Compilation needs the final namespace, not just its name.
+  // @ts-expect-error TS2345 Compilation needs the final namespace, not just its name.
   compileQueryFields({}, { scopeName: 'items' })
-  // @ts-expect-error Projection callbacks return SQL expressions, not literal values.
+  // @ts-expect-error TS2322 Projection callbacks return SQL expressions, not literal values.
   compileQueryFields({ invalid: { type: 'number', select: () => 42 } }, scope)
-  // @ts-expect-error Awaiting a builder executes it and returns rows rather than an expression.
+  // @ts-expect-error TS2322 Awaiting a builder executes it and returns rows rather than an expression.
   compileQueryFields({ invalid: { type: 'number', select: async () => db('items') } }, scope)
-  // @ts-expect-error Raw expressions are also thenable and async return assimilates them.
+  // @ts-expect-error TS2322 Raw expressions are also thenable and async return assimilates them.
   compileQueryFields({ invalid: { type: 'number', select: async () => db.raw('1') } }, scope)
-  // @ts-expect-error The callback's database is optional; callers must establish it exists.
+  // @ts-expect-error TS18047 The callback's database is optional; callers must establish it exists.
   compileQueryFields({ invalid: { type: 'number', select: ({ db }) => db.raw('1') } }, scope)
-  // @ts-expect-error A runtime request needs compiled fields with a selected callback.
+  // @ts-expect-error TS2739 A runtime request needs compiled fields with a selected callback.
   buildQueryFieldRuntimes({ queryFields: { missing: { type: 'string' } } })
-  // @ts-expect-error Field names are strings.
+  // @ts-expect-error TS2322 Field names are strings.
   buildQueryFieldRuntimes({ queryFieldNames: [1] })
-  // @ts-expect-error Bound driver values have not been established as strings.
+  // @ts-expect-error TS2571 Bound driver values have not been established as strings.
   result.get('total')?.bindings[0].toUpperCase()
 }

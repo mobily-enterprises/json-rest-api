@@ -1,10 +1,6 @@
 import { after, before, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  JsonRestApi,
-  RestApiAnyapiKnexPlugin,
-  RestApiPlugin,
-  RowPolicyPlugin,
   RestApiBulkInsertIdsError,
   RestApiBulkWriteUnsupportedError,
   RestApiRecordsNotFoundError,
@@ -16,12 +12,33 @@ import { storageMode } from './helpers/storage-mode.js'
 import { createTestDatabase, databaseClient } from './helpers/test-database.js'
 import { holdManagedTransaction } from './helpers/transaction-completion.js'
 import { connectionId, waitForLockWait } from './helpers/lock-wait.js'
-import { causesOf } from './helpers/test-utils.js'
-import { createDataAccessFixture, seedLedger, workspaceA, workspaceB } from './fixtures/data-access-api.js'
+import { causesOf, refusalOf, refusedAt } from './helpers/test-utils.js'
+import {
+  addCounterResource,
+  addPerRecordHookedResource,
+  addSignInsResource,
+  addTasksResource,
+  addVirtualNotesResource,
+  createDataAccessFixture,
+  createWideImportApi,
+  seedLedger,
+  workspaceA,
+  workspaceB
+} from './fixtures/data-access-api.js'
 import { createLockVersionDeclarationApi } from './fixtures/api-configs.js'
 
 const cause = error => error?.cause ?? error
-const isA = Class => error => cause(error) instanceof Class
+const isA = Class => error => Boolean(refusalOf(error, Class))
+// A related record the caller may not use, refused as not found, naming its type and id.
+const relatedNotFound = (type, id) => error => {
+  const refusal = refusalOf(error, RestApiResourceError)
+  return refusal?.subtype === 'not_found' && refusal.details.resourceType === type && String(refusal.details.resourceId) === String(id)
+}
+// A scoped field set to a value other than the caller's own.
+const scopeMismatch = field => error => Boolean(refusalOf(error, RestApiValidationError)?.details.violations
+  .some(violation => violation.rule === 'autofilter_consistency' && violation.field.endsWith(field)))
+// The database's refusal of a duplicate key.
+const duplicate = error => causesOf(error).some(cause => ['23505', 'ER_DUP_ENTRY', 'SQLITE_CONSTRAINT_PRIMARYKEY', 'SQLITE_CONSTRAINT_UNIQUE'].includes(cause.code))
 // AnyAPI resources have no lock version, and the canonical table's only unique key is the id.
 const noLockVersion = storageMode.isAnyApi() && 'AnyAPI resources have no lock version'
 const idKeysOnly = storageMode.isAnyApi() && 'AnyAPI storage has a unique key only on the id'
@@ -43,7 +60,7 @@ describe(`Many-row writes (${storageMode.mode})`, () => {
   before(async () => { fixture = await createDataAccessFixture() })
   after(async () => { await fixture?.close() })
 
-  it('refuses row locks on AnyAPI storage', { skip: !storageMode.isAnyApi() && 'AnyAPI only' }, async () => {
+  it('refuses row locks on AnyAPI storage', storageMode.only('anyapi', 'AnyAPI only'), async () => {
     await seedLedger(fixture)
     const entries = fixture.api.resources.da_entries
     const refused = isA(RestApiBulkWriteUnsupportedError)
@@ -108,6 +125,7 @@ describe(`Many-row writes (${storageMode.mode})`, () => {
       delete rows[4].amount
       await assert.rejects(entries.postMany({ data: rows }, workspaceA()), error => {
         const failure = cause(error)
+        assert.equal(failure.details.index, 4, 'the refusal names the bad row by its index')
         return failure instanceof RestApiValidationError && JSON.stringify(failure.details).includes('data.4.')
       })
       assert.equal((await fixture.rows('da_entries')).length, 9, 'nothing was inserted')
@@ -117,10 +135,10 @@ describe(`Many-row writes (${storageMode.mode})`, () => {
       await seedLedger(fixture)
       const entries = fixture.api.resources.da_entries
       // Another workspace's account and a hidden account are not valid parents.
-      await assert.rejects(entries.postMany({ data: newEntries(2, { account: 3 }) }, workspaceA()))
-      await assert.rejects(entries.postMany({ data: newEntries(2, { account: 2 }) }, workspaceA()))
+      await assert.rejects(entries.postMany({ data: newEntries(2, { account: 3 }) }, workspaceA()), relatedNotFound('da_accounts', 3))
+      await assert.rejects(entries.postMany({ data: newEntries(2, { account: 2 }) }, workspaceA()), relatedNotFound('da_accounts', 2))
       // Ownership cannot be set to another workspace.
-      await assert.rejects(entries.postMany({ data: [{ ...newEntries(1)[0], workspace_id: 'ws-b' }] }, workspaceA()))
+      await assert.rejects(entries.postMany({ data: [{ ...newEntries(1)[0], workspace_id: 'ws-b' }] }, workspaceA()), scopeMismatch('workspace_id'))
       assert.equal((await fixture.rows('da_entries')).length, 9)
 
       await assert.rejects(
@@ -148,7 +166,7 @@ describe(`Many-row writes (${storageMode.mode})`, () => {
           }
         }
       })
-      await assert.rejects(entries.postMany({ data: [...newEntries(2), newEntries(1, { start: 5000 })[0]] }, { ...workspaceA(), permissionLog: seen }))
+      await assert.rejects(entries.postMany({ data: [...newEntries(2), newEntries(1, { start: 5000 })[0]] }, { ...workspaceA(), permissionLog: seen }), error => causesOf(error).some(current => current.message === 'too big'))
       // The shared parent account is checked once for the batch, then each row.
       assert.deepEqual(seen, ['get', 'post', 'post', 'post'])
       assert.equal((await fixture.rows('da_entries')).length, 9)
@@ -212,7 +230,7 @@ describe(`Many-row writes (${storageMode.mode})`, () => {
           await assert.rejects(labels.postMany({
             data: [{ name: 'stolen', color: 'black', slug: 'b-urgent' }],
             onConflict: { keys: ['workspace_id', 'name'], action, ...(action === 'merge' ? { merge: ['color'] } : {}) }
-          }, workspaceA()))
+          }, workspaceA()), duplicate, action)
           const theirs = await fixture.knex('da_labels').where({ id: 2 }).first()
           assert.deepEqual([theirs.name, theirs.color, theirs.workspace_id], ['urgent', 'blue', 'ws-b'], action)
           assert.equal((await fixture.knex('da_labels').where({ name: 'stolen' })).length, 0, action)
@@ -242,7 +260,12 @@ describe(`Many-row writes (${storageMode.mode})`, () => {
         assert.deepEqual(merged.data.map(record => [record.slug, record.color]), [['a-urgent', 'orange'], ['a-later', 'white']])
         // Another workspace's slug clashes on the index without matching the keys: the batch fails.
         for (const action of ['ignore', 'merge']) {
-          await assert.rejects(labels.postMany({ data: [{ name: 'stolen', color: 'black', slug: 'b-urgent' }], onConflict: bySlug(action) }, workspaceA()), action)
+          await assert.rejects(labels.postMany({ data: [{ name: 'stolen', color: 'black', slug: 'b-urgent' }], onConflict: bySlug(action) }, workspaceA()), error =>
+            // Refused on the slug index the keys did not match: as a clash the write found first, or as the
+            // database's duplicate on that index where the driver's upsert reaches the insert (SQLite, MariaDB).
+            (cause(error) instanceof RestApiResourceError &&
+              /clashes with a stored record on the unique index \(slug\) without matching it by the onConflict keys \(workspace_id, slug\)/.test(cause(error).message)) ||
+            (duplicate(error) && /slug/.test(cause(error).message)), action)
         }
         const after = await fixture.knex('da_labels').orderBy('slug')
         assert.deepEqual(after.map(row => [row.slug, row.name, row.color, row.workspace_id]), [
@@ -268,7 +291,6 @@ describe(`Many-row writes (${storageMode.mode})`, () => {
         }, workspaceA())
         assert.deepEqual(ignored.data.map(item => String(item.id)), ['8'])
         // Row 1's id under other keys, and another workspace's row 2's: a duplicate each, never skipped.
-        const duplicate = error => causesOf(error).some(cause => ['23505', 'ER_DUP_ENTRY', 'SQLITE_CONSTRAINT_PRIMARYKEY', 'SQLITE_CONSTRAINT_UNIQUE'].includes(cause.code))
         for (const id of ['1', '2']) {
           await assert.rejects(labels.postMany({ data: [{ id, name: 'other', color: 'white' }], onConflict: byName('ignore') }, workspaceA()), duplicate, id)
         }
@@ -487,6 +509,18 @@ describe(`Many-row writes (${storageMode.mode})`, () => {
         try { await database.close() } finally { storageMode.clearRegistry(database.knex) }
       }
     })
+
+    // Runs in both modes: the refusal belongs to the AnyAPI plugin, whichever storage the suite selects.
+    it('refuses a lock version field on an AnyAPI resource', async () => {
+      const database = await createTestDatabase()
+      try {
+        await assert.rejects(createLockVersionDeclarationApi(database.knex, { lockVersion: { type: 'integer', defaultTo: 0 }, storage: 'anyapi' }),
+          /lockVersionField in 'items' needs table storage; AnyAPI resources do not support it/)
+        assert.equal(await database.knex('any_resource_configs').where({ resource: 'items' }).first(), undefined)
+      } finally {
+        try { await database.close() } finally { storageMode.clearRegistry(database.knex) }
+      }
+    })
   })
 
   describe('deleteMany and deleteWhere', () => {
@@ -536,16 +570,7 @@ describe(`Many-row writes (${storageMode.mode})`, () => {
   describe('batch hooks', () => {
     it('refuses resources with per-record hooks that have no batch form', async () => {
       await seedLedger(fixture)
-      await fixture.api.addResource('da_hooked', {
-        schema: { id: { type: 'id' }, name: { type: 'string', required: true, max: 40 } },
-        tableName: 'da_hooked',
-        hooks: {
-          beforeDataCallPatch: { functionName: 'per-record-only', handler: () => {} },
-          beforeDataCallPost: { functionName: 'batchable', batch: true, handler: () => {} }
-        }
-      })
-      await fixture.api.resources.da_hooked.createKnexTable()
-      const hooked = fixture.api.resources.da_hooked
+      const hooked = await addPerRecordHookedResource(fixture.api)
       await hooked.post({ data: { name: 'one' } })
       // The hook names reach server code through details, not the message HTTP clients see.
       await assert.rejects(hooked.patchMany({ data: [{ id: '1', name: 'x' }] }), error =>
@@ -838,12 +863,7 @@ describe(`One-record writes beside a concurrent writer (${storageMode.mode})`, (
         beforeDataCallDeleteMany: { functionName: 'data-access-delete-many-vanish', handler: vanishMany }
       }
     })
-    // No lock version: a patch of its virtual field alone stores nothing.
-    await fixture.api.addResource('da_notes', {
-      schema: { id: { type: 'id' }, name: { type: 'string', required: true, max: 40 }, note: { type: 'string', virtual: true } },
-      tableName: 'da_notes'
-    })
-    await fixture.api.resources.da_notes.createKnexTable()
+    await addVirtualNotesResource(fixture.api)
   })
   after(async () => { await fixture?.close() })
 
@@ -1075,23 +1095,7 @@ describe(`Polymorphic links and merge upserts (${storageMode.mode})`, () => {
   let fixture
   before(async () => {
     fixture = await createDataAccessFixture({ databaseOptions: { concurrent: true } })
-    await fixture.api.addResource('da_tasks', {
-      schema: {
-        id: { type: 'id' },
-        code: { type: 'string', required: true, max: 40, search: true },
-        amount: { type: 'integer', required: true },
-        workspace_id: { type: 'string', required: true, max: 40 },
-        account_id: { type: 'number', nullable: true, belongsTo: 'da_accounts', as: 'account' },
-        owner_type: { type: 'string', nullable: true, max: 40 },
-        owner_id: { type: 'string', nullable: true, max: 40 }
-      },
-      relationships: { owner: { belongsToPolymorphic: { types: ['da_accounts', 'da_labels'], typeField: 'owner_type', idField: 'owner_id' } } },
-      autofilter: 'workspace',
-      indexes: [{ columns: ['workspace_id', 'code'], unique: true }],
-      tableName: 'da_tasks'
-    })
-    if (storageMode.isAnyApi()) storageMode.registerTable(fixture.knex, 'da_tasks', 'da_tasks', fixture.api.anyapi.tenantId)
-    else await fixture.api.resources.da_tasks.createKnexTable()
+    await addTasksResource(fixture)
   })
   after(async () => { await fixture?.close() })
 
@@ -1171,7 +1175,7 @@ describe(`Polymorphic links and merge upserts (${storageMode.mode})`, () => {
     for (const [name, attempt] of Object.entries(attempts)) await assert.rejects(attempt(), refused, name)
     assert.deepEqual(await linksOf(), { account: null, owner: 'da_labels:1', amount: 10 })
     // Through the relationship, the target is checked: label 2 is another workspace's.
-    await assert.rejects(tasks.patch({ id: '1', data: { owner: { _type: 'da_labels', id: '2' } }, returning: 'none' }, workspaceA()))
+    await assert.rejects(tasks.patch({ id: '1', data: { owner: { _type: 'da_labels', id: '2' } }, returning: 'none' }, workspaceA()), relatedNotFound('da_labels', 2))
     await tasks.patch({ id: '1', data: { owner: { _type: 'da_accounts', id: '1' } }, returning: 'none' }, workspaceA())
     assert.deepEqual(await linksOf(), { account: null, owner: 'da_accounts:1', amount: 10 })
   })
@@ -1301,18 +1305,7 @@ describe(`Selection writes, counts and upserts on the id (${storageMode.mode})`,
 
   it('upserts on the id of a resource without owners, and refuses it on owned resources', async () => {
     await seedLedger(fixture)
-    await fixture.api.addResource('da_sign_ins', {
-      idProperty: 'email',
-      schema: {
-        // AnyAPI keeps the id in its logical id column.
-        id: { type: 'string', primary: true, required: true, maxLength: 100, ...(storageMode.isAnyApi() ? {} : { storage: { column: 'email' } }) },
-        name: { type: 'string', required: true, max: 40 },
-        visits: { type: 'integer', defaultTo: 0 }
-      },
-      tableName: 'da_sign_ins'
-    })
-    await fixture.api.resources.da_sign_ins.createKnexTable()
-    const signIns = fixture.api.resources.da_sign_ins
+    const signIns = await addSignInsResource(fixture.api)
     const created = await signIns.postMany({ data: [{ id: 'ann@example.com', name: 'Ann' }], onConflict: { keys: ['id'], action: 'ignore' }, returning: 'minimal' })
     assert.deepEqual(created.data.map(item => item.id), ['ann@example.com'])
     // The idProperty names the same key; the existing row is left alone.
@@ -1339,17 +1332,12 @@ describe(`Selection writes, counts and upserts on the id (${storageMode.mode})`,
 
 // AnyAPI keeps every tenant's and resource's rows in one table, where a logical
 // id is unique only within its tenant and resource.
-describe(`Many-row writes on AnyAPI's shared table (${storageMode.mode})`, { skip: !storageMode.isAnyApi() && 'AnyAPI only' }, () => {
+describe(`Many-row writes on AnyAPI's shared table (${storageMode.mode})`, storageMode.only('anyapi', 'AnyAPI only'), () => {
   const OTHER_TENANT = 'other_tenant'
   let fixture
   before(async () => {
     fixture = await createDataAccessFixture()
-    // No owners and no row policy: it takes upserts on the id.
-    await fixture.api.addResource('da_tags', {
-      schema: { id: { type: 'id' }, name: { type: 'string', required: true, max: 40 }, uses: { type: 'integer', defaultTo: 0 } },
-      tableName: 'da_tags'
-    })
-    storageMode.registerTable(fixture.knex, 'da_tags', 'da_tags', fixture.api.anyapi.tenantId)
+    await addCounterResource(fixture, 'da_tags')
   })
   after(async () => { await fixture?.close() })
 
@@ -1450,13 +1438,7 @@ describe(`Many-row writes beside a concurrent commit (${storageMode.mode})`, { s
   let fixture
   before(async () => {
     fixture = await createDataAccessFixture({ databaseOptions: { concurrent: true } })
-    // No owners and no row policy: it takes upserts on the id, on either storage.
-    await fixture.api.addResource('da_counters', {
-      schema: { id: { type: 'id' }, name: { type: 'string', required: true, max: 40 }, uses: { type: 'integer', defaultTo: 0 } },
-      tableName: 'da_counters'
-    })
-    if (storageMode.isAnyApi()) storageMode.registerTable(fixture.knex, 'da_counters', 'da_counters', fixture.api.anyapi.tenantId)
-    else await fixture.api.resources.da_counters.createKnexTable()
+    await addCounterResource(fixture, 'da_counters')
   })
   after(async () => { await fixture?.close() })
 
@@ -1696,7 +1678,7 @@ describe(`Many-row writes beside a concurrent commit (${storageMode.mode})`, { s
 // An app that imports rows into a wide AnyAPI resource: 155 string fields, a
 // row policy that reads the caller's context, and its own audit insert in the
 // same api.transaction.
-describe(`An import into a wide AnyAPI resource (${storageMode.mode})`, { skip: !storageMode.isAnyApi() && 'AnyAPI only' }, () => {
+describe(`An import into a wide AnyAPI resource (${storageMode.mode})`, storageMode.only('anyapi', 'AnyAPI only'), () => {
   const FIELDS = 155
   const fieldNames = Array.from({ length: FIELDS }, (_, index) => `f${index + 1}`)
   const importRows = (count, prefix) => Array.from({ length: count }, (_, row) =>
@@ -1707,21 +1689,7 @@ describe(`An import into a wide AnyAPI resource (${storageMode.mode})`, { skip: 
   let api
   before(async () => {
     database = await createTestDatabase()
-    api = new JsonRestApi({ name: 'wide-import-test' })
-    await api.use(RestApiPlugin, { format: 'plain', returning: 'full', queryMaxLimit: 100 })
-    await api.use(RestApiAnyapiKnexPlugin, { knex: database.knex, tenantId: 'ws:1', ownsKnex: false, slots: { string: FIELDS + 5 } })
-    await api.use(RowPolicyPlugin)
-    await api.addResource('da_imports', {
-      schema: {
-        id: { type: 'id' },
-        obsolete_at: { type: 'dateTime', nullable: true },
-        ...Object.fromEntries(fieldNames.map(field => [field, { type: 'string', nullable: true, max: 60 }]))
-      },
-      rowPolicy: ({ query, column, context }) => {
-        if (!context?.includeObsolete) query.whereNull(column('obsolete_at'))
-        return true
-      }
-    })
+    api = await createWideImportApi(database.knex, fieldNames)
     await database.knex.schema.createTable('da_audit_events', table => {
       table.increments('id')
       table.string('record_id').notNullable()
@@ -1766,9 +1734,10 @@ describe(`An import into a wide AnyAPI resource (${storageMode.mode})`, { skip: 
 
   it('rolls the records back with the app\'s own writes, and leaves the row policy to reads', async () => {
     const recordsBefore = (await database.knex('any_records').where({ resource: 'da_imports' }).count({ total: '*' }))[0].total
+    const auditBefore = (await database.knex('da_audit_events').count({ total: '*' }))[0].total
     await assert.rejects(importInTransaction(importRows(3, 'lost'), { fail: true }), /the import fails after its audit rows/)
     assert.equal((await database.knex('any_records').where({ resource: 'da_imports' }).count({ total: '*' }))[0].total, recordsBefore)
-    assert.equal((await database.knex('da_audit_events').count({ total: '*' }))[0].total, recordsBefore)
+    assert.equal((await database.knex('da_audit_events').count({ total: '*' }))[0].total, auditBefore)
 
     // A row the policy hides by default is inserted, and is visible only to a caller that asks.
     const [obsolete] = (await importInTransaction([{ f1: 'old', obsolete_at: '2026-01-01T00:00:00.000Z' }])).data
@@ -1805,5 +1774,251 @@ describe(`Server reads and the caller's query parameters (${storageMode.mode})`,
     const write = {}
     await entries.post({ data: newEntries(1, { start: 300 })[0], queryParams: write }, workspaceA())
     assert.deepEqual(write, {})
+  })
+})
+
+// Each refusal is asserted by the field and rule it names, so a later check
+// that throws the same class cannot stand in for a removed one.
+describe(`Many-row refusals name the rule that refused (${storageMode.mode})`, () => {
+  let fixture
+  before(async () => { fixture = await createDataAccessFixture() })
+  after(async () => { await fixture?.close() })
+
+  // Refused before the write opens its transaction: no statement at all.
+  const refusedFirst = async (work, check, label) => {
+    const { statements, sql } = await fixture.measure(() => assert.rejects(work(), check, label))
+    assert.equal(statements, 0, `${label}: ${sql.join(' | ')}`)
+  }
+  const many = (field, message) => refusedAt(field, { rule: 'many_row_input', message })
+  const entriesUnchanged = async () => assert.deepEqual((await fixture.rows('da_entries')).map(row => [String(row.id), Number(row.amount), row.status]),
+    [1, 2, 3, 4, 5, 6, 7, 8, 9].map(id => [String(id), id * 10, 'open']))
+
+  it('names the protected field, the id, the duplicate and the empty row a patch refuses', async () => {
+    await seedLedger(fixture)
+    const entries = fixture.api.resources.da_entries
+    await refusedFirst(() => entries.patchMany({ data: [{ id: '1', workspace_id: 'ws-b' }] }, workspaceA()),
+      many('data.0.attributes.workspace_id', /'workspace_id' cannot be changed by a many-row patch/), 'ownership field')
+    if (!noLockVersion) {
+      await refusedFirst(() => entries.patchMany({ data: [{ id: '1', amount: 1 }, { id: '2', lock_version: 9 }] }, workspaceA()),
+        many('data.1.attributes.lock_version', /'lock_version' cannot be changed by a many-row patch/), 'lock version')
+    }
+    await refusedFirst(() => entries.patchWhereIds({ ids: ['1'], data: { id: '5' } }, workspaceA()),
+      many('data.id', /applies to the listed ids; it cannot carry an id/), 'an id in a shared patch')
+    await refusedFirst(() => entries.patchWhereIds({ ids: ['1'], document: { data: { type: 'da_entries', id: '5', attributes: { amount: 1 } } } }, workspaceA()),
+      many('document.data.id', /cannot carry an id/), 'an id in a shared document')
+    await assert.rejects(entries.patchWhereIds({ ids: ['1', '1'], data: { amount: 1 } }, workspaceA()), refusedAt('data', { message: /Identifier 1 appears twice in the batch/ }))
+    await assert.rejects(entries.patchMany({ data: [{ id: '1', amount: 1 }, { id: '1', amount: 2 }] }, workspaceA()), refusedAt('data', { message: /Identifier 1 appears twice in the batch/ }))
+    await assert.rejects(entries.patchMany({ data: [{ id: '1', amount: 1 }, { id: '2', amount: 'many' }] }, workspaceA()), refusedAt('data.1.attributes.amount'))
+    const accounts = fixture.api.resources.da_accounts
+    // A row with neither attributes nor relationships fails the request contract, at its own index.
+    await assert.rejects(accounts.patchMany({ data: [{ id: '1', name: 'kept' }, { id: '2' }] }, workspaceA()),
+      refusedAt('data.1', { rule: 'AT_LEAST_ONE_REQUIRED', message: /Must include at least one of: attributes, relationships/ }))
+    await assert.rejects(fixture.api.resources.da_entry_labels.patch({ id: '1', document: { data: { type: 'da_entry_labels', id: '1' } } }, workspaceA()),
+      refusedAt('data', { rule: 'AT_LEAST_ONE_REQUIRED', message: /Must include at least one of: attributes, relationships/ }))
+    // Empty attributes pass the contract; a resource without a lock version has nothing to write.
+    await assert.rejects(accounts.patchMany({ document: { data: [{ type: 'da_accounts', id: '1', attributes: { name: 'kept' } }, { type: 'da_accounts', id: '2', attributes: {} }] } }, workspaceA()),
+      many('data.1', /A patch row must change at least one field/))
+    assert.deepEqual((await fixture.rows('da_accounts')).map(row => row.name), ['A visible', 'A hidden', 'B visible'])
+    await entriesUnchanged()
+  })
+
+  it('names the option a many-row write refuses before any statement', async () => {
+    await seedLedger(fixture)
+    const entries = fixture.api.resources.da_entries
+    for (const chunkSize of [0, -1, 1.5, '10']) {
+      await refusedFirst(() => entries.postMany({ data: newEntries(1), chunkSize }, workspaceA()),
+        refusedAt('chunkSize', { message: /chunkSize must be a positive integer/ }), `chunkSize ${JSON.stringify(chunkSize)}`)
+      await refusedFirst(() => entries.patchMany({ data: [{ id: '1', amount: 1 }], chunkSize }, workspaceA()),
+        refusedAt('chunkSize', { message: /chunkSize must be a positive integer/ }), `patch chunkSize ${JSON.stringify(chunkSize)}`)
+    }
+    for (const missing of ['maybe', true, null]) {
+      const check = refusedAt('missing', { message: /missing must be 'throw' or 'skip'/ })
+      await refusedFirst(() => entries.patchMany({ data: [{ id: '1', amount: 1 }], missing }, workspaceA()), check, `patch missing ${missing}`)
+      await refusedFirst(() => entries.deleteMany({ ids: ['1'], missing }, workspaceA()), check, `delete missing ${missing}`)
+    }
+    for (const onlyIf of ['open', [], {}, null]) {
+      await refusedFirst(() => entries.patchWhereIds({ ids: ['1'], data: { amount: 1 }, onlyIf }, workspaceA()),
+        many('onlyIf', /onlyIf must be an object of field values/), `onlyIf ${JSON.stringify(onlyIf)}`)
+    }
+    for (const field of ['nope', 'id']) {
+      await refusedFirst(() => entries.patchWhereIds({ ids: ['1'], data: { amount: 1 }, onlyIf: { [field]: '1' } }, workspaceA()),
+        many(`onlyIf.${field}`, new RegExp(`'${field}' is not a stored field`)), `onlyIf on ${field}`)
+    }
+    await refusedFirst(() => entries.patchWhereIds({ ids: ['1'], data: { amount: 1 }, onlyIf: { status: { in: ['open'] } } }, workspaceA()),
+      many('onlyIf.status', /onlyIf values must be scalars or null/), 'an object onlyIf value')
+    await refusedFirst(() => entries.patchMany({ data: [{ id: '1', amount: 1 }, { amount: 2 }] }, workspaceA()),
+      many('data.1.id', /Every patch row needs an id/), 'a patch row without an id')
+    for (const data of [[{ amount: 1 }], 'amount', null]) {
+      await refusedFirst(() => entries.patchWhereIds({ ids: ['1'], data }, workspaceA()),
+        many('data', /The patch must be one record object/), `shared patch ${JSON.stringify(data)}`)
+    }
+    // A raw value names stored columns, so a field without one cannot take it.
+    await refusedFirst(() => entries.patchWhereIds({ ids: ['1'], data: { nope: fixture.knex.raw('1') } }, workspaceA()),
+      many('data.0.attributes.nope', /'nope' cannot take a raw SQL value: it must be a stored, non-relationship field/), 'a raw value on no field')
+    await assert.rejects(entries.postMany({ data: [newEntries(1)[0], { ...newEntries(1, { start: 500 })[0], amount: fixture.knex.raw('1') }] }, workspaceA()),
+      refusedAt('data.1.amount', { message: /Field 'amount' cannot take a raw SQL value here/ }))
+    await entriesUnchanged()
+  })
+
+  it('names the selection rule a patchWhere or deleteWhere refuses', async () => {
+    await seedLedger(fixture)
+    const entries = fixture.api.resources.da_entries
+    const cases = [
+      [{}, 'filters', /needs filters, or all: true to act on every row the caller can see/],
+      [{ filters: {} }, 'filters', /needs filters, or all: true/],
+      [{ all: false }, 'all', /all must be true when given/],
+      [{ all: 'yes' }, 'all', /all must be true when given/],
+      [{ all: true, filters: { status: 'open' } }, 'all', /takes filters or all: true, not both/],
+      [{ filters: { status: 'open' }, missing: 'skip' }, 'missing', /writes the rows its selection finds; missing applies to lists of ids/],
+      [{ all: true, missing: 'throw' }, 'missing', /writes the rows its selection finds/]
+    ]
+    for (const [params, field, message] of cases) {
+      await refusedFirst(() => entries.patchWhere({ ...params, data: { status: 'x' } }, workspaceA()), refusedAt(field, { message }), `patchWhere ${JSON.stringify(params)}`)
+      await refusedFirst(() => entries.deleteWhere(params, workspaceA()), refusedAt(field, { message }), `deleteWhere ${JSON.stringify(params)}`)
+    }
+    await refusedFirst(() => entries.deleteMany({ ids: ['1'], returning: 'full' }, workspaceA()),
+      refusedAt('returning', { message: /A delete returns 'none', 'minimal' or 'count'/ }), 'a full delete answer')
+    await refusedFirst(() => entries.deleteWhere({ all: true, returning: 'full' }, workspaceA()),
+      refusedAt('returning', { message: /A delete returns 'none', 'minimal' or 'count'/ }), 'a full selection delete answer')
+    await refusedFirst(() => entries.patchMany({ data: [{ id: '1', amount: 1 }], returning: 'records' }, workspaceA()),
+      refusedAt('returning', { message: /returning must be 'none', 'minimal', 'full' or 'count'/ }), 'an unknown many-row answer')
+    await entriesUnchanged()
+  })
+
+  describe('onConflict', { skip: idKeysOnly }, () => {
+    const seedLabels = async () => {
+      await fixture.reset()
+      await fixture.seed('da_labels', [
+        { id: '1', name: 'urgent', color: 'red', slug: 'a-urgent', workspace_id: 'ws-a' },
+        { id: '2', name: 'urgent', color: 'blue', slug: 'b-urgent', workspace_id: 'ws-b' }
+      ])
+    }
+    const labelsUnchanged = async () => assert.deepEqual((await fixture.rows('da_labels')).map(row => [String(row.id), row.name, row.color, row.workspace_id]),
+      [['1', 'urgent', 'red', 'ws-a'], ['2', 'urgent', 'blue', 'ws-b']])
+    const keys = ['workspace_id', 'name']
+
+    it('refuses a malformed onConflict before any statement, naming what is wrong', async () => {
+      await seedLabels()
+      const labels = fixture.api.resources.da_labels
+      const cases = [
+        ['ignore', /onConflict must be an object/],
+        [['workspace_id', 'name'], /onConflict must be an object/],
+        [null, /onConflict must be an object/],
+        [{ keys, action: 'ignore', update: ['color'] }, /Unknown onConflict options: update/],
+        [{ keys, action: 'upsert' }, /onConflict.action must be 'ignore' or 'merge'/],
+        [{ keys }, /onConflict.action must be 'ignore' or 'merge'/],
+        [{ keys: [], action: 'ignore' }, /onConflict.keys must list stored fields of the resource/],
+        [{ keys: 'name', action: 'ignore' }, /onConflict.keys must list stored fields of the resource/],
+        [{ keys: ['workspace_id', 'nope'], action: 'ignore' }, /onConflict.keys must list stored fields of the resource/],
+        [{ keys, action: 'merge', merge: [] }, /onConflict.merge must list stored fields of the resource/],
+        [{ keys, action: 'merge', merge: ['nope'] }, /onConflict.merge must list stored fields of the resource/],
+        [{ keys, action: 'merge', merge: 'color' }, /onConflict.merge must list stored fields of the resource/],
+        [{ keys, action: 'ignore', merge: ['color'] }, /onConflict.merge applies only to the merge action/]
+      ]
+      for (const [onConflict, message] of cases) {
+        await refusedFirst(() => labels.postMany({ data: [{ name: 'urgent', color: 'black' }], onConflict }, workspaceA()),
+          refusedAt('onConflict', { message }), JSON.stringify(onConflict))
+      }
+      await labelsUnchanged()
+    })
+
+    it('refuses rows without conflict key values, repeated keys, merge rows with an id and a merge with nothing to update', async () => {
+      await seedLabels()
+      const labels = fixture.api.resources.da_labels
+      // The slug may be null, but a conflict key needs a value to match on.
+      await assert.rejects(labels.postMany({ data: [{ name: 'a', slug: 'a-a' }, { name: 'b' }], onConflict: { keys: ['workspace_id', 'slug'], action: 'ignore' } }, workspaceA()),
+        refusedAt('data.1.attributes.slug', { message: /Conflict keys need values: slug/ }))
+      for (const action of ['ignore', 'merge']) {
+        const check = refusedAt('data.1.attributes.name', { message: /Rows 0 and 1 have the same conflict keys/ })
+        await assert.rejects(labels.postMany({ data: [{ name: 'twice', color: 'a' }, { name: 'twice', color: 'b' }], onConflict: { keys, action, ...(action === 'merge' ? { merge: ['color'] } : {}) } }, workspaceA()), check, action)
+      }
+      await assert.rejects(labels.postMany({ data: [{ name: 'new' }, { id: '2', name: 'urgent', color: 'black' }], onConflict: { keys, action: 'merge', merge: ['color'] } }, workspaceA()),
+        refusedAt('data.1.id', { message: /An onConflict merge row cannot carry an id: its conflict keys identify the row it updates/ }))
+      // Without a merge list a merge updates the fields the rows supply, and these supply only their keys.
+      await assert.rejects(labels.postMany({ data: [{ name: 'urgent' }], onConflict: { keys, action: 'merge' } }, workspaceA()),
+        refusedAt('onConflict', { message: /onConflict merge has no fields to update; use ignore/ }))
+      await labelsUnchanged()
+    })
+
+    it('names the id rule of an upsert on the id', async () => {
+      await seedLedger(fixture)
+      await fixture.seed('da_labels', [{ id: '1', name: 'flag', workspace_id: 'ws-a' }])
+      // The links have neither owners nor a row policy, and a generated id a row may leave out.
+      await assert.rejects(fixture.api.resources.da_entry_labels.postMany({ data: [{ id: '50', entry: 1, label: 1 }, { entry: 1, label: 1 }], onConflict: { keys: ['id'], action: 'ignore' } }, workspaceA()),
+        refusedAt('data.1.id', { message: /An upsert on the id needs an id in every row/ }))
+      assert.deepEqual(await fixture.rows('da_entry_labels'), [])
+      // A string primary key is required, so schema validation refuses a row without one first.
+      const signIns = fixture.api.resources.da_sign_ins || await addSignInsResource(fixture.api)
+      await refusedFirst(() => signIns.postMany({ data: [{ id: 'cy@example.com', name: 'Cy' }], onConflict: { keys: ['id', 'name'], action: 'ignore' } }),
+        refusedAt('onConflict', { message: /onConflict on the id takes the id as its only key/ }), 'the id beside another key')
+      assert.equal((await signIns.query({})).data.length, 0)
+    })
+
+    it('announces the rows a merge updates, before it changes them, to beforeMergePostMany', async () => {
+      await seedLabels()
+      const seen = []
+      await fixture.api.customize({
+        hooks: {
+          beforeMergePostMany: {
+            functionName: 'merge-announcement',
+            handler: async ({ context }) => {
+              if (!context.mergeLog) return
+              const colors = await stored(fixture, 'da_labels', context.transaction).values('color')
+              seen.push({ mergedIds: context.mergedIds, colors })
+            }
+          }
+        }
+      })
+      const labels = fixture.api.resources.da_labels
+      const merged = await labels.postMany({
+        data: [{ name: 'fresh', color: 'green' }, { name: 'urgent', color: 'orange' }],
+        returning: 'minimal',
+        onConflict: { keys, action: 'merge', merge: ['color'] }
+      }, { ...workspaceA(), mergeLog: true })
+      assert.equal(merged.data.length, 2)
+      // Only the matched row, as a string id; the inserted one is not announced.
+      assert.equal(seen.length, 1)
+      assert.deepEqual(seen[0].mergedIds, ['1'])
+      assert.equal(seen[0].colors['1'], 'red', 'the hook sees the stored row before the merge changes it')
+      assert.equal((await stored(fixture, 'da_labels').values('color'))['1'], 'orange')
+      // A batch that matches nothing merges nothing and announces nothing.
+      await labels.postMany({ data: [{ name: 'other', color: 'pink' }], onConflict: { keys, action: 'merge', merge: ['color'] } }, { ...workspaceA(), mergeLog: true })
+      assert.equal(seen.length, 1)
+    })
+
+    it('refuses a row that clashes with another workspace on a non-exact unique index as a conflict', async () => {
+      await seedLabels()
+      const labels = fixture.api.resources.da_labels
+      // The slug index is on the slug alone: the keys add workspace_id, so b-urgent clashes without matching.
+      const clash = error => {
+        const failure = refusalOf(error, RestApiResourceError)
+        assert.ok(failure, `expected a RestApiResourceError, got ${error?.name}: ${error?.message}`)
+        assert.equal(failure.subtype, 'conflict')
+        assert.match(failure.message, /row clashes with a stored record on the unique index \(.+\) without matching it by the onConflict keys \(workspace_id, slug\)/)
+        return true
+      }
+      const bySlug = action => ({ keys: ['workspace_id', 'slug'], action, ...(action === 'merge' ? { merge: ['color'] } : {}) })
+      await assert.rejects(labels.postMany({ data: [{ name: 'stolen', color: 'black', slug: 'b-urgent' }], onConflict: bySlug('ignore') }, workspaceA()), clash, 'ignore')
+      // A merge inserts its unmatched rows with a plain INSERT, which fails on the other index as a duplicate,
+      // except on PostgreSQL, whose INSERT skips clashes on the keys and so takes the same check as ignore.
+      const duplicate = error => {
+        assert.ok(causesOf(error).some(reason => ['ER_DUP_ENTRY', 'SQLITE_CONSTRAINT_UNIQUE'].includes(reason.code)), `expected a duplicate key, got ${error?.name}: ${error?.message}`)
+        return true
+      }
+      await assert.rejects(labels.postMany({ data: [{ name: 'stolen', color: 'black', slug: 'b-urgent' }], onConflict: bySlug('merge') }, workspaceA()), databaseClient === 'pg' ? clash : duplicate, 'merge')
+      await labelsUnchanged()
+    })
+  })
+
+  it('inserts more than 500 rows in input order, in statements SQLite can take', async () => {
+    await fixture.reset()
+    const labels = fixture.api.resources.da_labels
+    const data = Array.from({ length: 501 }, (_, index) => ({ name: `L${index}` }))
+    const measured = await fixture.measure(() => labels.postMany({ data, chunkSize: 1000, returning: 'minimal' }, workspaceA()))
+    // SQLite refuses a multi-row INSERT of more than 500 rows; elsewhere the chunk is one statement.
+    const inserts = measured.sql.filter(sql => /^insert/i.test(sql.trim()))
+    assert.equal(inserts.length, databaseClient === 'better-sqlite3' ? 2 : 1, inserts.map(sql => sql.slice(0, 60)).join(' | '))
+    const names = await stored(fixture, 'da_labels').values('name')
+    assert.deepEqual(measured.result.data.map(item => names[item.id]), data.map(row => row.name), 'every returned id names its input row')
   })
 })

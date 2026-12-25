@@ -1,0 +1,127 @@
+import { describe, it, after } from 'node:test'
+import assert from 'node:assert/strict'
+import { createServer } from 'node:http'
+import { once } from 'node:events'
+import express from 'express'
+import { Server } from 'socket.io'
+import { RestApiValidationError, RestApiWriteError, RestApiResourceError } from '../lib/rest-api-errors.js'
+import { storageMode } from './helpers/storage-mode.js'
+
+// Loaded whole, so each test below fails on its own when its helper is missing.
+const testUtils = await import('./helpers/test-utils.js')
+const testDatabase = await import('./helpers/test-database.js')
+const conformance = await import('./fixtures/conformance.js')
+const http = await import('./helpers/http.js')
+const socketio = await import('./helpers/socketio.js')
+
+describe('Refusal matchers', () => {
+  const validation = new RestApiValidationError('Name is too long', {
+    fields: ['data.name'], violations: [{ field: 'data.name', rule: 'max' }]
+  })
+  const wrapped = new RestApiWriteError('Write failed', { cause: new Error('outer', { cause: validation }), transactionOutcome: 'rolledBack' })
+
+  it('refusalOf finds the refusal of a type anywhere in the cause chain, or nothing', () => {
+    assert.equal(testUtils.refusalOf(wrapped, RestApiValidationError), validation)
+    assert.equal(testUtils.refusalOf(wrapped, RestApiResourceError), undefined)
+  })
+
+  it('refusedAt accepts the named field and rule, and refuses another field, rule or message', () => {
+    assert.equal(testUtils.refusedAt('data.name', { rule: 'max', message: /too long/ })(wrapped), true)
+    assert.throws(() => testUtils.refusedAt('data.title')(wrapped), /data\.title/)
+    assert.throws(() => testUtils.refusedAt('data.name', { rule: 'required' })(wrapped), /required/)
+    assert.throws(() => testUtils.refusedAt('data.name', { message: /missing/ })(wrapped))
+    assert.throws(() => testUtils.refusedAt('data.name')(new Error('plain')), /RestApiValidationError/)
+  })
+})
+
+describe('One database for refused registrations', () => {
+  const database = testDatabase.useRefusalDatabase?.()
+
+  let first
+  it('opens one database for the describe and gives its knex to each test', async () => {
+    assert.ok(database, 'useRefusalDatabase returns the database holder')
+    first = database.knex
+    assert.equal(await first.schema.hasTable('no_such_table'), false)
+  })
+
+  it('gives the next test the same database', () => {
+    assert.equal(database.knex, first)
+  })
+})
+
+describe('Seed once while tests only read', () => {
+  let fixture
+  after(async () => { await fixture?.close() })
+
+  it('reseeds only after a write through the fixture, and then back to the seed alone', async () => {
+    fixture = await conformance.createConformanceFixture()
+    let seeds = 0
+    const seeding = fixture.seedOnce(async () => {
+      seeds++
+      await fixture.seed('groups', { name: 'Seeded' })
+    })
+    await seeding.ensure()
+    await seeding.ensure()
+    assert.equal(seeds, 1, 'a read-only test reuses the seed')
+    assert.equal(await fixture.count('groups'), 1)
+    await fixture.seed('groups', { name: 'Written by a test' })
+    await seeding.ensure()
+    assert.equal(seeds, 2, 'a write through the fixture marks the seed changed')
+    assert.equal(await fixture.count('groups'), 1)
+    seeding.changed()
+    await seeding.ensure()
+    assert.equal(seeds, 3, 'a write outside the fixture is marked by changed()')
+  })
+})
+
+describe('Connector app and client', () => {
+  for (const connector of ['express', 'fastify']) {
+    it(`sends requests to a ${connector} app and reads status, headers and body`, async () => {
+      const connectorApp = await http.createConnectorApp(connector)
+      try {
+        const { app } = connectorApp
+        if (connector === 'express') {
+          app.use(express.json({ type: ['application/json', 'application/vnd.api+json'] }))
+          app.post('/echo', (req, res) => res.status(201).set('x-seen', 'yes').json({ got: req.body }))
+        } else app.post('/echo', async (req, reply) => reply.code(201).header('x-seen', 'yes').send({ got: req.body }))
+        await connectorApp.ready()
+        const client = http.connectorClient(app, connector)
+        const response = await client.send('POST', '/echo', { body: { a: 1 }, headers: { 'content-type': 'application/json' } })
+        assert.equal(response.status, 201)
+        assert.equal(response.headers['x-seen'], 'yes')
+        assert.deepEqual(response.body, { got: { a: 1 } })
+        assert.equal(JSON.parse(response.text).got.a, 1)
+      } finally { await connectorApp.close() }
+    })
+  }
+})
+
+describe('Socket.IO connect helper', () => {
+  it('connects with the given auth and transport, reports a refused connection, and closes every socket', async () => {
+    const server = createServer()
+    const io = new Server(server, { path: '/api/socket.io' })
+    io.use((socket, next) => next(socket.handshake.auth.token === 'valid' ? undefined : new Error('Refused token')))
+    server.listen(0, '127.0.0.1')
+    await once(server, 'listening')
+    try {
+      const socket = await socketio.connectSocket(server, { token: 'valid', transport: 'polling' })
+      assert.equal(socket.connected, true)
+      assert.equal(socket.io.engine.transport.name, 'polling')
+      const error = await socketio.connectSocket(server, { token: 'wrong', expectError: true })
+      assert.match(error.message, /Refused token/)
+      socketio.closeSockets()
+      assert.equal(socket.connected, false)
+    } finally {
+      io.close()
+      if (server.listening) server.close()
+    }
+  })
+})
+
+describe('Storage-mode gates', () => {
+  it('only(mode, reason) runs a describe in that storage mode and skips it, with its reason, in the other', () => {
+    const other = storageMode.mode === 'knex' ? 'anyapi' : 'knex'
+    assert.deepEqual(storageMode.only?.(storageMode.mode, 'pins its storage'), {})
+    assert.deepEqual(storageMode.only?.(other, 'pins its storage'), { skip: `pins its storage; runs in the ${other} invocation` })
+  })
+})

@@ -17,15 +17,15 @@ export async function checkDataWriteContracts (ordinary, canonical, context) {
   const replacement = { ...request, context: { ...context, isCreate: false } }
   await ordinary.dataPut(replacement)
   ;(await canonical.dataPut(replacement)).toFixed()
-  // @ts-expect-error PUT must explicitly select create or replace.
+  // @ts-expect-error TS2345 PUT must explicitly select create or replace.
   await ordinary.dataPut(request)
-  // @ts-expect-error Ordinary PATCH returns no affected-row count.
+  // @ts-expect-error TS2339 Ordinary PATCH returns no affected-row count.
   ;(await ordinary.dataPatch(request)).toFixed()
-  // @ts-expect-error Canonical DELETE is a count, not the ordinary success object.
+  // @ts-expect-error TS2339 Canonical DELETE is a count, not the ordinary success object.
   const invalidSuccess = (await canonical.dataDelete(request)).success
-  // @ts-expect-error POST's raw insert result cannot be assumed to be a string.
+  // @ts-expect-error TS2571 POST's raw insert result cannot be assumed to be a string.
   ;(await ordinary.dataPost(request)).trim()
-  // @ts-expect-error Data helpers require an executable DB handle.
+  // @ts-expect-error TS2740 Data helpers require an executable DB handle.
   await canonical.dataExists({ ...request, context: { ...context, db: {} } })
   return { boolean, success, invalidSuccess }
 }

@@ -1,17 +1,15 @@
 import { describe, it, before, after, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
 import knexLib from 'knex'
-import { io as ioClient } from 'socket.io-client'
 import { SignJWT } from 'jose'
 import {
-
   cleanTables,
   createJsonApiDocument,
   createRelationship,
   resourceIdentifier
 } from './helpers/test-utils.js'
 import { createWebSocketApi, closeWebSocketApi } from './fixtures/api-configs.js'
-import { waitForSocketEvent, installSocketBarrier, drainSocketEvents } from './helpers/socketio.js'
+import { closeSockets, connectSocket, waitForSocketEvent, installSocketBarrier, drainSocketEvents } from './helpers/socketio.js'
 
 // Create JWT token using jose
 async function createToken (payload = {}, secret = 'test-secret-key') {
@@ -57,6 +55,7 @@ describe('WebSocket/Socket.IO Plugin', () => {
 
   // IMPORTANT: after() cleans up resources
   after(async () => {
+    closeSockets()
     try {
       await closeWebSocketApi(api, server)
     } finally {
@@ -81,15 +80,9 @@ describe('WebSocket/Socket.IO Plugin', () => {
       // Generate a real JWT token for testing
       const token = await createToken({ userId: 'test-user', role: 'user' }, 'test-secret-key')
 
-      const socket = ioClient(`http://localhost:${server.address().port}`, {
-        path: '/api/socket.io',
-        auth: { token }
-      })
+      const socket = await connectSocket(server, { token })
 
       try {
-        // Wait for connection
-        await waitForSocketEvent(socket, 'connect', 5000, 'connect_error')
-
         // Subscribe to posts with status filter
         const subResponse = await socket.timeout(5000).emitWithAck('subscribe', {
           resource: 'books',
@@ -139,15 +132,9 @@ describe('WebSocket/Socket.IO Plugin', () => {
       // Generate a real JWT token for testing
       const token = await createToken({ userId: 'test-user', role: 'user' }, 'test-secret-key')
 
-      const socket = ioClient(`http://localhost:${server.address().port}`, {
-        path: '/api/socket.io',
-        auth: { token }
-      })
+      const socket = await connectSocket(server, { token })
 
       try {
-        // Wait for connection
-        await waitForSocketEvent(socket, 'connect', 5000, 'connect_error')
-
         // Subscribe with specific filter
         await socket.timeout(5000).emitWithAck('subscribe', {
           resource: 'books',
@@ -188,43 +175,13 @@ describe('WebSocket/Socket.IO Plugin', () => {
   })
 
   describe('Filter Validation', () => {
-    it('should validate filters against searchSchema', async () => {
-      // Generate a real JWT token for testing
-      const token = await createToken({ userId: 'test-user', role: 'user' }, 'test-secret-key')
-
-      const socket = ioClient(`http://localhost:${server.address().port}`, {
-        path: '/api/socket.io',
-        auth: { token }
-      })
-
-      try {
-        // Wait for connection
-        await waitForSocketEvent(socket, 'connect', 5000, 'connect_error')
-        // Try invalid filter
-        const response = await socket.timeout(5000).emitWithAck('subscribe', {
-          resource: 'books',
-          filters: { invalid_field: 'value' }
-        })
-
-        assert(response.error, 'Should return error')
-        assert.equal(response.error.code, 'INVALID_FILTERS')
-      } finally {
-        socket.close()
-      }
-    })
-
     it('accepts a public relationship filter', async () => {
       // Generate a real JWT token for testing
       const token = await createToken({ userId: 'test-user', role: 'user' }, 'test-secret-key')
 
-      const socket = ioClient(`http://localhost:${server.address().port}`, {
-        path: '/api/socket.io',
-        auth: { token }
-      })
+      const socket = await connectSocket(server, { token })
 
       try {
-        // Wait for connection
-        await waitForSocketEvent(socket, 'connect', 5000, 'connect_error')
         // Create a country first
         const countryDoc = createJsonApiDocument('countries', {
           name: 'Test Country',
@@ -257,51 +214,6 @@ describe('WebSocket/Socket.IO Plugin', () => {
     // - afterRollback hook to clean up after failed transactions
     // - No mutation of transaction objects
 
-    it('should not broadcast when operations fail', async () => {
-      // This test verifies that broadcasts don't happen when operations fail
-      // The library should rollback transactions and not send notifications
-
-      const token = await createToken({ userId: 'test-user', role: 'user' }, 'test-secret-key')
-
-      const socket = ioClient(`http://localhost:${server.address().port}`, {
-        path: '/api/socket.io',
-        auth: { token }
-      })
-
-      try {
-        // Wait for connection
-        await waitForSocketEvent(socket, 'connect', 5000, 'connect_error')
-
-        // Subscribe to all books
-        await socket.timeout(5000).emitWithAck('subscribe', { resource: 'books' })
-
-        // Track notifications
-        const notifications = []
-        socket.on('subscription.update', (notification) => {
-          notifications.push(notification)
-        })
-
-        // Try to create a book without required country relationship
-        const bookDoc = createJsonApiDocument('books',
-          { title: 'Invalid Book' }
-          // Missing required country relationship
-        )
-
-        await assert.rejects(api.resources.books.post({
-          document: bookDoc,
-          format: 'jsonapi'
-        }))
-
-        // Flush server packets before asserting absence
-        await drainSocketEvents(socket)
-
-        // Should not have received any notification
-        assert.equal(notifications.length, 0, 'Should not receive any notifications for failed operations')
-      } finally {
-        socket.close()
-      }
-    })
-
     it('should broadcast after successful operations', async () => {
       // This test verifies that broadcasts happen after successful operations
       // The library handles transactions internally and uses afterCommit hook
@@ -309,15 +221,9 @@ describe('WebSocket/Socket.IO Plugin', () => {
 
       const token = await createToken({ userId: 'test-user', role: 'user' }, 'test-secret-key')
 
-      const socket = ioClient(`http://localhost:${server.address().port}`, {
-        path: '/api/socket.io',
-        auth: { token }
-      })
+      const socket = await connectSocket(server, { token })
 
       try {
-        // Wait for connection
-        await waitForSocketEvent(socket, 'connect', 5000, 'connect_error')
-
         // Subscribe to all books
         await socket.timeout(5000).emitWithAck('subscribe', { resource: 'books' })
 
@@ -364,14 +270,9 @@ describe('WebSocket/Socket.IO Plugin', () => {
     it('should broadcast deferred patch notifications from relationship PATCH', async () => {
       const token = await createToken({ userId: 'test-user', role: 'user' }, 'test-secret-key')
 
-      const socket = ioClient(`http://localhost:${server.address().port}`, {
-        path: '/api/socket.io',
-        auth: { token }
-      })
+      const socket = await connectSocket(server, { token })
 
       try {
-        await waitForSocketEvent(socket, 'connect', 5000, 'connect_error')
-
         const country = await api.resources.countries.post({
           document: createJsonApiDocument('countries', {
             name: 'Original Country',
@@ -423,14 +324,9 @@ describe('WebSocket/Socket.IO Plugin', () => {
       // Generate a real JWT token for testing
       const token = await createToken({ userId: 'test-user', role: 'user' }, 'test-secret-key')
 
-      const socket = ioClient(`http://localhost:${server.address().port}`, {
-        path: '/api/socket.io',
-        auth: { token }
-      })
+      const socket = await connectSocket(server, { token })
 
       try {
-        // Wait for connection
-        await waitForSocketEvent(socket, 'connect', 5000, 'connect_error')
         // Subscribe to books and countries
         const bookSubResponse = await socket.timeout(5000).emitWithAck('subscribe', { resource: 'books' })
 
@@ -469,174 +365,6 @@ describe('WebSocket/Socket.IO Plugin', () => {
         socket.close()
       }
     })
-
-    it('should unsubscribe correctly', async () => {
-      // Generate a real JWT token for testing
-      const token = await createToken({ userId: 'test-user', role: 'user' }, 'test-secret-key')
-
-      const socket = ioClient(`http://localhost:${server.address().port}`, {
-        path: '/api/socket.io',
-        auth: { token }
-      })
-
-      try {
-        // Wait for connection
-        await waitForSocketEvent(socket, 'connect', 5000, 'connect_error')
-        // Subscribe
-        const subResponse = await socket.timeout(5000).emitWithAck('subscribe', { resource: 'books' })
-
-        const subscriptionId = subResponse.data.subscriptionId
-
-        // Unsubscribe
-        const unsubResponse = await socket.timeout(5000).emitWithAck('unsubscribe', { subscriptionId })
-
-        assert(unsubResponse.success)
-
-        // Create a country first (required for books)
-        const countryDoc = createJsonApiDocument('countries', {
-          name: 'Test Country',
-          code: 'TC'
-        })
-        const countryResult = await api.resources.countries.post({
-          document: countryDoc,
-          format: 'jsonapi'
-        })
-
-        const notifications = []
-        socket.on('subscription.update', value => notifications.push(value))
-
-        // Create a book
-        const bookDoc = createJsonApiDocument('books',
-          { title: 'After Unsub Book' },
-          { country: createRelationship(resourceIdentifier('countries', countryResult.data.id)) }
-        )
-        await api.resources.books.post({ document: bookDoc, format: 'jsonapi' })
-
-        // Should not receive notification
-        await drainSocketEvents(socket)
-        assert.deepEqual(notifications, [])
-      } finally {
-        socket.close()
-      }
-    })
-  })
-
-  describe('Update and Delete Notifications', () => {
-    it('should receive notifications for updates', async () => {
-      // Generate a real JWT token for testing
-      const token = await createToken({ userId: 'test-user', role: 'user' }, 'test-secret-key')
-
-      const socket = ioClient(`http://localhost:${server.address().port}`, {
-        path: '/api/socket.io',
-        auth: { token }
-      })
-
-      try {
-        // Wait for connection
-        await waitForSocketEvent(socket, 'connect', 5000, 'connect_error')
-        // Create a country first (required for books)
-        const countryDoc = createJsonApiDocument('countries', {
-          name: 'Test Country',
-          code: 'TC'
-        })
-        const countryResult = await api.resources.countries.post({
-          document: countryDoc,
-          format: 'jsonapi'
-        })
-
-        // Create a book first
-        const bookDoc = createJsonApiDocument('books',
-          { title: 'Original Title' },
-          { country: createRelationship(resourceIdentifier('countries', countryResult.data.id)) }
-        )
-        const createResult = await api.resources.books.post({
-          document: bookDoc,
-          format: 'jsonapi'
-        })
-        const bookId = createResult.data.id
-
-        // Subscribe to books
-        await socket.timeout(5000).emitWithAck('subscribe', { resource: 'books' })
-
-        // Update the book
-        const updatePromise = waitForSocketEvent(socket, 'subscription.update')
-
-        const patchDoc = {
-          data: {
-            type: 'books',
-            id: String(bookId),
-            attributes: { title: 'Updated Title' }
-          }
-        }
-
-        await api.resources.books.patch({
-          id: bookId,
-          document: patchDoc,
-          format: 'jsonapi'
-        })
-
-        // Check notification
-        const notification = await updatePromise
-        assert.equal(notification.type, 'resource.updated')
-        assert.equal(notification.resource, 'books')
-        assert.equal(String(notification.id), String(bookId))
-        assert.equal(notification.action, 'patch')
-      } finally {
-        socket.close()
-      }
-    })
-
-    it('should receive notifications for deletes', async () => {
-      // Generate a real JWT token for testing
-      const token = await createToken({ userId: 'test-user', role: 'user' }, 'test-secret-key')
-
-      const socket = ioClient(`http://localhost:${server.address().port}`, {
-        path: '/api/socket.io',
-        auth: { token }
-      })
-
-      try {
-        // Wait for connection
-        await waitForSocketEvent(socket, 'connect', 5000, 'connect_error')
-        // Create a country first (required for books)
-        const countryDoc = createJsonApiDocument('countries', {
-          name: 'Test Country',
-          code: 'TC'
-        })
-        const countryResult = await api.resources.countries.post({
-          document: countryDoc,
-          format: 'jsonapi'
-        })
-
-        // Create a book first
-        const bookDoc = createJsonApiDocument('books',
-          { title: 'To Delete' },
-          { country: createRelationship(resourceIdentifier('countries', countryResult.data.id)) }
-        )
-        const createResult = await api.resources.books.post({
-          document: bookDoc,
-          format: 'jsonapi'
-        })
-        const bookId = createResult.data.id
-
-        // Subscribe to books
-        await socket.timeout(5000).emitWithAck('subscribe', { resource: 'books' })
-
-        // Delete the book
-        const deletePromise = waitForSocketEvent(socket, 'subscription.update')
-
-        await api.resources.books.delete({ id: bookId })
-
-        // Check notification
-        const notification = await deletePromise
-        assert.equal(notification.type, 'resource.deleted')
-        assert.equal(notification.resource, 'books')
-        assert.equal(String(notification.id), String(bookId))
-        assert.equal(notification.action, 'delete')
-      } finally {
-        socket.close()
-      }
-    })
   })
 
   describe('Relationship Filters', () => {
@@ -644,14 +372,9 @@ describe('WebSocket/Socket.IO Plugin', () => {
       // Generate a real JWT token for testing
       const token = await createToken({ userId: 'test-user', role: 'user' }, 'test-secret-key')
 
-      const socket = ioClient(`http://localhost:${server.address().port}`, {
-        path: '/api/socket.io',
-        auth: { token }
-      })
+      const socket = await connectSocket(server, { token })
 
       try {
-        // Wait for connection
-        await waitForSocketEvent(socket, 'connect', 5000, 'connect_error')
         // Create test data
         const countryDoc = createJsonApiDocument('countries', { name: 'Filter Country', code: 'FC' })
         const countryResult = await api.resources.countries.post({
@@ -730,9 +453,8 @@ describe('WebSocket/Socket.IO Plugin', () => {
   describe('Subscription query costs', () => {
     it('a write costs the same statements with 1 and 50 identical subscriptions', async () => {
       const token = await createToken({ userId: 'test-user', role: 'user' }, 'test-secret-key')
-      const socket = ioClient(`http://localhost:${server.address().port}`, { path: '/api/socket.io', auth: { token } })
+      const socket = await connectSocket(server, { token })
       try {
-        await waitForSocketEvent(socket, 'connect', 5000, 'connect_error')
         const country = await api.resources.countries.post({ document: createJsonApiDocument('countries', { name: 'Cost Country', code: 'CC' }), format: 'jsonapi' })
         const book = await api.resources.books.post({
           document: createJsonApiDocument('books', { title: 'Cost' }, { country: createRelationship(resourceIdentifier('countries', country.data.id)) }),
@@ -781,9 +503,8 @@ describe('WebSocket/Socket.IO Plugin', () => {
 
     it('an upsert that merges a row costs the same statements with 1 and 50 identical subscriptions', async () => {
       const token = await createToken({ userId: 'test-user', role: 'user' }, 'test-secret-key')
-      const socket = ioClient(`http://localhost:${server.address().port}`, { path: '/api/socket.io', auth: { token } })
+      const socket = await connectSocket(server, { token })
       try {
-        await waitForSocketEvent(socket, 'connect', 5000, 'connect_error')
         const created = await api.resources.countries.postMany({ data: [{ name: 'Cost', code: 'CU' }], returning: 'minimal' })
         const id = String(created.data[0].id)
         const notifications = []
@@ -824,9 +545,8 @@ describe('WebSocket/Socket.IO Plugin', () => {
   describe('Many-row notifications', () => {
     it('notifies once per changed record that matched before or after the write', async () => {
       const token = await createToken({ userId: 'test-user', role: 'user' }, 'test-secret-key')
-      const socket = ioClient(`http://localhost:${server.address().port}`, { path: '/api/socket.io', auth: { token } })
+      const socket = await connectSocket(server, { token })
       try {
-        await waitForSocketEvent(socket, 'connect', 5000, 'connect_error')
         const country = await api.resources.countries.post({ document: createJsonApiDocument('countries', { name: 'Batch Country', code: 'BC' }), format: 'jsonapi' })
         await socket.timeout(5000).emitWithAck('subscribe', { resource: 'books', filters: { title: 'Batch' } })
         const notifications = []
@@ -869,9 +589,8 @@ describe('WebSocket/Socket.IO Plugin', () => {
 
     it('reports the rows an upsert merges as updates, one that leaves the filter too', async () => {
       const token = await createToken({ userId: 'test-user', role: 'user' }, 'test-secret-key')
-      const socket = ioClient(`http://localhost:${server.address().port}`, { path: '/api/socket.io', auth: { token } })
+      const socket = await connectSocket(server, { token })
       try {
-        await waitForSocketEvent(socket, 'connect', 5000, 'connect_error')
         await socket.timeout(5000).emitWithAck('subscribe', { resource: 'countries', filters: { name: 'Batch' } })
         const notifications = []
         socket.on('subscription.update', value => notifications.push(value))

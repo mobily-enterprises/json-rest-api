@@ -52,7 +52,7 @@ describe(`Shared value and write conformance (${storageMode.mode})`, () => {
       })
       assert.equal(children.data.length, 1)
       assert.equal(format === 'plain' ? children.data[0].name : children.data[0].attributes.name, 'Child')
-      assert.ok(children.links.self)
+      assert.match(children.links.self, new RegExp(`/groups/${group.id}/items(\\?|$)`))
       const emptyGroup = await fixture.seed('groups', { name: 'Empty' })
       const empty = await fixture.api.resources.groups.getRelated({ id: emptyGroup.id, relationshipName: 'items', format })
       assert.deepEqual(empty.data, [])
@@ -135,20 +135,21 @@ describe(`Shared value and write conformance (${storageMode.mode})`, () => {
     assert.equal(await fixture.count('items'), 1)
   })
 
-  for (const simplified of [false, true]) {
+  for (const format of ['jsonapi', 'plain']) {
+    const plain = format === 'plain'
     for (const returning of ['none', 'minimal', 'full']) {
-      it(`preserves ${returning} write returns with simplified=${simplified}`, async () => {
-        const inputRecord = simplified ? { name: 'Created' } : createJsonApiDocument('items', { name: 'Created' })
-        const result = await items.post({ [simplified ? 'data' : 'document']: inputRecord, format: (simplified) ? 'plain' : 'jsonapi', returning })
+      it(`preserves ${returning} write returns (${format})`, async () => {
+        const inputRecord = plain ? { name: 'Created' } : createJsonApiDocument('items', { name: 'Created' })
+        const result = await items.post({ [plain ? 'data' : 'document']: inputRecord, format, returning })
         const stored = (await items.query({ format: 'jsonapi' })).data
         assert.equal(stored.length, 1)
         const id = stored[0].id
         if (returning === 'none') assert.equal(result, undefined)
         else if (returning === 'minimal') {
-          assert.deepEqual(result, simplified ? { type: 'items', id } : { data: { type: 'items', id } })
+          assert.deepEqual(result, plain ? { type: 'items', id } : { data: { type: 'items', id } })
         } else {
-          assert.equal(simplified ? result.name : result.data.attributes.name, 'Created')
-          assert.equal(simplified ? result.id : result.data.id, id)
+          assert.equal(plain ? result.name : result.data.attributes.name, 'Created')
+          assert.equal(plain ? result.id : result.data.id, id)
         }
       })
     }

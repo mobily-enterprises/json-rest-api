@@ -15,7 +15,7 @@ import { readOnlyQueryBuilder } from '../plugins/core/lib/querying/read-only-que
 import { storageMode } from './helpers/storage-mode.js'
 import { databaseClient } from './helpers/test-database.js'
 import { causesOf, cleanTables } from './helpers/test-utils.js'
-import { DATA_ACCESS_TABLES, createDataAccessFixture, seedLedger, workspaceA, workspaceB } from './fixtures/data-access-api.js'
+import { DATA_ACCESS_TABLES, HARDENING_TABLES, addHardeningResources, createDataAccessFixture, seedLedger, workspaceA, workspaceB } from './fixtures/data-access-api.js'
 
 // Regression tests for the security review of many-row writes, scoped reads and locks.
 const cause = error => error?.cause ?? error
@@ -24,9 +24,14 @@ const forbidden = error => isA(RestApiResourceError)(error) && cause(error).subt
 const tableOnly = storageMode.isAnyApi() && 'needs table storage'
 // A caller whose workspace does not resolve: optional owner filters stay open.
 const anonymous = () => ({ visibility: { groups: ['g1'] } })
-const EXTRA_TABLES = ['da_tag_items', 'da_tags', 'da_notes', 'da_assets', 'da_merge_hooked', 'da_ranked', 'da_docs', 'da_flags', 'da_stock']
 // Every fixture table but da_ranked, so a table the shared fixture gains is left unpositioned too.
-const UNPOSITIONED = [...Object.values(DATA_ACCESS_TABLES), ...EXTRA_TABLES.filter(table => table !== 'da_ranked')]
+const UNPOSITIONED = [...Object.values(DATA_ACCESS_TABLES), ...HARDENING_TABLES.filter(table => table !== 'da_ranked')]
+
+it('readOnlyQueryBuilder refuses anything that is not a Knex query builder', () => {
+  for (const value of [{}, null, { where () {} }, 'select 1']) {
+    assert.throws(() => readOnlyQueryBuilder(value), { name: 'TypeError', message: 'readOnlyQueryBuilder needs a Knex query builder' }, String(value))
+  }
+})
 
 describe(`Data-access hardening (${storageMode.mode})`, () => {
   let fixture
@@ -58,63 +63,12 @@ describe(`Data-access hardening (${storageMode.mode})`, () => {
       }
     })
     if (storageMode.isAnyApi()) return
-    const add = async (name, options) => {
-      await fixture.api.addResource(name, { tableName: name, ...options })
-      await fixture.api.resources[name].createKnexTable()
-    }
-    await add('da_tags', {
-      schema: { id: { type: 'id' }, name: { type: 'string', required: true, max: 40 }, workspace_id: { type: 'string', nullable: true, max: 40 } },
-      relationships: { items: { type: 'manyToMany', target: 'da_entries', through: 'da_tag_items', foreignKey: 'tag_id', otherKey: 'entry_id' } },
-      autofilter: 'workspace_or_shared'
-    })
-    await add('da_tag_items', {
-      schema: {
-        id: { type: 'id' },
-        tag_id: { type: 'number', required: true, belongsTo: 'da_tags', as: 'tag' },
-        entry_id: { type: 'number', required: true, belongsTo: 'da_entries', as: 'entry' }
-      }
-    })
-    await add('da_notes', {
-      schema: { id: { type: 'id' }, body: { type: 'string', required: true, max: 40 }, workspace_id: { type: 'string', nullable: true, max: 40 } },
-      autofilter: [{ field: 'workspace_id', resolver: 'workspace', shared: true, required: false }]
-    })
-    await add('da_assets', {
-      schema: {
-        id: { type: 'id' },
-        name: { type: 'string', required: true, max: 40 },
-        owner_type: { type: 'string', nullable: true, max: 40 },
-        owner_id: { type: 'string', required: true, max: 40 }
-      },
-      relationships: { owner: { belongsToPolymorphic: { types: ['da_accounts', 'da_labels'], typeField: 'owner_type', idField: 'owner_id' } } },
-      autofilter: [{ field: 'owner_id', resolver: 'workspace' }]
-    })
-    await add('da_merge_hooked', {
-      schema: { id: { type: 'id' }, name: { type: 'string', required: true, max: 40 }, color: { type: 'string', nullable: true, max: 20 } },
-      indexes: [{ columns: ['name'], unique: true }],
-      hooks: { beforeDataCallPatch: { functionName: 'per-record-patch', handler: () => {} } }
-    })
-    await add('da_ranked', { schema: { id: { type: 'id' }, name: { type: 'string', required: true, max: 40 }, position: { type: 'string', nullable: true, max: 255 } } })
-    await add('da_docs', {
-      schema: { id: { type: 'id' }, title: { type: 'string', required: true, max: 40 }, attachment: { type: 'file', nullable: true, storage: { upload: async () => 'stored' } } }
-    })
-    await add('da_flags', { schema: { id: { type: 'id' }, name: { type: 'string', required: true, max: 40 }, color: { type: 'string', nullable: true, max: 20 }, note: { type: 'string', virtual: true } } })
-    await add('da_stock', {
-      schema: {
-        id: { type: 'id' },
-        sku: { type: 'string', required: true, max: 40 },
-        active: { type: 'boolean', required: true },
-        qty: { type: 'integer', defaultTo: 0 },
-        note: { type: 'string', defaultTo: 'none', max: 40 },
-        // A setter that produces its field from another one.
-        label: { type: 'string', nullable: true, max: 40, runSetterAfter: ['sku'], setter: (_value, { attributes }) => `label-${attributes.sku}` }
-      },
-      indexes: [{ columns: ['sku', 'active'], unique: true }]
-    })
+    await addHardeningResources(fixture.api)
   })
   after(async () => { await fixture?.close() })
 
   const resetAll = async () => {
-    if (!storageMode.isAnyApi()) await cleanTables(fixture.knex, EXTRA_TABLES)
+    if (!storageMode.isAnyApi()) await cleanTables(fixture.knex, HARDENING_TABLES)
     await seedLedger(fixture)
   }
   const count = async query => Number((await query.count({ total: '*' }).first()).total)

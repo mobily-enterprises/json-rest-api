@@ -183,3 +183,36 @@ describe(`Plain to-many relationship input (${storageMode.mode})`, () => {
     })
   }
 })
+
+// Each refusal by its message and fields: the contract validation after it throws the same code.
+describe(`Write input selection refusals (${storageMode.mode})`, () => {
+  let fixture
+  before(async () => { fixture = await createConformanceFixture({ apiOptions: { format: undefined } }) })
+  after(async () => { await fixture?.close() })
+
+  for (const [params, message, fields] of [
+    [{}, 'Supply exactly one of data or document', ['data', 'document']],
+    [{ data: { name: 'Bad' }, document: documentFor({ name: 'Bad' }) }, 'Supply exactly one of data or document', ['data', 'document']],
+    [{ document: null }, 'document must be an object', ['document']],
+    [{ document: [documentFor({ name: 'Bad' }).data] }, 'document must be an object', ['document']],
+    [{ document: { ...documentFor({ name: 'Bad' }), included: [] } }, 'Write documents do not support errors or included resources', ['document.included']],
+    [{ document: { ...documentFor({ name: 'Bad' }), errors: [] } }, 'Write documents do not support errors or included resources', ['document.errors']],
+    [{ document: { ...documentFor({ name: 'Bad' }), errors: [], included: [] } }, 'Write documents do not support errors or included resources', ['document.errors', 'document.included']]
+  ]) {
+    it(`refuses ${JSON.stringify(params)} naming ${fields.join(', ')}`, async () => {
+      const statements = []
+      const capture = query => statements.push(query.sql)
+      fixture.knex.on('query', capture)
+      try {
+        await assert.rejects(fixture.api.resources.items.post(params), error => {
+          const failure = error?.cause ?? error
+          assert.equal(failure.code, 'REST_API_VALIDATION')
+          assert.equal(failure.message, message)
+          assert.deepEqual(failure.details.fields, fields)
+          return true
+        })
+        assert.deepEqual(statements, [])
+      } finally { fixture.knex.off('query', capture) }
+    })
+  }
+})

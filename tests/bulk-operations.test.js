@@ -1,21 +1,26 @@
 import { describe, it, before, beforeEach, after } from 'node:test'
 import assert from 'node:assert/strict'
-import knexLib from 'knex'
+import { createConformanceFixture } from './fixtures/conformance.js'
 import { createBulkOperationsApi } from './fixtures/api-configs.js'
-import { cleanTables, countRecords } from './helpers/test-utils.js'
+import { storageMode } from './helpers/storage-mode.js'
+import { refusalOf } from './helpers/test-utils.js'
+import { RestApiBulkWriteUnsupportedError, RestApiResourceError } from '../index.js'
 
-const knex = knexLib({ client: 'better-sqlite3', connection: { filename: ':memory:' }, useNullAsDefault: true })
-const cause = error => error?.cause ?? error
+const tables = { countries: 'basic_countries', publishers: 'basic_publishers', authors: 'basic_authors', books: 'basic_books', book_authors: 'basic_book_authors' }
 const country = id => ({ country: { data: { type: 'countries', id } } })
 
 // postMany, patchMany and deleteMany on resources with belongsTo and many-to-many relationships.
-describe('Many-row writes on related resources', () => {
-  let api, countryId
+// A batch that one invalid record refuses, naming its index: data-access-writes.test.js.
+describe(`Many-row writes on related resources (${storageMode.mode})`, () => {
+  let fixture, api, countryId
 
-  before(async () => { api = await createBulkOperationsApi(knex) })
-  after(async () => { await knex.destroy() })
+  before(async () => {
+    fixture = await createConformanceFixture({ createApi: createBulkOperationsApi, tables })
+    api = fixture.api
+  })
+  after(async () => { await fixture?.close() })
   beforeEach(async () => {
-    await cleanTables(knex, ['basic_countries', 'basic_publishers', 'basic_authors', 'basic_books', 'basic_book_authors'])
+    await fixture.reset()
     countryId = (await api.resources.countries.post({ document: { data: { type: 'countries', attributes: { name: 'Test Country', code: 'TC' } } } })).data.id
   })
 
@@ -31,15 +36,6 @@ describe('Many-row writes on related resources', () => {
     assert.deepEqual(stored.data.map(row => row.attributes.name), ['One', 'Three', 'Two'])
   })
 
-  it('writes nothing when one record is invalid and names its index', async () => {
-    await assert.rejects(api.resources.authors.postMany({ data: [{ name: 'Valid' }, {}] }), error => {
-      assert.equal(cause(error).code, 'REST_API_VALIDATION')
-      assert.equal(cause(error).details.index, 1)
-      return true
-    })
-    assert.equal(await countRecords(knex, 'basic_authors'), 0)
-  })
-
   it('checks belongsTo targets for the whole batch', async () => {
     await assert.rejects(api.resources.publishers.postMany({
       document: {
@@ -49,19 +45,19 @@ describe('Many-row writes on related resources', () => {
         ]
       }
     }), error => {
-      assert.equal(cause(error).code, 'REST_API_RESOURCE')
-      assert.equal(cause(error).subtype, 'not_found')
+      assert.equal(refusalOf(error, RestApiResourceError)?.code, 'REST_API_RESOURCE')
+      assert.equal(refusalOf(error, RestApiResourceError).subtype, 'not_found')
       return true
     })
-    assert.equal(await countRecords(knex, 'basic_publishers'), 0)
+    assert.equal(await fixture.count('publishers'), 0)
   })
 
   it('refuses many-to-many links, which need single writes', async () => {
     const [author] = (await api.resources.authors.postMany({ data: [{ name: 'Writer' }], returning: 'minimal' })).data
     await assert.rejects(api.resources.books.postMany({
       document: { data: [{ type: 'books', attributes: { title: 'Linked' }, relationships: { ...country(countryId), authors: { data: [{ type: 'authors', id: author.id }] } } }] }
-    }), error => cause(error).code === 'REST_API_BULK_WRITE_UNSUPPORTED')
-    assert.equal(await countRecords(knex, 'basic_books'), 0)
+    }), error => refusalOf(error, RestApiBulkWriteUnsupportedError)?.code === 'REST_API_BULK_WRITE_UNSUPPORTED')
+    assert.equal(await fixture.count('books'), 0)
   })
 
   it('updates attributes and belongsTo links of many records', async () => {
@@ -84,24 +80,24 @@ describe('Many-row writes on related resources', () => {
     // Table storage keeps the links in the pivot table, AnyAPI in its link table.
     const linked = async () => (await api.resources.books.get({ id: book.id, format: 'jsonapi', queryParams: { include: ['authors'] } })).data.relationships.authors.data.length
     assert.equal(await linked(), 2)
-    assert.equal(await countRecords(knex, 'basic_book_authors'), 2)
+    assert.equal(await fixture.count('book_authors'), 2)
 
     const deleted = await api.resources.authors.deleteMany({ ids: authors.data.map(author => author.id), returning: 'minimal' })
     assert.deepEqual(deleted.data, authors.data)
-    assert.equal(await countRecords(knex, 'basic_authors'), 0)
+    assert.equal(await fixture.count('authors'), 0)
     assert.equal(await linked(), 0)
-    assert.equal(await countRecords(knex, 'basic_book_authors'), 0)
-    await assert.rejects(api.resources.authors.deleteMany({ ids: authors.data.map(author => author.id) }), error => cause(error).subtype === 'not_found')
+    assert.equal(await fixture.count('book_authors'), 0)
+    await assert.rejects(api.resources.authors.deleteMany({ ids: authors.data.map(author => author.id) }), error => refusalOf(error, RestApiResourceError)?.subtype === 'not_found')
   })
 
   it('writes large batches in chunks of one statement each', async () => {
     const statements = []
     const record = query => { if (/^insert/i.test(query.sql)) statements.push(query.sql) }
-    knex.on('query', record)
+    fixture.knex.on('query', record)
     try {
       await api.resources.authors.postMany({ data: Array.from({ length: 250 }, (_, index) => ({ name: `Author ${index}` })), chunkSize: 100 })
-    } finally { knex.removeListener('query', record) }
+    } finally { fixture.knex.removeListener('query', record) }
     assert.equal(statements.length, 3)
-    assert.equal(await countRecords(knex, 'basic_authors'), 250)
+    assert.equal(await fixture.count('authors'), 250)
   })
 })

@@ -89,7 +89,8 @@ export const RestApiAnyapiKnexPlugin = {
     // Owned copies of what this server declared and added, callbacks included.
     const declarations = new Map()
     const runtimeDeclarations = new Map()
-    const storageLoaded = new Set()
+    // Resources loaded from storage, each with the filters its load hid.
+    const storageLoaded = new Map()
     const compiledSignatures = new Map()
     const lastChecked = new Map()
     const reloads = new Map()
@@ -142,7 +143,9 @@ export const RestApiAnyapiKnexPlugin = {
     const publish = async (scopeName, descriptor, { compiled } = {}) => {
       const scope = api.resources[scopeName]
       if (publishedVersion(scopeName) > descriptor.schemaVersion) return
-      const { options: scopeOptions, hidden, hiddenFilters } = composeOptions(scopeName, descriptor)
+      const { options: scopeOptions, hidden, hiddenFilters: composedFilters } = composeOptions(scopeName, descriptor)
+      // A load from storage already removed the filters it hid from the declaration.
+      const hiddenFilters = [...new Set([...(storageLoaded.get(scopeName) || []), ...composedFilters])]
       if (hidden.length || hiddenFilters.length) {
         await log.warn(`AnyAPI resource '${scopeName}' hides stored fields whose callbacks this server does not declare`, {
           tenant: tenantId, scopeName, fields: hidden, filters: hiddenFilters
@@ -290,7 +293,7 @@ export const RestApiAnyapiKnexPlugin = {
           if (!descriptor.definition?.options) {
             throw new Error(`AnyAPI resource '${name}' has no stored definition; declare it in code or register it again with this version`)
           }
-          const { options: declaration } = composeResourceOptions({
+          const { options: declaration, hiddenFilters } = composeResourceOptions({
             declaration: descriptor.definition.options,
             stored: { callbacks: descriptor.definition.callbacks },
             fromStorage: true
@@ -305,7 +308,7 @@ export const RestApiAnyapiKnexPlugin = {
           const nextChain = new Set([...chain, name])
           for (const target of before) await loadResource(target, nextChain)
           if (Object.hasOwn(api.resources, name)) return api.resources[name]
-          storageLoaded.add(name)
+          storageLoaded.set(name, hiddenFilters)
           try {
             await api.addResource(name, declaration)
           } catch (error) {

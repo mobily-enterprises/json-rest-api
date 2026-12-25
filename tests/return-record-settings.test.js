@@ -1,10 +1,11 @@
 import { after, before, beforeEach, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import knexLib from 'knex'
 import { createReturnRecordApi } from './fixtures/api-configs.js'
 import { cleanTables } from './helpers/test-utils.js'
+import { createTestDatabase } from './helpers/test-database.js'
 
-const knex = knexLib({ client: 'better-sqlite3', connection: { filename: ':memory:' }, useNullAsDefault: true })
+let database
+let knex
 let api
 const refusesOnly = field => error => {
   assert.equal(error.code, 'REST_API_VALIDATION')
@@ -12,9 +13,14 @@ const refusesOnly = field => error => {
   return true
 }
 
+// Refusals of removed options and malformed format and returning values: conformance-response-options.test.js.
 describe('Explicit response options', () => {
-  before(async () => { api = await createReturnRecordApi(knex) })
-  after(async () => { await knex.destroy() })
+  before(async () => {
+    database = await createTestDatabase()
+    knex = database.knex
+    api = await createReturnRecordApi(knex)
+  })
+  after(async () => { await database?.close() })
   beforeEach(async () => { await cleanTables(knex, ['return_global_items', 'return_scope_items']) })
 
   it('uses global and resource defaults, with per-call overrides', async () => {
@@ -54,26 +60,6 @@ describe('Explicit response options', () => {
     await assert.rejects(api.resources.global_items.post({ name: 'Missing data or document' }), {
       code: 'REST_API_VALIDATION', details: { fields: ['data', 'document'], violations: [] }
     })
-    assert.deepEqual((await api.resources.global_items.query({})).data, [])
-  })
-
-  it('rejects invalid representations and return modes instead of silently falling back', async () => {
-    for (const format of [true, false, null, 'JSONAPI', 'simple', {}, []]) {
-      // A valid document, so only the format can be refused
-      await assert.rejects(api.resources.global_items.post({ document: { data: { type: 'global_items', attributes: { name: 'Invalid' } } }, format }), refusesOnly('format'))
-      await assert.rejects(api.resources.global_items.query({ format }), refusesOnly('format'))
-    }
-    for (const returning of [true, false, null, 'no', 'FULL', {}, { post: 'full' }, []]) {
-      await assert.rejects(api.resources.global_items.post({ data: { name: 'Invalid' }, format: 'plain', returning }), { code: 'REST_API_VALIDATION' })
-    }
-    assert.deepEqual((await api.resources.global_items.query({})).data, [])
-  })
-
-  it('reports removed options instead of running a different operation silently', async () => {
-    for (const name of ['simplified', 'returnFullRecord', 'isTransport', 'simplifiedApi', 'simplifiedTransport', 'returnRecordApi', 'returnRecordTransport']) {
-      await assert.rejects(api.resources.global_items.post({ data: { name: 'Invalid' }, [name]: true }), { code: 'REST_API_VALIDATION' })
-      await assert.rejects(api.resources.global_items.query({ [name]: true }), { code: 'REST_API_VALIDATION' })
-    }
     assert.deepEqual((await api.resources.global_items.query({})).data, [])
   })
 })

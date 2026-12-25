@@ -3,13 +3,14 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import knexLib from 'knex'
+import { before, after } from 'node:test'
 
 export const databaseClient = process.env.JSON_REST_API_DATABASE || 'better-sqlite3'
 if (!['better-sqlite3', 'pg', 'mysql2'].includes(databaseClient)) {
   throw new Error(`Unknown JSON_REST_API_DATABASE '${databaseClient}'`)
 }
 
-export async function createTestDatabase (knexConfig, { concurrent = false, maxConnections, acquireConnectionTimeout, connectionOptions } = {}) {
+export async function createTestDatabase (knexConfig, { concurrent = false, maxConnections, acquireConnectionTimeout, connectionOptions, mysqlCollation = 'utf8mb4_bin' } = {}) {
   if (process.env.JSON_REST_API_DATABASE && knexConfig && knexConfig.client !== databaseClient) {
     throw new Error(`Requested ${databaseClient} verification cannot use a ${knexConfig.client} fixture`)
   }
@@ -76,7 +77,7 @@ export async function createTestDatabase (knexConfig, { concurrent = false, maxC
   }
 
   try {
-    await admin.raw(databaseClient === 'pg' ? 'CREATE DATABASE ??' : 'CREATE DATABASE ?? CHARACTER SET utf8mb4 COLLATE utf8mb4_bin', [name])
+    await admin.raw(databaseClient === 'pg' ? 'CREATE DATABASE ??' : 'CREATE DATABASE ?? CHARACTER SET utf8mb4 COLLATE ??', databaseClient === 'pg' ? [name] : [name, mysqlCollation])
     created = true
     knex = knexLib({ ...config, connection: { ...connection, ...connectionOptions, database: name }, pool: { min: 0, max: maxConnections ?? 4 } })
     return { knex, name, close }
@@ -84,4 +85,16 @@ export async function createTestDatabase (knexConfig, { concurrent = false, maxC
     await close()
     throw error
   }
+}
+
+/**
+ * One database for a describe whose tests each build an API that is refused at registration: call it at the
+ * describe's top level and read `.knex` in the tests. The database is opened once, in `before`, and closed in `after`.
+ */
+export function useRefusalDatabase (knexConfig, options) {
+  let database
+  before(async () => { database = await createTestDatabase(knexConfig, options) })
+  // The storage-mode registry is keyed weakly by knex, so the closed database's entries go with it.
+  after(async () => { await database?.close() })
+  return { get knex () { return database.knex } }
 }

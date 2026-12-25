@@ -6,7 +6,7 @@ import { storageMode } from './helpers/storage-mode.js'
 import { PositioningPlugin } from '../plugins/core/rest-api-positioning-plugin.js'
 import { hasKnexTableIndex, introspectKnexTableSnapshot } from '../plugins/core/lib/dbIntrospection.js'
 import { databaseClient } from './helpers/test-database.js'
-import { RestApiValidationError } from '../lib/rest-api-errors.js'
+import { RestApiBulkWriteUnsupportedError, RestApiValidationError } from '../lib/rest-api-errors.js'
 
 describe(`Positioning configuration and storage boundaries (${storageMode.mode})`, () => {
   let fixture
@@ -23,6 +23,36 @@ describe(`Positioning configuration and storage boundaries (${storageMode.mode})
   })
   beforeEach(async () => { await fixture.reset() })
   after(async () => { await fixture?.close() })
+
+  it('refuses postMany on a positioned resource, writing nothing', async () => {
+    await assert.rejects(fixture.api.resources.tasks.postMany({ data: [{ title: 'Batch' }] }), error => {
+      let refusal = error
+      while (refusal && !(refusal instanceof RestApiBulkWriteUnsupportedError)) refusal = refusal.cause
+      assert.ok(refusal, String(error))
+      assert.equal(refusal.details.reason, 'it is positioned; create and move positioned rows with single writes')
+      return true
+    })
+    assert.equal(await fixture.count('tasks'), 0)
+  })
+
+  it('refuses a positioning configuration it cannot honour', async () => {
+    const tables = { tasks: 'positioning_tasks', categories: 'positioning_categories', projects: 'positioning_projects', items: 'positioning_items' }
+    for (const [options, message] of [
+      [{ strategy: 'integer', excludeResources: ['categories', 'projects', 'items'] }, "Positioning supports only the 'fractional' strategy"],
+      [{ filters: ['nope'], excludeResources: ['categories', 'projects', 'items'] }, "Unknown positioning group field 'nope'"]
+    ]) {
+      await assert.rejects(createConformanceFixture({
+        createApi: createPositioningApi,
+        apiOptions: { positionFieldOptions, beforeResources: api => api.use(PositioningPlugin, { autoIndex: false, ...options }) },
+        tables
+      }), error => {
+        let current = error
+        while (current && current.message !== message) current = current.cause
+        assert.ok(current, `${message}: ${error.message}`)
+        return true
+      })
+    }
+  })
 
   it('rejects key exhaustion before a mapped physical column can truncate the key', async () => {
     const first = (await post({ title: 'First', category: null })).data

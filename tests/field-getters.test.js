@@ -1,31 +1,27 @@
 import { describe, it, before, beforeEach, after } from 'node:test'
 import assert from 'node:assert/strict'
-import knexLib from 'knex'
-import { createFieldGettersApi } from './fixtures/api-configs.js'
+import { addFieldDependencyResource, createFieldGettersApi } from './fixtures/api-configs.js'
 import { assertWriteFailure, cleanTables } from './helpers/test-utils.js'
 import { storageMode } from './helpers/storage-mode.js'
+import { createTestDatabase } from './helpers/test-database.js'
 
-// Create Knex instance for tests
-const knex = knexLib({
-  client: 'better-sqlite3',
-  connection: {
-    filename: ':memory:'
-  },
-  useNullAsDefault: true
-})
+let database
+let knex
 
 // API instance that persists across tests
 let api
 
 describe('Field Getters', () => {
   before(async () => {
+    database = await createTestDatabase()
+    knex = database.knex
     // Initialize API once
     api = await createFieldGettersApi(knex)
   })
 
   after(async () => {
     // Close database connection to allow tests to exit
-    await knex.destroy()
+    await database?.close()
   })
 
   describe('Basic Field Transformations', () => {
@@ -258,38 +254,12 @@ describe('Field Getters', () => {
 
   describe('Circular Dependencies', () => {
     it('should detect circular getter dependencies', async () => {
-      await assert.rejects(
-        api.addResource('circular_test', {
-          schema: {
-            fieldA: {
-              type: 'string',
-              getter: (v) => v,
-              runGetterAfter: ['fieldB']
-            },
-            fieldB: {
-              type: 'string',
-              getter: (v) => v,
-              runGetterAfter: ['fieldA']
-            }
-          },
-          tableName: 'circular_test'
-        }),
-        /Circular dependency detected/
-      )
+      await assert.rejects(addFieldDependencyResource(api, { transform: 'getter', dependency: 'circular' }), /Circular dependency detected/)
     })
 
     it('should detect unknown getter dependencies', async () => {
       await assert.rejects(
-        api.addResource('unknown_test', {
-          schema: {
-            field1: {
-              type: 'string',
-              getter: (v) => v,
-              runGetterAfter: ['nonexistent']
-            }
-          },
-          tableName: 'unknown_test'
-        }),
+        addFieldDependencyResource(api, { transform: 'getter', dependency: 'unknown' }),
         /getter dependency 'nonexistent' that does not exist/
       )
     })

@@ -1,49 +1,26 @@
 import { describe, it, before, after, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
-import knexLib from 'knex'
-import { JsonRestApi } from '../lib/runtime/json-rest-api.js'
-import { RestApiPlugin } from '../plugins/core/rest-api-plugin.js'
-import { RestApiKnexPlugin } from '../plugins/core/rest-api-knex-plugin.js'
+import { createLogicalIdProfilesApi } from './fixtures/api-configs.js'
 import {
   cleanTables,
   validateJsonApiStructure,
 } from './helpers/test-utils.js'
+import { createTestDatabase } from './helpers/test-database.js'
 
-const knex = knexLib({
-  client: 'better-sqlite3',
-  connection: {
-    filename: ':memory:'
-  },
-  useNullAsDefault: true
-})
+let database
+let knex
 
 let api
 
 describe('Logical resource ids in write validation', () => {
   before(async () => {
-    api = new JsonRestApi({
-      name: 'logical-id-write-validation-test'
-    })
-
-    await api.use(RestApiPlugin, {
-      format: 'jsonapi',
-      returning: 'full'
-    })
-    await api.use(RestApiKnexPlugin, { knex })
-
-    await api.addResource('profiles', {
-      tableName: 'logical_id_profiles',
-      idProperty: 'user_id',
-      schema: {
-        id: { type: 'id', required: true, storage: { column: 'user_id' } },
-        name: { type: 'string', required: true, max: 64 }
-      }
-    })
-    await api.resources.profiles.createKnexTable()
+    database = await createTestDatabase()
+    knex = database.knex
+    api = await createLogicalIdProfilesApi(knex)
   })
 
   after(async () => {
-    await knex.destroy()
+    await database?.close()
   })
 
   beforeEach(async () => {
@@ -113,10 +90,7 @@ describe('Logical resource ids in write validation', () => {
   })
 
   it('accepts logical id validation through PUT full replacement', async () => {
-    await knex('logical_id_profiles').insert({
-      user_id: 303,
-      name: 'Before'
-    })
+    await api.resources.profiles.post({ format: 'plain', returning: 'none', data: { id: '303', name: 'Before' } })
 
     const updated = await api.resources.profiles.put({
       id: '303',

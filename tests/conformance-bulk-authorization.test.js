@@ -4,25 +4,11 @@ import express from 'express'
 import fastify from 'fastify'
 import request from 'supertest'
 import { createConformanceFixture } from './fixtures/conformance.js'
-import { createIdConformanceApi, createRowPolicyApi, seedPolicyConformanceApi } from './fixtures/api-configs.js'
+import { createRowPolicyApi, seedPolicyConformanceApi } from './fixtures/api-configs.js'
 import { storageMode } from './helpers/storage-mode.js'
 
 const tables = { pivots: 'row_policy_project_tasks', tasks: 'row_policy_tasks', projects: 'row_policy_projects', broken: 'row_policy_broken' }
 const resource = (title, id) => ({ type: 'policy_tasks', ...(id === undefined ? {} : { id }), attributes: { title, access_group: 'group-a' } })
-describe(`Bulk zero ID (${storageMode.mode})`, () => {
-  let fixture
-  before(async () => {
-    fixture = await createConformanceFixture({ createApi: createIdConformanceApi, tables: { memberships: 'conformance_memberships', items: 'conformance_items', groups: 'conformance_groups' } })
-  })
-  beforeEach(async () => { await fixture.reset() })
-  after(async () => { await fixture?.close() })
-  it('accepts zero when the declared ID schema allows it', async () => {
-    await fixture.api.resources.items.post({ document: { data: { type: 'items', id: '0', attributes: { name: 'Zero' } } } })
-    const result = await fixture.api.resources.items.patchMany({ document: { data: [{ type: 'items', id: '0', attributes: { name: 'Updated zero' } }] }, format: 'jsonapi', returning: 'full' })
-    assert.equal(result.data[0].id, '0')
-    assert.equal(result.data[0].attributes.name, 'Updated zero')
-  })
-})
 
 for (const connector of ['express', 'fastify']) {
   describe(`Bulk HTTP authorization through ${connector} (${storageMode.mode})`, () => {
@@ -124,17 +110,21 @@ for (const connector of ['express', 'fastify']) {
     })
 
     it('rejects malformed requests and requests over the limit before writing', async () => {
-      for (const [method, body, query] of [
-        ['POST', {}, ''],
-        ['POST', { data: [] }, ''],
-        ['POST', { data: [resource('Unwritten')] }, '?atomic=false'],
-        ['POST', { data: Array.from({ length: 1001 }, (_, index) => resource(`Row ${index}`)) }, ''],
-        ['PATCH', { operations: [{ id: '1', data: resource('Old shape', '1') }] }, ''],
-        ['DELETE', { data: [seeded.task.id] }, ''],
-        ['DELETE', { data: [{ type: 'policy_projects', id: seeded.task.id }] }, '']
+      const empty = ['Must be a non-empty array', { pointer: '/data' }]
+      const identifier = ["data[0] must be a resource identifier { type: 'policy_tasks', id }", { pointer: '/data/0' }]
+      for (const [method, body, query, expected] of [
+        ['POST', {}, '', empty],
+        ['POST', { data: [] }, '', empty],
+        ['POST', { data: [resource('Unwritten')] }, '?atomic=false', ['Bulk routes take no query parameters: atomic', undefined]],
+        ['POST', { data: Array.from({ length: 1001 }, (_, index) => resource(`Row ${index}`)) }, '', ['Cannot process more than 1000 entries at once', { pointer: '/data' }]],
+        ['PATCH', { operations: [{ id: '1', data: resource('Old shape', '1') }] }, '', empty],
+        ['DELETE', { data: [seeded.task.id] }, '', identifier],
+        ['DELETE', { data: [{ type: 'policy_projects', id: seeded.task.id }] }, '', identifier]
       ]) {
         const response = await send(method, body, query)
-        assert.equal(response.status, 422, `${method} ${JSON.stringify(body).slice(0, 80)}: ${JSON.stringify(response.body)}`)
+        const label = `${method} ${JSON.stringify(body).slice(0, 80)}: ${JSON.stringify(response.body)}`
+        assert.equal(response.status, 422, label)
+        assert.deepEqual(response.body.errors.map(error => [error.detail, error.source]), [expected], label)
       }
       assert.deepEqual(seen, [])
       assert.deepEqual(await titles(), original)

@@ -277,21 +277,23 @@ describe('Multi-Filter Positioning Tests', { timeout: 30000 }, () => {
   })
 
   describe('Complex Multi-Filter Scenarios', () => {
-    it('should handle three or more filter fields', async () => {
-      // Create a new API instance for this test
-      const multiApi = await createPositioningApi(knex, {
+    let multiApi
+
+    before(async () => {
+      multiApi = await createPositioningApi(knex, {
         apiName: 'multi-filter-three',
         tablePrefix: 'mf3'
       })
-
       // Priority field is already in the items schema
-
       await multiApi.use(PositioningPlugin, {
         field: 'position',
         filters: ['project', 'status', 'priority'],
         defaultPosition: 'last'
       })
+    })
+    beforeEach(() => cleanTables(knex, ['mf3_categories', 'mf3_tasks', 'mf3_projects', 'mf3_items']))
 
+    it('should handle three or more filter fields', async () => {
       const project = await multiApi.resources.projects.post({ format: 'plain', data: { name: 'Project' } })
 
       // Create items in different combinations
@@ -389,7 +391,9 @@ describe('Multi-Filter Positioning Tests', { timeout: 30000 }, () => {
       assert(p1ActiveItems[0].position < p1ActiveItems[1].position)
     })
 
-    it('should keep groups ordered under concurrent single-row group moves', async () => {
+    // The moves are sent together on one API: on SQLite's one connection they run in turn, and
+    // npm run test:databases runs them on separate pooled connections.
+    it('should keep groups ordered under single-row group moves sent together', async () => {
       // Plugin already installed with filters in before hook
 
       const project1 = await api.resources.projects.post({ format: 'plain', data: { name: 'Project 1' } })
@@ -402,7 +406,7 @@ describe('Multi-Filter Positioning Tests', { timeout: 30000 }, () => {
         items.push(item)
       }
 
-      // Move multiple items to different filter groups concurrently
+      // Move multiple items to different filter groups together
       const updates = [
         // Move to archived
         api.resources.items.patch({ id: items[0].id, format: 'plain', data: { status: 'archived' } }),

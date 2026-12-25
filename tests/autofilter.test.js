@@ -6,19 +6,19 @@ import {
   cleanTables,
   createJsonApiDocument,
   assertResourceAttributes,
+  countRecords,
   createRelationship,
-  resourceIdentifier
+  resourceIdentifier,
+  refusalOf,
+  refusedAt
 } from './helpers/test-utils.js'
 import { storageMode } from './helpers/storage-mode.js'
+import { RestApiResourceError } from '../lib/rest-api-errors.js'
 import { createAutoFilterApi, createAutoFilterPivotApi, createLatePolicyPluginApi } from './fixtures/api-configs.js'
 
-const knex = knexLib({
-  client: 'better-sqlite3',
-  connection: {
-    filename: ':memory:'
-  },
-  useNullAsDefault: true
-})
+import { createTestDatabase } from './helpers/test-database.js'
+
+let database, knex
 
 let api
 
@@ -56,11 +56,13 @@ const moveTaskOutOfScope = async ({ taskId, workspaceId, userId }) => {
 
 describe('AutoFilter Plugin', () => {
   before(async () => {
+    database = await createTestDatabase()
+    knex = database.knex
     api = await createAutoFilterApi(knex)
   })
 
   after(async () => {
-    await knex.destroy()
+    try { await database?.close() } finally { storageMode.clearRegistry(knex) }
   })
 
   beforeEach(async () => {
@@ -190,12 +192,14 @@ describe('AutoFilter Plugin', () => {
     })
     validateJsonApiStructure(anonymousQuery, true)
     assert.equal(anonymousQuery.data.length, 1)
+    assert.equal(anonymousQuery.data[0].id, created.data.id)
 
     const scopedQuery = await api.resources.system_settings.query({
       format: 'jsonapi'
     }, scopedContext('workspace-a', 101))
     validateJsonApiStructure(scopedQuery, true)
     assert.equal(scopedQuery.data.length, 1)
+    assert.deepEqual([scopedQuery.data[0].id, scopedQuery.data[0].attributes.key], [created.data.id, 'app.version'])
   })
 
   it('scopes single-record lookups so out-of-scope records are not found', async () => {
@@ -213,7 +217,13 @@ describe('AutoFilter Plugin', () => {
           format: 'jsonapi'
         }, scopedContext('workspace-a', 202))
       },
-      (error) => error.code === 'REST_API_RESOURCE',
+      (error) => {
+        const failure = refusalOf(error, RestApiResourceError)
+        assert.ok(failure, `${error?.name}: ${error?.message}`)
+        assert.equal(failure.subtype, 'not_found')
+        assert.equal(failure.message, 'Resource not found')
+        return true
+      },
       'Out-of-scope records should behave as not found'
     )
   })
@@ -271,7 +281,7 @@ describe('AutoFilter Plugin', () => {
           format: 'jsonapi'
         }, scopedContext('workspace-a', 101))
       },
-      (error) => error.code === 'REST_API_VALIDATION',
+      refusedAt('data.attributes.workspace_id', { rule: 'autofilter_consistency', message: /^Scoped field 'workspace_id' must match the resolved autofilter value$/ }),
       'PATCH should reject inconsistent scope-field updates'
     )
   })
@@ -324,9 +334,16 @@ describe('AutoFilter Plugin', () => {
           format: 'jsonapi'
         }, scopedContext('workspace-a', 101))
       },
-      (error) => error.code === 'REST_API_RESOURCE' || error.code === 'REST_API_VALIDATION',
+      (error) => {
+        // The scoped lookup cannot see workspace B's project, so the target reads as missing
+        const refusal = refusalOf(error, RestApiResourceError)
+        assert.deepEqual({ code: refusal?.code, subtype: refusal?.subtype, message: refusal?.message },
+          { code: 'REST_API_RESOURCE', subtype: 'not_found', message: `Cannot create relationship to non-existent projects with id ${projectB.data.id}` })
+        return true
+      },
       'Relationship validation should respect scoped datasets'
     )
+    assert.equal(await countRecords(knex, 'autofilter_tasks'), 1, 'Only Task A is stored')
   })
 
   it('scopes included resources through the same autofilter path as top-level queries', async () => {
@@ -421,6 +438,24 @@ describe('AutoFilter Plugin', () => {
     assert.equal(explicitFetched.data.relationships.project.data, null)
   })
 
+  for (const [title, relationships, attributes] of [
+    ['null linkage while the owner resolves', { project: { data: null } }, {}],
+    ['an array linkage', { project: { data: [{ type: 'projects', id: '7' }] } }, {}],
+    ['linkage to another owner', { project: { data: { type: 'projects', id: '8' } } }, {}],
+    ['linkage of another type', { project: { data: { type: 'tasks', id: '7' } } }, {}],
+    ['an attribute naming another owner', {}, { project_id: 8 }]
+  ]) {
+    it(`refuses a relationship-scoped write with ${title}`, async () => {
+      await assert.rejects(api.resources.optional_tasks.post({
+        document: { data: { type: 'optional_tasks', attributes: { title: 'Claimed', ...attributes }, relationships } },
+        format: 'jsonapi'
+      }, scopedContext('workspace-a', 101, 7)), refusedAt('data.relationships.project.data.id', {
+        rule: 'autofilter_consistency', message: /^Scoped field 'project_id' must match the resolved autofilter value$/
+      }))
+      assert.equal(await countRecords(knex, 'autofilter_optional_tasks'), 0)
+    })
+  }
+
   it('fails cleanly when a required autofilter value is missing', async () => {
     await assert.rejects(
       async () => {
@@ -478,7 +513,11 @@ describe('AutoFilter Plugin installed after resources', () => {
 
   it('installs after resources that declare no autofilter', async () => {
     const lateApi = await createLatePolicyPluginApi(lateKnex, { plugin: 'autofilter', tableName: 'late_autofilter_plain' })
-    assert.ok(lateApi.resources.late_notes)
+    const notes = lateApi.resources.late_notes
+    // The plain resource stays unscoped: any context reads and writes every row
+    const created = await notes.post({ document: createJsonApiDocument('late_notes', { title: 'Open', workspace_id: 'w1' }), format: 'jsonapi' })
+    assert.equal((await notes.get({ id: created.data.id, format: 'jsonapi' }, { workspace: 'w2' })).data.attributes.title, 'Open')
+    assert.deepEqual((await notes.query({ format: 'jsonapi' }, { workspace: 'w2' })).data.map(row => row.id), [created.data.id])
   })
 })
 

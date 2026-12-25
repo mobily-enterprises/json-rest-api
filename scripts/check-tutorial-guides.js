@@ -6,6 +6,10 @@ import { storageMode } from '../tests/helpers/storage-mode.js'
 import fastify from 'fastify'
 import * as library from '../index.js'
 import { ensureAnyApiSchema } from '../plugins/core/lib/anyapi/schema-utils.js'
+import { PositioningPlugin } from '../plugins/core/rest-api-positioning-plugin.js'
+import express from 'express'
+import knexLib from 'knex'
+import { once } from 'node:events'
 
 const guides = {
   policies: {
@@ -89,8 +93,10 @@ const guides = {
 }
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor
 const selectedGuides = new Set(process.argv.slice(2))
+// Chapters whose examples build their own API, run after the others with checks of their own.
+const ownApiGuides = ['cors', 'positioning']
 for (const guide of selectedGuides) {
-  if (!Object.hasOwn(guides, guide)) throw new Error(`Unknown tutorial guide '${guide}'; choose from ${Object.keys(guides).join(', ')}`)
+  if (!Object.hasOwn(guides, guide) && !ownApiGuides.includes(guide)) throw new Error(`Unknown tutorial guide '${guide}'; choose from ${[...Object.keys(guides), ...ownApiGuides].join(', ')}`)
 }
 for (const [guide, { filename, names, blockCount, modes = ['knex', 'anyapi'] }] of Object.entries(guides)) {
   if (selectedGuides.size && !selectedGuides.has(guide)) continue
@@ -304,4 +310,55 @@ for (const [guide, { filename, names, blockCount, modes = ['knex', 'anyapi'] }] 
       console.log(`Literal ${guide} guide passed: ${mode} / ${mode === 'none' ? 'no database' : databaseClient}`)
     } finally { await database?.close() }
   }
+}
+
+const codeBlocks = (source, language) => [...source.matchAll(new RegExp(`\`\`\`${language}\\n([\\s\\S]*?)\\n\`\`\``, 'g'))].map(match => match[1])
+
+// Chapter 24: the runnable Express example's preflight, and the 403 document for a disallowed origin.
+if (!selectedGuides.size || selectedGuides.has('cors')) {
+  const source = await readFile(new URL('../docs/GUIDE/24-cors.md', import.meta.url), 'utf8')
+  const blocks = codeBlocks(source, 'js')
+  assert.equal(blocks.length, 4, 'The CORS guide keeps its Express example, Fastify swap, wildcard and predicate blocks')
+  assert.ok(blocks[0].includes('app.listen(3000)'), 'The Express example listens on 3000, which the check rebinds to a free port')
+  const code = blocks[0].replace(/^import .*\n/gm, '').replace('app.listen(3000)', "app.listen(0, '127.0.0.1')")
+  const { api, server, db } = await new AsyncFunction('JsonRestApi', 'RestApiPlugin', 'RestApiKnexPlugin', 'ExpressPlugin', 'CorsPlugin', 'express', 'knex', `${code}\nreturn { api, server, db }`)(
+    JsonRestApi, library.RestApiPlugin, library.RestApiKnexPlugin, library.ExpressPlugin, library.CorsPlugin, express, knexLib
+  )
+  try {
+    if (!server.listening) await once(server, 'listening')
+    const url = `http://127.0.0.1:${server.address().port}/api/countries`
+    const preflight = await fetch(url, { method: 'OPTIONS', headers: { Origin: 'https://app.example.com', 'Access-Control-Request-Method': 'POST' } })
+    assert.ok(preflight.status < 300, `preflight status ${preflight.status}`)
+    assert.equal(preflight.headers.get('access-control-allow-origin'), 'https://app.example.com')
+    assert.equal(preflight.headers.get('access-control-max-age'), '600')
+    assert.equal(preflight.headers.get('access-control-allow-credentials'), 'true')
+    const denied = await fetch(url, { method: 'OPTIONS', headers: { Origin: 'https://evil.example.com', 'Access-Control-Request-Method': 'POST' } })
+    assert.equal(denied.status, 403)
+    assert.equal(denied.headers.get('access-control-allow-origin'), null)
+    assert.deepEqual(await denied.json(), JSON.parse(codeBlocks(source, 'json')[0]))
+    assert.equal(api.vars.cors.maxAge, 600)
+    console.log('Literal cors guide passed: knex / better-sqlite3')
+  } finally {
+    server.close()
+    await db.destroy()
+  }
+}
+
+// Chapter 31: the setup and resource calls, on table storage as the setup installs it.
+if (!selectedGuides.size || selectedGuides.has('positioning')) {
+  const source = await readFile(new URL('../docs/GUIDE/31-positioning.md', import.meta.url), 'utf8')
+  const blocks = codeBlocks(source, 'javascript')
+  assert.equal(blocks.length, 3, 'The positioning guide keeps its setup, lock-table and resource-call blocks')
+  const database = await createTestDatabase()
+  try {
+    // The plugin creates its lock table itself, so the provisioning block (blocks[1]) is not run.
+    const code = `${[blocks[0], blocks[2]].join('\n').replace(/^import .*\n/gm, '')}\nreturn { api, first, last }`
+    const { api, first, last } = await new AsyncFunction('JsonRestApi', 'RestApiPlugin', 'RestApiKnexPlugin', 'PositioningPlugin', 'knex', code)(
+      JsonRestApi, library.RestApiPlugin, library.RestApiKnexPlugin, PositioningPlugin, database.knex
+    )
+    const ordered = await api.resources.tasks.query({ queryParams: { filters: { status: 'todo' }, sort: ['position'] } })
+    assert.deepEqual(ordered.data.map(task => task.title), ['Last task', 'First task', 'Middle task'])
+    assert.ok(first.id && last.id)
+    console.log(`Literal positioning guide passed: knex / ${databaseClient}`)
+  } finally { await database.close() }
 }

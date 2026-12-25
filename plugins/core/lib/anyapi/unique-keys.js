@@ -98,7 +98,9 @@ const slotText = (columns, name, cast) => `CASE ${name}${readableSlots(columns)
   .map(column => ` WHEN '${column}' THEN ${TEXT_SLOT.test(column) ? `NEW.${column}` : cast(`NEW.${column}`)}`).join('')} END`
 
 const mysqlTriggerBody = columns => {
-  const text = name => slotText(columns, name, value => `CAST(${value} AS CHAR)`)
+  // A cast takes the trigger's connection collation, which can differ from the columns'; an explicit
+  // binary collation keeps the CASE from mixing them, and the bytes the key hashes are the same.
+  const text = name => slotText(columns, name, value => `CAST(${value} AS CHAR CHARACTER SET utf8mb4) COLLATE utf8mb4_bin`)
   return `BEGIN
   DECLARE done INT DEFAULT 0;
   DECLARE locked INT;

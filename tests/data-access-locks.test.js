@@ -12,18 +12,21 @@ import { storageMode } from './helpers/storage-mode.js'
 import { databaseClient } from './helpers/test-database.js'
 import { connectionId, waitForLockWait } from './helpers/lock-wait.js'
 import { NOWAIT_MYSQL_CODE, holdManagedTransaction } from './helpers/transaction-completion.js'
-import { createDataAccessFixture, seedLedger, workspaceA, workspaceB } from './fixtures/data-access-api.js'
-import { causesOf } from './helpers/test-utils.js'
+import { addLedgerResources, createDataAccessFixture, seedLedger, workspaceA, workspaceB } from './fixtures/data-access-api.js'
+import { causesOf, refusalOf, refusedAt } from './helpers/test-utils.js'
 
 const cause = error => error?.cause ?? error
-const isA = Class => error => cause(error) instanceof Class
+const isA = Class => error => Boolean(refusalOf(error, Class))
 const serverDatabase = databaseClient !== 'better-sqlite3'
-const tableOnly = storageMode.isAnyApi() && 'locks need table storage'
+const tableOnly = storageMode.only('knex', 'locks need table storage')
+// The refusal a NOWAIT locking read gets for a row another transaction holds.
+const lockBusy = error => error?.code === '55P03' || NOWAIT_MYSQL_CODE.test(error?.code ?? '')
 
-describe(`Row locks and claims (${storageMode.mode})`, { skip: tableOnly }, () => {
+describe(`Row locks and claims (${storageMode.mode})`, tableOnly, () => {
   let fixture
   before(async () => {
     fixture = await createDataAccessFixture({ databaseOptions: { maxConnections: 4 } })
+    await addLedgerResources(fixture, ['da_areas'])
     // A filtering hook that reads from a derived table instead of the table.
     await fixture.api.customize({
       hooks: {
@@ -100,7 +103,7 @@ describe(`Row locks and claims (${storageMode.mode})`, { skip: tableOnly }, () =
     const entries = fixture.api.resources.da_entries
     await fixture.api.transaction(async transaction => {
       await entries.lockByIds({ ids: ['1', '2'], transaction }, workspaceA())
-      await assert.rejects(fixture.knex.transaction(other => other('da_entries').where({ id: 1 }).forUpdate().noWait().select('id')))
+      await assert.rejects(fixture.knex.transaction(other => other('da_entries').where({ id: 1 }).forUpdate().noWait().select('id')), lockBusy)
       const free = await fixture.knex.transaction(other => other('da_entries').where({ id: 3 }).forUpdate().noWait().select('id'))
       assert.equal(free.length, 1)
     })
@@ -259,7 +262,6 @@ describe(`Row locks and claims (${storageMode.mode})`, { skip: tableOnly }, () =
   it('lockWhere with sort takes its locks in sort order', { skip: !serverDatabase && 'SQLite has one writer' }, async () => {
     await seedLedger(fixture)
     const entries = fixture.api.resources.da_entries
-    const lockBusy = error => error?.code === '55P03' || NOWAIT_MYSQL_CODE.test(error?.code ?? '')
     const free = id => fixture.knex.transaction(probe => probe('da_entries').where({ id }).forUpdate().noWait())
       .then(() => 'free', error => { if (lockBusy(error)) return 'held'; throw error })
     // While another transaction holds E1, a lockWhere waits for it at the first
@@ -288,18 +290,8 @@ describe(`Row locks and claims (${storageMode.mode})`, { skip: tableOnly }, () =
   // columns read (an index on the owner and code covers code; every secondary index covers an id-only read) can be read
   // for the owner's whole range, the other ids dropped after their rows were locked.
   it('lockByIds holds the listed rows alone, also where an ownership index covers what it reads (MySQL and MariaDB read the primary key)', { skip: !serverDatabase && 'SQLite takes no row locks' }, async t => {
-    // Areas of an owner, with no links and no row policy, so a read of the code reads only columns the index holds.
-    if (!fixture.api.resources.da_areas) {
-      await fixture.api.addResource('da_areas', {
-        schema: { id: { type: 'id' }, workspace_id: { type: 'string', required: true, max: 40 }, code: { type: 'string', required: true, max: 40 } },
-        autofilter: 'workspace',
-        indexes: [{ columns: ['workspace_id', 'code'] }],
-        tableName: 'da_areas'
-      })
-      await fixture.api.resources.da_areas.createKnexTable()
-    }
+    // da_areas: an owner's areas, with no links and no row policy, so a read of the code reads only columns the index holds.
     const areas = fixture.api.resources.da_areas
-    const lockBusy = error => error?.code === '55P03' || NOWAIT_MYSQL_CODE.test(error?.code ?? '')
     const free = id => fixture.knex.transaction(probe => probe('da_areas').where({ id }).forUpdate().noWait())
       .then(() => true, error => { if (lockBusy(error)) return false; throw error })
     // Both table sizes are measured before anything is asserted, so a failure shows the evidence of each.
@@ -491,24 +483,41 @@ describe(`Row locks and claims (${storageMode.mode})`, { skip: tableOnly }, () =
     })
     const [[{ version }]] = await fixture.knex.raw('select version() as version')
     const hidden = /mariadb/i.test(version) ? ['ignored', 'not ignored'] : ['invisible', 'visible']
-    // A prefix of the owner column, or an index the optimizer may not use, does not count.
-    await fixture.knex.raw('create index da_jobs_ws_prefix on da_jobs (workspace_id(2))')
-    await assert.rejects(jobs(), refused)
-    await fixture.knex.raw('drop index da_jobs_ws_prefix on da_jobs')
-    await fixture.knex.raw('create index da_jobs_ws on da_jobs (workspace_id)')
-    await fixture.knex.raw(`alter table da_jobs alter index da_jobs_ws ${hidden[0]}`)
-    await assert.rejects(jobs(), refused)
-    await fixture.knex.raw(`alter table da_jobs alter index da_jobs_ws ${hidden[1]}`)
-    fixture.knex.on('query', record)
+    // The indexes this test adds are dropped whatever happens, so later tests see the fixture's own.
+    const added = []
+    const addIndex = async (name, columns) => {
+      await fixture.knex.raw(`create index ${name} on da_jobs (${columns})`)
+      added.push(name)
+    }
+    const dropIndex = async name => {
+      await fixture.knex.raw(`drop index ${name} on da_jobs`)
+      added.splice(added.indexOf(name), 1)
+    }
     try {
-      assert.deepEqual((await jobs()).data.map(item => String(item.id)).sort(), ['1', '2', '3', '5'])
-      await fixture.api.transaction(transaction => fixture.api.resources.da_entries.lockWhere({ filters: { status: 'open' }, transaction }, workspaceA()))
-    } finally { fixture.knex.removeListener('query', record) }
-    const [{ name: entriesIndex }] = await fixture.knex('information_schema.statistics')
-      .where({ table_schema: fixture.knex.raw('database()'), table_name: 'da_entries', column_name: 'workspace_id', seq_in_index: 1 })
-      .select({ name: 'index_name' })
-    assert.match(lockSql[0], /from `da_jobs` force index \(`da_jobs_ws`\)/)
-    assert.ok(lockSql[1].includes(`from \`da_entries\` force index (\`${entriesIndex}\`)`), lockSql[1])
+      // A prefix of the owner column, or an index the optimizer may not use, does not count.
+      await addIndex('da_jobs_ws_prefix', 'workspace_id(2)')
+      await assert.rejects(jobs(), refused)
+      await dropIndex('da_jobs_ws_prefix')
+      await addIndex('da_jobs_ws', 'workspace_id')
+      await fixture.knex.raw(`alter table da_jobs alter index da_jobs_ws ${hidden[0]}`)
+      await assert.rejects(jobs(), refused)
+      await fixture.knex.raw(`alter table da_jobs alter index da_jobs_ws ${hidden[1]}`)
+      fixture.knex.on('query', record)
+      try {
+        assert.deepEqual((await jobs()).data.map(item => String(item.id)).sort(), ['1', '2', '3', '5'])
+        await fixture.api.transaction(transaction => fixture.api.resources.da_entries.lockWhere({ filters: { status: 'open' }, transaction }, workspaceA()))
+      } finally { fixture.knex.removeListener('query', record) }
+      const [{ name: entriesIndex }] = await fixture.knex('information_schema.statistics')
+        .where({ table_schema: fixture.knex.raw('database()'), table_name: 'da_entries', column_name: 'workspace_id', seq_in_index: 1 })
+        .select({ name: 'index_name' })
+      assert.match(lockSql[0], /from `da_jobs` force index \(`da_jobs_ws`\)/)
+      assert.ok(lockSql[1].includes(`from \`da_entries\` force index (\`${entriesIndex}\`)`), lockSql[1])
+    } finally {
+      for (const name of [...added]) await dropIndex(name)
+    }
+    const left = await fixture.knex('information_schema.statistics')
+      .where({ table_schema: fixture.knex.raw('database()'), table_name: 'da_jobs' }).whereIn('index_name', ['da_jobs_ws', 'da_jobs_ws_prefix']).pluck('index_name')
+    assert.deepEqual(left, [], 'the test leaves no index of its own on da_jobs')
   })
 
   it('lockWhere on MySQL reads the schema once for a client whose settings name a database, and at every call otherwise', { skip: databaseClient !== 'mysql2' && 'MySQL and MariaDB only' }, async () => {
@@ -519,12 +528,15 @@ describe(`Row locks and claims (${storageMode.mode})`, { skip: tableOnly }, () =
     // The fixture's client names its database, which each connection of its pool uses.
     const schemaReads = []
     const record = query => { if (/select database\(\)/i.test(query.sql)) schemaReads.push(query.sql) }
+    // A new settings object, as a connection provider's refresh brings, starts without a kept schema
+    // whatever earlier tests read, so the count does not depend on their order.
+    fixture.knex.client.connectionSettings = { ...fixture.knex.client.connectionSettings }
     fixture.knex.on('query', record)
     try {
       await fixture.api.transaction(lock)
       await fixture.api.transaction(lock)
     } finally { fixture.knex.removeListener('query', record) }
-    assert.ok(schemaReads.length <= 1, schemaReads.join(' | '))
+    assert.equal(schemaReads.length, 1, schemaReads.join(' | '))
     // A client that names none reads it at each call, so after a USE the call checks that schema's indexes.
     const [[{ name: current }]] = await fixture.knex.raw('select database() as name')
     const other = `${current}_other`
@@ -817,31 +829,7 @@ describe(`Row locks and claims (${storageMode.mode})`, { skip: tableOnly }, () =
   describe('lockMode', () => {
     const anyContext = () => ({})
     before(async () => {
-      await fixture.knex.schema.createTable('da_lm_parents', table => {
-        table.increments('id')
-        // lockWhere on MySQL and MariaDB needs an index that starts with a filtered column.
-        table.string('name', 40).notNullable().index()
-        table.string('note', 40).nullable()
-      })
-      await fixture.knex.schema.createTable('da_lm_children', table => {
-        table.increments('id')
-        table.integer('parent_id').unsigned().notNullable().references('id').inTable('da_lm_parents')
-      })
-      await fixture.api.addResource('da_lm_parents', {
-        schema: {
-          id: { type: 'id' },
-          name: { type: 'string', required: true, max: 40, search: true },
-          note: { type: 'string', nullable: true, max: 40 }
-        },
-        tableName: 'da_lm_parents'
-      })
-      await fixture.api.addResource('da_lm_children', {
-        schema: {
-          id: { type: 'id' },
-          parent_id: { type: 'number', required: true, belongsTo: 'da_lm_parents', as: 'parent' }
-        },
-        tableName: 'da_lm_children'
-      })
+      await addLedgerResources(fixture, ['da_lm_parents', 'da_lm_children'])
     })
     const seedParents = async () => {
       await fixture.knex('da_lm_children').delete()
@@ -863,7 +851,18 @@ describe(`Row locks and claims (${storageMode.mode})`, { skip: tableOnly }, () =
         await hold(holder.transaction)
         const id = await connectionId(other.transaction)
         const pending = work(other.transaction)
-        const outcome = await waitForLockWait(fixture.knex, id, pending).then(() => 'waits', () => pending.then(() => 'proceeds'))
+        // waitForLockWait refuses at once when the work ends before it waits, and at its deadline when the work
+        // neither waits nor ends: only the first is 'proceeds'. The second rethrows, after the holder commits.
+        let ended = false
+        pending.then(() => { ended = true }, () => { ended = true })
+        const outcome = await waitForLockWait(fixture.knex, id, pending).then(() => 'waits', async error => {
+          if (!ended) {
+            await holder.commit()
+            throw error
+          }
+          await pending
+          return 'proceeds'
+        })
         await holder.commit()
         const result = await pending
         await other.commit()
@@ -985,6 +984,50 @@ describe(`Row locks and claims (${storageMode.mode})`, { skip: tableOnly }, () =
         assert.equal(outcome, 'proceeds', lockMode)
         assert.deepEqual(result.data.map(record => String(record.id)), ['2'], lockMode)
       }
+    })
+  })
+})
+
+// Each refusal is asserted by the field and rule it names, so a later check
+// that throws the same class cannot stand in for a removed one.
+describe(`Lock and claim refusals name the rule that refused (${storageMode.mode})`, tableOnly, () => {
+  let fixture
+  before(async () => { fixture = await createDataAccessFixture() })
+  after(async () => { await fixture?.close() })
+
+  const scopedRead = (field, message) => refusedAt(field, { rule: 'scoped_read', message })
+
+  it('names the limit, sort and after rule of lockWhere and claim, before any statement', async () => {
+    await seedLedger(fixture)
+    await fixture.seed('da_jobs', [{ id: '1', state: 'queued', priority: 1, workspace_id: 'ws-a', account_id: 1 }])
+    const entries = fixture.api.resources.da_entries
+    const jobs = fixture.api.resources.da_jobs
+    const cases = [
+      [{ limit: 0 }, 'limit', /limit must be an integer from 1 to 1000/],
+      [{ limit: 1001 }, 'limit', /limit must be an integer from 1 to 1000/],
+      [{ limit: 1.5 }, 'limit', /limit must be an integer from 1 to 1000/],
+      [{ limit: '1' }, 'limit', /limit must be an integer from 1 to 1000/],
+      [{ sort: 'code' }, 'sort', /sort must be an array of fields/],
+      [{ sort: ['nope'] }, 'sort.0', /'nope' is not a stored field that sorts/],
+      [{ sort: ['code', '-'] }, 'sort.1', /'-' is not a stored field that sorts/],
+      [{ after: '1', sort: ['code'] }, 'after', /after pages in id order, so it takes no sort/],
+      [{ after: '' }, 'after', /after must be the id of the last row the previous page locked/],
+      [{ after: null }, 'after', /after must be the id of the last row the previous page locked/],
+      [{ after: {} }, 'after', /after must be the id of the last row the previous page locked/]
+    ]
+    await fixture.api.transaction(async transaction => {
+      const refused = async (work, check, label) => {
+        const { statements, sql } = await fixture.measure(() => assert.rejects(work(), check, label))
+        assert.equal(statements, 0, `${label}: ${sql.join(' | ')}`)
+      }
+      for (const [params, field, message] of cases) {
+        await refused(() => entries.lockWhere({ filters: { status: 'open' }, transaction, ...params }, workspaceA()), scopedRead(field, message), JSON.stringify(params))
+      }
+      for (const limit of [0, 1001, 2.5]) {
+        await refused(() => jobs.claim({ limit, transaction }, workspaceA()), scopedRead('limit', /limit must be an integer from 1 to 1000/), `claim limit ${limit}`)
+      }
+      await refused(() => jobs.claim({ sort: ['priority', 'label'], transaction }, workspaceA()), scopedRead('sort.1', /'label' is not a stored field that sorts/), 'claim sort')
+      await refused(() => jobs.claim({ sort: '-priority', transaction }, workspaceA()), scopedRead('sort', /sort must be an array of fields/), 'claim sort text')
     })
   })
 })

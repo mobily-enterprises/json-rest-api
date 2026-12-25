@@ -26,25 +26,28 @@ const cases = [
 ]
 
 describe(`Read snapshots (${storageMode.mode})`, () => {
-  const fixtures = []
-  after(async () => { for (const fixture of fixtures) await fixture.close() })
-
   async function createFixture ({ apiOptions = {}, globalHooks }) {
     const fixture = await createConformanceFixture({ apiOptions })
-    fixtures.push(fixture)
-    if (globalHooks) await fixture.api.customize({ hooks: globalHooks })
-    await fixture.reset()
-    const group = await fixture.seed('groups', { name: 'Group' })
-    for (const name of ['First', 'Second', 'Third']) {
-      await fixture.seed('items', { name }, { group: { data: { type: 'groups', id: group.id } } })
+    try {
+      if (globalHooks) await fixture.api.customize({ hooks: globalHooks })
+      await fixture.reset()
+      const group = await fixture.seed('groups', { name: 'Group' })
+      for (const name of ['First', 'Second', 'Third']) {
+        await fixture.seed('items', { name }, { group: { data: { type: 'groups', id: group.id } } })
+      }
+      return fixture
+    } catch (error) {
+      await fixture.close()
+      throw error
     }
-    return fixture
   }
 
   for (const testCase of cases) {
     describe(testCase.name, () => {
       let fixture
       before(async () => { fixture = await createFixture(testCase) })
+      // Each case's database closes with its case, so one is open at a time.
+      after(async () => { await fixture?.close() })
       const queryParams = testCase.include ? { include: ['group'] } : {}
 
       for (const method of ['query', 'get']) {

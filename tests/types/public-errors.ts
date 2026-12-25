@@ -22,19 +22,19 @@ const json: string = JSON.stringify([
 ])
 void json
 
-// @ts-expect-error The runtime requires an explicit valid transaction outcome.
+// @ts-expect-error TS2554 The runtime requires an explicit valid transaction outcome.
 new RestApiWriteError('Missing outcome')
-// @ts-expect-error Outcomes are the documented finite states.
+// @ts-expect-error TS2322 Outcomes are the documented finite states.
 new RestApiWriteError('Invalid outcome', { transactionOutcome: 'failed' })
-// @ts-expect-error The transaction outcome is not writable at runtime.
+// @ts-expect-error TS2540 The transaction outcome is not writable at runtime.
 wrapped.transactionOutcome = 'committed'
-// @ts-expect-error A captured cause is unknown until narrowed.
+// @ts-expect-error TS18046 A captured cause is unknown until narrowed.
 wrapped.cause.message
-// @ts-expect-error Forwarded cause fields are not guaranteed strings.
+// @ts-expect-error TS18046 Forwarded cause fields are not guaranteed strings.
 wrapped.code.toLowerCase()
-// @ts-expect-error Resource identifiers cannot be arrays.
+// @ts-expect-error TS2322 Resource identifiers cannot be arrays.
 new RestApiPreconditionFailedError({ resourceId: ['1'] })
-// @ts-expect-error Validation violations need a message and field.
+// @ts-expect-error TS2741 Validation violations need a message and field.
 new RestApiValidationError('Invalid', { violations: [{ field: 'name' }] })
 
 // A lock read outside a transaction is a validation error with its own type.

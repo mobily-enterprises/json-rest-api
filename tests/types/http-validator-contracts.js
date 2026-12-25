@@ -15,18 +15,18 @@ export function checkHttpValidatorContracts (header) {
   matchesIfMatch(list, { exists: false })
   matchesIfMatch({ wildcard: true, tags: [] }, { exists: true })
 
-  // @ts-expect-error Hashing requires already serialized representation bytes.
+  // @ts-expect-error TS2353 Hashing requires already serialized representation bytes.
   createStrongEntityTag({ data: null })
-  // @ts-expect-error Representation metadata is textual.
+  // @ts-expect-error TS2322 Representation metadata is textual.
   createStrongEntityTag(text, { contentEncoding: ['gzip'] })
-  // @ts-expect-error A representation must state whether it exists.
+  // @ts-expect-error TS2345 A representation must state whether it exists.
   matchesIfMatch(parsed, { tag })
-  // @ts-expect-error Wildcards cannot be combined with entity tags.
+  // @ts-expect-error TS2322 Wildcards cannot be combined with entity tags.
   matchesIfMatch({ wildcard: true, tags: [tag] }, { exists: true })
-  // @ts-expect-error Tags contain an explicit boolean weakness marker.
+  // @ts-expect-error TS2322 Tags contain an explicit boolean weakness marker.
   matchesIfMatch(list, { exists: true, tag: { weak: 'W/', value: 'opaque' } })
-  // @ts-expect-error Parsed conditions must be narrowed before accessing their members.
+  // @ts-expect-error TS18048 Parsed conditions must be narrowed before accessing their members.
   parsed.tags.at(0)
-  // @ts-expect-error Consumers cannot mutate a parsed tag through its contract.
+  // @ts-expect-error TS2540 Consumers cannot mutate a parsed tag through its contract.
   tag.value = 'changed'
 }

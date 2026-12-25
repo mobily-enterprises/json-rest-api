@@ -21,6 +21,11 @@ export const storageMode = {
   isAnyApi () {
     return STORAGE_MODE === 'anyapi'
   },
+  // Options for a describe that pins its storage: it runs in `mode`'s invocation and is skipped, with its
+  // reason, in the other, so `describe(title, storageMode.only('knex', 'pins table storage'), fn)`.
+  only (mode, reason) {
+    return mode === STORAGE_MODE ? {} : { skip: `${reason}; runs in the ${mode} invocation` }
+  },
   defaultTenant: DEFAULT_TENANT,
   get currentTenant () {
     return currentTenant

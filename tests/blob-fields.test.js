@@ -41,7 +41,7 @@ const bytesOf = (size, seed = 7) => {
   return buffer
 }
 
-describe(`Blob fields on AnyAPI storage (${databaseClient})`, { skip: !storageMode.isAnyApi() }, () => {
+describe(`Blob fields on AnyAPI storage (${databaseClient})`, storageMode.only('anyapi', 'AnyAPI refusal of blob fields'), () => {
   it('refuses to register a blob, which AnyAPI storage keeps no bytes for', async () => {
     let fixture
     await assert.rejects(async () => {
@@ -51,7 +51,7 @@ describe(`Blob fields on AnyAPI storage (${databaseClient})`, { skip: !storageMo
   })
 })
 
-describe(`Blob fields (${databaseClient})`, { skip: storageMode.isAnyApi() }, () => {
+describe(`Blob fields (${databaseClient})`, storageMode.only('knex', 'table-storage blob behavior'), () => {
   let fixture
   const photos = () => fixture.api.resources.photos
   const post = (attributes, relationships) => photos().post({ document: { data: { type: 'photos', attributes, ...(relationships ? { relationships } : {}) } } })
@@ -102,6 +102,31 @@ describe(`Blob fields (${databaseClient})`, { skip: storageMode.isAnyApi() }, ()
 
     it('refuses a search field over a blob', async () => {
       await assert.rejects(register({ scan: { type: 'blob', maxBytes: 10 } }, { searchSchema: { scanIs: { type: 'string', oneOf: ['scan'], filterOperator: 'contains' } } }), /blob/)
+    })
+
+    // Each refusal by its own message: either names a blob, so /blob/ alone cannot tell them apart.
+    it('refuses a search field over a blob with the filter refusal, or the blob refusal when its applyFilter skips that check', async () => {
+      const blobQuery = error => {
+        const failure = validation(error)
+        assert.ok(failure, error?.stack)
+        assert.equal(failure.message, "Field 'scan' is a blob, which is written and read whole and cannot be used in filter operations.")
+        assert.deepEqual(failure.details.violations.map(violation => [violation.field, violation.rule]), [['filters.scan', 'blob_query']])
+        return true
+      }
+      await assert.rejects(register({ scan: { type: 'blob', maxBytes: 10 } }, { searchSchema: { scanIs: { type: 'string', oneOf: ['scan'], filterOperator: 'contains' } } }), blobQuery)
+      await assert.rejects(register({ scan: { type: 'blob', maxBytes: 10 } }, { searchSchema: { scanIs: { type: 'string', actualField: 'scan' } } }), blobQuery)
+      await assert.rejects(register({ scan: { type: 'blob', maxBytes: 10 } }, { searchSchema: { scanIs: { type: 'string', actualField: 'scan', applyFilter: () => {} } } }),
+        { message: "Search field 'scanIs' in resource 'scans' searches the blob 'scan', which is never searched" })
+    })
+
+    it('refuses a blob among the sortable fields as a blob query', async () => {
+      await assert.rejects(register({ scan: { type: 'blob', maxBytes: 10 } }, { sortableFields: ['scan'] }), error => {
+        const failure = validation(error)
+        assert.ok(failure, error?.stack)
+        assert.equal(failure.message, "Field 'scan' is a blob, which is written and read whole and cannot be used in sort operations.")
+        assert.deepEqual(failure.details.violations.map(violation => [violation.field, violation.rule]), [['sort', 'blob_query']])
+        return true
+      })
     })
 
     it('refuses blobs whose hex writes exceed max_allowed_packet on MySQL and MariaDB, and takes them elsewhere', async () => {
@@ -180,6 +205,7 @@ describe(`Blob fields (${databaseClient})`, { skip: storageMode.isAnyApi() }, ()
     await refused(photos().query({ queryParams: { sort: ['thumb'] } }), null, /'thumb' is not sortable/)
     // A blob has no search field (registration refuses one), so no filter reaches it.
     await refused(photos().query({ queryParams: { filters: { thumb: Buffer.from('x') } } }), null, /thumb/)
+    await refused(photos().query({ queryParams: { filters: { thumb: Buffer.from('x') } } }), 'FIELD_NOT_ALLOWED', /queryParams\.filters\.thumb/)
 
     await refused(photos().queryAll({ queryParams: { fields: { photos: 'code,thumb' } } }), 'blob_read', /reads every matching record at once/)
     assert.equal((await photos().queryAll({ queryParams: {} })).data.length, 1)
@@ -291,6 +317,9 @@ describe(`Blob fields (${databaseClient})`, { skip: storageMode.isAnyApi() }, ()
       assert.equal(named.status, 422)
       const body = await named.json()
       assert.match(JSON.stringify(body), /blob_read|HTTP response/)
+      // The transport's own refusal, not another blob read refusal.
+      assert.match(JSON.stringify(body), /photos\.thumb is a blob, which an HTTP response does not answer as JSON: serve its bytes from a route of its own/)
+      assert.deepEqual(body.errors.map(error => error.source), [{ parameter: 'fields[photos]' }])
       const plain = await fetch(`${base}/photos/${id}`)
       assert.equal(plain.status, 200)
       assert.equal((await plain.json()).data.attributes.code, 'p1')

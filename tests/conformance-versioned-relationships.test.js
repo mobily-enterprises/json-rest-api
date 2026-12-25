@@ -71,6 +71,10 @@ for (const relationshipName of ['items', 'members']) {
         const failed = outcomes.filter(result => result.status === 'rejected')
         assert.equal(failed.length, 1)
         const error = failed[0].reason
+        // On SQLite (busy_timeout 0) the loser may write while the winner holds the
+        // write lock and fail with SQLITE_BUSY instead; the conflict refusal of this
+        // concurrent case is proved on the native drivers (npm run test:databases:proven),
+        // and on SQLite by the sequential stale-revision test in this file.
         const sqliteBusy = fixture.knex.client.config.client === 'better-sqlite3' && /^SQLITE_BUSY/.test(error.code)
         assert.ok(sqliteBusy || error.subtype === 'conflict', error.stack)
         const winner = outcomes[0].status === 'fulfilled' ? first : second

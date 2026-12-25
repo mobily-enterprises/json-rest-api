@@ -14,14 +14,14 @@ export async function checkStorageImplementations (ordinaryDependencies, canonic
   canonicalBatch.map(record => record.type)
   const single = await canonical.dataGetMinimal({ ...request, context: { ...context, id: '1' } })
   if (single) single.id.toUpperCase()
-  // @ts-expect-error Implementations preserve the single/batch distinction.
+  // @ts-expect-error TS2339 Implementations preserve the single/batch distinction.
   const invalidBatchDocument = ordinaryBatch.data
-  // @ts-expect-error A single minimal lookup requires an identity.
+  // @ts-expect-error TS2769 A single minimal lookup requires an identity.
   await ordinary.dataGetMinimal(request)
-  // @ts-expect-error Executed rows cannot replace the wrapped filtering builder.
+  // @ts-expect-error TS2769 Executed rows cannot replace the wrapped filtering builder.
   await ordinary.dataGetMinimal({ ...request, ids: [], applyQueryFilters: async () => [{ id: '1' }] })
   await ordinary.dataGetMinimal({ ...request, ids: [], applyQueryFilters: async () => ({ query: context.db('items') }) })
-  // @ts-expect-error Ordinary collection reads must execute their filtering hooks.
+  // @ts-expect-error TS2345 Ordinary collection reads must execute their filtering hooks.
   await ordinary.dataQuery({ ...request, context: { ...context, queryParams: {} } })
   return invalidBatchDocument
 }
@@ -31,10 +31,10 @@ export function checkUnvalidatedSerializerValues (field, adapter) {
   const serialize = field.storage?.serialize
   if (serialize) {
     const serialized = serialize('value', { definition: field })
-    // @ts-expect-error SQL driver validation is still authoritative for serializer results.
+    // @ts-expect-error TS18046 SQL driver validation is still authoritative for serializer results.
     serialized.toUpperCase()
   }
   const filterValue = adapter.translateFilterValue('id', 'value')
-  // @ts-expect-error Translation does not promise string output for custom serializers.
+  // @ts-expect-error TS18046 Translation does not promise string output for custom serializers.
   filterValue.toUpperCase()
 }

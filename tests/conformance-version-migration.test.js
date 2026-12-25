@@ -84,8 +84,12 @@ describe(`Version backfill example (${storageMode.mode})`, () => {
   it('requires an active transaction and explicit safe migration scope', async () => {
     await assert.rejects(backfillResourceVersions(fixture.knex, plan), /transaction/)
     await fixture.knex.transaction(async transaction => {
-      for (const invalid of [{ ...plan, scope: undefined }, { ...plan, versionColumn: plan.idColumn }, { ...plan, tableName: 'any_records', scope: {} }]) {
-        await assert.rejects(backfillResourceVersions(transaction, invalid))
+      for (const [invalid, refusal] of [
+        [{ ...plan, scope: undefined }, /^Specify an explicit scope object/],
+        [{ ...plan, versionColumn: plan.idColumn }, /^Specify the physical table, unique ID column and distinct version column$/],
+        [{ ...plan, tableName: 'any_records', scope: {} }, /^Canonical backfills require both tenant_id and resource$/]
+      ]) {
+        await assert.rejects(backfillResourceVersions(transaction, invalid), { message: refusal })
       }
     })
   })

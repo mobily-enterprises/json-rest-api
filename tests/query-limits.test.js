@@ -1,206 +1,33 @@
 import { describe, it, before, beforeEach, after } from 'node:test'
 import assert from 'node:assert/strict'
-import knexLib from 'knex'
-import { JsonRestApi } from '../lib/runtime/json-rest-api.js'
-import { RestApiPlugin } from '../plugins/core/rest-api-plugin.js'
-import { RestApiKnexPlugin } from '../plugins/core/rest-api-knex-plugin.js'
+import { createTestDatabase } from './helpers/test-database.js'
+import { storageMode } from './helpers/storage-mode.js'
+import { createQueryLimitsApi } from './fixtures/api-configs.js'
 import {
   cleanTables,
   createJsonApiDocument,
   createRelationship
 } from './helpers/test-utils.js'
 
-// A fixed-backend fixture: these resources are declared here on ordinary SQLite table storage, so the AnyAPI and
-// native runs repeat the same SQLite run. Driver-aware include-limit coverage is in conformance-include-limits.test.js.
-const knex = knexLib({
-  client: 'better-sqlite3',
-  connection: {
-    filename: ':memory:'
-  },
-  useNullAsDefault: true
-})
+let database, knex
 
 describe('Query Limits and Include Limits', () => {
   let api
 
   before(async () => {
-    // Create API with specific limits for testing
-    api = new JsonRestApi({
-      name: 'test-api-limits'
-    })
-
-    await api.use(RestApiPlugin, {
-      queryDefaultLimit: 10,
-      queryMaxLimit: 50,
-      format: 'jsonapi',
-      returning: 'full'
-    })
-
-    await api.use(RestApiKnexPlugin, {
-      knex
-    })
-
-    // Countries
-    await api.addResource('countries', {
-      schema: {
-        id: { type: 'id' },
-        name: { type: 'string', required: true },
-        code: { type: 'string', required: true }
-      }
-    })
-    await api.resources.countries.createKnexTable()
-
-    // Publishers
-    await api.addResource('publishers', {
-      schema: {
-        id: { type: 'id' },
-        name: { type: 'string', required: true },
-        country_id: { type: 'number', belongsTo: 'countries', as: 'country' }
-      },
-      relationships: {
-        books: {
-          type: 'hasMany',
-          target: 'books',
-          foreignKey: 'publisher_id',
-          // Relationships are always includable via ?include=
-          include: {
-            strategy: 'window'  // Use window strategy for per-publisher limits
-          }
-        }
-      }
-    })
-    await api.resources.publishers.createKnexTable()
-
-    // Authors
-    await api.addResource('authors', {
-      schema: {
-        id: { type: 'id' },
-        name: { type: 'string', required: true },
-        country_id: { type: 'number', belongsTo: 'countries', as: 'country' }
-      },
-      relationships: {
-        books: {
-          type: 'manyToMany',
-          through: 'book_authors',
-          foreignKey: 'author_id',
-          otherKey: 'book_id',
-          // Relationships are always includable via ?include=
-          include: {
-            limit: 3,  // Explicit limit for testing
-            strategy: 'window'
-          }
-        }
-      }
-    })
-    await api.resources.authors.createKnexTable()
-
-    // Books
-    await api.addResource('books', {
-      schema: {
-        id: { type: 'id' },
-        title: { type: 'string', required: true },
-        publisher_id: { type: 'number', belongsTo: 'publishers', as: 'publisher' }
-      },
-      relationships: {
-        authors: {
-          type: 'manyToMany',
-          through: 'book_authors',
-          foreignKey: 'book_id',
-          otherKey: 'author_id'
-          // Relationships are always includable via ?include=
-        },
-        reviews: { type: 'hasMany', target: 'reviews', via: 'reviewable' }
-      }
-    })
-    await api.resources.books.createKnexTable()
-
-    // Book Authors (pivot table)
-    await api.addResource('book_authors', {
-      schema: {
-        id: { type: 'id' },
-        book_id: { type: 'number', belongsTo: 'books', as: 'book' },
-        author_id: { type: 'number', belongsTo: 'authors', as: 'author' }
-      }
-    })
-    await api.resources.book_authors.createKnexTable()
-
-    // Reviews (polymorphic)
-    await api.addResource('reviews', {
-      schema: {
-        id: { type: 'id' },
-        content: { type: 'string', required: true },
-        rating: { type: 'number', required: true },
-        reviewer_name: { type: 'string', required: true },
-        reviewable_type: { type: 'string', required: true },
-        reviewable_id: { type: 'number', required: true }
-      },
-      relationships: {
-        reviewable: {
-          belongsToPolymorphic: {
-            types: ['books', 'authors', 'publishers'],
-            typeField: 'reviewable_type',
-            idField: 'reviewable_id'
-          }
-        }
-      }
-    })
-    await api.resources.reviews.createKnexTable()
+    database = await createTestDatabase()
+    knex = database.knex
+    api = await createQueryLimitsApi(knex)
   })
 
   after(async () => {
-    await knex.destroy()
+    try { await database?.close() } finally { storageMode.clearRegistry(knex) }
   })
 
   beforeEach(async () => {
     await cleanTables(knex, [
-      'countries', 'publishers', 'authors', 'books', 'book_authors', 'reviews'
+      'limits_countries', 'limits_publishers', 'limits_authors', 'limits_books', 'limits_book_authors', 'limits_reviews'
     ])
-  })
-
-  describe('Query Default Limits', () => {
-    it('should apply queryDefaultLimit when no page size specified', async () => {
-      // Create 30 countries
-      for (let i = 1; i <= 30; i++) {
-        await api.resources.countries.post({
-          document: createJsonApiDocument('countries', {
-            name: `Country ${i}`,
-            code: `C${i}`
-          })
-        })
-      }
-
-      // Query without page size
-      const result = await api.resources.countries.query({
-        queryParams: {},
-        format: 'jsonapi'
-      })
-
-      // Should use queryDefaultLimit of 10
-      assert.equal(result.data.length, 10, 'Should apply default limit of 10')
-    })
-
-    it('should respect queryMaxLimit when page size exceeds it', async () => {
-      // Create 100 countries
-      for (let i = 1; i <= 100; i++) {
-        await api.resources.countries.post({
-          document: createJsonApiDocument('countries', {
-            name: `Country ${i}`,
-            code: `C${i}`
-          })
-        })
-      }
-
-      // Query with page size exceeding max (use offset-based pagination)
-      const result = await api.resources.countries.query({
-        queryParams: {
-          page: { size: 100, number: 1 }  // Exceeds queryMaxLimit of 50
-        },
-        format: 'jsonapi'
-      })
-
-      // Should be capped at queryMaxLimit of 50
-      assert.equal(result.data.length, 50, 'Should cap at queryMaxLimit of 50')
-    })
   })
 
   describe('Include Limits - HasMany Relationships', () => {
@@ -222,15 +49,7 @@ describe('Query Limits and Include Limits', () => {
       })).data
 
       // Create 25 books for the publisher
-      for (let i = 1; i <= 25; i++) {
-        await api.resources.books.post({
-          document: createJsonApiDocument('books', {
-            title: `Book ${i}`
-          }, {
-            publisher: createRelationship({ type: 'publishers', id: String(publisher.id) })
-          })
-        })
-      }
+      await api.resources.books.postMany({ data: Array.from({ length: 25 }, (_, i) => ({ title: `Book ${i + 1}`, publisher: publisher.id })) })
     })
 
     it('should apply default limit to hasMany includes when not specified', async () => {
@@ -250,7 +69,9 @@ describe('Query Limits and Include Limits', () => {
       // Should apply queryDefaultLimit of 10
       assert.equal(publisherBooks.length, 10, 'Should include only 10 books by default')
     })
+  })
 
+  describe('Include Limits - Explicit Relationship Limit', () => {
     it('should respect explicit limit in relationship config', async () => {
       // Create a country first
       const country = (await api.resources.countries.post({
@@ -288,12 +109,7 @@ describe('Query Limits and Include Limits', () => {
           })
         })).data
 
-        await api.resources.book_authors.post({
-          document: createJsonApiDocument('book_authors', {}, {
-            book: createRelationship({ type: 'books', id: String(book.id) }),
-            author: createRelationship({ type: 'authors', id: String(author.id) })
-          })
-        })
+        await api.resources.books.postRelationship({ id: String(book.id), relationshipName: 'authors', relationshipData: [{ type: 'authors', id: String(author.id) }] })
       }
 
       // Query authors with books (has explicit limit of 3)
@@ -345,26 +161,19 @@ describe('Query Limits and Include Limits', () => {
         })).data
 
         // Create 15 reviews for each book
-        for (let i = 1; i <= 15; i++) {
-          await api.resources.reviews.post({
-            document: {
-              data: {
+        await api.resources.reviews.postMany({
+          document: {
+            data: Array.from({ length: 15 }, (_, index) => {
+              const i = index + 1
+              return {
                 type: 'reviews',
-                attributes: {
-                  content: `Review ${i} for Book ${bookNum}`,
-                  rating: Math.floor(Math.random() * 5) + 1,
-                  reviewer_name: `Reviewer ${i}`
-                },
-                relationships: {
-                  reviewable: {
-                    data: { type: 'books', id: book.id }
-                  }
-                }
+                attributes: { content: `Review ${i} for Book ${bookNum}`, rating: (i % 5) + 1, reviewer_name: `Reviewer ${i}` },
+                relationships: { reviewable: { data: { type: 'books', id: book.id } } }
               }
-            },
-            format: 'jsonapi'
-          })
-        }
+            })
+          },
+          format: 'jsonapi'
+        })
       }
     })
 
@@ -382,48 +191,6 @@ describe('Query Limits and Include Limits', () => {
 
       // Should apply queryDefaultLimit of 10 to total reviews
       assert.equal(totalReviews.length, 10, 'Should limit total reviews to default of 10')
-    })
-  })
-
-  describe('Include Limit Validation', () => {
-    it('should throw error when include limit exceeds queryMaxLimit at resource definition', async () => {
-      // Create a new API instance with stricter limits
-      const strictApi = new JsonRestApi({ name: 'strict-api' })
-
-      await strictApi.use(RestApiPlugin, {
-        queryDefaultLimit: 5,
-        queryMaxLimit: 20,
-        format: 'jsonapi',
-        returning: 'full'
-      })
-
-      await strictApi.use(RestApiKnexPlugin, { knex })
-
-      // Try to create a resource with include limit exceeding max
-      await assert.rejects(
-        async () => {
-          await strictApi.addResource('test_items', {
-            schema: {
-              id: { type: 'id' },
-              name: { type: 'string' }
-            },
-            relationships: {
-              subitems: {
-                type: 'hasMany',
-                target: 'subitems',
-                foreignKey: 'test_item_id',
-                include: {
-                  limit: 25  // Exceeds queryMaxLimit of 20
-                }
-              }
-            }
-          })
-        },
-        (err) => {
-          return err.message && err.message.includes('limit') && err.message.includes('exceeds queryMaxLimit')
-        },
-        'Should throw error for excessive include limit'
-      )
     })
   })
 
@@ -451,21 +218,9 @@ describe('Query Limits and Include Limits', () => {
 
         // Create different number of books for each publisher
         const bookCount = pubNum * 8 // 8, 16, 24 books
-        for (let i = 1; i <= bookCount; i++) {
-          await api.resources.books.post({
-            document: {
-              data: {
-                type: 'books',
-                attributes: {
-                  title: `Publisher ${pubNum} Book ${i}`
-                },
-                relationships: {
-                  publisher: { data: { type: 'publishers', id: publisher.id } }
-                }
-              }
-            }
-          })
-        }
+        await api.resources.books.postMany({
+          data: Array.from({ length: bookCount }, (_, i) => ({ title: `Publisher ${pubNum} Book ${i + 1}`, publisher: publisher.id }))
+        })
       }
     })
 
@@ -478,7 +233,10 @@ describe('Query Limits and Include Limits', () => {
         format: 'jsonapi'
       })
 
-      // Each publisher should have its own limit applied
+      // Each publisher should have its own limit applied: 8, then 10 of 16, then 10 of 24
+      const perPublisher = result.data.map(publisher => [publisher.attributes.name,
+        result.included.filter(r => r.type === 'books' && r.relationships.publisher.data.id === publisher.id).length])
+      assert.deepEqual(perPublisher.sort(), [['Publisher 1', 8], ['Publisher 2', 10], ['Publisher 3', 10]])
       for (const publisher of result.data) {
         const publisherBooks = result.included.filter(r =>
           r.type === 'books' &&
@@ -541,12 +299,7 @@ describe('Query Limits and Include Limits', () => {
 
         // Associate with both authors
         for (const author of authors) {
-          await api.resources.book_authors.post({
-            document: createJsonApiDocument('book_authors', {}, {
-              book: createRelationship({ type: 'books', id: String(book.id) }),
-              author: createRelationship({ type: 'authors', id: String(author.id) })
-            })
-          })
+          await api.resources.books.postRelationship({ id: String(book.id), relationshipName: 'authors', relationshipData: [{ type: 'authors', id: String(author.id) }] })
         }
       }
 

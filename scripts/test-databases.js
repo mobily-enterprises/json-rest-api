@@ -2,10 +2,12 @@ import { spawn, execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { openSync, closeSync } from 'node:fs'
 import { access, constants, mkdtemp, mkdir, readdir, readFile, realpath, rm, statfs } from 'node:fs/promises'
-import { availableParallelism, tmpdir } from 'node:os'
+import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import knexLib from 'knex'
+import { DATABASE_RUN_TIMEOUT, refuseUnmatchedFiles, storageDependent, testConcurrency, testEnvironment } from './test-config.js'
+import { printSlowest, readReport, reportArguments } from './test-report.js'
 
 const exec = promisify(execFile)
 const listing = process.argv.includes('--list')
@@ -21,14 +23,8 @@ if (storageModes.some(storage => !['knex', 'anyapi'].includes(storage))) {
 if (clients.some(client => !['better-sqlite3', 'pg', 'mysql2', 'mariadb', 'redis'].includes(client))) {
   throw new Error('Usage: node scripts/test-databases.js [all|better-sqlite3|pg|mysql2|mariadb|redis, or a comma-separated list] [--list] [test files...]')
 }
-// Test files run side by side, each in databases of its own: by default as many
-// as half the machine's CPUs, at least two, leaving the rest to the database server.
-const concurrency = process.env.JSON_REST_API_TEST_CONCURRENCY
-  ? Number(process.env.JSON_REST_API_TEST_CONCURRENCY)
-  : Math.max(2, Math.floor(availableParallelism() / 2))
-if (!Number.isInteger(concurrency) || concurrency < 1) {
-  throw new Error('JSON_REST_API_TEST_CONCURRENCY must be a positive integer')
-}
+// Test files run side by side, each in databases of its own, within the machine's test budget.
+const concurrency = testConcurrency()
 // MariaDB speaks the MySQL protocol: its tests use the mysql2 client.
 const knexClient = client => client === 'mariadb' ? 'mysql2' : client
 
@@ -48,14 +44,16 @@ async function databaseTests () {
   return tests
 }
 
+refuseUnmatchedFiles(requestedFiles)
 const files = requestedFiles.length
   ? requestedFiles
   : selected === 'redis'
     ? ['tests/integration/socketio-lifecycle.test.js', 'tests/integration/socketio-redis.test.js']
     : ['scripts/measure-query-baseline.js', 'tests/integration/database-environment.test.js', ...await databaseTests()]
-// --list prints the files a run would take and their count, and starts no database.
+// --list prints the files a run would take, their count and how many run side by side, and starts no database.
 if (listing) {
   for (const file of files) console.log(file)
+  console.log(`Side by side: ${concurrency}`)
   console.log(`Total: ${files.length} file(s)`)
   process.exit(0)
 }
@@ -251,26 +249,43 @@ async function startDatabase (client, directory) {
   } finally { await probe.destroy() }
 }
 
+// Every client and storage mode runs, even after one fails; the run then names each failed one.
+const failures = []
 try {
   temporaryRoot = await mkdtemp(path.join(await disposableParent(), 'jra-db-'))
   console.log(`Disposable database directory: ${temporaryRoot}`)
   for (const client of clients) {
     let database
     try {
-      if (client !== 'better-sqlite3') database = await startDatabase(client, path.join(temporaryRoot, client))
-      for (const storage of storageModes) {
+      try {
+        if (client !== 'better-sqlite3') database = await startDatabase(client, path.join(temporaryRoot, client))
+      } catch (error) {
+        if (interrupted) throw interrupted
+        for (const storage of storageModes) failures.push({ client, storage, message: `the server did not start: ${error.message}` })
+        continue
+      }
+      for (const [index, storage] of storageModes.entries()) {
+        // After the first storage mode, a run repeats only the files whose work depends on the mode.
+        const modeFiles = index === 0 ? files : files.filter(storageDependent)
+        if (!modeFiles.length) continue
         console.log(`Running ${client} / ${storage}`)
-        const testEnv = {
-          ...process.env,
+        const testEnv = testEnvironment({
           JSON_REST_API_DATABASE: client === 'redis' ? 'better-sqlite3' : knexClient(client),
           JSON_REST_API_STORAGE: storage,
           JSON_REST_API_TEST_CONNECTION: JSON.stringify(client === 'redis' ? {} : database?.connection || {}),
           ...(client === 'redis' ? { JSON_REST_API_REDIS_CONNECTION: JSON.stringify(database.connection) } : {})
+        })
+        const report = path.join(temporaryRoot, `${client}-${storage}.json`)
+        try {
+          await run(process.execPath, ['--test', ...reportArguments(report), `--test-concurrency=${concurrency}`, ...modeFiles], {
+            env: testEnv
+          }, DATABASE_RUN_TIMEOUT)
+        } catch (error) {
+          if (interrupted) throw interrupted
+          failures.push({ client, storage, message: error.message })
+        } finally {
+          printSlowest(await readReport(report), `${client} / ${storage}`)
         }
-        delete testEnv.NODE_TEST_CONTEXT
-        await run(process.execPath, ['--test', `--test-concurrency=${client === 'redis' ? 1 : concurrency}`, ...files], {
-          env: testEnv
-        }, requestedFiles.length ? 900000 : 1800000)
       }
     } finally {
       if (database) await stop(database.server, client === 'pg' ? 'SIGINT' : 'SIGTERM')
@@ -278,12 +293,17 @@ try {
   }
 } catch (error) {
   console.error(error.message)
-  for (const client of clients) {
-    try { console.error((await readFile(path.join(temporaryRoot, client, 'server.log'), 'utf8')).slice(-12000)) } catch {}
-  }
   process.exitCode = 1
 } finally {
   try {
+    for (const client of new Set(failures.map(failure => failure.client))) {
+      try { console.error(`${client} server log (end):\n${(await readFile(path.join(temporaryRoot, client, 'server.log'), 'utf8')).slice(-12000)}`) } catch {}
+    }
+    if (failures.length) {
+      console.error(`\nFailed: ${failures.length} of ${clients.length * storageModes.length} client and storage run(s)`)
+      for (const { client, storage, message } of failures) console.error(`  ${client} / ${storage}: ${message}`)
+      process.exitCode = 1
+    }
     await Promise.all([...jobs].map(job => stop(job)))
     if (temporaryRoot) await rm(temporaryRoot, { recursive: true, force: true })
   } finally {

@@ -1,7 +1,9 @@
 import { before, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import { createRegistrationProbeApi, createRouteProbeApi, createRuntimeProbeApi } from './fixtures/runtime-api.js'
-import { RestApiValidationError } from '../lib/rest-api-errors.js'
+import { addProbeResource, createRegistrationProbeApi, createRouteProbeApi, createRuntimeProbeApi } from './fixtures/runtime-api.js'
+import knexLib from 'knex'
+import { RestApiResourceError, RestApiValidationError } from '../lib/rest-api-errors.js'
+import { installStorageOnKnex } from './fixtures/api-configs.js'
 import { Hooks } from '../lib/runtime/json-rest-api.js'
 
 // This is the new assembly contract; operation regressions exercise its SQL users.
@@ -162,9 +164,71 @@ describe('Sequential named hooks', () => {
     })
   }
 
+  it('refuses malformed hook registrations', () => {
+    const hooks = new Hooks()
+    assert.throws(() => hooks.add('event', 'notFunction', {}, 'handler'), { name: 'TypeError', message: "Hook 'notFunction' needs a function" })
+    hooks.add('event', 'first', {}, () => {})
+    assert.throws(() => hooks.add('event', 'both', { beforeFunction: 'first', afterFunction: 'first' }, () => {}),
+      { name: 'TypeError', message: "Hook 'both' requires at most one beforeFunction or afterFunction" })
+    assert.throws(() => hooks.add('event', 'batched', { batch: 'yes' }, () => {}), { name: 'TypeError', message: "Hook 'batched' option batch must be a boolean" })
+  })
+
+  it('refuses malformed plugins, methods and resources', async () => {
+    const api = await createRuntimeProbeApi()
+    for (const plugin of [null, {}, { name: 'nameless-install' }, { install () {} }]) {
+      await assert.rejects(api.use(plugin), { name: 'TypeError', message: 'Invalid plugin' })
+    }
+    const install = register => api.use({ name: `methods-${Math.random()}`, install: register })
+    for (const reserved of ['name', 'vars', 'helpers', 'scopeOptions']) {
+      await assert.rejects(install(({ addResourceMethod }) => addResourceMethod(reserved, () => {})), { message: `Resource member '${reserved}' is reserved` })
+    }
+    await assert.rejects(install(({ addResourceMethod }) => addResourceMethod('notFunction', 'x')), { name: 'TypeError', message: 'Method needs a function' })
+    await assert.rejects(install(({ addApiMethod }) => addApiMethod('invoke', () => {})), { message: "API member 'invoke' already exists" })
+    await assert.rejects(install(({ addApiMethod }) => addApiMethod('notFunctionApi', 'x')), { name: 'TypeError', message: 'Method needs a function' })
+    await assert.rejects(addProbeResource(api, 'third', { scopeMethods: {} }), { name: 'TypeError', message: 'Use methods instead of scopeMethods' })
+    await assert.rejects(addProbeResource(api, 'first', {}), { message: "Resource 'first' already exists" })
+    assert.deepEqual(Object.keys(api.resources), ['first', 'second'])
+    assert.equal(typeof api.resources.first.helpers, 'object')
+  })
+
   it('rejects unknown ordering options and missing anchors', () => {
     const hooks = new Hooks()
     assert.throws(() => hooks.add('event', 'bad', { sequence: 50 }, () => {}), /beforeFunction/)
     assert.throws(() => hooks.add('event', 'bad', { beforeFunction: 'missing' }, () => {}), /no handler/)
   })
+})
+
+describe('Routes of a resource whose registration failed', () => {
+  it('answer not found for the scope instead of calling a removed resource', async () => {
+    const { api, routes } = await createRouteProbeApi()
+    // A resource:added hook after the routes refuses the resource, which is then removed; its routes stay.
+    await api.customize({ hooks: { 'resource:added': ({ context }) => { if (context.scopeName === 'broken') throw new Error('Broken declaration') } } })
+    await assert.rejects(addProbeResource(api, 'broken', { schema: { id: { type: 'id' }, name: { type: 'string' } } }), /Broken declaration/)
+    assert.equal(Object.hasOwn(api.resources, 'broken'), false)
+    const scopeRoutes = routes.filter(route => route.path === '/broken' || route.path === '/broken/:id')
+    assert.ok(scopeRoutes.length > 0, JSON.stringify(routes.map(route => `${route.method} ${route.path}`)))
+    for (const route of scopeRoutes) {
+      await assert.rejects(route.handler({ queryString: '', headers: {}, params: { id: '1' }, body: { data: { type: 'broken' } }, context: {} }), error => {
+        assert.ok(error instanceof RestApiResourceError, `${route.method} ${route.path}: ${error.name}: ${error.message}`)
+        assert.equal(error.message, "Scope 'broken' not found")
+        assert.equal(error.subtype, 'not_found')
+        assert.equal(error.details.resourceType, 'scope')
+        return true
+      }, `${route.method} ${route.path}`)
+    }
+  })
+})
+
+describe('Releasing an API', () => {
+  for (const storage of ['knex', 'anyapi']) {
+    it(`destroys the Knex connection its ${storage} storage owns`, async () => {
+      const knex = knexLib({ client: 'better-sqlite3', connection: { filename: ':memory:' }, useNullAsDefault: true })
+      try {
+        const api = await installStorageOnKnex(knex, storage)
+        await knex.raw('select 1')
+        await api.release()
+        await assert.rejects(knex.raw('select 1'), /Unable to acquire a connection/)
+      } finally { await knex.destroy() }
+    })
+  }
 })

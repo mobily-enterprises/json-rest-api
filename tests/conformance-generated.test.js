@@ -37,19 +37,19 @@ describe(`Generated public conformance (${storageMode.mode})`, () => {
   beforeEach(async () => { await fixture.reset() })
   after(async () => { await fixture?.close() })
 
-  it('round-trips generated field values in strict and simplified responses', async () => {
+  it('round-trips generated field values in jsonapi and plain responses', async () => {
     await fc.assert(fc.asyncProperty(itemValues, async attributes => {
       await fixture.reset()
       const created = await fixture.seed('items', attributes)
       const strict = await items.get({ id: created.id, format: 'jsonapi' })
-      const simplified = await items.get({ id: created.id, format: 'plain' })
+      const plain = await items.get({ id: created.id, format: 'plain' })
       for (const [field, expected] of Object.entries(attributes)) {
         assert.equal(created.attributes[field], expected)
         assert.equal(strict.data.attributes[field], expected)
-        assert.equal(simplified[field], expected)
+        assert.equal(plain[field], expected)
       }
       assert.equal(typeof strict.data.id, 'string')
-      assert.equal(simplified.id, strict.data.id)
+      assert.equal(plain.id, strict.data.id)
       assert.equal(await fixture.count('items'), 1)
     }), generatedCaseOptions(20260908))
   })

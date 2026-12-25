@@ -191,7 +191,7 @@ describe('Bounded enhanced-log events', () => {
     assert.equal(args[0], 'Original event')
     assert.match(args[1], /Error serializing/)
     assert.equal(args[2][0], 'Before')
-    assert.match(args[2][1], /Error/)
+    assert.equal(args[2][1], '[Error reading 1: null]')
     assert.equal(args[2][2], 'After')
     assert.match(args[3], /Cannot inspect metadata/)
     assert.match(args[4], /Error serializing/)

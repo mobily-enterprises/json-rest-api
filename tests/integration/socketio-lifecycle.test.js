@@ -1,5 +1,8 @@
 import { after, afterEach, before, beforeEach, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
+import { createServer } from 'node:http'
+import { once } from 'node:events'
+import { basename } from 'node:path'
 import { createClient } from 'redis'
 import { io as ioClient } from 'socket.io-client'
 import { Server } from 'socket.io'
@@ -10,25 +13,27 @@ import { closeWebSocketApi, createConformanceApi, createWebSocketApi } from '../
 
 if (!process.env.JSON_REST_API_REDIS_CONNECTION) throw new Error('Socket lifecycle integration requires the disposable Redis runner')
 const redis = JSON.parse(process.env.JSON_REST_API_REDIS_CONNECTION)
+// The Redis files share one server and run side by side, each in key space of its own.
+const redisAdapter = { key: basename(import.meta.filename, '.test.js') }
 
 describe(`Redis secondary failures (${storageMode.mode})`, { timeout: 10000 }, () => {
-  let database, api, server, failWarning, failInfo
+  let database, api, app, server, failWarning, failInfo
   const warnings = []
+  const infos = []
   const clients = []
-  beforeEach(async () => {
-    warnings.length = 0
-    clients.length = 0
-    failWarning = null
-    failInfo = null
+  // One database and API for the suite; each test gets a fresh HTTP server, since a test may leave Socket.IO started.
+  before(async () => {
     database = await createTestDatabase()
-    ;({ api, server } = await createWebSocketApi(database.knex, {
+    ;({ api, app, server } = await createWebSocketApi(database.knex, {
       createApi: createConformanceApi,
       startSockets: false,
+      socketio: { redisAdapter },
       logging: {
         logger: {
           log: () => {},
           error: () => {},
-          info: () => {
+          info: (message) => {
+            infos.push(message)
             if (failInfo === 'throw') throw new Error('Info writer threw')
             if (failInfo === 'reject') return Promise.reject(new Error('Info writer rejected'))
           },
@@ -41,9 +46,26 @@ describe(`Redis secondary failures (${storageMode.mode})`, { timeout: 10000 }, (
       }
     }))
   })
+  beforeEach(async () => {
+    warnings.length = 0
+    infos.length = 0
+    clients.length = 0
+    failWarning = null
+    failInfo = null
+    if (!server.listening) {
+      server = createServer(app)
+      const listening = once(server, 'listening')
+      server.listen(0)
+      await listening
+    }
+  })
   afterEach(async () => {
     try { await closeWebSocketApi(api, server) } finally {
       for (const client of clients) if (client.isOpen) client.destroy()
+    }
+  })
+  after(async () => {
+    try { await closeWebSocketApi(api, server) } finally {
       try { await database?.close() } finally { storageMode.clearRegistry(database?.knex) }
     }
   })
@@ -125,6 +147,7 @@ describe(`Redis secondary failures (${storageMode.mode})`, { timeout: 10000 }, (
       const io = await api.startSocketServer(server, { redis })
       clients.push(...Object.values(api.vars.socketIORedisClients))
       await new Promise(resolve => setImmediate(resolve))
+      assert.deepEqual(infos, ['Socket.IO configured with Redis adapter', 'Socket.IO server started'])
       assert.equal(api.io, io)
       assert.ok(clients.every(client => client.isReady))
     })
@@ -238,7 +261,7 @@ for (const failure of ['missing-socket', 'invalid-credentials', 'second-client',
       ;({ api, server } = await createWebSocketApi(database.knex, {
         createApi: createConformanceApi,
         startSockets: false,
-        socketio: { auth: { authenticate: () => ({ userId: 'viewer' }) } }
+        socketio: { redisAdapter, auth: { authenticate: () => ({ userId: 'viewer' }) } }
       }))
     })
     after(async () => {
@@ -304,7 +327,7 @@ for (const close of ['socketio', 'http', 'reconnecting']) {
       await observer.connect()
       ;({ api, server } = await createWebSocketApi(database.knex, {
         createApi: createConformanceApi,
-        socketio: { redis: { ...redis, name: 'jra-lifecycle-shutdown' }, auth: { authenticate: () => ({ userId: 'viewer' }) } }
+        socketio: { redis: { ...redis, name: 'jra-lifecycle-shutdown' }, redisAdapter, auth: { authenticate: () => ({ userId: 'viewer' }) } }
       }))
     })
     after(async () => {
@@ -330,9 +353,12 @@ for (const close of ['socketio', 'http', 'reconnecting']) {
       for (const client of clients) assert.equal(client.isOpen, false)
       let connected
       const deadline = Date.now() + 2000
-      do {
+      connected = await observer.clientList()
+      while (connected.some(client => client.name === 'jra-lifecycle-shutdown') && Date.now() < deadline) {
+        // Redis drops the closed clients' connections shortly after; poll without flooding it.
+        await new Promise(resolve => setTimeout(resolve, 10))
         connected = await observer.clientList()
-      } while (connected.some(client => client.name === 'jra-lifecycle-shutdown') && Date.now() < deadline)
+      }
       assert.equal(connected.some(client => client.name === 'jra-lifecycle-shutdown'), false)
       assert.equal(api.io, undefined)
       assert.equal(api.vars.socketIO, undefined)
@@ -348,7 +374,7 @@ describe(`Socket.IO startup ownership (${storageMode.mode})`, { timeout: 10000 }
   let database, api, server
   before(async () => {
     database = await createTestDatabase()
-    ;({ api, server } = await createWebSocketApi(database.knex, { createApi: createConformanceApi, startSockets: false }))
+    ;({ api, server } = await createWebSocketApi(database.knex, { createApi: createConformanceApi, startSockets: false, socketio: { redisAdapter } }))
   })
   after(async () => {
     try { await closeWebSocketApi(api, server) } finally {

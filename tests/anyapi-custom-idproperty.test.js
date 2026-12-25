@@ -1,68 +1,31 @@
 import { describe, it, before, beforeEach, after } from 'node:test'
 import assert from 'node:assert/strict'
-import knexLib from 'knex'
-import { JsonRestApi } from '../lib/runtime/json-rest-api.js'
-
-import { RestApiPlugin, RestApiAnyapiKnexPlugin } from '../index.js'
-import { ensureAnyApiSchema } from '../plugins/core/lib/anyapi/schema-utils.js'
+import { createAnyApiCustomIdApi } from './fixtures/api-configs.js'
 import { storageMode } from './helpers/storage-mode.js'
+import { createTestDatabase, databaseClient } from './helpers/test-database.js'
 import {
   createJsonApiDocument,
   createRelationship,
   resourceIdentifier,
 } from './helpers/test-utils.js'
 
-const maybeDescribe = storageMode.isAnyApi() ? describe : describe.skip
+// The fixture always uses canonical storage, so the file runs once, in the AnyAPI invocation.
 
-maybeDescribe('AnyAPI custom idProperty', () => {
-  const knex = knexLib({
-    client: 'better-sqlite3',
-    connection: { filename: ':memory:' },
-    useNullAsDefault: true,
-  })
-
-  let api
+describe(`AnyAPI custom idProperty (${databaseClient})`, storageMode.only('anyapi', 'canonical-storage fixture'), () => {
+  let database, knex, api
 
   before(async () => {
-    await ensureAnyApiSchema(knex)
-
-    api = new JsonRestApi({ name: 'anyapi-custom-idproperty-test' })
-    await api.use(RestApiPlugin, {
-      format: 'jsonapi',
-      returning: 'full',
-      sortableFields: ['id', 'owner_id', 'item_id', 'code', 'name', 'category'],
-      queryDefaultLimit: 20,
-      queryMaxLimit: 100,
-    })
-    await api.use(RestApiAnyapiKnexPlugin, { knex })
-
-    await api.addResource('owners', {
-      schema: {
-        owner_id: { type: 'id' },
-        name: { type: 'string', required: true },
-      },
-      idProperty: 'owner_id',
-      tableName: 'custom_id_owners',
-    })
-    await api.resources.owners.createKnexTable()
-
-    await api.addResource('items', {
-      schema: {
-        item_id: { type: 'id' },
-        code: { type: 'string', required: true, search: true },
-        name: { type: 'string', required: true },
-        category: { type: 'string', required: true },
-        owner_id: { type: 'id', belongsTo: 'owners', as: 'owner' },
-      },
-      idProperty: 'item_id',
-      tableName: 'custom_id_items',
-    })
-    await api.resources.items.createKnexTable()
+    database = await createTestDatabase()
+    knex = database.knex
+    api = await createAnyApiCustomIdApi(knex)
   })
 
   after(async () => {
-    await api?.release()
-    await knex.destroy()
+    try {
+      await api?.release()
+    } finally {
+      try { await database?.close() } finally { if (database) storageMode.clearRegistry(database.knex) }
+    }
   })
 
   beforeEach(async () => {
@@ -129,7 +92,7 @@ maybeDescribe('AnyAPI custom idProperty', () => {
       format: 'jsonapi',
     })
 
-    assert.equal(firstPage.data.length, 2)
+    assert.deepEqual(firstPage.data.map((item) => item.attributes.name), ['Apple', 'Apricot'])
     assert(firstPage.meta.pagination.cursor.next, 'first page should include a next cursor')
     assert(firstPage.data.every((item) => item.attributes.item_id === undefined))
     assert(firstPage.included?.some((entry) => entry.type === 'owners' && entry.id === owner.data.id))
@@ -150,9 +113,7 @@ maybeDescribe('AnyAPI custom idProperty', () => {
       format: 'jsonapi',
     })
 
-    const firstIds = firstPage.data.map((item) => item.id)
-    const secondIds = secondPage.data.map((item) => item.id)
-    assert.equal(secondPage.data.length, 2)
-    assert(!secondIds.some((id) => firstIds.includes(id)), 'cursor page should not repeat records')
+    assert.deepEqual(secondPage.data.map((item) => item.id), [createdItems[2].data.id, createdItems[3].data.id])
+    assert.deepEqual(secondPage.data.map((item) => item.attributes.name), ['Broccoli', 'Carrot'])
   })
 })

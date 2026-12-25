@@ -1,38 +1,24 @@
 import { after, before, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import { JsonRestApi, RestApiPlugin, RestApiValidationError } from '../index.js'
-import { useStoragePlugin } from './fixtures/api-configs.js'
+import { RestApiValidationError } from '../index.js'
+import { addXid8Messages, createXid8Api } from './fixtures/api-configs.js'
 import { createTestDatabase, databaseClient } from './helpers/test-database.js'
+import { refusalOf } from './helpers/test-utils.js'
 import { storageMode } from './helpers/storage-mode.js'
 
-const cause = error => error?.cause ?? error
-const invalid = error => cause(error) instanceof RestApiValidationError
-const resource = (searchSchema = {}) => ({
-  schema: { id: { type: 'id' }, body: { type: 'string', required: true, max: 40 }, changed: { type: 'xid8', nullable: true } },
-  searchSchema: {
-    changedSince: { type: 'xid8', actualField: 'changed', filterOperator: '>=' },
-    changedBefore: { type: 'xid8', actualField: 'changed', filterOperator: '<' },
-    changedIn: { type: 'array', actualField: 'changed', filterOperator: 'in' },
-    changedBetween: { type: 'array', actualField: 'changed', filterOperator: 'between' },
-    ...searchSchema
-  },
-  tableName: 'xid8_messages'
-})
-
+const invalid = error => Boolean(refusalOf(error, RestApiValidationError))
 const knexOnPostgres = databaseClient === 'pg' && !storageMode.isAnyApi()
 
 describe(`xid8 fields (${storageMode.mode})`, () => {
   let database, api
   before(async () => {
     database = await createTestDatabase()
-    api = new JsonRestApi({ name: 'xid8-api' })
-    await api.use(RestApiPlugin, { format: 'plain' })
-    await useStoragePlugin(api, database.knex)
+    api = await createXid8Api(database.knex)
   })
   after(async () => { await database?.close() })
 
   it('is refused at registration except on Knex storage on PostgreSQL', { skip: knexOnPostgres && 'Knex storage on PostgreSQL has the type' }, async () => {
-    await assert.rejects(api.addResource('xid8_messages', resource()), /has type 'xid8', PostgreSQL's transaction id, which only Knex storage on PostgreSQL has/)
+    await assert.rejects(addXid8Messages(api), /has type 'xid8', PostgreSQL's transaction id, which only Knex storage on PostgreSQL has/)
   })
 
   describe('on Knex storage on PostgreSQL', { skip: !knexOnPostgres && 'Knex storage on PostgreSQL only' }, () => {
@@ -40,7 +26,7 @@ describe(`xid8 fields (${storageMode.mode})`, () => {
     const messages = () => api.resources.xid8_messages
     const bodies = async filters => (await messages().query({ queryParams: { filters, sort: ['id'] } })).data.map(record => record.body)
     before(async () => {
-      await api.addResource('xid8_messages', resource())
+      await addXid8Messages(api)
       await database.knex.raw('create table xid8_messages (id serial primary key, body text not null, changed xid8 default pg_current_xact_id())')
       // Each insert is its own transaction, so each row gets a later transaction id.
       for (const body of ['first', 'second', 'third']) await messages().post({ data: { body }, returning: 'none' })
@@ -100,7 +86,7 @@ describe(`xid8 fields (${storageMode.mode})`, () => {
 
     it('refuses text search on an xid8 field at registration', async () => {
       await assert.rejects(
-        api.addResource('xid8_searched', resource({ changedLike: { type: 'xid8', actualField: 'changed', filterOperator: 'contains' } })),
+        addXid8Messages(api, { name: 'xid8_searched', searchSchema: { changedLike: { type: 'xid8', actualField: 'changed', filterOperator: 'contains' } } }),
         /searches text in an xid8 field/
       )
     })
@@ -111,8 +97,23 @@ describe(`xid8 fields (${storageMode.mode})`, () => {
       ['its own name', { changed: { type: 'string', filterOperator: 'contains' } }]
     ]) {
       it(`refuses text search on an xid8 field named through ${label} at registration`, async () => {
-        await assert.rejects(api.addResource(`xid8_searched_${label.replace(/\W/g, '_')}`, resource(searched)), /searches text in an xid8 field/)
+        await assert.rejects(addXid8Messages(api, { name: `xid8_searched_${label.replace(/\W/g, '_')}`, searchSchema: searched }), /searches text in an xid8 field/)
       })
+    }
+  })
+})
+
+// The canonical text rules, which the default (SQLite) run checks too.
+describe('xid8 text', () => {
+  it('keeps 1 to 20 digits below 2^64 as canonical decimal text, and nothing else', async () => {
+    const { xid8Text } = await import('../plugins/core/lib/querying-writing/field-types.js')
+    assert.equal(xid8Text('000123'), '123')
+    assert.equal(xid8Text('0'), '0')
+    assert.equal(xid8Text('18446744073709551615'), '18446744073709551615')
+    assert.equal(xid8Text(18446744073709551615n), '18446744073709551615')
+    assert.equal(xid8Text(5n), '5')
+    for (const value of ['18446744073709551616', '000000000000000000001', ' 1', '1 ', '-1', '1.5', '', '0x10', 123, null, undefined, 18446744073709551616n, -1n]) {
+      assert.equal(xid8Text(value), undefined, String(value))
     }
   })
 })

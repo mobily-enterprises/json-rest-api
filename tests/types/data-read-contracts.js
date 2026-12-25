@@ -15,13 +15,13 @@ export async function checkDataReadContracts (ordinary, canonical, context) {
   batch.map(record => record.id)
   const canonicalBatch = await canonical.dataGetMinimal({ ...request, ids: ['item-1'] })
   canonicalBatch.map(record => record.type)
-  // @ts-expect-error A batched minimal read returns resources, not a document.
+  // @ts-expect-error TS2339 A batched minimal read returns resources, not a document.
   const invalidBatchDocument = batch.data
-  // @ts-expect-error A single minimal read is not an array.
+  // @ts-expect-error TS2339 A single minimal read is not an array.
   single?.map(() => 'id')
-  // @ts-expect-error A single minimal read requires its logical ID.
+  // @ts-expect-error TS2769 A single minimal read requires its logical ID.
   await ordinary.dataGetMinimal(request)
-  // @ts-expect-error Canonical full reads can return null when the row is absent.
+  // @ts-expect-error TS2531 Canonical full reads can return null when the row is absent.
   const invalidCanonicalId = (await canonical.dataGet(singleRequest)).data.id
   const document = await ordinary.dataQuery({
     ...request,
@@ -29,7 +29,7 @@ export async function checkDataReadContracts (ordinary, canonical, context) {
     context: { ...context, queryParams: {}, returnMeta: {} }
   })
   document.data.map(record => record.id)
-  // @ts-expect-error Storage attributes have not been normalized to final JSON scalars.
+  // @ts-expect-error TS2571 Storage attributes have not been normalized to final JSON scalars.
   document.data[0]?.attributes?.name.toUpperCase()
   return { single, batch, document, invalidBatchDocument, invalidCanonicalId }
 }

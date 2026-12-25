@@ -1,8 +1,7 @@
 import { describe, it, before, after, beforeEach, afterEach } from 'node:test'
 import assert from 'node:assert/strict'
 import knexLib from 'knex'
-import { JsonRestApi } from '../lib/runtime/json-rest-api.js'
-import { RestApiPlugin, RestApiKnexPlugin } from '../index.js'
+import { createMigrationScopeApi } from './fixtures/api-configs.js'
 import {
   createKnexTable,
   addKnexFields,
@@ -22,20 +21,18 @@ function makeTableSchema (structure, metadata = {}) {
 
 let db
 
-describe('dbTablesOperations.createKnexTable', () => {
+// Each test gets an in-memory SQLite database of its own: the tables it creates are its subject.
+function freshDatabasePerTest () {
   beforeEach(() => {
-    db = knexLib({
-      client: 'better-sqlite3',
-      connection: {
-        filename: ':memory:'
-      },
-      useNullAsDefault: true
-    })
+    db = knexLib({ client: 'better-sqlite3', connection: { filename: ':memory:' }, useNullAsDefault: true })
   })
-
   afterEach(async () => {
     await db.destroy()
   })
+}
+
+describe('dbTablesOperations.createKnexTable', () => {
+  freshDatabasePerTest()
 
   it('creates a simple table with string fields', async () => {
     const schema = makeTableSchema({
@@ -54,6 +51,8 @@ describe('dbTablesOperations.createKnexTable', () => {
     assert.ok(info.name)
     assert.ok(info.email)
     assert.ok(info.bio)
+    assert.deepEqual([info.name.nullable, info.name.maxLength], [false, '100'], 'required with its declared length')
+    assert.equal(info.bio.nullable, true)
 
     await db('users').insert({
       name: 'Test User',
@@ -98,6 +97,7 @@ describe('dbTablesOperations.createKnexTable', () => {
     const info = await db('posts').columnInfo()
     assert.ok(info.created_at)
     assert.ok(info.updated_at)
+    assert.deepEqual([info.created_at.type, info.updated_at.type], ['datetime', 'datetime'])
   })
 
   it('handles foreign key references', async () => {
@@ -181,7 +181,9 @@ describe('dbTablesOperations.createKnexTable', () => {
         email: 'test@example.com',
         username: 'otheruser'
       })
-    })
+    }, { code: 'SQLITE_CONSTRAINT_UNIQUE', message: /UNIQUE constraint failed: accounts\.email/ })
+    await assert.rejects(db('accounts').insert({ email: 'other@example.com', username: 'testuser' }),
+      { code: 'SQLITE_CONSTRAINT_UNIQUE', message: /UNIQUE constraint failed: accounts\.username/ })
   })
 
   it('defaults storage columns to snake_case and keeps per-field overrides', async () => {
@@ -303,19 +305,7 @@ describe('dbTablesOperations.createKnexTable', () => {
 })
 
 describe('dbTablesOperations.generateKnexMigration', () => {
-  beforeEach(() => {
-    db = knexLib({
-      client: 'better-sqlite3',
-      connection: {
-        filename: ':memory:'
-      },
-      useNullAsDefault: true
-    })
-  })
-
-  afterEach(async () => {
-    await db.destroy()
-  })
+  freshDatabasePerTest()
 
   it('generates executable migrations', async () => {
     const schema = makeTableSchema({
@@ -419,7 +409,7 @@ describe('dbTablesOperations.generateKnexMigration', () => {
     const migration = generateKnexMigration('mapped_profiles', schema)
 
     assert.ok(migration.includes("table.string('display_name').notNullable()"))
-    assert.ok(migration.includes("table.float('login_count').defaultTo(0)"))
+    assert.ok(migration.includes("table.double('login_count').defaultTo(0)"))
     assert.ok(migration.includes("table.datetime('created_at', { precision: 3 })"))
     assert.equal(migration.includes("table.datetime('created_at', { precision: 3 }).defaultTo"), false)
     assert.ok(migration.includes("table.bigInteger('observed_at_ms')"))
@@ -525,19 +515,7 @@ describe('dbTablesOperations.generateKnexMigration', () => {
 })
 
 describe('dbTablesOperations.generateKnexMigrationDiff', () => {
-  beforeEach(() => {
-    db = knexLib({
-      client: 'better-sqlite3',
-      connection: {
-        filename: ':memory:'
-      },
-      useNullAsDefault: true
-    })
-  })
-
-  afterEach(async () => {
-    await db.destroy()
-  })
+  freshDatabasePerTest()
 
   it('requires explicit booleans for destructive options', () => {
     for (const name of ['allowDropColumns', 'allowDropIndexes', 'allowDropForeignKeys']) {
@@ -621,7 +599,7 @@ describe('dbTablesOperations.generateKnexMigrationDiff', () => {
     assert.deepEqual(diff.plan.addColumns.map((column) => column.name), ['note_count', 'role'])
     assert.deepEqual(diff.plan.addIndexes.map((index) => index.name), ['uq_memberships_workspace_user'])
     assert.deepEqual(diff.plan.addForeignKeys.map((foreignKey) => foreignKey.name), ['fk_memberships_workspace_user'])
-    assert.ok(diff.migration.includes("table.float('note_count').defaultTo(0)"))
+    assert.ok(diff.migration.includes("table.double('note_count').defaultTo(0)"))
     assert.ok(diff.migration.includes("table.enu('role', ['owner', 'member']).notNullable().defaultTo('member')"))
 
     const migrationModule = {}
@@ -758,22 +736,56 @@ describe('dbTablesOperations.generateKnexMigrationDiff', () => {
     assert.ok(diff.warnings.some((warning) => warning.includes("Skipping setValues column 'flags'")))
     assert.equal(diff.plan.addColumns.length, 0)
   })
+
+  it('warns about each change it skips or cannot make safely, and generates a down that refuses', async () => {
+    await db.raw(`
+      CREATE TABLE ledgers (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        title VARCHAR(20),
+        note TEXT,
+        flags TEXT,
+        CONSTRAINT chk_ledgers_title CHECK (length(title) > 0)
+      )
+    `)
+    const currentSnapshot = await introspectKnexTableSnapshot(db, { tableName: 'ledgers', idColumn: 'id' })
+    const diff = generateKnexMigrationDiff('ledgers', currentSnapshot, makeTableSchema({
+      title: { type: 'string', maxLength: 20, nullable: true },
+      note: { type: 'integer', nullable: true },
+      flags: { type: 'string', nullable: true, setValues: ['a', 'b'] }
+    }), { dialect: 'sqlite', timestamps: true })
+    const has = expected => assert.ok(diff.warnings.some(warning => typeof expected === 'string' ? warning === expected : expected.test(warning)), `${expected} in ${JSON.stringify(diff.warnings)}`)
+    has(/^Column 'note' changes type semantics from '[a-z]+' to '[a-z]+'\.$/)
+    has("Skipping setValues alteration for column 'flags' because it requires a MySQL-compatible ALTER target.")
+    has(/check constraint removal.*chk_ledgers_title/)
+    for (const name of ['created_at', 'updated_at']) {
+      has(`Skipping timestamp column '${name}' because it cannot be added safely to an existing table; add it with table.timestamps(true, true).`)
+    }
+    assert.deepEqual(diff.plan.alterColumns.map(column => column.name).sort(), ['note'])
+    const generated = { exports: {} }
+    // eslint-disable-next-line no-new-func
+    new Function('exports', diff.migration)(generated.exports)
+    await assert.rejects(generated.exports.down(), { message: "Down migration was not generated automatically for table 'ledgers'." })
+  })
+
+  it('warns when a decimal column loses precision or scale on a target that alters them', async () => {
+    await db.raw('CREATE TABLE prices (id INTEGER PRIMARY KEY AUTOINCREMENT, amount DECIMAL(10,4))')
+    const currentSnapshot = await introspectKnexTableSnapshot(db, { tableName: 'prices', idColumn: 'id' })
+    const amount = currentSnapshot.columns.find(column => column.name === 'amount')
+    assert.deepEqual([amount.numericPrecision, amount.numericScale], [10, 4])
+    // SQLite ignores declared precision, so the diff compares it only for another target.
+    const diff = generateKnexMigrationDiff('prices', currentSnapshot, makeTableSchema({
+      amount: { type: 'number', precision: 8, scale: 2, nullable: true }
+    }), { dialect: 'pg' })
+    assert.deepEqual(diff.plan.alterColumns.map(column => column.name), ['amount'])
+    for (const warning of [
+      "Column 'amount' reduces numeric precision from 10 to 8.",
+      "Column 'amount' reduces numeric scale from 4 to 2."
+    ]) assert.ok(diff.warnings.includes(warning), `${warning} in ${JSON.stringify(diff.warnings)}`)
+  })
 })
 
 describe('dbTablesOperations field-only helpers', () => {
-  beforeEach(() => {
-    db = knexLib({
-      client: 'better-sqlite3',
-      connection: {
-        filename: ':memory:'
-      },
-      useNullAsDefault: true
-    })
-  })
-
-  afterEach(async () => {
-    await db.destroy()
-  })
+  freshDatabasePerTest()
 
   it('rejects top-level metadata in addKnexFields', async () => {
     await assert.rejects(
@@ -802,48 +814,8 @@ describe('RestApiKnexPlugin migration scope methods', () => {
   let api
 
   before(async () => {
-    db = knexLib({
-      client: 'better-sqlite3',
-      connection: {
-        filename: ':memory:'
-      },
-      useNullAsDefault: true
-    })
-
-    api = new JsonRestApi({
-      name: 'migration-scope-test-api',
-    })
-
-    await api.use(RestApiPlugin, {
-      format: 'jsonapi',
-
-    })
-    await api.use(RestApiKnexPlugin, { knex: db })
-
-    await api.addResource('memberships', {
-      schema: {
-        id: { type: 'id' },
-        workspaceId: { type: 'id', required: true },
-        userId: { type: 'id', required: true },
-        role: { type: 'string', enum: ['owner', 'member'], required: true, defaultTo: 'member' }
-      },
-      indexes: [
-        {
-          name: 'uq_scope_memberships_workspace_user',
-          unique: true,
-          columns: ['workspaceId', 'userId']
-        }
-      ],
-      checkConstraints: [
-        {
-          name: 'chk_scope_memberships_workspace_positive',
-          clause: 'workspace_id > 0'
-        }
-      ],
-      tableName: 'scope_memberships'
-    })
-
-    await api.resources.memberships.createKnexTable()
+    db = knexLib({ client: 'better-sqlite3', connection: { filename: ':memory:' }, useNullAsDefault: true })
+    api = await createMigrationScopeApi(db)
   })
 
   after(async () => {

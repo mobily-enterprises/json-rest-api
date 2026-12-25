@@ -17,6 +17,8 @@ import { DECIDING_SELECTS, POLICY_SHAPES, asUser, createLockPolicyFixture } from
 const serverDatabase = databaseClient !== 'better-sqlite3'
 const isMysql = databaseClient === 'mysql2'
 const isPostgres = databaseClient === 'pg'
+// Policy shapes that decide a project through `project IN (SELECT project_id ...)` rather than a correlated EXISTS.
+const IN_LIST_POLICIES = new Set(['callback', 'builder'])
 const tableOnly = storageMode.isAnyApi() && 'locks need table storage'
 const ANY_LOCK = /for update|for share|for no key update|for key share|lock in share mode/i
 const SHARED_LOCK = /for share|lock in share mode/i
@@ -229,9 +231,12 @@ describe(`Lock reads decide visibility from current rows (${storageMode.mode}, $
               try { await waitForLockWait(fixture.knex, id, waiting) } finally { await writer.commit() }
               const locked = ids(await waiting)
               // A PostgreSQL statement follows a row it waited for to its committed version, but finds no row that
-              // only its writer's commit made match: lockWhere reads again until none appears, lockByIds does not.
-              if (isPostgres && adds && method === 'lockByIds') assert.ok(!locked.includes('1'), String(locked))
-              else assert.deepEqual(locked, visible)
+              // only its writer's commit made match, unless the decision reads that row again: lockWhere reads again
+              // until none appears; lockByIds re-reads a policy's `project IN (SELECT ...)` list (callback, builder),
+              // so it finds the row the grant moved to, but not a correlated EXISTS per project (group, scoped,
+              // on clause), so it finds neither the row the grant left nor the one it moved to.
+              const findsNeither = isPostgres && adds && method === 'lockByIds' && !IN_LIST_POLICIES.has(shape)
+              assert.deepEqual(locked, findsNeither ? [] : visible)
             })
           } finally { await settleWriter(writer) }
         })
@@ -256,10 +261,10 @@ describe(`Lock reads decide visibility from current rows (${storageMode.mode}, $
     }
   }
 
-  // MariaDB may refuse a locking read of a row written since the snapshot (errno 1020); in this run's shapes it reads
-  // the deciding rows, which their indexes cover, as committed. Either way the lock never answers from the snapshot.
-  it('MariaDB with innodb_snapshot_isolation ON: a deciding row written since the snapshot is read as committed or fails the lock (ER_CHECKREAD), never answered from the snapshot', { skip: !isMysql && 'MariaDB only' }, async t => {
-    try { await fixture.knex.raw('SELECT @@innodb_snapshot_isolation') } catch { return t.skip('the server has no innodb_snapshot_isolation (MySQL)') }
+  // MariaDB may refuse a locking read of a row written since the snapshot (errno 1020); in these shapes it reads the
+  // deciding rows, which their indexes cover, as committed, so the lock never answers from the snapshot.
+  it('MariaDB with innodb_snapshot_isolation ON: a deciding row written since the snapshot is read as committed, never answered from the snapshot', { skip: !isMysql && 'MariaDB only' }, async t => {
+    try { await fixture.knex.raw('SELECT @@innodb_snapshot_isolation') } catch { return t.skip('the server has no innodb_snapshot_isolation (MySQL); the MariaDB job of npm run test:databases:proven covers it') }
     for (const [method, lock] of Object.entries(lockers)) {
       for (const [change, { write, visible }] of Object.entries(CHANGES)) {
         await fixture.reset()
@@ -275,7 +280,8 @@ describe(`Lock reads decide visibility from current rows (${storageMode.mode}, $
           if (causedBy(cause => cause.errno === 1020)(error)) return 'ER_CHECKREAD'
           throw error
         })
-        if (outcome !== 'ER_CHECKREAD') assert.deepEqual(outcome, visible, `${method}, ${change}`)
+        // On the proven MariaDB every change is read as committed; ER_CHECKREAD here would be a change of behavior.
+        assert.deepEqual(outcome, visible, `${method}, ${change}`)
       }
     }
   })
@@ -372,7 +378,7 @@ describe(`Lock reads decide visibility from current rows (${storageMode.mode}, $
     }
   })
 
-  it('the database runs every subquery shape with its lock clause, or without one where it refuses it', async () => {
+  it('the database runs every subquery shape the lock rewrite compiles and answers its rows (the compiled suites above show which shapes carry the clause)', async () => {
     await fixture.reset({ grants: [{ id: 2, user_id: 'u2', project_id: 1 }] })
     const member = db => db('lp_members').select(1).whereColumn('lp_members.workspace_id', 'lp_projects.workspace_id').where('lp_members.user_id', 'u1')
     const grantedTo = db => db('lp_grants').select('project_id').where('lp_grants.user_id', 'u1')

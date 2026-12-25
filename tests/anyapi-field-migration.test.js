@@ -3,19 +3,25 @@ import assert from 'node:assert/strict'
 import { createTestDatabase, databaseClient } from './helpers/test-database.js'
 import { createJsonApiDocument } from './helpers/test-utils.js'
 import { storageMode } from './helpers/storage-mode.js'
-import { createAnyApiFieldEvolutionApi } from './fixtures/api-configs.js'
+import { createAnyApiFieldEvolutionApi, emptyAnyApiTables } from './fixtures/api-configs.js'
+import { ensureAnyApiSchema } from '../plugins/core/lib/anyapi/schema-utils.js'
 
 const tenant = 'field_evolution'
 const phone = { type: 'string', nullable: true, search: true }
 
-// Each case owns a database, shared by the servers it starts.
+// One database for the file, emptied before each case and shared by the servers it starts.
+let database
+before(async () => {
+  database = await createTestDatabase()
+  await ensureAnyApiSchema(database.knex)
+})
+after(async () => {
+  try { await database?.close() } finally { if (database) storageMode.clearRegistry(database.knex) }
+})
+
 function migrationCase (name, run) {
   describe(`AnyAPI field migration (${databaseClient}): ${name}`, () => {
-    let database
-    before(async () => { database = await createTestDatabase() })
-    after(async () => {
-      try { await database?.close() } finally { if (database) storageMode.clearRegistry(database.knex) }
-    })
+    before(async () => emptyAnyApiTables(database.knex))
     it(name, async () => run(database.knex))
   })
 }

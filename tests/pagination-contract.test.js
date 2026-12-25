@@ -1,48 +1,48 @@
-import { describe, it, before, after, beforeEach } from 'node:test'
+import { describe, it, before, after } from 'node:test'
 import assert from 'node:assert/strict'
-import knexLib from 'knex'
 import { createCursorPaginationApi } from './fixtures/api-configs.js'
-import { cleanTables, createJsonApiDocument } from './helpers/test-utils.js'
+import { createTestDatabase } from './helpers/test-database.js'
 import { storageMode } from './helpers/storage-mode.js'
 
-const knex = knexLib({
-  client: 'better-sqlite3',
-  connection: { filename: ':memory:' },
-  useNullAsDefault: true
-})
+let database
 const recordCount = 205
+// Table storage orders ids as numbers, AnyAPI as text.
+const idOrder = storageMode.isAnyApi()
+  ? (left, right) => left.id < right.id ? -1 : left.id > right.id ? 1 : 0
+  : (left, right) => Number(left.id) - Number(right.id)
 let api
 
-describe('Knex pagination contract', { skip: storageMode.isAnyApi() }, () => {
+describe(`Pagination contract (${storageMode.mode})`, () => {
+  // Each seeded product's id and createdAt, in creation order.
+  let seeded
   before(async () => {
-    api = await createCursorPaginationApi(knex)
+    database = await createTestDatabase()
+    api = await createCursorPaginationApi(database.knex)
     api.resources.products.vars.defaultSort = ['-createdAt']
+    // The tests only read: the products are seeded once.
+    const products = Array.from({ length: recordCount }, (_, index) => ({
+      name: `Product ${index}`,
+      category: 'Fixture',
+      brand: 'Fixture',
+      price: index,
+      sku: `PAGE-${index}`,
+      createdAt: new Date(Date.UTC(2026, 8, 1, 0, 0, Math.floor(index / 3))).toISOString()
+    }))
+    const created = await api.resources.products.postMany({
+      document: { data: products.map(attributes => ({ type: 'products', attributes })) },
+      format: 'jsonapi',
+      returning: 'minimal'
+    })
+    seeded = created.data.map(({ id }, index) => ({ id, createdAt: products[index].createdAt }))
   })
 
   after(async () => {
-    await knex.destroy()
-  })
-
-  beforeEach(async () => {
-    await cleanTables(knex, ['cursor_products'])
-    for (let index = 0; index < recordCount; index++) {
-      await api.resources.products.post({
-        document: createJsonApiDocument('products', {
-          name: `Product ${index}`,
-          category: 'Fixture',
-          brand: 'Fixture',
-          price: index,
-          sku: `PAGE-${index}`,
-          createdAt: new Date(Date.UTC(2026, 8, 1, 0, 0, Math.floor(index / 3))).toISOString()
-        }),
-        format: 'jsonapi'
-      })
-    }
+    await database?.close()
   })
 
   it('traverses every record once when sparse fields omit the default sort field', async () => {
     // The default sort is ['-createdAt'], whose ties break by descending ID.
-    const expected = await knex('cursor_products').orderBy('created_at', 'desc').orderBy('id', 'desc').pluck('id')
+    const expected = [...seeded].sort((left, right) => (left.createdAt < right.createdAt ? 1 : left.createdAt > right.createdAt ? -1 : -idOrder(left, right))).map(row => row.id)
     const ids = []
     const cursors = new Set()
     let cursor
@@ -68,13 +68,13 @@ describe('Knex pagination contract', { skip: storageMode.isAnyApi() }, () => {
     }
 
     assert.equal(cursor, undefined, 'Traversal must reach the end')
-    assert.deepEqual(ids, expected.map(String))
+    assert.deepEqual(ids, expected)
     assert.equal(new Set(ids).size, recordCount)
   })
 
   for (const mode of ['cursor', 'offset']) {
     it(`uses the capped size for ${mode} pages, metadata, and links`, async () => {
-      const expected = await knex('cursor_products').orderBy('id', 'asc').pluck('id')
+      const expected = [...seeded].sort(idOrder).map(row => row.id)
       const ids = []
       let cursor
 
@@ -101,7 +101,7 @@ describe('Knex pagination contract', { skip: storageMode.isAnyApi() }, () => {
         if (mode === 'cursor') assert.equal(Boolean(cursor), page < 3)
       }
 
-      assert.deepEqual(ids, expected.map(String))
+      assert.deepEqual(ids, expected)
       assert.equal(new Set(ids).size, recordCount)
     })
   }

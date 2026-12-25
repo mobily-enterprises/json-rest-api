@@ -1,7 +1,8 @@
 import { describe, it, before, beforeEach, after } from 'node:test'
 import assert from 'node:assert/strict'
-import knexLib from 'knex'
 import { createBasicApi } from './fixtures/api-configs.js'
+import { createTestDatabase } from './helpers/test-database.js'
+import { storageMode } from './helpers/storage-mode.js'
 import {
   validateJsonApiStructure,
   resourceIdentifier,
@@ -13,27 +14,17 @@ import {
   assertResourceRelationship
 } from './helpers/test-utils.js'
 
-// Create Knex instance for tests
-const knex = knexLib({
-  client: 'better-sqlite3',
-  connection: {
-    filename: ':memory:'
-  },
-  useNullAsDefault: true
-})
-
-// API instances that persist across tests
-let basicApi
+let database, knex, basicApi
 
 describe('Relationship Operations', () => {
   before(async () => {
-    // Initialize APIs once
+    database = await createTestDatabase()
+    knex = database.knex
     basicApi = await createBasicApi(knex)
   })
 
   after(async () => {
-    // Close database connection to allow tests to exit
-    await knex.destroy()
+    try { await database?.close() } finally { storageMode.clearRegistry(knex) }
   })
 
   describe('One-to-One (belongsTo) Relationships', () => {
@@ -570,20 +561,22 @@ describe('Relationship Operations', () => {
       validateJsonApiStructure(getResult, false)
 
       // Verify all relationships
-      assert(getResult.data.relationships.publisher)
-      assert(getResult.data.relationships.authors)
-      assert(getResult.data.relationships.country)
+      const countryId = String(countryResult.data.id)
+      const authorIds = [String(author1Result.data.id), String(author2Result.data.id)]
+      assert.deepEqual(getResult.data.relationships.publisher.data, { type: 'publishers', id: String(publisherResult.data.id) })
+      assert.deepEqual(getResult.data.relationships.authors.data.map(a => a.id).sort(), [...authorIds].sort())
+      assert.deepEqual(getResult.data.relationships.country.data, { type: 'countries', id: countryId })
 
-      // Verify included resources
-      assert(getResult.included)
-      const includedTypes = getResult.included.map(r => r.type)
-      assert(includedTypes.includes('publishers'))
-      assert(includedTypes.includes('authors'))
-      assert(includedTypes.includes('countries'))
+      // Verify included resources: each once
+      assert.deepEqual(getResult.included.map(r => `${r.type}:${r.id}`).sort(), [
+        ...authorIds.map(id => `authors:${id}`),
+        `countries:${countryId}`,
+        `publishers:${publisherResult.data.id}`
+      ].sort())
 
       // Verify nested relationship (publisher.country)
       const publisher = getResult.included.find(r => r.type === 'publishers')
-      assert(publisher.relationships.country)
+      assert.deepEqual(publisher.relationships.country.data, { type: 'countries', id: countryId })
     })
 
     it('should clear omitted relationships when PUT provides a relationships object', async () => {

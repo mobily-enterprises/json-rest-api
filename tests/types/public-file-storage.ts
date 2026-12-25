@@ -11,11 +11,11 @@ await synchronous.upload({ filename: 'photo.png', data: Buffer.from('example') }
 await adapter.delete(memoryUrl)
 await local.delete(pathUrl)
 
-// @ts-expect-error Custom naming needs a generator.
+// @ts-expect-error TS2345 Custom naming needs a generator.
 new LocalStorage({ nameStrategy: 'custom' })
-// @ts-expect-error A generator returns a basename string, not an object.
+// @ts-expect-error TS2322 A generator returns a basename string, not an object.
 new LocalStorage({ nameStrategy: 'custom', nameGenerator: () => ({ name: 'photo' }) })
-// @ts-expect-error Local uploads need contents or a source path.
+// @ts-expect-error TS2345 Local uploads need contents or a source path.
 await local.upload({ filename: 'photo.png' })
-// @ts-expect-error File contents must be accepted by the filesystem writer.
+// @ts-expect-error TS2322 File contents must be accepted by the filesystem writer.
 await local.upload({ filename: 'photo.png', data: 42 })

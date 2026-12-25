@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { storageMode } from './storage-mode.js'
-import { RestApiWriteError } from '../../lib/rest-api-errors.js'
+import { RestApiValidationError, RestApiWriteError } from '../../lib/rest-api-errors.js'
 
 export function assertWriteFailure (error, options = {}) {
   assert.ok(error instanceof RestApiWriteError)
@@ -9,6 +9,12 @@ export function assertWriteFailure (error, options = {}) {
   while (cause instanceof RestApiWriteError) cause = cause.cause
   if (Object.hasOwn(options, 'cause')) assert.equal(cause, options.cause)
   if (options.type) assert.ok(cause instanceof options.type)
+  // The refusal a caller reads: its exact message (a string, or a RegExp) and the fields it names.
+  if (options.message !== undefined) {
+    if (options.message instanceof RegExp) assert.match(cause.message, options.message)
+    else assert.equal(cause.message, options.message)
+  }
+  if (options.fields !== undefined) assert.deepEqual(cause.details?.fields, options.fields)
   return true
 }
 
@@ -17,6 +23,35 @@ export function causesOf (error) {
   const chain = []
   for (let current = error; current && !chain.includes(current); current = current.cause) chain.push(current)
   return chain
+}
+
+/** The first error of `type` in `error`'s causes, or undefined: the shared form of `error?.cause ?? error`. */
+export function refusalOf (error, type) {
+  return causesOf(error).find(reason => reason instanceof type)
+}
+
+/**
+ * An `assert.rejects` check that the refusal is the named rule's: a
+ * RestApiValidationError (or `type`) in the error's causes whose
+ * `details.fields` holds `field`, with a violation of `rule` on it and a
+ * message matching `message` when given. A bare class check would also pass
+ * for a later, different refusal.
+ * @param {string} field
+ * @param {{ rule?: string, message?: RegExp, type?: Function }} [options]
+ */
+export function refusedAt (field, { rule, message, type = RestApiValidationError } = {}) {
+  return error => {
+    const failure = refusalOf(error, type)
+    assert.ok(failure, `expected a ${type.name}, got ${error?.name}: ${error?.message}`)
+    const { fields = [], violations = [] } = failure.details || {}
+    assert.ok(fields.includes(field), `expected details.fields to hold ${field}, got ${JSON.stringify(fields)}: ${failure.message}`)
+    if (rule) {
+      assert.ok(violations.some(violation => violation.field === field && violation.rule === rule),
+        `expected a ${rule} violation on ${field}, got ${JSON.stringify(violations)}`)
+    }
+    if (message) assert.match(failure.message, message)
+    return true
+  }
 }
 
 /**

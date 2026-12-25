@@ -1,13 +1,26 @@
-import { test } from 'node:test'
+import { after, before, test } from 'node:test'
 import assert from 'node:assert/strict'
-import { createConformanceFixture } from './fixtures/conformance.js'
-import { createAnyApiFieldEvolutionApi } from './fixtures/api-configs.js'
+import { createAnyApiFieldEvolutionApi, emptyAnyApiTables } from './fixtures/api-configs.js'
+import { createTestDatabase } from './helpers/test-database.js'
+import { storageMode } from './helpers/storage-mode.js'
 import { interceptTransactionCompletion } from './helpers/transaction-completion.js'
+import { ensureAnyApiSchema } from '../plugins/core/lib/anyapi/schema-utils.js'
+
+// One single-connection database for the file; each test empties it and starts its own server.
+let database
+before(async () => {
+  database = await createTestDatabase(undefined, { concurrent: true, maxConnections: 1 })
+  await ensureAnyApiSchema(database.knex)
+})
+after(async () => {
+  try { await database?.close() } finally { if (database) storageMode.clearRegistry(database.knex) }
+})
 
 for (const operation of ['register', 'allocate']) {
   for (const afterExecution of [false, true]) {
     test(`${operation}: failed COMMIT isolates its metadata connection (${afterExecution})`, async () => {
-      const fixture = await createConformanceFixture({ storage: 'anyapi', createApi: createAnyApiFieldEvolutionApi, databaseOptions: { concurrent: true, maxConnections: 1 } })
+      await emptyAnyApiTables(database.knex)
+      const fixture = { knex: database.knex, api: await createAnyApiFieldEvolutionApi(database.knex) }
       const registry = fixture.api.anyapi.registry
       const originalTransaction = fixture.knex.transaction.bind(fixture.knex)
       let completion, borrowing, borrowed, pendingAtCommit
@@ -50,7 +63,7 @@ for (const operation of ['register', 'allocate']) {
         if (!borrowed && borrowing) borrowed = await borrowing.catch(() => null)
         if (borrowed) await fixture.knex.client.releaseConnection(borrowed)
         registry.knex = fixture.knex
-        try { await completion?.close() } finally { await fixture.close() }
+        await completion?.close()
       }
     })
   }

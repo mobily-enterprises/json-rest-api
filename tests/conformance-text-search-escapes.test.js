@@ -1,4 +1,4 @@
-import { after, before, beforeEach, describe, it } from 'node:test'
+import { after, before, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { createConformanceFixture } from './fixtures/conformance.js'
 import { createQueryConformanceApi } from './fixtures/api-configs.js'
@@ -17,9 +17,7 @@ describe(`Text search wildcards match literally (${storageMode.mode})`, () => {
       createApi: createQueryConformanceApi,
       tables: { items: 'conformance_items', groups: 'conformance_groups', memberships: 'conformance_memberships' }
     })
-  })
-  beforeEach(async () => {
-    await fixture.reset()
+    // Every test only reads, so the rows are seeded once.
     await fixture.seed('groups', { name: 'Team_1' })
     await fixture.seed('groups', { name: 'TeamX1' })
     for (const [index, name] of names.entries()) {

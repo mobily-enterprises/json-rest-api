@@ -248,7 +248,8 @@ for (const direction of ['unpaired', 'inverse', 'forward']) {
     }
 
     if (direction === 'inverse') {
-      it('retains a complete 33,000-ID replacement in one SQL predicate', async () => {
+      // Time-limit exception: measured up to 35.9 s (SQLite on a loaded 2-CPU test machine; 12.7 s on MariaDB); it seeds and reads 33,000 rows, the realistic size this proves.
+      it('retains a complete 33,000-ID replacement in one SQL predicate', { timeout: 120000 }, async () => {
         for (let start = 207; start <= 33000; start += 200) {
           const records = Array.from({ length: Math.min(200, 33001 - start) }, (_, index) => ({ id: String(start + index), name: `Target ${start + index}` }))
           await seedStorageAdapterRecords(fixture.knex, fixture.api.resources[targetType].vars.schemaInfo, records)

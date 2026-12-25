@@ -1,6 +1,5 @@
 import { describe, it, before, after, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
-import knexLib from 'knex'
 import {
   validateJsonApiStructure,
   cleanTables,
@@ -8,19 +7,9 @@ import {
 } from './helpers/test-utils.js'
 import { createCursorPaginationApi } from './fixtures/api-configs.js'
 import { storageMode } from './helpers/storage-mode.js'
+import { createTestDatabase } from './helpers/test-database.js'
 
-// Create Knex instance for tests
-const knex = knexLib({
-  client: 'better-sqlite3',
-  connection: {
-    filename: ':memory:'
-  },
-  useNullAsDefault: true
-})
-
-// API instance that persists across tests
-let api
-const anyapiIt = storageMode.isAnyApi() ? it : it.skip
+let database, knex, api
 
 async function countAnyRecords (resource) {
   const result = await knex('any_records')
@@ -36,16 +25,18 @@ async function countAnyRecords (resource) {
 
 describe('Multi-field Cursor Pagination', () => {
   before(async () => {
-    // Initialize API once with cursor pagination configuration
+    database = await createTestDatabase()
+    knex = database.knex
     api = await createCursorPaginationApi(knex)
   })
 
   after(async () => {
-    // Close database connection
-    await knex.destroy()
+    try { await database?.close() } finally { storageMode.clearRegistry(knex) }
   })
 
-  anyapiIt('cleans cursor fixture records from AnyAPI canonical storage', async () => {
+  it('cleans cursor fixture records from AnyAPI canonical storage', {
+    skip: !storageMode.isAnyApi() && 'AnyAPI storage only; covered by npm run test:anyapi'
+  }, async () => {
     await cleanTables(knex, ['cursor_products', 'cursor_items'])
 
     await api.resources.products.post({
@@ -266,80 +257,6 @@ describe('Multi-field Cursor Pagination', () => {
         [['Apple', 2.5], ['Cherry', 3], ['Asparagus', 3.5]])
     })
 
-    it('should advance when sorting by logical camelCase fields backed by snake_case storage columns', async () => {
-      await cleanTables(knex, ['cursor_products'])
-
-      const products = [
-        {
-          name: 'Newest Product',
-          category: 'Catalog',
-          brand: 'Acme',
-          price: 10,
-          sku: 'CAMEL-001',
-          createdAt: '2026-05-03T10:00:00.000Z'
-        },
-        {
-          name: 'Recent Product',
-          category: 'Catalog',
-          brand: 'Acme',
-          price: 20,
-          sku: 'CAMEL-002',
-          createdAt: '2026-05-03T09:00:00.000Z'
-        },
-        {
-          name: 'Older Product',
-          category: 'Catalog',
-          brand: 'Acme',
-          price: 30,
-          sku: 'CAMEL-003',
-          createdAt: '2026-05-03T08:00:00.000Z'
-        }
-      ]
-
-      for (const product of products) {
-        await api.resources.products.post({
-          document: createJsonApiDocument('products', product),
-          format: 'jsonapi'
-        })
-      }
-
-      const firstPage = await api.resources.products.query({
-        queryParams: {
-          page: { size: 2 },
-          sort: ['-createdAt']
-        },
-        format: 'jsonapi'
-      })
-
-      assert.equal(firstPage.data.length, 2)
-      assert.equal(firstPage.meta.pagination.cursor?.next.includes('createdAt:'), true,
-        'Cursor should include the logical createdAt field')
-
-      const secondPage = await api.resources.products.query({
-        queryParams: {
-          page: {
-            size: 2,
-            after: firstPage.meta.pagination.cursor.next
-          },
-          sort: ['-createdAt']
-        },
-        format: 'jsonapi'
-      })
-
-      assert.deepEqual(
-        firstPage.data.map((record) => record.attributes.name),
-        ['Newest Product', 'Recent Product']
-      )
-      assert.deepEqual(
-        firstPage.data.map((record) => record.attributes.createdAt),
-        ['2026-05-03T10:00:00.000Z', '2026-05-03T09:00:00.000Z']
-      )
-      assert.deepEqual(
-        secondPage.data.map((record) => record.attributes.name),
-        ['Older Product']
-      )
-    })
-
     it('should generate correct cursor values for multi-field sorting', async () => {
       const result = await api.resources.products.query({
         queryParams: {
@@ -427,8 +344,9 @@ describe('Multi-field Cursor Pagination', () => {
       const pageSize = 2
       const allProducts = []
       let cursor = null
+      let ended = false
 
-      while (true) {
+      for (let page = 0; page < 10 && !ended; page++) {
         const result = await api.resources.products.query({
           queryParams: {
             page: {
@@ -442,12 +360,11 @@ describe('Multi-field Cursor Pagination', () => {
 
         allProducts.push(...result.data)
 
-        if (!result.meta.pagination.hasMore) {
-          break
-        }
-        cursor = result.meta.pagination.cursor.next
+        ended = !result.meta.pagination.hasMore
+        cursor = result.meta.pagination.cursor?.next
       }
 
+      assert.ok(ended, 'Five records in pages of two should end within 10 pages')
       assert.equal(allProducts.length, 5, 'Should get all 5 products')
 
       // Check order: should be grouped by brand, then by name
@@ -460,6 +377,8 @@ describe('Multi-field Cursor Pagination', () => {
       const gadgetIncIndex = productInfo.findIndex(p => p.brand === 'GadgetInc')
       const firstTechCoIndex = productInfo.findIndex(p => p.brand === 'TechCo')
       assert(gadgetIncIndex < firstTechCoIndex, 'GadgetInc products should come before TechCo')
+      assert.deepEqual(productInfo.map(p => p.name), ['Delta', 'Gamma', 'Alpha', 'Beta', 'Epsilon'],
+        'Each brand should list its products by name')
     })
 
     it('should handle empty results with multi-field cursor', async () => {
@@ -530,6 +449,20 @@ describe('Multi-field Cursor Pagination', () => {
       assert.equal(secondPage.data.length, 1)
       assert.notEqual(secondPage.data[0].id, firstPage.data[0].id,
         'Should get different record on second page')
+
+      const thirdPage = await api.resources.products.query({
+        queryParams: {
+          page: { size: 1, after: secondPage.meta.pagination.cursor.next },
+          sort: ['category', 'brand', 'name']
+        },
+        format: 'jsonapi'
+      })
+      assert.deepEqual(
+        [firstPage, secondPage, thirdPage].map(page => page.data.map(p => p.attributes.name)),
+        [['Product: Special'], ['Product: Extra'], ['Product: Normal']],
+        'Cursors holding : and , should resume after the exact record'
+      )
+      assert.equal(thirdPage.meta.pagination.hasMore, false)
     })
 
     it('should maintain stable sorting with custom id property', async () => {
@@ -578,10 +511,80 @@ describe('Multi-field Cursor Pagination', () => {
       assert.deepEqual(secondPage.data.map(i => i.attributes.name), ['Banana', 'Carrot'])
     })
 
+    it('should advance when sorting by logical camelCase fields backed by snake_case storage columns', async () => {
+      const products = [
+        {
+          name: 'Newest Product',
+          category: 'Catalog',
+          brand: 'Acme',
+          price: 10,
+          sku: 'CAMEL-001',
+          createdAt: '2026-05-03T10:00:00.000Z'
+        },
+        {
+          name: 'Recent Product',
+          category: 'Catalog',
+          brand: 'Acme',
+          price: 20,
+          sku: 'CAMEL-002',
+          createdAt: '2026-05-03T09:00:00.000Z'
+        },
+        {
+          name: 'Older Product',
+          category: 'Catalog',
+          brand: 'Acme',
+          price: 30,
+          sku: 'CAMEL-003',
+          createdAt: '2026-05-03T08:00:00.000Z'
+        }
+      ]
+
+      for (const product of products) {
+        await api.resources.products.post({
+          document: createJsonApiDocument('products', product),
+          format: 'jsonapi'
+        })
+      }
+
+      const firstPage = await api.resources.products.query({
+        queryParams: {
+          page: { size: 2 },
+          sort: ['-createdAt']
+        },
+        format: 'jsonapi'
+      })
+
+      assert.equal(firstPage.data.length, 2)
+      assert.equal(firstPage.meta.pagination.cursor?.next.includes('createdAt:'), true,
+        'Cursor should include the logical createdAt field')
+
+      const secondPage = await api.resources.products.query({
+        queryParams: {
+          page: {
+            size: 2,
+            after: firstPage.meta.pagination.cursor.next
+          },
+          sort: ['-createdAt']
+        },
+        format: 'jsonapi'
+      })
+
+      assert.deepEqual(
+        firstPage.data.map((record) => record.attributes.name),
+        ['Newest Product', 'Recent Product']
+      )
+      assert.deepEqual(
+        firstPage.data.map((record) => record.attributes.createdAt),
+        ['2026-05-03T10:00:00.000Z', '2026-05-03T09:00:00.000Z']
+      )
+      assert.deepEqual(
+        secondPage.data.map((record) => record.attributes.name),
+        ['Older Product']
+      )
+    })
+
     it('should handle the exact bug scenario - multiple fruits with same category', async () => {
       // This is the exact scenario from the bug report
-      await cleanTables(knex, ['cursor_products'])
-
       const products = [
         { name: 'Apple', category: 'Fruit', brand: 'Farm Fresh', price: 2.00, sku: 'FRUIT-001' },
         { name: 'Banana', category: 'Fruit', brand: 'Farm Fresh', price: 1.50, sku: 'FRUIT-002' },

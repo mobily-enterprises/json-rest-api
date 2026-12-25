@@ -1,6 +1,7 @@
 import { after, before, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import {
+  RestApiBulkWriteUnsupportedError,
   RestApiFieldsetError,
   RestApiRecordsNotFoundError,
   RestApiResourceError,
@@ -11,9 +12,9 @@ import {
   isSystemContext
 } from '../index.js'
 import { storageMode } from './helpers/storage-mode.js'
+import { causesOf, refusalOf, refusedAt } from './helpers/test-utils.js'
 import { createDataAccessFixture, seedLedger, workspaceA, workspaceB } from './fixtures/data-access-api.js'
 
-const cause = error => error?.cause ?? error
 const ids = result => result.data.map(record => String(record.id)).sort((a, b) => Number(a) - Number(b))
 
 describe(`System context, shared rows, scopedQuery and queryAll (${storageMode.mode})`, () => {
@@ -34,8 +35,29 @@ describe(`System context, shared rows, scopedQuery and queryAll (${storageMode.m
     await seedLedger(fixture)
     await assert.rejects(
       fixture.api.resources.da_entries.query({ queryParams: { page: { size: 50 } } }, { ...workspaceA(), system: true }),
-      error => cause(error).code === 'REST_API_SYSTEM_CONTEXT_FORGED'
+      error => causesOf(error).some(reason => reason.code === 'REST_API_SYSTEM_CONTEXT_FORGED')
     )
+  })
+
+  it('refuses a copied system flag on writes too, writing nothing', async () => {
+    await seedLedger(fixture)
+    const before = (await fixture.rows('da_entries')).length
+    const forged = { ...workspaceA(), system: true }
+    const entry = { code: 'FORGED', amount: 1, access_group: 'g1', account: 1 }
+    const forgedRefusal = error => {
+      for (let current = error, depth = 0; current && depth < 10; current = current.cause, depth++) if (current.code === 'REST_API_SYSTEM_CONTEXT_FORGED') return true
+      return false
+    }
+    await assert.rejects(fixture.api.resources.da_entries.post({ data: entry }, forged), forgedRefusal)
+    await assert.rejects(fixture.api.resources.da_entries.postMany({ data: [entry] }, forged), forgedRefusal)
+    assert.equal((await fixture.rows('da_entries')).length, before)
+
+    // da_labels has no row policy, so only the autofilter's own write checks stand between the flag and the table.
+    const labelsBefore = (await fixture.rows('da_labels')).length
+    const labels = fixture.api.resources.da_labels
+    await assert.rejects(labels.post({ data: { name: 'forged' }, returning: 'none' }, forged), forgedRefusal)
+    await assert.rejects(labels.postMany({ data: [{ name: 'forged' }], returning: 'none' }, forged), forgedRefusal)
+    assert.equal((await fixture.rows('da_labels')).length, labelsBefore)
   })
 
   it('skips ownership for a system context and tells the row policy', async () => {
@@ -56,8 +78,7 @@ describe(`System context, shared rows, scopedQuery and queryAll (${storageMode.m
     await seedLedger(fixture)
     await assert.rejects(
       fixture.api.resources.da_accounts.post({ data: { name: 'Owner missing', access_group: 'g1' } }, createSystemContext('import')),
-      error => cause(error) instanceof RestApiValidationError &&
-        cause(error).details.violations.some(violation => violation.rule === 'system_ownership_required')
+      error => refusalOf(error, RestApiValidationError)?.details.violations.some(violation => violation.rule === 'system_ownership_required')
     )
     const created = await fixture.api.resources.da_accounts.post({
       data: { name: 'Imported', access_group: 'g1', workspace_id: 'ws-b' }
@@ -79,14 +100,14 @@ describe(`System context, shared rows, scopedQuery and queryAll (${storageMode.m
     const created = await labels.post({ data: { name: 'new' } }, workspaceA())
     assert.equal(created.workspace_id, 'ws-a')
 
-    const forbidden = error => cause(error) instanceof RestApiResourceError && cause(error).subtype === 'forbidden'
+    const forbidden = error => refusalOf(error, RestApiResourceError)?.subtype === 'forbidden'
     await assert.rejects(labels.patch({ id: '1', data: { name: 'renamed' } }, workspaceA()), forbidden)
     await assert.rejects(labels.put({ id: '1', data: { name: 'replaced' } }, workspaceA()), forbidden)
     await assert.rejects(labels.delete({ id: '1' }, workspaceA()), forbidden)
     await assert.rejects(labels.post({ data: { name: 'nobody' } }, { scopeValues: { workspaceId: null } }), forbidden,
       'a context without an owner cannot create a shared row')
     await assert.rejects(labels.patch({ id: '3', data: { name: 'stolen' } }, workspaceA()),
-      error => cause(error) instanceof RestApiResourceError && cause(error).subtype === 'not_found')
+      error => refusalOf(error, RestApiResourceError)?.subtype === 'not_found')
     assert.equal((await labels.patch({ id: '2', data: { name: 'still mine' } }, workspaceA())).name, 'still mine')
 
     const system = createSystemContext('label maintenance')
@@ -111,7 +132,14 @@ describe(`System context, shared rows, scopedQuery and queryAll (${storageMode.m
 
     await assert.rejects(
       labels.patchMany({ data: [{ id: '1', name: 'x' }, { id: '2', name: 'y' }] }, workspaceA()),
-      error => cause(error) instanceof RestApiRecordsNotFoundError && cause(error).details.missing === 1
+      error => {
+        const failure = refusalOf(error, RestApiRecordsNotFoundError)
+        assert.equal(failure?.details.missing, 1)
+        // Only the count: neither the message nor the details name a requested id.
+        assert.equal(failure.message, '1 requested da_labels record(s) not found')
+        assert.deepEqual(failure.details, { resourceType: 'da_labels', missing: 1 })
+        return true
+      }
     )
     const skipped = await labels.patchMany({ data: [{ id: '1', name: 'x' }, { id: '2', name: 'y' }], missing: 'skip', returning: 'minimal' }, workspaceA())
     assert.deepEqual(skipped.data, [{ type: 'da_labels', id: '2' }])
@@ -138,11 +166,12 @@ describe(`System context, shared rows, scopedQuery and queryAll (${storageMode.m
       ['forUpdate', []], ['forShare', []], ['skipLocked', []], ['from', ['da_accounts']], ['clearWhere', []],
       ['clear', ['where']], ['onConflict', ['code']], ['increment', ['amount', 1]], ['upsert', [{ code: 'x' }]]
     ]) {
-      assert.throws(() => query[method](...args), RestApiScopedQueryReadOnlyError, method)
+      assert.throws(() => query[method](...args), error => error instanceof RestApiScopedQueryReadOnlyError &&
+        error.message === `The scoped query of 'da_entries' is read-only: ${method}() is not allowed`, method)
     }
     assert.throws(() => query.clone().update({ amount: 1 }), RestApiScopedQueryReadOnlyError, 'clones stay read-only')
     assert.throws(() => query.where('amount', '>', 0).del(), RestApiScopedQueryReadOnlyError, 'chained builders stay read-only')
-    await assert.rejects(entries.scopedQuery({ purpose: 'delete' }, workspaceA()), error => cause(error) instanceof RestApiValidationError)
+    await assert.rejects(entries.scopedQuery({ purpose: 'delete' }, workspaceA()), error => Boolean(refusalOf(error, RestApiValidationError)))
   })
 
   it('selects the columns it names from one derived table, scoped as before', async () => {
@@ -178,8 +207,8 @@ describe(`System context, shared rows, scopedQuery and queryAll (${storageMode.m
     const entries = fixture.api.resources.da_entries
     const refusedBefore = async (columns, field, pattern) => {
       const measured = await fixture.measure(() => assert.rejects(entries.scopedQuery({ columns }, workspaceA()), error => {
-        const refusal = cause(error)
-        assert.ok(refusal instanceof RestApiValidationError, error?.stack)
+        const refusal = refusalOf(error, RestApiValidationError)
+        assert.ok(refusal, error?.stack)
         assert.deepEqual(refusal.details.fields, [field])
         assert.equal(refusal.details.violations[0].rule, 'scoped_read')
         assert.match(refusal.message, pattern)
@@ -228,17 +257,29 @@ describe(`System context, shared rows, scopedQuery and queryAll (${storageMode.m
     assert.equal(large.result.data.length, 90)
     assert.equal(large.statements, small.statements, `30 rows: ${small.statements} statements, 90 rows: ${large.statements}`)
 
-    await assert.rejects(entries.queryAll({ rowLimit: 50 }, workspaceA()), error => cause(error) instanceof RestApiRowLimitError)
-    await assert.rejects(entries.queryAll({ queryParams: { page: { size: 5 } } }, workspaceA()), error => cause(error) instanceof RestApiValidationError)
+    await assert.rejects(entries.queryAll({ rowLimit: 50 }, workspaceA()), error => {
+      const failure = refusalOf(error, RestApiRowLimitError)
+      assert.ok(failure)
+      assert.equal(failure.message, "queryAll on 'da_entries' matched more than 50 rows; read them in a background job or narrow the filters")
+      assert.deepEqual(failure.details, { resourceType: 'da_entries', rowLimit: 50, operation: 'queryAll' })
+      return true
+    })
+    await assert.rejects(entries.queryAll({ queryParams: { page: { size: 5 } } }, workspaceA()), error => Boolean(refusalOf(error, RestApiValidationError)))
     const filtered = await entries.queryAll({ queryParams: { filters: { amount: 20 } } }, workspaceA())
     assert.deepEqual(filtered.data.map(record => String(record.id)), ['2'])
   })
+})
 
-  // Registers a permission hook, so it runs last.
+// Registers a permission hook, so it has an API of its own.
+describe(`One-record reads and permission hooks (${storageMode.mode})`, () => {
+  let fixture
+  before(async () => { fixture = await createDataAccessFixture() })
+  after(async () => { await fixture?.close() })
+
   it('reads one record in one statement unless a hook needs its minimal record first', async () => {
     await seedLedger(fixture)
     const entries = fixture.api.resources.da_entries
-    const notFound = error => cause(error) instanceof RestApiResourceError && cause(error).subtype === 'not_found'
+    const notFound = error => refusalOf(error, RestApiResourceError)?.subtype === 'not_found'
     const once = await fixture.measure(() => entries.get({ id: '1' }, workspaceA()))
     assert.equal(String(once.result.id), '1')
     // Hidden by the row policy, in another workspace, or missing: not found, from the same one read.
@@ -248,7 +289,8 @@ describe(`System context, shared rows, scopedQuery and queryAll (${storageMode.m
     }
     // A missing row answers not found before a bad fieldset, as it did with two reads.
     await assert.rejects(entries.get({ id: '99', queryParams: { fields: { da_nothing: 'name' } } }, workspaceA()), notFound)
-    await assert.rejects(entries.get({ id: '1', queryParams: { fields: { da_nothing: 'name' } } }, workspaceA()), error => cause(error) instanceof RestApiFieldsetError)
+    await assert.rejects(entries.get({ id: '1', queryParams: { fields: { da_nothing: 'name' } } }, workspaceA()),
+      error => refusalOf(error, RestApiFieldsetError)?.message === "Unknown resource type 'da_nothing' requested in sparse fields")
 
     // Any permission hook keeps the minimal read, a data permission hook included.
     await fixture.api.customize({
@@ -257,5 +299,55 @@ describe(`System context, shared rows, scopedQuery and queryAll (${storageMode.m
     const twice = await fixture.measure(() => entries.get({ id: '1' }, workspaceA()))
     assert.deepEqual(twice.result, once.result)
     assert.equal(twice.statements, once.statements + 1, `one read: ${once.sql.join(' | ')}\nwith a permission hook: ${twice.sql.join(' | ')}`)
+  })
+})
+
+// Each refusal is asserted by the field and rule it names, so a later check
+// that throws the same class cannot stand in for a removed one.
+describe(`scopedQuery and queryAll refusals name the option (${storageMode.mode})`, () => {
+  let fixture
+  before(async () => { fixture = await createDataAccessFixture() })
+  after(async () => { await fixture?.close() })
+
+  const refused = async (work, field, message, label) => {
+    const { statements, sql } = await fixture.measure(() => assert.rejects(work(), refusedAt(field, { rule: 'scoped_read', message }), label))
+    assert.equal(statements, 0, `${label}: ${sql.join(' | ')}`)
+  }
+
+  it('refuses an alias that is no SQL identifier, an unknown option and an unknown purpose', async () => {
+    await seedLedger(fixture)
+    const entries = fixture.api.resources.da_entries
+    // The alias names the derived table in SQL.
+    for (const alias of ['e x', '1e', 'e"--', 'e;drop', '', 5]) {
+      await refused(() => entries.scopedQuery({ alias }, workspaceA()), 'alias', /alias must be an identifier/, `alias ${JSON.stringify(alias)}`)
+    }
+    await refused(() => entries.scopedQuery({ alias: 'e', sorted: true }, workspaceA()), 'sorted', /Unknown scopedQuery options: sorted/, 'an unknown option')
+    await refused(() => entries.scopedQuery({ purpose: 'delete' }, workspaceA()), 'purpose', /purpose must be one of/, 'purpose delete')
+    const { query } = await entries.scopedQuery({ alias: 'e_1' }, workspaceA())
+    assert.equal((await query.select('e_1.*')).length, 3, 'an identifier alias is taken')
+  })
+
+  it('refuses scopedQuery on a storage without a scoped builder', async () => {
+    const helpers = fixture.api.helpers
+    const builder = helpers.dataScopedQuery
+    delete helpers.dataScopedQuery
+    try {
+      await assert.rejects(fixture.api.resources.da_entries.scopedQuery({}, workspaceA()), error =>
+        /provides no scoped builder/.test(refusalOf(error, RestApiBulkWriteUnsupportedError)?.message))
+    } finally { helpers.dataScopedQuery = builder }
+  })
+
+  it('refuses unknown queryAll options and page sizes or row limits that are not positive integers', async () => {
+    await seedLedger(fixture)
+    const entries = fixture.api.resources.da_entries
+    await refused(() => entries.queryAll({ sorted: true }, workspaceA()), 'sorted', /Unknown queryAll options: sorted/, 'an unknown option')
+    for (const pageSize of [0, -1, 1.5, '10', null]) {
+      await refused(() => entries.queryAll({ pageSize }, workspaceA()), 'pageSize', /pageSize must be a positive integer/, `pageSize ${JSON.stringify(pageSize)}`)
+    }
+    for (const rowLimit of [0, -1, 2.5, '10', null]) {
+      await refused(() => entries.queryAll({ rowLimit }, workspaceA()), 'rowLimit', /rowLimit must be a positive integer/, `rowLimit ${JSON.stringify(rowLimit)}`)
+    }
+    await refused(() => entries.queryAll({ queryParams: { page: { size: 5 } } }, workspaceA()), 'queryParams.page', /queryAll pages by itself; leave out queryParams.page/, 'a page')
+    assert.equal((await entries.queryAll({ pageSize: 1, rowLimit: 3 }, workspaceA())).data.length, 3)
   })
 })

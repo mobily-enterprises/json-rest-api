@@ -1,6 +1,5 @@
 import { describe, it, before, beforeEach, after } from 'node:test'
 import assert from 'node:assert/strict'
-import knexLib from 'knex'
 import { assertWriteFailure, cleanTables } from './helpers/test-utils.js'
 import { createComputedFieldsApi } from './fixtures/api-configs.js'
 import {
@@ -8,6 +7,8 @@ import {
   RestApiFieldsetError
 } from '../index.js'
 import { mapRestApiErrorToHttp } from '../plugins/core/connectors/lib/transport-http-helpers.js'
+import { createTestDatabase } from './helpers/test-database.js'
+import { storageMode } from './helpers/storage-mode.js'
 
 function assertFieldsetError (error, { field, resourceType }) {
   assert(error instanceof RestApiFieldsetError)
@@ -21,25 +22,20 @@ function assertFieldsetError (error, { field, resourceType }) {
   return true
 }
 
-// Create Knex instance for tests
-const knex = knexLib({
-  client: 'better-sqlite3',
-  connection: {
-    filename: ':memory:'
-  },
-  useNullAsDefault: true
-})
+let database, knex
 
 describe('Computed Fields and Sparse Fieldsets', () => {
   let api
   const testData = {}
 
   before(async () => {
+    database = await createTestDatabase()
+    knex = database.knex
     api = await createComputedFieldsApi(knex)
   })
 
   after(async () => {
-    await knex.destroy()
+    try { await database?.close() } finally { storageMode.clearRegistry(knex) }
   })
 
   beforeEach(async () => {
@@ -239,9 +235,8 @@ describe('Computed Fields and Sparse Fieldsets', () => {
       assert.equal(product.profit_margin, undefined)
 
       const review = product.reviews[0]
-      assert.ok(review.reviewer_name)
-      assert.ok(review.rating)
-      assert.ok(review.helpfulness_score !== undefined)
+      assert.deepEqual(product.reviews.map(r => [r.reviewer_name, r.rating, r.helpfulness_score]).sort(),
+        [['Alice', 5, 90], ['Bob', 4, 40]])
 
       // Other fields should not be included
       assert.equal(review.comment, undefined)
@@ -310,9 +305,8 @@ describe('Computed Fields and Sparse Fieldsets', () => {
       const product = products.data[0]
       assert.equal(product.reviews.length, 2)
 
+      assert.deepEqual(product.reviews.map(r => [r.rating, r.helpfulness_score]).sort(), [[4, 40], [5, 90]])
       product.reviews.forEach(review => {
-        assert.ok(review.rating)
-        assert.ok(review.helpfulness_score !== undefined)
         assert.equal(review.reviewer_name, undefined)
         assert.equal(review.comment, undefined)
       })
@@ -481,6 +475,7 @@ describe('Computed Fields and Sparse Fieldsets', () => {
       const originalProfitMargin = api.resources.products.vars.schemaInfo.computed.profit_margin.compute
       const originalProfitAmount = api.resources.products.vars.schemaInfo.computed.profit_amount.compute
 
+      // The counters wrap the shared API's compute functions, so they are restored even when an assertion fails
       api.resources.products.vars.schemaInfo.computed.profit_margin.compute = (ctx) => {
         profitMarginCalls++
         return originalProfitMargin(ctx)
@@ -491,20 +486,22 @@ describe('Computed Fields and Sparse Fieldsets', () => {
         return originalProfitAmount(ctx)
       }
 
-      // Request only profit_margin
-      await api.resources.products.get({
-        id: testData.product.id,
-        queryParams: {
-          fields: { products: 'name,profit_margin' }
-        }
-      })
+      try {
+        // Request only profit_margin
+        const product = await api.resources.products.get({
+          id: testData.product.id,
+          queryParams: {
+            fields: { products: 'name,profit_margin' }
+          }
+        })
 
-      assert.equal(profitMarginCalls, 1)
-      assert.equal(profitAmountCalls, 0) // Should not be computed
-
-      // Restore original functions
-      api.resources.products.vars.schemaInfo.computed.profit_margin.compute = originalProfitMargin
-      api.resources.products.vars.schemaInfo.computed.profit_amount.compute = originalProfitAmount
+        assert.deepEqual(Object.keys(product).sort(), ['id', 'name', 'profit_margin'])
+        assert.equal(profitMarginCalls, 1)
+        assert.equal(profitAmountCalls, 0) // Should not be computed
+      } finally {
+        api.resources.products.vars.schemaInfo.computed.profit_margin.compute = originalProfitMargin
+        api.resources.products.vars.schemaInfo.computed.profit_amount.compute = originalProfitAmount
+      }
     })
   })
 })

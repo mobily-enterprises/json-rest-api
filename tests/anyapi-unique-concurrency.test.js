@@ -100,7 +100,9 @@ describe(`AnyAPI unique fields with concurrent servers (${databaseClient})`, () 
       open.finish(transaction => post(writer, 'dup', transaction))
     }
     // PostgreSQL refuses the old snapshot's lock (a serialization failure); MySQL reads the new mapping and the key clashes.
-    await assert.rejects(open.done, error => error.code === 'REST_API_UNIQUE_VIOLATION' || causesOf(error).at(-1).code === '40001')
+    await assert.rejects(open.done, databaseClient === 'pg'
+      ? error => causesOf(error).at(-1).code === '40001'
+      : { code: 'REST_API_UNIQUE_VIOLATION' })
     assert.deepEqual(await codes(), ['dup'])
   })
 })

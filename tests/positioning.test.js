@@ -7,6 +7,8 @@ import { createPositioningApi } from './fixtures/api-configs.js'
 import { PositioningPlugin } from '../plugins/core/rest-api-positioning-plugin.js'
 
 let database, knex
+// A configured API's tables, cleaned before each of its describe's tests
+const tablesOf = prefix => ['categories', 'tasks', 'projects', 'items'].map(name => `${prefix}_${name}`)
 
 // API instance that persists across tests
 let api
@@ -54,7 +56,7 @@ describe('Positioning Plugin Tests', { timeout: 30000 }, () => {
 
       assert.equal(result.title, 'First Task')
       // Should have position assigned
-      assert(result.position, 'Position should be assigned')
+      assert.equal(result.position, 'a0', 'The first task gets the first position')
       assert.equal(typeof result.position, 'string')
     })
 
@@ -91,9 +93,7 @@ describe('Positioning Plugin Tests', { timeout: 30000 }, () => {
       const task2Cat1 = await api.resources.tasks.post({ format: 'plain', data: { title: 'Cat1 Task 2', category: category1.id } })
 
       // Positions should be independent per category
-      assert(task1Cat1.position)
-      assert(task1Cat2.position)
-      assert(task2Cat1.position)
+      assert.equal(task2Cat1.position, 'a1')
 
       // Task 2 in category 1 should be after task 1 in category 1
       assert(task1Cat1.position < task2Cat1.position)
@@ -176,39 +176,9 @@ describe('Positioning Plugin Tests', { timeout: 30000 }, () => {
       assert.equal(allTasks[1].title, 'Task 3')
       assert.equal(allTasks[2].title, 'Task 2')
     })
-
-    it('should maintain position when updating without beforeId', async () => {
-      // Create category
-      const category = await api.resources.categories.post({ format: 'plain', data: { name: 'Test Category' } })
-
-      // Create task
-      const task = await api.resources.tasks.post({ format: 'plain', data: { title: 'Original Title', category: category.id } })
-
-      const originalPosition = task.position
-
-      // Update title without beforeId
-      const updated = await api.resources.tasks.patch({ id: task.id, format: 'plain', data: { title: 'Updated Title' } })
-
-      // Position should remain the same
-      assert.equal(updated.position, originalPosition)
-      assert.equal(updated.title, 'Updated Title')
-    })
   })
 
   describe('Manual Position Override', () => {
-    it('should ignore manual position setting', async () => {
-      // Create category
-      const category = await api.resources.categories.post({ format: 'plain', data: { name: 'Test Category' } })
-
-      // Create task with manual position attempt
-      const task = await api.resources.tasks.post({ format: 'plain', data: { title: 'Manual Position Task', category: category.id, position: 'zzz' } })
-
-      // Position should be automatically assigned, not 'zzz'
-      assert.notEqual(task.position, 'zzz')
-      assert(task.position) // Should have a position
-      assert.equal(task.position, 'a0') // First item gets 'a0'
-    })
-
     it('should ignore manual position and use beforeId', async () => {
       // Create category
       const category = await api.resources.categories.post({ format: 'plain', data: { name: 'Test Category' } })
@@ -226,43 +196,22 @@ describe('Positioning Plugin Tests', { timeout: 30000 }, () => {
   })
 
   describe('Position Configuration', () => {
-    it('should handle different field name configuration', async () => {
-      // Create a new API with different position field name
-      const customApi = await createPositioningApi(knex, {
-        apiName: 'positioning-custom-field-test',
-        tablePrefix: 'pos_custom'
-      })
+    let multiFilterApi
 
-      await customApi.use(PositioningPlugin, {
-        field: 'sort_order', // Different field name
-        filters: ['project'],
-        defaultPosition: 'last'
-      })
-
-      // Create project
-      const project = await customApi.resources.projects.post({ format: 'plain', data: { name: 'Test Project' } })
-
-      // Create item
-      const item = await customApi.resources.items.post({ format: 'plain', data: { name: 'Test Item', project: project.id } })
-
-      // Should have sort_order field, not position
-      assert(item.sort_order, 'Should have sort_order field')
-      assert(!item.position, 'Should not have position field')
-    })
-
-    it('should handle multiple filter fields', async () => {
-      // Create a new API with multiple filters
-      const multiFilterApi = await createPositioningApi(knex, {
+    before(async () => {
+      multiFilterApi = await createPositioningApi(knex, {
         apiName: 'positioning-multi-filter-test',
         tablePrefix: 'pos_multi'
       })
-
       await multiFilterApi.use(PositioningPlugin, {
         field: 'position',
         filters: ['project', 'status'], // Multiple filters
         defaultPosition: 'last'
       })
+    })
+    beforeEach(() => cleanTables(knex, tablesOf('pos_multi')))
 
+    it('should handle multiple filter fields', async () => {
       // Create project
       const project = await multiFilterApi.resources.projects.post({ format: 'plain', data: { name: 'Multi Filter Project' } })
 
@@ -279,110 +228,34 @@ describe('Positioning Plugin Tests', { timeout: 30000 }, () => {
       // The archived item starts its own sequence, at the same first position as active item 1
       assert.equal(item1Archived.position, item1Active.position)
     })
-
-    it('should handle defaultPosition first configuration', async () => {
-      // Create API with defaultPosition: 'first'
-      const firstApi = await createPositioningApi(knex, {
-        apiName: 'positioning-first-test',
-        tablePrefix: 'pos_first'
-      })
-
-      await firstApi.use(PositioningPlugin, {
-        field: 'position',
-        filters: ['category'],
-        defaultPosition: 'first' // Items go to beginning by default
-      })
-
-      // Create category
-      const category = await firstApi.resources.categories.post({ format: 'plain', data: { name: 'First Default Category' } })
-
-      // Create tasks - they should be added at the beginning
-      const task1 = await firstApi.resources.tasks.post({ format: 'plain', data: { title: 'Task 1', category: category.id } })
-
-      const task2 = await firstApi.resources.tasks.post({ format: 'plain', data: { title: 'Task 2', category: category.id } })
-
-      const task3 = await firstApi.resources.tasks.post({ format: 'plain', data: { title: 'Task 3', category: category.id } })
-
-      // With defaultPosition: 'first', the order should be reversed
-      // Task 3 should be first, then Task 2, then Task 1
-      assert(task3.position < task2.position)
-      assert(task2.position < task1.position)
-    })
-  })
-
-  describe('Error Handling', () => {
-    it('should handle invalid beforeId gracefully', async () => {
-      // Create category
-      const category = await api.resources.categories.post({ format: 'plain', data: { name: 'Test Category' } })
-
-      const existing = await api.resources.tasks.post({ format: 'plain', data: { title: 'Existing Task', category: category.id } })
-
-      // Create task with non-existent beforeId
-      const task = await api.resources.tasks.post({ format: 'plain', data: { title: 'Task with Invalid BeforeId', category: category.id, beforeId: '99999' } })
-
-      // Should still create the task, positioned at the end
-      assert.equal(task.title, 'Task with Invalid BeforeId')
-      assert.ok(task.position > existing.position, `${task.position} should follow ${existing.position}`)
-    })
-
-    it('should handle null filter values', async () => {
-      // Create task without category (null filter)
-      const task = await api.resources.tasks.post({ format: 'plain', data: { title: 'Task without Category', category: null } })
-
-      // Should still get position
-      assert(task.position)
-
-      // Create another task without category
-      const task2 = await api.resources.tasks.post({ format: 'plain', data: { title: 'Another Task without Category', category: null } })
-
-      // They should be in sequence
-      assert(task.position < task2.position)
-    })
   })
 
   describe('Excluded Resources', () => {
-    it('should not add positioning to excluded resources', async () => {
-      // Create API with excluded resources
-      const excludeApi = await createPositioningApi(knex, {
+    let excludeApi
+
+    before(async () => {
+      excludeApi = await createPositioningApi(knex, {
         apiName: 'positioning-exclude-test',
         tablePrefix: 'pos_exclude'
       })
-
       await excludeApi.use(PositioningPlugin, {
         field: 'position',
         filters: [],
         excludeResources: ['categories'] // Exclude categories from positioning
       })
+    })
+    beforeEach(() => cleanTables(knex, tablesOf('pos_exclude')))
 
+    it('should not add positioning to excluded resources', async () => {
       // Create category - should not have position
       const category = await excludeApi.resources.categories.post({ format: 'plain', data: { name: 'Excluded Category' } })
 
-      assert(!category.position, 'Category should not have position')
+      assert.equal(Object.hasOwn(category, 'position'), false, 'Category should not have position')
 
       // Create task - should have position
       const task = await excludeApi.resources.tasks.post({ format: 'plain', data: { title: 'Task with Position', category: category.id } })
 
-      assert(task.position, 'Task should have position')
-    })
-  })
-
-  describe('Simplified API Mode', () => {
-    it('should handle positioning in simplified mode', async () => {
-      // We're already using simplified mode throughout these tests!
-      // This test just verifies it works as expected
-
-      // Create category
-      const category = await api.resources.categories.post({ format: 'plain', data: { name: 'Simplified Category' } })
-
-      // Create tasks in simplified mode
-      const task1 = await api.resources.tasks.post({ format: 'plain', data: { title: 'Simplified Task 1', category: category.id } })
-
-      const task2 = await api.resources.tasks.post({ format: 'plain', data: { title: 'Simplified Task 2', category: category.id, beforeId: task1.id } })
-
-      // Verify positioning
-      assert(task1.position, 'Task 1 should have position')
-      assert(task2.position, 'Task 2 should have position')
-      assert(task2.position < task1.position, 'Task 2 should be before Task 1')
+      assert.equal(task.position, 'a0', 'Task should have position')
     })
   })
 

@@ -36,6 +36,7 @@ for (const parser of ['busboy', 'formidable']) {
       await mkdir(temporary)
       await mkdir(stored)
       app = express()
+      // SQLite on purpose: the subject is multipart transport and file cleanup, not storage.
       knex = knexLib({ client: 'better-sqlite3', connection: { filename: ':memory:' }, useNullAsDefault: true })
       api = await createFileUploadApi(knex, {
         app,

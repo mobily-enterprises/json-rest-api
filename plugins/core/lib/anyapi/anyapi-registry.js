@@ -567,6 +567,7 @@ export class AnyapiRegistry {
     const updated = await trx('any_resource_configs')
       .where({ id: resourceRow.id, schema_version: version })
       .update({ ...values, schema_version: version + 1 })
+    // Defensive: the caller holds this row FOR UPDATE, so another writer cannot change its version in between.
     if (Number(updated) !== 1) {
       throw new RestApiResourceError(`AnyAPI resource '${resourceRow.resource}' changed concurrently; retry the schema change`, {
         subtype: 'conflict', resourceType: 'anyapi_resource', resourceId: resourceRow.resource

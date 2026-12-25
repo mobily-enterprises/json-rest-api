@@ -2732,7 +2732,14 @@ Validation violations produce individual HTTP errors with their message and
 location: a document member as a JSON Pointer
 (`"source": { "pointer": "/data/attributes/name" }`), a query value as its
 parameter (`"source": { "parameter": "page[size]" }`, `filter[name]`, `sort`).
-Generic validation errors retain their available details.
+A write document's refusal points at the member it refuses: an unknown
+top-level member (`/name`, `/document`) or an invalid one (`/meta` for a `meta`
+that is not an object), `/included` and `/errors`
+(one error each), `/data`, `/data/attributes/title` or the linkage
+`/data/relationships/author/data`; a relationship route's linkage is its body's
+`/data`. A body that is not an object is refused at the whole document
+(`"pointer": ""`). A validation error without violations is located by its
+first field; one naming none carries no `source`.
 Relationship validation/access failures follow their actual typed classification,
 not a universal `INVALID_RELATIONSHIP` code. Write errors additionally carry
 transaction outcome metadata as described below.

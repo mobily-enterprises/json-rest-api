@@ -12,8 +12,9 @@ const tables = { memberships: 'conformance_memberships', items: 'conformance_ite
 describe(`Request contract reuse (${storageMode.mode})`, () => {
   let fixture, schemaInfo
   before(async () => { fixture = await createConformanceFixture({ createApi: createIdConformanceApi, tables }) })
-  beforeEach(async () => {
-    await fixture.reset()
+  // These tests build and validate contracts in memory and never touch the
+  // tables, so they need no reset between them.
+  beforeEach(() => {
     schemaInfo = fixture.api.resources.items.vars.schemaInfo
     delete schemaInfo.requestContractCache
   })
@@ -92,6 +93,10 @@ describe(`Request contract reuse (${storageMode.mode})`, () => {
     assert.throws(() => validateRequestContractOrThrow(narrow.query, { queryParams: { sort: ['name'] } }), { code: 'REST_API_VALIDATION' })
     assert.throws(() => validateRequestContractOrThrow(narrow.get, { id: '1', queryParams: { include: ['group.items'] } }), { code: 'REST_API_VALIDATION' })
     assert.equal(contracts({ includeDepthLimit: 1, sortableFields: ['id'] }).query, narrow.query)
+    // Sortable fields alone, at the same depth, select their own query contract.
+    const sameDepth = contracts({ sortableFields: ['id'] })
+    assert.notEqual(sameDepth.query, original.query)
+    assert.throws(() => validateRequestContractOrThrow(sameDepth.query, { queryParams: { sort: ['name'] } }), { code: 'REST_API_VALIDATION' })
     // Neither the depth nor the sortable fields rebuild the write contracts.
     assert.equal(narrow.post, original.post)
     // A query (its effective sortable fields) beside a get or a write rebuilds nothing.
@@ -103,7 +108,7 @@ describe(`Request contract reuse (${storageMode.mode})`, () => {
 })
 
 // Registry metadata always uses canonical storage, including the ordinary-mode job.
-describe('Bounded registry descriptor retention', () => {
+describe('Bounded registry descriptor retention', storageMode.only('anyapi', 'Registry metadata always uses canonical storage'), () => {
   let fixture, registry
   const schema = { id: { type: 'id' }, name: { type: 'string' } }
   const definitions = Array.from({ length: 130 }, (_, index) => ({
@@ -173,8 +178,8 @@ describe('Bounded registry descriptor retention', () => {
     await fill(100)
     registry.invalidateDescriptor(definitions[0].tenant, definitions[0].resource)
     assert.equal(registry.cache.size, 99)
-    assert.ok((await measured(() => load(0))).queries.length > 0)
-    assert.ok((await measured(() => load(1, { bypassCache: true }))).queries.length > 0)
+    assert.equal((await measured(() => load(0))).queries.length, 3)
+    assert.equal((await measured(() => load(1, { bypassCache: true }))).queries.length, 3)
     assert.equal(registry.cache.size, 100)
     assert.equal((await measured(() => load(1))).queries.length, 0)
   })
@@ -226,7 +231,7 @@ describe('Bounded registry descriptor retention', () => {
   })
 })
 
-describe('Temporal contract reuse boundaries', () => {
+describe('Temporal contract reuse boundaries', storageMode.only('knex', 'Pure unit code that reads no storage'), () => {
   for (const type of ['dateTime', 'time']) {
     it(`preserves ${type} validation for common and unusual precision`, () => {
       const prefix = type === 'dateTime' ? '2024-02-29T12:34:56' : '12:34:56'

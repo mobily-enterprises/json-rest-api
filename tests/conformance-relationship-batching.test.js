@@ -8,6 +8,18 @@ import { assertWriteFailure } from './helpers/test-utils.js'
 import { lockRelationshipTargets } from '../plugins/core/lib/writing/relationship-processor.js'
 import { LOCK_WAIT_CODES, NOWAIT_MYSQL_CODE, boundLockWait, holdManagedTransaction } from './helpers/transaction-completion.js'
 
+// Rows written straight to storage, a hundred per statement, with the IDs '1', '2', ... that
+// fixture.seed would give them: these tests lock or link the rows and never read how they were written.
+const seedRecords = async (fixture, type, size, name) => {
+  const records = Array.from({ length: size }, (_, index) => ({
+    id: String(index + 1), name: `${name} ${index}`, ...(type === 'items' ? { active: true, score: 0 } : {})
+  }))
+  for (let offset = 0; offset < size; offset += 100) {
+    await seedStorageAdapterRecords(fixture.knex, fixture.api.resources[type].vars.schemaInfo, records.slice(offset, offset + 100))
+  }
+  return records.map(({ id }) => ({ type, id }))
+}
+
 describe(`Relationship target lock batches (${storageMode.mode})`, () => {
   let fixture
   before(async () => {
@@ -20,11 +32,7 @@ describe(`Relationship target lock batches (${storageMode.mode})`, () => {
   beforeEach(async () => { await fixture.reset() })
   after(async () => { await fixture?.close() })
 
-  const seed = async size => {
-    const records = []
-    for (let index = 0; index < size; index++) records.push(await fixture.seed('items', { name: `Item ${index}` }))
-    return records.map(({ id, type }) => ({ id, type }))
-  }
+  const seed = size => seedRecords(fixture, 'items', size, 'Item')
   const measured = async (targets, check) => {
     const transaction = await fixture.knex.transaction()
     const queries = []
@@ -43,8 +51,7 @@ describe(`Relationship target lock batches (${storageMode.mode})`, () => {
 
   it('locks a list that mixes target types in one statement per type', async () => {
     const items = await seed(100)
-    const groups = []
-    for (let index = 0; index < 100; index++) groups.push(await fixture.seed('groups', { name: `Group ${index}` }))
+    const groups = await seedRecords(fixture, 'groups', 100, 'Group')
     // As rows that each name an item and a group list them.
     const mixed = items.flatMap((item, index) => [item, { type: 'groups', id: groups[index].id }])
     await measured(mixed, async queries => {
@@ -77,7 +84,7 @@ describe(`Relationship target lock batches (${storageMode.mode})`, () => {
     })
   })
 
-  it('shares target locks except for types the caller will modify', async () => {
+  it('shares target locks except for types the caller will modify', { skip: databaseClient === 'better-sqlite3' && 'SQLite takes no row locks, so no attempt can block; covered by npm run test:databases:proven' }, async () => {
     const [item] = await seed(1)
     const group = await fixture.seed('groups', { name: 'Group' })
     const holder = await fixture.knex.transaction()
@@ -86,7 +93,7 @@ describe(`Relationship target lock batches (${storageMode.mode})`, () => {
       const restore = await boundLockWait(contender)
       try {
         const locking = lockRelationshipTargets(fixture.api, contender, [target], { exclusive })
-        if (blocked && databaseClient !== 'better-sqlite3') {
+        if (blocked) {
           await assert.rejects(locking, error => LOCK_WAIT_CODES.includes(error.code))
         } else await locking
       } finally {
@@ -137,7 +144,7 @@ describe(`Relationship target lock batches (${storageMode.mode})`, () => {
   })
 })
 
-describe('Relationship locks with database ID equality', () => {
+describe('Relationship locks with database ID equality', storageMode.only('knex', 'pins table storage'), () => {
   let fixture
   before(async () => {
     fixture = await createConformanceFixture({
@@ -199,7 +206,7 @@ describe('Relationship locks with database ID equality', () => {
   // MySQL and MariaDB plain reads keep the transaction's first snapshot; a
   // locking read sees what another connection committed since, and so must the
   // read that matches its rows' other spellings.
-  it('locks a target committed after the transaction\'s first plain read, given in another spelling', { skip: databaseClient === 'better-sqlite3' && 'needs a second connection' }, async () => {
+  it('locks a target committed after the transaction\'s first plain read, given in another spelling', { skip: databaseClient === 'better-sqlite3' && 'needs a second connection; covered by npm run test:databases:proven' }, async () => {
     await fixture.api.transaction(async transaction => {
       assert.equal((await fixture.api.resources.groups.query({ transaction })).data.length, 0)
       await seedRows('groups', [{ id: 'g9', name: 'g9' }])
@@ -207,7 +214,7 @@ describe('Relationship locks with database ID equality', () => {
     })
   })
 
-  it('keeps a many-to-many edge committed after the transaction\'s first plain read, given in another spelling', { skip: databaseClient === 'better-sqlite3' && 'needs a second connection' }, async () => {
+  it('keeps a many-to-many edge committed after the transaction\'s first plain read, given in another spelling', { skip: databaseClient === 'better-sqlite3' && 'needs a second connection; covered by npm run test:databases:proven' }, async () => {
     await seedRows('items', [{ id: 'owner', name: 'Owner' }])
     await seedRows('groups', [{ id: 'g9', name: 'g9' }])
     await fixture.api.transaction(async transaction => {
@@ -244,6 +251,20 @@ describe('Relationship locks with database ID equality', () => {
       assert.equal(transaction.isCompleted(), false)
     } finally { await transaction.rollback() }
   })
+
+  // Spellings are matched 200 to a statement (SQLite takes at most 500 SELECTs in one compound):
+  // 401 links cross two batch boundaries, and each must still find its own stored row.
+  it('keeps 401 existing links given in another spelling, across spelling batches', async () => {
+    await seedRows('items', [{ id: 'owner', name: 'Owner' }])
+    const stored = spelled('groups', 401, 'g')
+    for (let offset = 0; offset < stored.length; offset += 100) {
+      const part = stored.slice(offset, offset + 100)
+      await seedRows('groups', part.map(({ id }) => ({ id, name: id })))
+      await seedRows('memberships', part.map(({ id }) => ({ itemId: 'owner', groupId: id })))
+    }
+    await fixture.api.resources.items.postRelationship({ id: 'owner', relationshipName: 'groups', relationshipData: spelled('groups', 401, 'G') })
+    assert.equal(await fixture.count('memberships'), 401, 'no link is added twice')
+  })
 })
 
 if (storageMode.isAnyApi()) {
@@ -278,11 +299,7 @@ if (storageMode.isAnyApi()) {
       trace = []
     })
     after(async () => { await fixture?.close() })
-    const seed = async size => {
-      const groups = []
-      for (let index = 0; index < size; index++) groups.push(await fixture.seed('groups', { name: `Group ${index}` }))
-      return groups.map(identifier)
-    }
+    const seed = size => seedRecords(fixture, 'groups', size, 'Group')
     const add = (relationshipData, params = {}, context = {}) => fixture.api.resources.items.postRelationship({
       id: owner.id, relationshipName: 'groups', relationshipData, ...params
     }, context)

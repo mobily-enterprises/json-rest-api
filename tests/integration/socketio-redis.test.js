@@ -1,18 +1,66 @@
 import { after, afterEach, before, beforeEach, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
+import { basename } from 'node:path'
 import { io as ioClient } from 'socket.io-client'
 import { createClient } from 'redis'
 import { createTestDatabase } from '../helpers/test-database.js'
 import { storageMode } from '../helpers/storage-mode.js'
 import { cleanTables } from '../helpers/test-utils.js'
 import { drainSocketEvents, installSocketBarrier, waitForSocketEvent } from '../helpers/socketio.js'
-import { closeWebSocketApi, createRowPolicyApi, createWebSocketApi, seedPolicyConformanceApi } from '../fixtures/api-configs.js'
+import { closeWebSocketApi, createConformanceApi, createRowPolicyApi, createWebSocketApi, seedPolicyConformanceApi } from '../fixtures/api-configs.js'
 
 if (!process.env.JSON_REST_API_REDIS_CONNECTION) throw new Error('Redis integration requires the disposable runner: node scripts/test-databases.js redis')
 const redis = JSON.parse(process.env.JSON_REST_API_REDIS_CONNECTION)
+// The Redis files share one server and run side by side, each in key space of its own.
+const key = basename(import.meta.filename, '.test.js')
+
+describe(`Redis adapter key (${storageMode.mode})`, { timeout: 10000 }, () => {
+  const keys = { first: `${key}-first`, peer: `${key}-first`, other: `${key}-other`, unkeyed: undefined, explicitDefault: 'socket.io' }
+  const nodes = {}
+  const databases = []
+  before(async () => {
+    for (const [name, adapterKey] of Object.entries(keys)) {
+      const database = await createTestDatabase()
+      databases.push(database)
+      nodes[name] = await createWebSocketApi(database.knex, {
+        createApi: createConformanceApi,
+        socketio: {
+          redis: { ...redis, name: `jra-adapter-key-${name}` },
+          ...(adapterKey ? { redisAdapter: { key: adapterKey } } : {}),
+          auth: { authenticate: () => ({ userId: 'viewer' }) }
+        }
+      })
+      nodes[name].api.io.on('test:who', acknowledge => acknowledge(name))
+    }
+  })
+  after(async () => {
+    try {
+      const results = await Promise.allSettled(Object.values(nodes).map(({ api, server }) => closeWebSocketApi(api, server)))
+      for (const result of results) if (result.status === 'rejected') throw result.reason
+    } finally {
+      for (const database of databases) {
+        try { await database.close() } finally { storageMode.clearRegistry(database.knex) }
+      }
+    }
+  })
+
+  it('reaches only the servers that share its key', async () => {
+    const reached = name => nodes[name].api.io.serverSideEmitWithAck('test:who')
+    assert.deepEqual(await reached('first'), ['peer'])
+    assert.deepEqual(await reached('peer'), ['first'])
+    assert.deepEqual(await reached('other'), [])
+    assert.equal(await nodes.first.api.io.of('/').adapter.serverCount(), 2)
+    assert.equal(await nodes.other.api.io.of('/').adapter.serverCount(), 1)
+  })
+
+  it('keeps the adapter\'s default key when none is given', async () => {
+    assert.deepEqual(await nodes.unkeyed.api.io.serverSideEmitWithAck('test:who'), ['explicitDefault'])
+    assert.deepEqual(await nodes.explicitDefault.api.io.serverSideEmitWithAck('test:who'), ['unkeyed'])
+  })
+})
 
 for (const transport of ['websocket', 'polling']) {
-  describe(`Redis notifications over ${transport} (${storageMode.mode})`, { timeout: 60000 }, () => {
+  describe(`Redis notifications over ${transport} (${storageMode.mode})`, () => {
     let database, seeded, failFinish, deliveryGate, gateEntered
     const nodes = []
     const clients = new Set()
@@ -59,6 +107,7 @@ for (const transport of ['websocket', 'polling']) {
           createTables: node === 0,
           socketio: {
             redis: { ...redis, name: `jra-notifications-${transport}-${node}` },
+            redisAdapter: { key },
             auth: { authenticate: ({ socket }) => ({ userId: socket.handshake.auth.token, groups: ['group-a'], workspace: socket.handshake.auth.token === 'other' ? 'workspace-b' : 'workspace-a' }) }
           }
         })
@@ -130,7 +179,7 @@ for (const transport of ['websocket', 'polling']) {
       })
 
       for (const method of ['postMany', 'patchMany', 'deleteMany']) {
-        it(`delivers committed ${method} rows from node ${writer} to the other node`, { skip: storageMode.isAnyApi() && 'many-row writes need table storage' }, async () => {
+        it(`delivers committed ${method} rows from node ${writer} to the other node`, async () => {
           const ids = []
           if (method !== 'postMany') for (let index = 0; index < 3; index++) ids.push((await post(writer, `Original ${index}`)).id)
           const events = await subscribe(await connect(1 - writer))

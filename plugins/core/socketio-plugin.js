@@ -162,10 +162,8 @@ async function validateSubscriptionFilters (filters, scope, resource) {
     throw Object.assign(new Error('Filters must be an object'), { code: 'INVALID_FILTERS' })
   }
   if (Object.keys(filters).length === 0) return {}
+  // Every compiled resource has a search schema, empty when it declares no search fields.
   const { searchSchemaStructure, searchSchemaInstance } = scope.vars.schemaInfo
-  if (!searchSchemaStructure || !searchSchemaInstance) {
-    throw Object.assign(new Error(`Filtering is not enabled for resource '${resource}'`), { code: 'FILTERING_NOT_ENABLED' })
-  }
   for (const key of Object.keys(filters)) {
     if (!Object.hasOwn(searchSchemaStructure, key)) {
       throw Object.assign(new Error(`Unknown filter '${key}'`), { code: 'INVALID_FILTERS' })
@@ -387,6 +385,7 @@ export const SocketIOPlugin = {
       if (starting || io) throw new Error('Socket.IO server is already starting or started')
       const authConfig = { ...config.auth, ...(startOptions.auth || {}) }
       const redisConfig = startOptions.redis ?? pluginOptions.redis ?? null
+      const redisAdapterOptions = startOptions.redisAdapter ?? pluginOptions.redisAdapter
 
       const defaultPath = vars.transport?.mountPath ? `${vars.transport.mountPath}/socket.io` : '/socket.io'
       const path = startOptions.path || config.transport.path || defaultPath
@@ -426,7 +425,7 @@ export const SocketIOPlugin = {
 
         const socketServer = new Server({ path, cors, transports: ['websocket', 'polling'] })
         if (redisClients) {
-          socketServer.adapter(createAdapter(redisClients.pubClient, redisClients.subClient))
+          socketServer.adapter(createAdapter(redisClients.pubClient, redisClients.subClient, redisAdapterOptions))
           await logSocketInfo('Socket.IO configured with Redis adapter', getOperationDiagnosticContext({}, {
             phase: 'redisConnect', method: 'socketioStart', backend: 'redis'
           }))

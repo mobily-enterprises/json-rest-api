@@ -24,18 +24,18 @@ export function checkResourceConversionContracts (row) {
   const optional = toJsonApiRecord(scope, row, 'items')
   if (optional) optional.type.toUpperCase()
 
-  // @ts-expect-error Possibly absent rows produce nullable resources.
+  // @ts-expect-error TS2531 Possibly absent rows produce nullable resources.
   toJsonApiRecord(scope, row, 'items').id.toUpperCase()
-  // @ts-expect-error Belongs-to conversion also preserves row absence.
+  // @ts-expect-error TS2531 Belongs-to conversion also preserves row absence.
   toJsonApiRecordWithBelongsTo(scope, row, 'items').id.toUpperCase()
-  // @ts-expect-error Compiled foreign-key membership is required before conversion.
+  // @ts-expect-error TS2769 Compiled foreign-key membership is required before conversion.
   toJsonApiRecord({ vars: { schemaInfo: { tableName: 'items', schemaStructure: {} } } }, {}, 'items')
-  // @ts-expect-error Read-side conversion must not mutate compiled membership.
+  // @ts-expect-error TS2339 Read-side conversion must not mutate compiled membership.
   scope.vars.schemaInfo.foreignKeyFields.add('unexpected')
-  // @ts-expect-error Relationship aliases are strings.
+  // @ts-expect-error TS2322 Relationship aliases are strings.
   scope.vars.schemaInfo.schemaStructure.ownerId = { type: 'id', belongsTo: 'users', as: 42 }
-  // @ts-expect-error A resource type is a string, not an identifier value.
+  // @ts-expect-error TS2769 A resource type is a string, not an identifier value.
   toJsonApiRecordWithBelongsTo(scope, {}, 42)
-  // @ts-expect-error Conversion accepts row objects, not scalar IDs.
+  // @ts-expect-error TS2769 Conversion accepts row objects, not scalar IDs.
   toJsonApiRecord(scope, 42, 'items')
 }

@@ -105,6 +105,9 @@ describe('Extended Positioning Plugin Tests', { timeout: 30000 }, () => {
         assert(tasks[i - 1].position < tasks[i].position,
           `Task ${tasks[i - 1].title} should come before ${tasks[i].title}`)
       }
+      // Each insert lands just before Task 2, after the ones before it
+      assert.deepEqual(tasks.map(t => t.title),
+        ['Task 1', ...Array.from({ length: 10 }, (_, i) => `Inserted Task ${i}`), 'Task 2'])
     })
 
     it('should handle beforeId pointing to non-existent item in same category', async () => {
@@ -237,7 +240,9 @@ describe('Extended Positioning Plugin Tests', { timeout: 30000 }, () => {
 
       // Update title without beforeId
       const originalPosition = tasks[1].position
-      await api.resources.tasks.patch({ id: tasks[1].id, format: 'plain', data: { title: 'Updated Task 2' } })
+      const patched = await api.resources.tasks.patch({ id: tasks[1].id, format: 'plain', data: { title: 'Updated Task 2' } })
+      assert.equal(patched.position, originalPosition, 'The PATCH response keeps the position')
+      assert.equal(patched.title, 'Updated Task 2')
 
       // Get updated task
       const updatedTask = await api.resources.tasks.get({ id: tasks[1].id })
@@ -259,8 +264,10 @@ describe('Extended Positioning Plugin Tests', { timeout: 30000 }, () => {
     })
   })
 
+  // These requests are sent together on one API: on SQLite's one connection they run in turn. Separate-connection
+  // coordination is proved in conformance-positioning.test.js.
   describe('Bulk Operations', () => {
-    it('should handle bulk creation with positioning', async () => {
+    it('should handle creations sent together', async () => {
       const category = await api.resources.categories.post({ format: 'plain', data: { name: 'Test Category' } })
 
       // Create initial task
@@ -293,9 +300,12 @@ describe('Extended Positioning Plugin Tests', { timeout: 30000 }, () => {
       for (let i = 1; i < tasks.length; i++) {
         assert(tasks[i - 1].position < tasks[i].position)
       }
+      // Task 1 keeps the lead and every other task follows it
+      assert.equal(tasks[0].title, 'Task 1')
+      assert.deepEqual(tasks.slice(1).map(t => t.title).sort(), Array.from({ length: 9 }, (_, i) => `Task ${i + 2}`).sort())
     })
 
-    it('should handle bulk positioning before same target', async () => {
+    it('should handle inserts before the same row sent together', async () => {
       const category = await api.resources.categories.post({ format: 'plain', data: { name: 'Test Category' } })
 
       // Create initial tasks
@@ -332,6 +342,7 @@ describe('Extended Positioning Plugin Tests', { timeout: 30000 }, () => {
       const positions = tasks.map(t => t.position)
       const uniquePositions = [...new Set(positions)]
       assert.equal(uniquePositions.length, 7, 'All positions should be unique')
+      assert.deepEqual(tasks.slice(1, 6).map(t => t.title).sort(), [1, 2, 3, 4, 5].map(i => `Inserted Task ${i}`))
     })
   })
 
@@ -485,6 +496,9 @@ describe('Extended Positioning Plugin Tests', { timeout: 30000 }, () => {
       for (let i = 1; i < allTasks.length; i++) {
         assert(allTasks[i - 1].position < allTasks[i].position)
       }
+      // Inserted i sits just before Task i*5
+      assert.deepEqual(allTasks.map(t => t.title), Array.from({ length: 50 }, (_, i) =>
+        i % 5 === 0 && i < 50 ? [`Inserted ${i / 5}`, `Task ${i}`] : [`Task ${i}`]).flat())
     })
 
     it('should handle rapid position updates', async () => {
@@ -530,6 +544,7 @@ describe('Extended Positioning Plugin Tests', { timeout: 30000 }, () => {
       for (let i = 1; i < finalTasks.length; i++) {
         assert(finalTasks[i - 1].position < finalTasks[i].position)
       }
+      assert.deepEqual(finalTasks.map(t => t.title), ['Task 9', ...Array.from({ length: 9 }, (_, i) => `Task ${i}`)])
     })
   })
 
@@ -559,6 +574,7 @@ describe('Extended Positioning Plugin Tests', { timeout: 30000 }, () => {
 
       assert.equal(tasksWithCat.length, 2)
       assert(tasksWithCat[0].position < tasksWithCat[1].position)
+      assert.deepEqual(tasksWithCat.map(t => t.title), ['Task with Category 1', 'Task with Category 2'])
 
       // Query tasks without category
       const { data: tasksNoCat } = await api.resources.tasks.query({
@@ -624,13 +640,22 @@ describe('Extended Positioning Plugin Tests', { timeout: 30000 }, () => {
   })
 
   describe('Performance and Stress Tests', () => {
-    it('should handle large number of tasks efficiently', async () => {
+    it('should append to a group of 99 tasks in the statements it takes for 3', async () => {
       const category = await api.resources.categories.post({ format: 'plain', data: { name: 'Test Category' } })
 
-      // Create 100 tasks
+      // Create 100 tasks, counting the statements of the append to 3 tasks and of the one to 99
+      const statements = {}
       for (let i = 0; i < 100; i++) {
-        await api.resources.tasks.post({ format: 'plain', data: { title: `Task ${i.toString().padStart(3, '0')}`, category: category.id } })
+        const post = () => api.resources.tasks.post({ format: 'plain', data: { title: `Task ${i.toString().padStart(3, '0')}`, category: category.id } })
+        if (i !== 3 && i !== 99) { await post(); continue }
+        let count = 0
+        const record = () => { count++ }
+        knex.on('query', record)
+        try { await post() } finally { knex.removeListener('query', record) }
+        statements[i] = count
       }
+      assert.ok(statements[3] > 0)
+      assert.equal(statements[99], statements[3], 'An append reads no more for a larger group')
 
       // Query with position sort
       const { data: tasks } = await api.resources.tasks.query({
@@ -666,7 +691,7 @@ describe('Extended Positioning Plugin Tests', { timeout: 30000 }, () => {
       assert(middleTask.position < updatedTasks[51].position)
     })
 
-    it('should maintain consistency under concurrent updates', async () => {
+    it('should keep moves sent together consistent', async () => {
       const category = await api.resources.categories.post({ format: 'plain', data: { name: 'Test Category' } })
 
       // Create initial tasks
@@ -707,6 +732,11 @@ describe('Extended Positioning Plugin Tests', { timeout: 30000 }, () => {
       for (let i = 1; i < finalTasks.length; i++) {
         assert(finalTasks[i - 1].position < finalTasks[i].position)
       }
+      // The four moved ahead lead in some order, Task 0 follows them, Task 1 closes the list, the rest keep their order
+      const titles = finalTasks.map(t => t.title)
+      assert.deepEqual(titles.slice(0, 4).sort(), ['Task 10', 'Task 15', 'Task 19', 'Task 5'])
+      assert.equal(titles[4], 'Task 0')
+      assert.deepEqual(titles.slice(5), [2, 3, 4, 6, 7, 8, 9, 11, 12, 13, 14, 16, 17, 18, 1].map(i => `Task ${i}`))
     })
   })
 })

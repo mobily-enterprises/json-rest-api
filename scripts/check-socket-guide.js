@@ -11,6 +11,7 @@ import { waitForSocketEvent, installSocketBarrier, drainSocketEvents } from '../
 const source = await readFile(new URL('../docs/GUIDE/28-socketio.md', import.meta.url), 'utf8')
 const setup = [...source.matchAll(/```js\n([\s\S]*?)\n```/g)].find(match => match[1].includes("name: 'socket-example'"))?.[1]
 assert.ok(setup, 'The guide must retain its complete public setup example')
+assert.equal(setup.split('server.listen(3000)').length, 2, 'The setup listens once on 3000, which the check rebinds to a free port')
 const code = setup.replace(/^import .*\n/gm, '').replace('server.listen(3000)', "server.listen(0, '127.0.0.1')")
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor
 let state, database, socket

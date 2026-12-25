@@ -120,47 +120,47 @@ const inlineSearch = {
 declare const fileStorage: FileStorage
 const fileSchema = { cover: { type: 'file', storage: fileStorage } } satisfies ResourceSchema
 
-// @ts-expect-error Misspelled attribute names are rejected.
+// @ts-expect-error TS2561 Misspelled attribute names are rejected.
 await books.patch({ id: '1', data: { titel: 'Dune' } })
-// @ts-expect-error Canonical application input uses numbers for number fields.
+// @ts-expect-error TS2322 Canonical application input uses numbers for number fields.
 await books.patch({ id: '1', data: { pages: 'many' } })
-// @ts-expect-error Only declared enum members are accepted.
+// @ts-expect-error TS2322 Only declared enum members are accepted.
 await books.patch({ id: '1', data: { status: 'pending' } })
-// @ts-expect-error Non-nullable string fields do not accept null.
+// @ts-expect-error TS2322 Non-nullable string fields do not accept null.
 await books.patch({ id: '1', data: { title: null } })
-// @ts-expect-error Temporal public values are strings, not Date instances.
+// @ts-expect-error TS2322 Temporal public values are strings, not Date instances.
 await books.patch({ id: '1', data: { releasedAt: new Date() } })
-// @ts-expect-error Computed fields are not writable attributes.
+// @ts-expect-error TS2353 Computed fields are not writable attributes.
 await books.patch({ id: '1', data: { score: 100 } })
-// @ts-expect-error Relationship backing fields are not public attributes.
+// @ts-expect-error TS2353 Relationship backing fields are not public attributes.
 await books.patch({ id: '1', data: { authorId: '1' } })
-// @ts-expect-error Nested arrays retain item types.
+// @ts-expect-error TS2322 Nested arrays retain item types.
 await books.patch({ id: '1', data: { matrix: [['bad']] } })
-// @ts-expect-error Object map values retain their declared type.
+// @ts-expect-error TS2322 Object map values retain their declared type.
 await books.patch({ id: '1', data: { counts: { books: 'many' } } })
-// @ts-expect-error Nested Schema instances retain their declared fields.
+// @ts-expect-error TS2322 Nested Schema instances retain their declared fields.
 await books.patch({ id: '1', data: { preferences: { theme: 'blue' } } })
-// @ts-expect-error Hidden attributes are absent from the inferred output model.
+// @ts-expect-error TS2339 Hidden attributes are absent from the inferred output model.
 book.secret
-// @ts-expect-error Callback results need an explicit model or runtime narrowing.
+// @ts-expect-error TS2322 Callback results need an explicit model or runtime narrowing.
 const unsafeScore: number = book.score
-// @ts-expect-error Built-in scalar type names are checked.
+// @ts-expect-error TS2820 Built-in scalar type names are checked.
 const typoType = { type: 'strng' } satisfies ResourceField
-// @ts-expect-error Built-in field option names are checked.
+// @ts-expect-error TS2561 Built-in field option names are checked.
 const typoOption = { type: 'string', requird: true } satisfies ResourceField
-// @ts-expect-error There is no generic readOnly schema option in the runtime.
+// @ts-expect-error TS2353 There is no generic readOnly schema option in the runtime.
 const inventedReadOnly = { type: 'string', readOnly: true } satisfies ResourceField
-// @ts-expect-error belongsTo declarations require their public alias.
+// @ts-expect-error TS1360 belongsTo declarations require their public alias.
 const missingAlias = { belongsTo: 'authors' } satisfies ResourceField
-// @ts-expect-error Nested object schemas must be actual Schema instances.
+// @ts-expect-error TS2353 Nested object schemas must be actual Schema instances.
 const rawNestedSchema = { type: 'object', schema: { name: { type: 'string' } } } satisfies ResourceField
-// @ts-expect-error To-many relationships need a foreignKey or polymorphic via.
+// @ts-expect-error TS1360 To-many relationships need a foreignKey or polymorphic via.
 const missingMapping = { type: 'hasMany', target: 'chapters' } satisfies ResourceRelationship
-// @ts-expect-error Many-to-many relationships need both pivot keys.
+// @ts-expect-error TS1360 Many-to-many relationships need both pivot keys.
 const missingPivotKey = { type: 'manyToMany', target: 'tags', through: 'bookTags', foreignKey: 'bookId' } satisfies ResourceRelationship
-// @ts-expect-error Filter declaration keys are checked too.
+// @ts-expect-error TS2561 Filter declaration keys are checked too.
 const typoSearch = { title: { type: 'string', actualFiled: 'title' } } satisfies ResourceSearchSchema
-// @ts-expect-error File adapters belong to file fields, not ordinary scalar storage mappings.
+// @ts-expect-error TS2322 File adapters belong to file fields, not ordinary scalar storage mappings.
 const invalidStorage = { title: { type: 'string', storage: fileStorage } } satisfies ResourceSchema
 
 void [title, pages, status, id, tags, preference, editableInput, computed, authorName, relationships, searchSchema, inlineSearch, fileSchema,

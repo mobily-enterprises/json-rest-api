@@ -1,101 +1,52 @@
 import { describe, it, before, beforeEach, after } from 'node:test'
 import assert from 'node:assert/strict'
-import knexLib from 'knex'
-import { JsonRestApi } from '../lib/runtime/json-rest-api.js'
+import { createTestDatabase, databaseClient } from './helpers/test-database.js'
+import { storageMode } from './helpers/storage-mode.js'
+import { createJsonApiDocument } from './helpers/test-utils.js'
+import { createAnyApiCountriesApi } from './fixtures/api-configs.js'
 
-import { RestApiPlugin, RestApiAnyapiKnexPlugin } from '../index.js'
-import { ensureAnyApiSchema } from '../plugins/core/lib/anyapi/schema-utils.js'
+describe(`AnyAPI Knex Plugin - Basic Attributes (${databaseClient})`, () => {
+  let database, knex, api
 
-const knex = knexLib({
-  client: 'better-sqlite3',
-  connection: { filename: ':memory:' },
-  useNullAsDefault: true,
-})
-
-let api
-
-describe('AnyAPI Knex Plugin - Basic Attributes', () => {
   before(async () => {
-    try {
-      await ensureAnyApiSchema(knex)
-
-      api = new JsonRestApi({ name: 'anyapi-test' })
-      await api.use(RestApiPlugin, { format: 'jsonapi', })
-      await api.use(RestApiAnyapiKnexPlugin, { knex })
-
-      await api.addResource('countries', {
-        schema: {
-          id: { type: 'id' },
-          name: { type: 'string', required: true },
-          code: { type: 'string', required: true },
-        },
-      })
-
-      if (api.resources.countries?.createKnexTable) {
-        await api.resources.countries.createKnexTable()
-      }
-    } catch (error) {
-      console.error('Setup failed', error)
-      throw error
-    }
+    database = await createTestDatabase()
+    knex = database.knex
+    api = await createAnyApiCountriesApi(knex)
   })
 
   after(async () => {
-    await api.release()
-    await knex.destroy()
+    try {
+      await api?.release()
+    } finally {
+      try { await database?.close() } finally { if (database) storageMode.clearRegistry(database.knex) }
+    }
   })
 
   beforeEach(async () => {
-    await knex('any_records').truncate()
+    await knex('any_records').delete()
   })
 
+  const post = attributes => api.resources.countries.post({ document: createJsonApiDocument('countries', attributes), format: 'jsonapi' })
+
   it('creates and retrieves records', async () => {
-    const result = await api.resources.countries.post({
-      document: {
-        data: {
-          type: 'countries',
-          attributes: {
-            name: 'Australia',
-            code: 'AU',
-          },
-        },
-      },
-      format: 'jsonapi',
-    }).catch((error) => {
-      console.error('POST failed', error)
-      throw error
-    })
+    const result = await post({ name: 'Australia', code: 'AU' })
 
     assert.ok(result.data.id, 'should return new id')
     assert.equal(result.data.attributes.name, 'Australia')
 
+    // The assertion is about persistence: the fields land in the first string slots.
     const stored = await knex('any_records').first()
     assert.equal(stored.logical_id, result.data.id)
     assert.equal(stored.string_1, 'Australia')
     assert.equal(stored.string_2, 'AU')
 
     const fetched = await api.resources.countries.get({ id: result.data.id, format: 'jsonapi' })
-      .catch((error) => {
-        console.error('GET failed', error)
-        throw error
-      })
     assert.equal(fetched.data.attributes.name, 'Australia')
   })
 
   it('lists records', async () => {
-    await knex('any_records').insert([{
-      logical_id: '1',
-      tenant_id: 'default',
-      resource: 'countries',
-      string_1: 'Canada',
-      string_2: 'CA',
-    }, {
-      logical_id: '2',
-      tenant_id: 'default',
-      resource: 'countries',
-      string_1: 'Brazil',
-      string_2: 'BR',
-    }])
+    await post({ name: 'Canada', code: 'CA' })
+    await post({ name: 'Brazil', code: 'BR' })
 
     const result = await api.resources.countries.query({ format: 'jsonapi' })
     assert.equal(result.data.length, 2)

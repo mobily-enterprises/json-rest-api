@@ -167,6 +167,11 @@ export const FastifyPlugin = {
               schema: routeSchema,
               // Use the existing request contract without Ajv's field removal or coercion.
               validatorCompiler: () => (payload) => {
+                // The shared write-document check refuses these members with its own message, as on Express.
+                if (routeMeta.kind === 'resource' && payload !== null && typeof payload === 'object' &&
+                  (Object.hasOwn(payload, 'included') || Object.hasOwn(payload, 'errors'))) {
+                  return { value: payload }
+                }
                 try {
                   const contract = getTransportRouteContract({ routeMeta, api })
                   return { value: validateRequestContractOrThrow(contract, payload) }

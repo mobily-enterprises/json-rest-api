@@ -381,8 +381,9 @@ columns an index on the ownership columns covers (an index on
 index: it then reads, and locks until commit, every row of the caller's owner
 rather than the listed ones. On the primary key the read examines, and holds,
 the listed rows alone. One exception remains on MySQL: for a list that names a
-large share of a table (999 of a table's 2,400 rows in the library's tests,
-where a list of 300 was read as ranges), MySQL 8.4 reads the whole primary key, which
+large share of a table (999 of a table's 2,400 rows, measured on MySQL 8.4 for 3.3.2
+and kept as a todo case of `tests/locked-in-lists.test.js`, which runs only where a
+MySQL server does; a list of 300 was read as ranges), MySQL 8.4 reads the whole primary key, which
 the hint allows, and holds every row of the table until commit. MariaDB reads
 the listed rows. On MySQL, lock a large share of a small table in shorter
 lists, or lock the row that governs them.

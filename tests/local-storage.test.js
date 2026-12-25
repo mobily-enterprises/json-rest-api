@@ -225,3 +225,54 @@ describe('LocalStorage file names', () => {
     assert.equal(await storage.upload({ filename: 'Photo.JPG', mimetype: 'image/jpeg', data: Buffer.from('x') }), '/uploads/Photo.jpg')
   })
 })
+
+describe('LocalStorage name rules', () => {
+  const storage = options => new LocalStorage({ directory: path.join(tempRoot, 'uploads'), fileBaseUrl: '/uploads', ...options })
+
+  it('sanitizes an original name: traversal, separators, special characters, edge dots and repeats', () => {
+    const sanitize = storage({ nameStrategy: 'original' })
+    assert.equal(sanitize.sanitizeFilename('a..b/c\\d*e'), 'abcd_e')
+    assert.equal(sanitize.sanitizeFilename('..hidden.'), 'hidden')
+    assert.equal(sanitize.sanitizeFilename('a**b'), 'a_b')
+    assert.equal(sanitize.sanitizeFilename('...'), 'unnamed')
+  })
+
+  it('names an original upload by its sanitized basename and truncates it to fit, keeping the extension', async () => {
+    assert.equal(await storage({ nameStrategy: 'original' }).generateFilename(createFile('../../etc/pa ss*wd.png')), 'pa ss_wd.png')
+    assert.equal(await storage({ nameStrategy: 'original', maxFilenameLength: 20 }).generateFilename(createFile(`${'x'.repeat(300)}.png`)), `${'x'.repeat(16)}.png`)
+  })
+
+  it('refuses a custom strategy without a generator and an unknown strategy', async () => {
+    await assert.rejects(async () => storage({ nameStrategy: 'custom' }).generateFilename(createFile()), { message: 'nameGenerator function required for custom strategy' })
+    await assert.rejects(async () => storage({ nameStrategy: 'bogus' }).generateFilename(createFile()), { message: 'Unknown name strategy: bogus' })
+  })
+})
+
+describe('LocalStorage upload and delete edges', () => {
+  const storage = () => new LocalStorage({ directory: path.join(tempRoot, 'uploads'), fileBaseUrl: '/uploads', nameStrategy: 'original' })
+
+  it('refuses an upload with neither data nor a file path, writing nothing', async () => {
+    await assert.rejects(storage().upload({ filename: 'a.png', mimetype: 'image/png' }), { message: 'File has no data or filepath' })
+    await assert.rejects(fs.readdir(path.join(tempRoot, 'uploads')), { code: 'ENOENT' })
+  })
+
+  it('deletes by basename inside its directory, and a missing file deletes quietly', async () => {
+    const local = storage()
+    const directory = path.join(tempRoot, 'uploads')
+    const url = await local.upload(createFile('kept.png'))
+    await fs.writeFile(path.join(tempRoot, 'kept.png'), 'outside')
+    await local.delete('/uploads/../kept.png')
+    assert.deepEqual(await fs.readdir(directory), [])
+    assert.equal(await fs.readFile(path.join(tempRoot, 'kept.png'), 'utf8'), 'outside')
+    await local.delete(url)
+    await local.delete('/uploads/never-written.png')
+    assert.deepEqual((await fs.readdir(tempRoot)).sort(), ['kept.png', 'uploads'])
+  })
+
+  it('reports a delete failure other than a missing file', async () => {
+    const local = storage()
+    await fs.mkdir(path.join(tempRoot, 'uploads', 'folder.png'), { recursive: true })
+    await assert.rejects(local.delete('/uploads/folder.png'), { code: 'EISDIR' })
+    assert.deepEqual(await fs.readdir(path.join(tempRoot, 'uploads')), ['folder.png'])
+  })
+})

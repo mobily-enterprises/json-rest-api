@@ -69,7 +69,16 @@ describe(`Included resource query permissions (${storageMode.mode})`, () => {
     fixture = await createConformanceFixture({ createApi: createIdConformanceApi, tables })
     await installPermissions(fixture.api)
   })
-  beforeEach(async () => { await seed(fixture) })
+  // Most tests only read, so they share one seeding (fixture.seedOnce); a test that writes other than
+  // through the fixture calls changesSeed() first.
+  let seeding
+  const changesSeed = () => seeding?.changed()
+  beforeEach(async () => {
+    seeding ??= fixture.seedOnce(async () => {
+      await seed(fixture)
+    })
+    await seeding.ensure()
+  })
   after(async () => { await fixture?.close() })
 
   for (const { parent, name, target } of relationships) {
@@ -135,6 +144,7 @@ describe(`Included resource query permissions (${storageMode.mode})`, () => {
 
   for (const returning of ['full', 'minimal', 'none']) {
     it(`enforces permissions for the selected ${returning} write response`, async () => {
+      changesSeed()
       const operation = fixture.api.resources.items.patch({
         id: '0', returning, document: { data: { type: 'items', attributes: { name: 'Changed' } } }
       }, { denyQueryScope: 'groups' })
@@ -162,8 +172,9 @@ for (const connector of ['express', 'fastify']) {
         }
       })
       if (connector === 'fastify') await app.ready()
+      // Every test only reads.
+      await seed(fixture)
     })
-    beforeEach(async () => { await seed(fixture) })
     after(async () => {
       try { if (connector === 'fastify') await app?.close() } finally { await fixture?.close() }
     })
@@ -188,7 +199,7 @@ for (const connector of ['express', 'fastify']) {
 
 // Regular storage uses declared pivot resources; AnyAPI uses canonical tenant links.
 for (const strategy of ['standard', 'window']) {
-  describe(`Regular pivot permissions and policies (${strategy})`, () => {
+  describe(`Regular pivot permissions and policies (${strategy})`, storageMode.only('knex', 'pins table storage'), () => {
     let fixture
     before(async () => {
       fixture = await createConformanceFixture({

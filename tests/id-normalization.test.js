@@ -1,6 +1,5 @@
 import { describe, it, before, after, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
-import knexLib from 'knex'
 
 import {
   cleanTables,
@@ -10,13 +9,9 @@ import {
 import { storageMode } from './helpers/storage-mode.js'
 import { createIdNormalizationApi } from './fixtures/api-configs.js'
 
-const knex = knexLib({
-  client: 'better-sqlite3',
-  connection: {
-    filename: ':memory:'
-  },
-  useNullAsDefault: true
-})
+import { createTestDatabase } from './helpers/test-database.js'
+
+let database, knex
 
 let defaultApi
 let overrideApi
@@ -104,6 +99,8 @@ const loadStoredManyToManyLinks = async ({ api, ownerResource, relationshipName,
 
 describe('Resource ID normalization', () => {
   before(async () => {
+    database = await createTestDatabase()
+    knex = database.knex
     defaultApi = await createIdNormalizationApi(knex, {
       tablePrefix: 'id_norm_default'
     })
@@ -145,7 +142,7 @@ describe('Resource ID normalization', () => {
   })
 
   after(async () => {
-    await knex.destroy()
+    try { await database?.close() } finally { storageMode.clearRegistry(knex) }
   })
 
   beforeEach(async () => {
@@ -461,5 +458,27 @@ describe('Resource ID normalization', () => {
     })
 
     assert.deepEqual(pivotRows, [])
+  })
+})
+
+describe('Default resource ID normalization', () => {
+  it('keeps finite numbers and bigints as text, refuses other values, and normalizes a custom result again', async () => {
+    const { defaultNormalizeResourceId, normalizeResourceId, requireExistingResourceId } = await import('../plugins/core/lib/querying-writing/resource-id-normalization.js')
+    for (const value of [NaN, Infinity, -Infinity, {}, [], true, false, null, undefined, '', '   ']) {
+      assert.equal(defaultNormalizeResourceId(value), null, String(value))
+    }
+    assert.equal(defaultNormalizeResourceId(0), '0')
+    assert.equal(defaultNormalizeResourceId(-7), '-7')
+    assert.equal(defaultNormalizeResourceId(10n), '10')
+    assert.equal(defaultNormalizeResourceId(' a1 '), 'a1')
+    // A custom normalizer's answer goes through the default rules too.
+    assert.equal(normalizeResourceId('x', { vars: { normalizeId: () => 42 } }), '42')
+    assert.equal(normalizeResourceId('x', { vars: { normalizeId: () => ({ id: 1 }) } }), null)
+    assert.equal(normalizeResourceId('x', { vars: { normalizeId: () => ' padded ' } }), 'padded')
+    assert.throws(() => requireExistingResourceId(NaN, { scopeName: 'books' }), error => {
+      assert.equal(error.subtype, 'not_found')
+      assert.deepEqual([error.message, error.details.resourceType, error.details.resourceId], ['Resource not found', 'books', null])
+      return true
+    })
   })
 })

@@ -2,11 +2,9 @@ import { after, before, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import net from 'node:net'
 import knexLib from 'knex'
-import { JsonRestApi } from '../lib/runtime/json-rest-api.js'
-import { RestApiPlugin } from '../plugins/core/rest-api-plugin.js'
 import { ensureAnyApiSchema } from '../plugins/core/lib/anyapi/schema-utils.js'
 import { inListLimit } from '../plugins/core/lib/querying/in-lists.js'
-import { registerBlobResource, useStoragePlugin } from './fixtures/api-configs.js'
+import { addProvisionalCapabilityResources, createProvisionalCapabilitiesApi, registerBlobResource } from './fixtures/api-configs.js'
 import { storageMode } from './helpers/storage-mode.js'
 import { createTestDatabase, databaseClient } from './helpers/test-database.js'
 
@@ -21,43 +19,38 @@ async function closedPort () {
 
 const firstRow = result => databaseClient === 'pg' ? result.rows[0] : result[0][0]
 
+// One database serves the file; it is made by the first describe that runs.
+let database
+after(async () => { await database?.close() })
+
+// A Knex that starts at a closed port and moves to the file's live database on goLive(),
+// as its connection is read again for every new connection.
+async function provisionalKnex () {
+  database ??= await createTestDatabase()
+  const live = { ...JSON.parse(process.env.JSON_REST_API_TEST_CONNECTION), database: database.name }
+  // The runner's servers listen on sockets; the closed port is reached by TCP instead.
+  let target = { ...live, host: '127.0.0.1', port: await closedPort() }
+  delete target.socketPath
+  const knex = knexLib({ client: databaseClient, connection: () => ({ ...target, expirationChecker: () => true }), pool: { min: 0, max: 4 }, acquireConnectionTimeout: 5000 })
+  return { knex, goLive () { target = live } }
+}
+
 describe(`Capabilities a start could not observe (${storageMode.mode})`, {
   skip: databaseClient.includes('sqlite') && 'SQLite opens a file: no server to start before'
 }, () => {
-  let database, knex, api, target, live
+  let knex, api, goLive
   const warnings = []
   const observations = []
 
   before(async () => {
-    database = await createTestDatabase()
-    live = { ...JSON.parse(process.env.JSON_REST_API_TEST_CONNECTION), database: database.name }
-    // The runner's servers listen on sockets; the closed port is reached by TCP instead.
-    target = { ...live, host: '127.0.0.1', port: await closedPort() }
-    delete target.socketPath
-    // The connection is read for every new connection, so the same Knex moves to the live server.
-    knex = knexLib({ client: databaseClient, connection: () => ({ ...target, expirationChecker: () => true }), pool: { min: 0, max: 4 }, acquireConnectionTimeout: 5000 })
+    ({ knex, goLive } = await provisionalKnex())
     knex.on('query', ({ sql }) => { if (/version\(\)/i.test(sql)) observations.push(sql) })
-    api = new JsonRestApi({ name: 'provisional-capabilities', logger: { warn: (...args) => warnings.push(args) } })
-    await api.use(RestApiPlugin, { format: 'jsonapi', returning: 'full' })
-    await useStoragePlugin(api, knex, { pluginOptions: { ensureSchema: false } })
+    api = await createProvisionalCapabilitiesApi(knex, { logger: { warn: (...args) => warnings.push(args) } })
   })
 
-  after(async () => {
-    await knex?.destroy()
-    await database?.close()
-  })
+  after(async () => { await knex?.destroy() })
 
-  const addResources = async () => {
-    await api.addResource('groups', {
-      schema: { id: { type: 'id' }, name: { type: 'string', required: true } },
-      relationships: { items: { type: 'hasMany', target: 'items', foreignKey: 'groupId', include: { strategy: 'window', limit: 1, orderBy: ['name'] } } },
-      tableName: 'provisional_groups'
-    })
-    await api.addResource('items', {
-      schema: { id: { type: 'id' }, name: { type: 'string', required: true }, groupId: { type: 'id', belongsTo: 'groups', as: 'group', nullable: true } },
-      tableName: 'provisional_items'
-    })
-  }
+  const addResources = () => addProvisionalCapabilityResources(api)
 
   it('starts unknown, observes again on each call while the database is away, then settles on the server\'s', async () => {
     const { capabilities } = api.knex
@@ -79,7 +72,7 @@ describe(`Capabilities a start could not observe (${storageMode.mode})`, {
       assert.equal(capabilities.dbInfo.version, 'unknown')
     }
 
-    target = live
+    goLive()
     if (api.anyapi) {
       await ensureAnyApiSchema(knex)
       await addResources()
@@ -121,24 +114,15 @@ describe(`Capabilities a start could not observe (${storageMode.mode})`, {
 describe(`Blob packet refusal after a provisional start (${storageMode.mode})`, {
   skip: (!['mysql2', 'mysql', 'mariadb'].includes(databaseClient) && 'MySQL and MariaDB only') || (storageMode.isAnyApi() && 'AnyAPI storage keeps no blobs')
 }, () => {
-  let database, knex, target, live
-  before(async () => {
-    database = await createTestDatabase()
-    live = { ...JSON.parse(process.env.JSON_REST_API_TEST_CONNECTION), database: database.name }
-    target = { ...live, host: '127.0.0.1', port: await closedPort() }
-    delete target.socketPath
-    knex = knexLib({ client: databaseClient, connection: () => ({ ...target, expirationChecker: () => true }), pool: { min: 0, max: 4 }, acquireConnectionTimeout: 5000 })
-  })
-  after(async () => {
-    await knex?.destroy()
-    await database?.close()
-  })
+  let knex, goLive
+  before(async () => { ({ knex, goLive } = await provisionalKnex()) })
+  after(async () => { await knex?.destroy() })
 
   it('refuses every call once the settled max_allowed_packet cannot hold the blobs', async () => {
     const packet = Number(firstRow(await database.knex.raw('SELECT @@max_allowed_packet AS packet')).packet)
     const api = await registerBlobResource(knex, { scan: { type: 'blob', maxBytes: packet } })
     assert.equal(api.knex.capabilities.dbInfo.version, 'unknown')
-    target = live
+    goLive()
     for (let call = 0; call < 2; call++) {
       await assert.rejects(api.resources.scans.query({}), error => /max_allowed_packet/.test(`${error?.message} ${error?.cause?.message}`))
     }

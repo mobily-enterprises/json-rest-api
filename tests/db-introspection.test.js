@@ -2,13 +2,16 @@ import { describe, it, before, after, beforeEach, afterEach } from 'node:test'
 import assert from 'node:assert/strict'
 import knexLib from 'knex'
 
-import { introspectKnexColumnConstraints, introspectKnexTableSnapshot } from '../plugins/core/lib/dbIntrospection.js'
+import { currentKnexMysqlSchema, introspectKnexColumnConstraints, introspectKnexTableSnapshot, listKnexUniqueKeyColumns } from '../plugins/core/lib/dbIntrospection.js'
 import { createKnexTable } from '../plugins/core/lib/dbTablesOperations.js'
 import { createBasicApi } from './fixtures/api-configs.js'
 import { storageMode } from './helpers/storage-mode.js'
 
+// The SQLite snapshot cases introspect SQLite itself, so they open SQLite on purpose; the MySQL ones use a raw double (X7.22).
+
 function createMysqlKnexRawDouble ({
   schemaName = 'appdb',
+  version,
   tableCollation = 'utf8mb4_general_ci',
   columns = [],
   primaryKeyColumns = [],
@@ -26,7 +29,7 @@ function createMysqlKnexRawDouble ({
       const normalizedSql = String(sql || '').toLowerCase()
 
       if (normalizedSql.includes('select database() as schemaname')) {
-        return [[{ schemaName }], []]
+        return [[{ schemaName, version }], []]
       }
       if (normalizedSql.includes('from information_schema.tables')) {
         return [[{ tableCollation }], []]
@@ -197,6 +200,7 @@ describe('dbIntrospection.introspectKnexTableSnapshot (sqlite)', () => {
     assert.ok(snapshot.columns.some((column) => column.name === 'last_seen_at'))
     assert.equal(snapshot.columns.some((column) => column.name === 'displayName'), false)
     assert.equal(snapshot.columns.some((column) => column.name === 'lastSeenAt'), false)
+    assert.deepEqual(snapshot.columns.map((column) => column.name).sort(), ['display_name', 'id', 'last_seen_at'])
 
     const displayNameColumn = snapshot.columns.find((column) => column.name === 'display_name')
     assert.ok(displayNameColumn)
@@ -362,6 +366,18 @@ describe('dbIntrospection.introspectKnexTableSnapshot (sqlite)', () => {
       () => introspectKnexTableSnapshot(unsupportedKnex, { tableName: 'users', idColumn: 'id' }),
       /Unsupported knex client/
     )
+
+    await db.raw('CREATE TABLE untyped (id INTEGER PRIMARY KEY, x)')
+    await assert.rejects(introspectKnexTableSnapshot(db, { tableName: 'untyped', idColumn: 'id' }), { message: 'Unsupported column type "" for column "x".' })
+    for (const knex of [undefined, {}]) {
+      await assert.rejects(introspectKnexTableSnapshot(knex, { tableName: 'users' }), { name: 'TypeError', message: 'introspectKnexTableSnapshot requires knex with raw().' })
+    }
+    const unqueried = client => ({ client: { config: { client } }, async raw () { throw new Error('No query expected') } })
+    await assert.rejects(introspectKnexColumnConstraints(db, ' '), { name: 'TypeError', message: 'Column introspection requires tableName.' })
+    for (const tableName of ['a.b.c', '.users']) {
+      await assert.rejects(introspectKnexColumnConstraints(unqueried('pg'), tableName), { message: 'Expected a table name or schema.table for column introspection.' })
+    }
+    await assert.rejects(introspectKnexColumnConstraints(unqueried('mysql2'), 'users'), { message: 'Column check introspection is not required for native MySQL enum alterations.' })
   })
 })
 
@@ -386,7 +402,8 @@ describe('dbIntrospection.introspectKnexTableSnapshot (mysql raw double)', () =>
           dataType: 'int',
           columnType: 'int unsigned',
           isNullable: 'YES',
-          columnDefault: 'NULL',
+          // MySQL reports no default as SQL NULL; MariaDB writes the word NULL.
+          columnDefault: null,
           extra: '',
           numericPrecision: 10,
           numericScale: 0,
@@ -438,6 +455,16 @@ describe('dbIntrospection.introspectKnexTableSnapshot (mysql raw double)', () =>
           numericScale: null,
           datetimePrecision: 3,
           ordinalPosition: 6
+        },
+        {
+          columnName: 'settings',
+          dataType: 'json',
+          columnType: 'json',
+          isNullable: 'YES',
+          // MySQL 8 escapes a generated JSON default expression once more.
+          columnDefault: "_utf8mb4\\'{\\\"a\\\":1}\\'",
+          extra: 'DEFAULT_GENERATED',
+          ordinalPosition: 7
         }
       ],
       primaryKeyColumns: [{ columnName: 'id' }],
@@ -491,6 +518,11 @@ describe('dbIntrospection.introspectKnexTableSnapshot (mysql raw double)', () =>
     assert.equal(balance.numericPrecision, 10)
     assert.equal(balance.numericScale, 2)
 
+    const workspaceId = snapshot.columns.find((column) => column.name === 'workspace_id')
+    assert.equal(workspaceId.hasDefault, false)
+    assert.equal(workspaceId.defaultValue, null)
+    assert.equal(snapshot.columns.find((column) => column.name === 'settings').defaultValue, '{"a":1}')
+
     const updatedAt = snapshot.columns.find((column) => column.name === 'updated_at')
     assert.ok(updatedAt)
     assert.equal(updatedAt.datetimePrecision, 3)
@@ -526,11 +558,37 @@ describe('dbIntrospection.introspectKnexTableSnapshot (mysql raw double)', () =>
       }
     ])
   })
+
+  it('reads MariaDB defaults as SQL and its checked LONGTEXT as JSON', async () => {
+    const column = (columnName, dataType, columnDefault, ordinalPosition) => ({
+      columnName, dataType, columnType: dataType, isNullable: columnName === 'id' ? 'NO' : 'YES', columnDefault, extra: columnName === 'id' ? 'auto_increment' : '', ordinalPosition
+    })
+    const knex = createMysqlKnexRawDouble({
+      version: '10.11.6-MariaDB',
+      columns: [
+        column('id', 'int', null, 1),
+        column('workspace_id', 'int', 'NULL', 2),
+        column('tier', 'varchar', "'VIP''s'", 3),
+        column('created_at', 'datetime', 'current_timestamp()', 4),
+        column('payload', 'longtext', 'NULL', 5)
+      ],
+      primaryKeyColumns: [{ columnName: 'id' }],
+      checkConstraints: [
+        { constraintName: 'payload', checkClause: 'json_valid(`payload`)' },
+        { constraintName: 'contacts_tier_check', checkClause: "`tier` <> ''" }
+      ]
+    })
+    const snapshot = await introspectKnexTableSnapshot(knex, { tableName: 'contacts', idColumn: 'id' })
+    const byName = Object.fromEntries(snapshot.columns.map(entry => [entry.name, entry]))
+    assert.deepEqual([byName.workspace_id.defaultValue, byName.workspace_id.hasDefault], [null, false])
+    assert.equal(byName.tier.defaultValue, "VIP's")
+    assert.equal(byName.created_at.defaultValue, 'current_timestamp()')
+    assert.deepEqual([byName.payload.dataType, byName.payload.typeKind], ['json', 'json'])
+    assert.deepEqual(snapshot.checkConstraints, [{ name: 'contacts_tier_check', clause: "`tier` <> ''" }])
+  })
 })
 
-const describeKnexIntrospection = storageMode.isAnyApi() ? describe.skip : describe
-
-describeKnexIntrospection('RestApiKnexPlugin introspection scope method', () => {
+describe('RestApiKnexPlugin introspection scope method', storageMode.only('knex', 'the table snapshot needs table storage'), () => {
   let db
   let api
 
@@ -560,5 +618,48 @@ describeKnexIntrospection('RestApiKnexPlugin introspection scope method', () => 
     assert.ok(snapshot.columns.some((column) => column.name === 'name'))
     assert.ok(snapshot.columns.some((column) => column.name === 'code'))
     assert.ok(snapshot.indexes.some((index) => index.unique && index.columns.includes('code')))
+    assert.deepEqual(snapshot.columns.map((column) => column.name).sort(), ['code', 'id', 'name'])
+  })
+})
+
+describe('dbIntrospection unique keys and the MySQL schema cache', () => {
+  it('leaves partial and expression unique indexes out of the keys that guarantee uniqueness', async () => {
+    const db = knexLib({ client: 'better-sqlite3', connection: { filename: ':memory:' }, useNullAsDefault: true })
+    try {
+      await db.raw('CREATE TABLE flags (id INTEGER PRIMARY KEY, name TEXT, color TEXT, code TEXT)')
+      await db.raw('CREATE UNIQUE INDEX flags_name_colored ON flags(name) WHERE color IS NOT NULL')
+      await db.raw('CREATE UNIQUE INDEX flags_name_lower ON flags(lower(name))')
+      await db.raw('CREATE UNIQUE INDEX flags_code ON flags(code, color)')
+      assert.deepEqual(await listKnexUniqueKeyColumns(db, 'flags'), [['code', 'color'], ['id']])
+    } finally { await db.destroy() }
+  })
+
+  it('leaves MySQL functional key parts out of the unique keys', async () => {
+    const knex = {
+      client: { config: { client: 'mysql2' } },
+      async raw () {
+        return [[
+          { indexName: 'PRIMARY', columnName: 'id', position: 1 },
+          { indexName: 'flags_lower', columnName: null, position: 1 },
+          { indexName: 'flags_code', columnName: 'code', position: 1 },
+          { indexName: 'flags_code', columnName: 'color', position: 2 }
+        ], []]
+      }
+    }
+    assert.deepEqual(await listKnexUniqueKeyColumns(knex, 'flags'), [['id'], ['code', 'color']])
+  })
+
+  it('reads the MySQL schema once for a connection that names its database, every time otherwise', async () => {
+    const counting = connectionSettings => {
+      const knex = { calls: 0, client: { config: { client: 'mysql2' }, connectionSettings }, async raw () { knex.calls++; return [[{ name: 'appdb' }], []] } }
+      return knex
+    }
+    const named = counting({ database: 'appdb' })
+    assert.deepEqual([await currentKnexMysqlSchema(named), await currentKnexMysqlSchema(named)], ['appdb', 'appdb'])
+    assert.equal(named.calls, 1)
+    const unnamed = counting({})
+    await currentKnexMysqlSchema(unnamed)
+    await currentKnexMysqlSchema(unnamed)
+    assert.equal(unnamed.calls, 2)
   })
 })

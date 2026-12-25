@@ -1,9 +1,6 @@
 import { describe, it, before, after, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
 import knexLib from 'knex'
-import { JsonRestApi } from '../lib/runtime/json-rest-api.js'
-import { RestApiPlugin } from '../plugins/core/rest-api-plugin.js'
-import { RestApiKnexPlugin } from '../plugins/core/rest-api-knex-plugin.js'
 import {
   REST_API_TEMPORAL_DATA_ERROR_CODE,
   RestApiTemporalDataError
@@ -18,9 +15,10 @@ import {
   assertResourceRelationship,
   validateJsonApiStructure,
 } from './helpers/test-utils.js'
+import { STORAGE_MAPPING_CREATED_AT, createStorageMappingApi } from './fixtures/api-configs.js'
 
-// A fixed-backend fixture: column mapping is a table-storage feature, checked here against raw SQLite rows, so the
-// AnyAPI and native runs repeat the same SQLite run.
+// A fixed-backend SQLite fixture: column mapping is a table-storage feature, checked here against raw SQLite rows.
+// The AnyAPI invocation leaves it out (FIXED_STORAGE in scripts/test-config.js), and the native runner does not select this file.
 const knex = knexLib({
   client: 'better-sqlite3',
   connection: {
@@ -30,96 +28,10 @@ const knex = knexLib({
 })
 
 let api
-const DEFAULT_PROFILE_CREATED_AT = '2026-08-25T12:34:56.789Z'
-const COMPUTED_PROFILE_DATE = new Date('2026-08-25T23:45:01.987Z')
-
-const serializeDateTimeForSql = (value) => {
-  if (value == null) return null
-  if (typeof value !== 'string') {
-    throw new Error('serializeDateTimeForSql expects an RFC 3339 string after schema validation')
-  }
-
-  return new Date(value).toISOString().replace('T', ' ').slice(0, 19)
-}
 
 describe('Storage mapping', () => {
   before(async () => {
-    api = new JsonRestApi({
-      name: 'storage-mapping-test',
-    })
-
-    await api.use(RestApiPlugin, {
-      format: 'jsonapi',
-      sortableFields: ['id', 'displayName', 'loginCount', 'lastSeenAt', 'countryId', 'externalRef'],
-      returning: 'full',
-
-    })
-    await api.use(RestApiKnexPlugin, { knex })
-
-    await api.addResource('countries', {
-      schema: {
-        id: { type: 'id' },
-        name: { type: 'string', required: true }
-      },
-      relationships: {
-        profiles: { type: 'hasMany', target: 'profiles', foreignKey: 'country_id' }
-      },
-      tableName: 'mapped_countries'
-    })
-    await api.resources.countries.createKnexTable()
-
-    await api.addResource('profiles', {
-      schema: {
-        id: { type: 'id' },
-        displayName: { type: 'string', required: true, search: true },
-        loginCount: { type: 'number', defaultTo: 0 },
-        lastSeenAt: {
-          type: 'dateTime',
-          nullable: true,
-          temporalPrecision: 0,
-          getter: (value) => value == null ? value : new Date(value),
-          storage: {
-            serialize: serializeDateTimeForSql
-          }
-        },
-        createdAt: {
-          type: 'dateTime',
-          temporalPrecision: 3,
-          defaultTo: () => new Date(DEFAULT_PROFILE_CREATED_AT).toISOString()
-        },
-        calculatedAt: {
-          type: 'dateTime',
-          temporalPrecision: 0,
-          computed: true,
-          compute: () => new Date(COMPUTED_PROFILE_DATE)
-        },
-        birthDate: { type: 'date', nullable: true },
-        openingTime: { type: 'time', nullable: true, temporalPrecision: 2 },
-        observedAtMs: { type: 'epochMilliseconds', nullable: true },
-        observedAtSeconds: { type: 'epochSeconds', nullable: true },
-        countryId: {
-          type: 'id',
-          nullable: true,
-          belongsTo: 'countries',
-          as: 'country'
-        },
-        externalRef: { type: 'string', nullable: true, search: true, storage: { column: 'legacy_ref' } },
-        confirmationToken: { type: 'string', virtual: true }
-      },
-      tableName: 'mapped_profiles'
-    })
-    await api.resources.profiles.createKnexTable()
-
-    await api.addResource('verbatim_profiles', {
-      storage: { naming: 'exact' },
-      schema: {
-        id: { type: 'id' },
-        displayName: { type: 'string', required: true },
-        loginCount: { type: 'number', defaultTo: 0 }
-      },
-      tableName: 'verbatim_profiles'
-    })
-    await api.resources.verbatim_profiles.createKnexTable()
+    api = await createStorageMappingApi(knex)
   })
 
   after(async () => {
@@ -164,7 +76,7 @@ describe('Storage mapping', () => {
     })
     assert.equal(createResult.data.attributes.confirmationToken, 'secret-token')
     assert.equal(createResult.data.attributes.lastSeenAt, '2026-01-02T03:04:05Z')
-    assert.equal(createResult.data.attributes.createdAt, DEFAULT_PROFILE_CREATED_AT)
+    assert.equal(createResult.data.attributes.createdAt, STORAGE_MAPPING_CREATED_AT)
     assert.equal(createResult.data.attributes.calculatedAt, '2026-08-25T23:45:01Z')
     assert.equal(createResult.data.attributes.birthDate, '2020-02-29')
     assert.equal(createResult.data.attributes.openingTime, '09:30:15.12')
@@ -198,7 +110,7 @@ describe('Storage mapping', () => {
       loginCount: 7
     })
     assert.equal(getResult.data.attributes.lastSeenAt, '2026-01-02T03:04:05Z')
-    assert.equal(getResult.data.attributes.createdAt, DEFAULT_PROFILE_CREATED_AT)
+    assert.equal(getResult.data.attributes.createdAt, STORAGE_MAPPING_CREATED_AT)
     assert.equal(getResult.data.attributes.calculatedAt, '2026-08-25T23:45:01Z')
     assert.equal(getResult.data.attributes.birthDate, '2020-02-29')
     assert.equal(getResult.data.attributes.openingTime, '09:30:15.12')
@@ -226,7 +138,7 @@ describe('Storage mapping', () => {
       displayName: 'Mercury',
       externalRef: 'legacy-001'
     })
-    assert.equal(queryResult.data[0].attributes.createdAt, DEFAULT_PROFILE_CREATED_AT)
+    assert.equal(queryResult.data[0].attributes.createdAt, STORAGE_MAPPING_CREATED_AT)
     assert.equal(queryResult.data[0].attributes.calculatedAt, '2026-08-25T23:45:01Z')
   })
 
@@ -297,7 +209,7 @@ describe('Storage mapping', () => {
       display_name: 'Corrupt temporal row',
       login_count: 0,
       last_seen_at: 'not-a-date',
-      created_at: new Date(DEFAULT_PROFILE_CREATED_AT)
+      created_at: new Date(STORAGE_MAPPING_CREATED_AT)
     })
     const profileId = insertedIds[0]
 
@@ -351,5 +263,41 @@ describe('Storage mapping', () => {
     assert.equal(dbRecord.loginCount, 3)
     assert.equal(Object.hasOwn(dbRecord, 'display_name'), false)
     assert.equal(Object.hasOwn(dbRecord, 'login_count'), false)
+  })
+})
+
+describe('Storage mapping configuration refusals', () => {
+  it('refuses storage metadata that is not an object, a bad column or serializer, and columns two fields or the id would share', async () => {
+    const { buildStorageInfo, normalizeStorageConfig } = await import('../plugins/core/lib/storage/storage-mapping.js')
+    for (const storage of ['snake_case', [], 5]) {
+      assert.throws(() => normalizeStorageConfig(storage), { message: 'Resource storage metadata must be an object.' }, JSON.stringify(storage))
+    }
+    const build = schemaStructure => () => buildStorageInfo({ schemaStructure })
+    assert.throws(build({ name: { type: 'string', storage: 'name_col' } }), { message: "Field 'name' has invalid storage metadata. Expected an object." })
+    for (const column of ['', '  ', 5]) {
+      assert.throws(build({ name: { type: 'string', storage: { column } } }), { message: "Field 'name' has an invalid storage.column value." }, JSON.stringify(column))
+    }
+    assert.throws(build({ id: { type: 'id', storage: { column: 'pk' } } }), { message: "Field 'id' must use storage.column 'id' to match the resource id column." })
+    assert.throws(build({ name: { type: 'string', storage: { serialize: 'upper' } } }), { message: "Field 'name' has an invalid storage.serialize value. Expected a function." })
+    assert.throws(build({ name: { type: 'string', storage: { column: 'id' } } }), { message: "Field 'name' cannot use storage.column 'id' because it is reserved for the resource id." })
+    assert.throws(build({ firstName: { type: 'string' }, other: { type: 'string', storage: { column: 'first_name' } } }),
+      { message: "Fields 'firstName' and 'other' both map to storage column 'first_name'." })
+    assert.deepEqual(Object.keys(buildStorageInfo({ schemaStructure: { firstName: { type: 'string' }, other: { type: 'string', storage: { column: 'other_name' } } } }).columns).sort(), ['first_name', 'other_name'])
+  })
+
+  it('refuses a storage adapter without the schema it maps', async () => {
+    const { createStorageAdapter } = await import('../plugins/core/lib/storage/storage-adapter.js')
+    for (const schemaInfo of [undefined, null]) {
+      assert.throws(() => createStorageAdapter({ knex: null, schemaInfo }), { message: 'createStorageAdapter requires schemaInfo' })
+    }
+  })
+
+  it('refuses two fields mapped to one column when the resource is added', async () => {
+    const db = knexLib({ client: 'better-sqlite3', connection: { filename: ':memory:' }, useNullAsDefault: true })
+    try {
+      const { registerSchemaDeclaration } = await import('./fixtures/api-configs.js')
+      await assert.rejects(registerSchemaDeclaration(db, { schema: { label: { type: 'string', storage: { column: 'name' } } } }, { storage: 'knex' }),
+        { message: "Fields 'name' and 'label' both map to storage column 'name'." })
+    } finally { await db.destroy() }
   })
 })

@@ -509,7 +509,8 @@ export const validateRelationshipTargets = async (context, targets, helpers, api
   // Types in name order, as lockRelationshipTargets takes their locks.
   for (const [type, items] of [...byType].sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0)) {
     const relatedScope = scopes[type]
-    if (!relatedScope) throw new Error(`Unknown resource type: ${type}`)
+    // A relationship whose target type was never registered: named as getRelated names it.
+    if (!relatedScope) throw new RestApiResourceError(`Related resource type '${type}' not found`, { subtype: 'related_type_not_found' })
     const getContext = {
       ...context,
       id: undefined,

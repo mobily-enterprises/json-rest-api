@@ -14,14 +14,14 @@ export async function checkTransactionLeaseContracts (database) {
   await finishKnexTransactionConnection(undefined, undefined)
   await finishKnexTransactionConnection(null, 'none')
 
-  // @ts-expect-error A database handle does not establish transaction ownership.
+  // @ts-expect-error TS2345 A database handle does not establish transaction ownership.
   await finishKnexTransactionConnection(database, 'committed')
-  // @ts-expect-error The transaction must be resolved before completing its lease.
+  // @ts-expect-error TS2345 The transaction must be resolved before completing its lease.
   await finishKnexTransactionConnection(createKnexTransaction(database), 'committed')
-  // @ts-expect-error Completion uses the actual acknowledged-outcome vocabulary.
+  // @ts-expect-error TS2345 Completion uses the actual acknowledged-outcome vocabulary.
   await finishKnexTransactionConnection(transaction, 'success')
-  // @ts-expect-error Diagnostics retain errors rather than bare message strings.
+  // @ts-expect-error TS2322 Diagnostics retain errors rather than bare message strings.
   await createKnexTransaction(database, { cleanupErrors: ['Release failed'] })
-  // @ts-expect-error An SQL-completion promise alone is not an owned transaction.
+  // @ts-expect-error TS2345 An SQL-completion promise alone is not an owned transaction.
   await finishKnexTransactionConnection({ executionPromise: Promise.resolve([]) }, 'unknown')
 }

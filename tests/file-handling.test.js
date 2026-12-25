@@ -1,10 +1,11 @@
 import { describe, it, before, after, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
 import knexLib from 'knex'
-import { assertWriteFailure, cleanTables } from './helpers/test-utils.js'
+import { assertWriteFailure, causesOf, cleanTables, refusalOf, refusedAt } from './helpers/test-utils.js'
 import { createFileUploadApi } from './fixtures/api-configs.js'
 import { RestApiPayloadError, RestApiResourceError, RestApiValidationError } from '../lib/rest-api-errors.js'
 
+// SQLite on purpose: the subject is file detection and upload cleanup, not storage.
 const knex = knexLib({
   client: 'better-sqlite3',
   connection: {
@@ -75,6 +76,28 @@ describe('File handling cleanup', () => {
     assert.match(diagnostics[0][0], /^Registered file detector:/)
     assert.ok(JSON.stringify(diagnostics[0]).length < 10000)
     assert.ok(!JSON.stringify(diagnostics[0]).includes(detector.name))
+  })
+
+  it('refuses a detector without a name, detect() or parse()', () => {
+    const before = api.rest.fileDetectors.length
+    for (const detector of [undefined, { detect: () => false, parse: () => ({}) }, { name: 'x', parse: () => ({}) }, { name: 'x', detect: () => false }]) {
+      assert.throws(() => api.rest.registerFileDetector(detector), { message: 'File detector must have name, detect(), and parse() properties' })
+    }
+    assert.equal(api.rest.fileDetectors.length, before)
+  })
+
+  it("refuses a file over the field's '1mb' maxSize, read as 1024 * 1024 bytes", async () => {
+    detectorState.payload = { fields: { title: 'Large' }, files: { attachment: { ...createTestFile(), size: 1024 * 1024 + 1 } } }
+    await assert.rejects(api.resources.documents.post({
+      document: { data: { type: 'documents', attributes: {} } }, format: 'jsonapi'
+    }), error => {
+      refusedAt('attachment', { message: /^File too large for field 'attachment'$/ })(error)
+      assert.deepEqual(refusalOf(error, RestApiValidationError).details.violations.map(violation => violation.message), ['Maximum size is 1mb, got 1.0MB'])
+      return true
+    })
+    detectorState.payload = { fields: { title: 'Exact' }, files: { attachment: { ...createTestFile(), size: 1024 * 1024 } } }
+    const created = await api.resources.documents.post({ document: { data: { type: 'documents', attributes: {} } }, format: 'jsonapi' })
+    assert.equal(created.data.attributes.attachment, '/uploads/upload.png')
   })
 
   it('cleans detector temp files when MIME validation rejects an upload', async () => {
@@ -203,6 +226,7 @@ describe('File handling cleanup', () => {
 describe('File field settings', () => {
   const settingsKnex = knexLib({ client: 'better-sqlite3', connection: { filename: ':memory:' }, useNullAsDefault: true })
   const wildcardState = { payload: null }
+  const wildcardStorage = createTrackingStorage()
   let wildcardApi
 
   before(async () => {
@@ -211,7 +235,7 @@ describe('File field settings', () => {
       tableName: 'file_wildcard_documents',
       tablePrefix: 'file_wildcard',
       detectorState: wildcardState,
-      storage: createTrackingStorage(),
+      storage: wildcardStorage,
       fileAccepts: ['image/*'],
       fileMaxSize: 1024
     })
@@ -244,6 +268,49 @@ describe('File field settings', () => {
       }), { message: /accepts of file field 'attachment' in resource 'documents'/ })
     })
   }
+
+  const uploadTo = async (target, state, file) => {
+    state.payload = { fields: { title: 'Upload' }, files: { attachment: file } }
+    try {
+      return await target.resources.documents.post({ document: { data: { type: 'documents', attributes: {} } }, format: 'jsonapi' })
+    } finally { state.payload = null }
+  }
+
+  it('accepts any subtype of an image/* field and refuses a type that only shares its prefix', async () => {
+    wildcardStorage.uploaded = []
+    const created = await uploadTo(wildcardApi, wildcardState, createTestFile({ filename: 'photo.jpg', mimetype: 'image/jpeg' }))
+    assert.equal(created.data.attributes.attachment, '/uploads/photo.jpg')
+    assert.deepEqual(wildcardStorage.uploaded, ['/uploads/photo.jpg'])
+    await assert.rejects(uploadTo(wildcardApi, wildcardState, createTestFile({ filename: 'odd.png', mimetype: 'imagex/png' })), error => {
+      refusedAt('attachment', { message: /^Invalid file type for field 'attachment'$/ })(error)
+      assert.deepEqual(refusalOf(error, RestApiValidationError).details.violations.map(violation => violation.message), ['Expected image/*, got imagex/png'])
+      return true
+    })
+    assert.deepEqual(wildcardStorage.uploaded, ['/uploads/photo.jpg'])
+  })
+
+  it('refuses a file over a numeric maxSize with the limit and the size it got', async () => {
+    await assert.rejects(uploadTo(wildcardApi, wildcardState, { ...createTestFile(), size: 2048 }), error => {
+      refusedAt('attachment', { message: /^File too large for field 'attachment'$/ })(error)
+      assert.deepEqual(refusalOf(error, RestApiValidationError).details.violations.map(violation => violation.message), ['Maximum size is 1024, got 2.0KB'])
+      return true
+    })
+  })
+
+  it('refuses an upload to a file field that has no storage', async () => {
+    const state = { payload: null }
+    const unstored = await createFileUploadApi(settingsKnex, {
+      apiName: 'file-unstored-api',
+      tableName: 'file_unstored_documents',
+      tablePrefix: 'file_unstored',
+      detectorState: state,
+      fieldStorage: null
+    })
+    await assert.rejects(uploadTo(unstored, state, createTestFile()), error => {
+      assert.ok(causesOf(error).some(cause => cause.message === "No storage configured for file field 'attachment'"), `${error?.name}: ${error?.message}`)
+      return true
+    })
+  })
 
   it('answers a file without a MIME type with a validation error for a typed field', async () => {
     wildcardState.payload = {

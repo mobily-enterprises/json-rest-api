@@ -1,7 +1,7 @@
 import { after, before, beforeEach, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { createConformanceFixture } from './fixtures/conformance.js'
-import { createSchemaEnrichmentApi } from './fixtures/api-configs.js'
+import { createConformanceApi, createSchemaEnrichmentApi } from './fixtures/api-configs.js'
 import { createStorageAdapter } from '../plugins/core/lib/storage/storage-adapter.js'
 import { basicFiltersHook } from '../plugins/core/lib/querying/knex-query-helpers.js'
 import { storageMode } from './helpers/storage-mode.js'
@@ -114,27 +114,31 @@ if (!storageMode.isAnyApi()) {
     beforeEach(async () => { await fixture.reset(); calls.length = 0; restrictSort = false; warningFailure = undefined })
     after(async () => { await fixture?.close() })
 
-    it('reports duplicate hasOne matches without putting the parent identifier in diagnostics', async () => {
-      const group = (await fixture.api.resources.groups.post({
-        format: 'jsonapi', document: { data: { type: 'groups', id: '910001', attributes: { name: 'Group' } } }
-      })).data
-      const first = await fixture.seed('items', { name: 'First' }, { group: { data: { type: 'groups', id: group.id } } })
-      const second = await fixture.seed('items', { name: 'Second' }, { group: { data: { type: 'groups', id: group.id } } })
-      const result = await fixture.api.resources.groups.query({ format: 'jsonapi', queryParams: { include: ['firstItem'] } })
-      assert.equal(result.data.length, 1)
-      assert.ok([first.id, second.id].includes(result.data[0].relationships.firstItem.data.id))
-      const diagnostic = calls.find(([message]) => message.includes('Multiple records found for hasOne'))?.[1]
-      assert.deepEqual(diagnostic, {
-        method: 'query',
-        scopeName: 'groups',
-        phase: 'include',
-        backend: fixture.knex.client.config.client,
-        transactionOutcome: 'none',
-        includeName: 'firstItem',
-        foreignKey: 'groupId'
+    for (const writer of ['none', 'throw', 'reject']) {
+      it(`reports duplicate hasOne matches without putting the parent identifier in diagnostics with ${writer} warning writer`, async () => {
+        const group = (await fixture.api.resources.groups.post({
+          format: 'jsonapi', document: { data: { type: 'groups', id: '910001', attributes: { name: 'Group' } } }
+        })).data
+        const first = await fixture.seed('items', { name: 'First' }, { group: { data: { type: 'groups', id: group.id } } })
+        const second = await fixture.seed('items', { name: 'Second' }, { group: { data: { type: 'groups', id: group.id } } })
+        warningFailure = writer
+        const result = await fixture.api.resources.groups.query({ format: 'jsonapi', queryParams: { include: ['firstItem'] } })
+        assert.equal(result.data.length, 1)
+        // Several rows for a hasOne: the highest target id wins.
+        assert.equal(result.data[0].relationships.firstItem.data.id, second.id, first.id)
+        const diagnostic = calls.find(([message]) => message.includes('Multiple records found for hasOne'))?.[1]
+        assert.deepEqual(diagnostic, {
+          method: 'query',
+          scopeName: 'groups',
+          phase: 'include',
+          backend: fixture.knex.client.config.client,
+          transactionOutcome: 'none',
+          includeName: 'firstItem',
+          foreignKey: 'groupId'
+        })
+        assert.doesNotMatch(JSON.stringify(calls), /910001/)
       })
-      assert.doesNotMatch(JSON.stringify(calls), /910001/)
-    })
+    }
 
     for (const writer of ['none', 'throw', 'reject']) {
       it(`retains a skipped internal sort with ${writer} warning writer`, async () => {
@@ -156,3 +160,31 @@ if (!storageMode.isAnyApi()) {
     }
   })
 }
+
+// The rows are written highest id first, so a read that keeps the order rows come back in picks the other one.
+describe(`A hasOne with several matching rows (${storageMode.mode})`, () => {
+  let fixture
+  before(async () => {
+    fixture = await createConformanceFixture({
+      createApi: createConformanceApi,
+      apiOptions: { groupOptions: { relationships: { firstItem: { type: 'hasOne', target: 'items', foreignKey: 'groupId' } } } }
+    })
+  })
+  beforeEach(async () => { await fixture.reset() })
+  after(async () => { await fixture?.close() })
+
+  it('links the highest target id, with and without an include', async () => {
+    const group = await fixture.seed('groups', { name: 'Group' })
+    for (const id of ['2', '1']) {
+      await fixture.api.resources.items.post({
+        format: 'jsonapi',
+        document: { data: { type: 'items', id, attributes: { name: `Item ${id}` }, relationships: { group: { data: { type: 'groups', id: group.id } } } } }
+      })
+    }
+    const linked = await fixture.api.resources.groups.get({ id: group.id, format: 'jsonapi' })
+    assert.deepEqual(linked.data.relationships.firstItem.data, { type: 'items', id: '2' })
+    const included = await fixture.api.resources.groups.query({ format: 'jsonapi', queryParams: { include: ['firstItem'] } })
+    assert.deepEqual(included.data[0].relationships.firstItem.data, { type: 'items', id: '2' })
+    assert.deepEqual(included.included.map(record => record.id), ['2'])
+  })
+})

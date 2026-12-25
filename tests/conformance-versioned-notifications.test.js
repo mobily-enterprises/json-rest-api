@@ -97,7 +97,9 @@ for (const transport of ['websocket', 'polling']) {
         assert.deepEqual(await groups.getRelationship({ id: parent.id, relationshipName: 'members' }), membership)
         await mutate(parent.revision)
         await drainSocketEvents(socket)
-        assert.ok(events.length > 0, 'The accepted write must reach the subscribed client')
+        assert.deepEqual(events.map(({ type, resource, id }) => ({ type, resource, id })), [
+          { type: method === 'delete' ? 'resource.deleted' : 'resource.updated', resource: 'groups', id: String(parent.id) }
+        ], 'The accepted write must reach the subscribed client once')
       })
     }
   })

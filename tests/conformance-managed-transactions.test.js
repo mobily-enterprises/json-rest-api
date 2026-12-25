@@ -70,7 +70,7 @@ describe(`Managed transactions (${storageMode.mode})`, () => {
       const capture = query => queries.push(query.sql)
       fixture.knex.on('query', capture)
       try {
-        await assert.rejects(fixture.api.transaction(callback), error => assertWriteFailure(error, { type: RestApiValidationError, outcome: 'none' }))
+        await assert.rejects(fixture.api.transaction(callback), error => assertWriteFailure(error, { type: RestApiValidationError, outcome: 'none', message: 'transaction requires a callback', fields: ['callback'] }))
       } finally { fixture.knex.off('query', capture) }
       assert.deepEqual(queries, [])
     })
@@ -166,7 +166,7 @@ describe(`Managed transactions (${storageMode.mode})`, () => {
         await post(transaction, '99', 'first', context)
         if (read) await fixture.api.resources.items.get({ id: item.id, transaction }, context)
         else await post(transaction, '100', 'second', context)
-      }), error => assertWriteFailure(error, { type: RestApiValidationError, outcome: 'rolledBack' }))
+      }), error => assertWriteFailure(error, { type: RestApiValidationError, outcome: 'rolledBack', message: 'Context is still in use by a transaction; use a separate context for each operation', fields: ['context'] }))
       assert.deepEqual(trace.map(entry => entry.marker), ['first'])
       assert.equal(await fixture.count('items'), 1)
       trace = []
@@ -334,7 +334,7 @@ describe(`Managed transactions (${storageMode.mode})`, () => {
   it('rejects raw transaction participation without completing or writing to it', async () => {
     const transaction = await fixture.knex.transaction()
     try {
-      await assert.rejects(post(transaction, '99'), error => assertWriteFailure(error, { type: RestApiValidationError, outcome: 'none' }))
+      await assert.rejects(post(transaction, '99'), error => assertWriteFailure(error, { type: RestApiValidationError, outcome: 'none', message: 'transaction must be an active transaction from api.transaction; raw transactions and savepoints cannot own library writes', fields: ['transaction'] }))
       assert.equal(transaction.isCompleted(), false)
       assert.deepEqual(trace, [])
     } finally { await transaction.rollback() }
@@ -377,7 +377,7 @@ describe(`Managed transactions (${storageMode.mode})`, () => {
       await post(transaction, '99')
       const child = await transaction.transaction()
       try {
-        await assert.rejects(post(child, '100'), error => assertWriteFailure(error, { type: RestApiValidationError, outcome: 'none' }))
+        await assert.rejects(post(child, '100'), error => assertWriteFailure(error, { type: RestApiValidationError, outcome: 'none', message: 'transaction must be an active transaction from api.transaction; raw transactions and savepoints cannot own library writes', fields: ['transaction'] }))
         assert.equal(child.isCompleted(), false)
       } finally { await child.rollback() }
     }), error => assertWriteFailure(error, { type: RestApiValidationError, outcome: 'rolledBack' }))
@@ -406,7 +406,7 @@ describe(`Managed transactions (${storageMode.mode})`, () => {
       } finally { release.resolve() }
       const { error } = await outcome
       await pending.catch(() => {})
-      assertWriteFailure(error, { ...(reject ? { cause: primary } : { type: RestApiValidationError }), outcome: 'rolledBack' })
+      assertWriteFailure(error, { ...(reject ? { cause: primary } : { type: RestApiValidationError, message: 'Await every library operation before returning from the transaction callback', fields: ['callback'] }), outcome: 'rolledBack' })
       assert.equal(await fixture.count('items'), 1)
       assert.deepEqual(trace.map(entry => entry.hook), ['afterRollback'])
     })
@@ -417,7 +417,7 @@ describe(`Managed transactions (${storageMode.mode})`, () => {
       await assert.rejects(fixture.api.transaction(async transaction => {
         await post(transaction, '99')
         await transaction[completion]()
-      }), error => assertWriteFailure(error, { type: RestApiValidationError, outcome: 'unknown' }))
+      }), error => assertWriteFailure(error, { type: RestApiValidationError, outcome: 'unknown', message: 'Transaction was completed outside its owner', fields: ['transaction'] }))
       assert.equal(await fixture.count('items'), completion === 'commit' ? 2 : 1)
       assert.deepEqual(trace, [])
     })

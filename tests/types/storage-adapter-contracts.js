@@ -38,31 +38,31 @@ export function checkStorageAdapterContracts (knex) {
   getCanonicalFieldValue(null, {}, 'id')
   createSelectTranslator(null)
 
-  // @ts-expect-error A logical column name is a string.
+  // @ts-expect-error TS2345 A logical column name is a string.
   adapter.translateColumn(42)
-  // @ts-expect-error Table aliases must be identifier strings.
+  // @ts-expect-error TS2322 Table aliases must be identifier strings.
   adapter.buildBaseQuery({ tableAlias: 42 })
-  // @ts-expect-error The existing adapter has no generic query-execution method.
+  // @ts-expect-error TS2339 The existing adapter has no generic query-execution method.
   adapter.runQuery({})
-  // @ts-expect-error Transactions must be resolved database handles.
+  // @ts-expect-error TS2740 Transactions must be resolved database handles.
   adapter.buildBaseQuery({ transaction: Promise.resolve(knex) })
-  // @ts-expect-error A commit function alone is not a database handle.
+  // @ts-expect-error TS2353 A commit function alone is not a database handle.
   adapter.buildBaseQuery({ transaction: { commit: () => Promise.resolve() } })
-  // @ts-expect-error Transaction ownership is not a buildBaseQuery option.
+  // @ts-expect-error TS2353 Transaction ownership is not a buildBaseQuery option.
   adapter.buildBaseQuery({ commit: true })
-  // @ts-expect-error Selections use arrays or alias maps; a bare string is not handled here.
+  // @ts-expect-error TS2345 Selections use arrays or alias maps; a bare string is not handled here.
   adapter.selectColumns(query, 'title')
-  // @ts-expect-error Stored attributes are a field/value object.
+  // @ts-expect-error TS2345 Stored attributes are a field/value object.
   adapter.toStorageRow(['title'])
-  // @ts-expect-error Driver/serializer values require narrowing before string operations.
+  // @ts-expect-error TS2571 Driver/serializer values require narrowing before string operations.
   adapter.getFieldValue(row, 'title').trim()
-  // @ts-expect-error A column translator cannot return a number.
+  // @ts-expect-error TS2322 A column translator cannot return a number.
   const invalidAdapter = /** @satisfies {StorageAdapter} */ ({ ...adapter, translateColumn: () => 42 })
-  // @ts-expect-error Schema fields must carry definitions.
+  // @ts-expect-error TS2322 Schema fields must carry definitions.
   createStorageAdapter({ knex, schemaInfo: { tableName: 'books', schemaStructure: { title: 'string' } } })
-  // @ts-expect-error Canonical descriptors must identify both physical tenant and resource.
+  // @ts-expect-error TS2739 Canonical descriptors must identify both physical tenant and resource.
   createStorageAdapter({ knex, schemaInfo: { ...schemaInfo, descriptor: { canonical: { tableName: 'records', tenantColumn: 'tenant_id', resourceColumn: 'resource' } } } })
-  // @ts-expect-error The adapter never exposes transaction completion.
+  // @ts-expect-error TS2339 The adapter never exposes transaction completion.
   adapter.commit()
 
   return { query, row, logicalTitle, canonicalAttributes, invalidAdapter }

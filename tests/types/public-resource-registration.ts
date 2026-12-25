@@ -30,25 +30,25 @@ const wire: JsonApiDocument<JsonApiResource<{ title: string }, 'books'>> = await
 const minimal: ResourceIdentifier<'books'> = await books.patch({ id, data: { title: 'Updated' }, returning: 'minimal' })
 const none: void = await books.post({ data: { title: 'Silent' }, returning: 'none' })
 
-// @ts-expect-error Literal schema value types reach the returned resource.
+// @ts-expect-error TS2322 Literal schema value types reach the returned resource.
 await books.patch({ id, data: { pages: 'long' } })
-// @ts-expect-error Unknown writable fields are rejected.
+// @ts-expect-error TS2561 Unknown writable fields are rejected.
 await books.patch({ id, data: { titel: 'Typo' } })
-// @ts-expect-error Declared enum values remain literal.
+// @ts-expect-error TS2322 Declared enum values remain literal.
 await books.patch({ id, data: { state: 'deleted' } })
-// @ts-expect-error Computed attributes are not writable inputs.
+// @ts-expect-error TS2353 Computed attributes are not writable inputs.
 await books.patch({ id, data: { summary: 'Forged' } })
-// @ts-expect-error Hidden fields are not promised in returned records.
+// @ts-expect-error TS2339 Hidden fields are not promised in returned records.
 result.secret
-// @ts-expect-error Fields can be omitted by projection or permissions.
+// @ts-expect-error TS2322 Fields can be omitted by projection or permissions.
 const requiredTitle: string = result.title
-// @ts-expect-error The registered resource name selects document type.
+// @ts-expect-error TS2322 The registered resource name selects document type.
 await books.post({ document: { data: { type: 'authors', attributes: { title: 'Dune' } } } })
-// @ts-expect-error Resource option spelling is checked.
+// @ts-expect-error TS2769 Resource option spelling is checked.
 await api.addResource('invalidOptions', { schema: {}, sortableField: ['title'] })
-// @ts-expect-error Invalid schema type names fail both registration overloads.
+// @ts-expect-error TS2769 Invalid schema type names fail both registration overloads.
 await api.addResource('invalidSchema', { schema: { title: { type: 'strnig' } } })
-// @ts-expect-error Misspelled optional field settings must not silently enter inferred schemas.
+// @ts-expect-error TS2769 Misspelled optional field settings must not silently enter inferred schemas.
 await api.addResource('invalidFieldOption', { schema: { title: { type: 'string', requird: true } } })
 
 // AnyAPI unique fields take scope, case folding and a put-away field.
@@ -60,7 +60,7 @@ await api.addResource('contacts', {
     code: { type: 'string', unique: true }
   }
 })
-// @ts-expect-error Unique options are spelled exactly.
+// @ts-expect-error TS2769 Unique options are spelled exactly.
 await api.addResource('invalidUnique', { schema: { email: { type: 'email', unique: { ignorecase: true } } } })
 
 const configured = await api.addResource('configured', {
@@ -71,7 +71,7 @@ const configuredWrite: JsonApiDocument<ResourceIdentifier<'configured'>> = await
 const configuredRead: JsonApiDocument<JsonApiResource<{ title: string | null }, 'configured'>> = await configured.get({ id })
 const plainOverride = await configured.get({ id, format: 'plain' })
 const overrideTitle: string | null | undefined = plainOverride.title
-// @ts-expect-error An optional stored column without NOT NULL may contain SQL null.
+// @ts-expect-error TS2322 An optional stored column without NOT NULL may contain SQL null.
 const nonNullOptionalTitle: string | undefined = plainOverride.title
 
 const customId = await api.addResource('customId', {
@@ -81,14 +81,14 @@ const customId = await api.addResource('customId', {
 await customId.post({ data: { id: 12, title: 'Logical ID' } })
 const customIdResult = await customId.get({ id: 12 })
 const publicId: string = customIdResult.id
-// @ts-expect-error Physical ID backing fields are not writable application attributes.
+// @ts-expect-error TS2353 Physical ID backing fields are not writable application attributes.
 await customId.post({ data: { bookId: 12 } })
-// @ts-expect-error Public output has id rather than the physical ID column.
+// @ts-expect-error TS2339 Public output has id rather than the physical ID column.
 customIdResult.bookId
 
 declare const dynamicIdProperty: string
 const dynamicIdResource = await api.addResource('dynamicId', { idProperty: dynamicIdProperty, schema: { title: { type: 'string' } } })
-// @ts-expect-error Unknown physical ID names need an explicit model, not an empty inferred write type.
+// @ts-expect-error TS18046 Unknown physical ID names need an explicit model, not an empty inferred write type.
 await dynamicIdResource.post({ data: { unexpected: true } })
 
 const schema = { title: { type: 'string' }, pages: { type: 'number' } } as const satisfies ResourceSchema
@@ -108,9 +108,9 @@ const customResult: JsonApiDocument<JsonApiResource<CustomBook, 'custom'>> = awa
   auth: { userId: 'u1' }, cache: new Map()
 })
 const sameRegistry: CustomBooks = typed.resources.custom
-// @ts-expect-error Explicit resource registries remain closed to undeclared names.
+// @ts-expect-error TS2769 Explicit resource registries remain closed to undeclared names.
 await typed.addResource('undeclared', { schema })
-// @ts-expect-error Explicit custom context requirements survive registration.
+// @ts-expect-error TS2345 Explicit custom context requirements survive registration.
 await custom.get({ id }, {})
 
 // Plugin-specific options use an explicit intersection rather than weakening all options.
@@ -119,7 +119,7 @@ await api.addResource('pluginConfigured', pluginOptions)
 
 const customMethods = await api.addResource('customMethods', { schema, methods: { post: () => 'custom' } })
 const dynamic: RuntimeResource = customMethods
-// @ts-expect-error An overridden method is not falsely advertised as built-in CRUD.
+// @ts-expect-error TS18046 An overridden method is not falsely advertised as built-in CRUD.
 await customMethods.post({ data: { title: 'New' } })
 
 void [title, pages, summary, wire, minimal, none, requiredTitle, configuredWrite, configuredRead,

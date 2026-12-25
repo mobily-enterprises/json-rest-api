@@ -1,5 +1,6 @@
 import { after, before, beforeEach, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
+import { once } from 'node:events'
 import express from 'express'
 import fastify from 'fastify'
 import { createIdConformanceApi } from './fixtures/api-configs.js'
@@ -51,6 +52,16 @@ const missingReverseMetadata = (relationshipName, missing) => error => {
   return true
 }
 
+// The rows a get or query returned, in either format.
+const rowsOf = (result, method, format) => method === 'query' ? result.data : [format === 'plain' ? result : result.data]
+// The IDs a row links through a to-many relationship, in either format.
+const linkedIds = (row, relationshipName, format) => (format === 'plain' ? row[relationshipName] : row.relationships[relationshipName].data).map(child => child.id)
+// The subject a row links, in either format.
+const subjectOf = (rows, id, format) => {
+  const row = rows.find(current => current.id === id)
+  return format === 'plain' ? row.subject?.id : row.relationships.subject.data
+}
+
 describe(`Stored relationship metadata (${storageMode.mode})`, () => {
   let fixture, records, corruptWrite, corruptions
   before(async () => {
@@ -90,7 +101,8 @@ describe(`Stored relationship metadata (${storageMode.mode})`, () => {
             definition[field] = original
             if (published) published[field] = originalPublished
           }
-          assert.ok(await fixture.api.resources.groups[method]({ id: records.group.id, format, queryParams: { include: [relationshipName] } }))
+          const restored = await fixture.api.resources.groups[method]({ id: records.group.id, format, queryParams: { include: [relationshipName] } })
+          assert.deepEqual(rowsOf(restored, method, format).map(row => linkedIds(row, relationshipName, format)), [[records.item.id]])
         })
       }
 
@@ -103,7 +115,8 @@ describe(`Stored relationship metadata (${storageMode.mode})`, () => {
             }), assertStoredTypeError, `stored type: ${JSON.stringify(type)}`)
           }
           await setSubject(fixture, records.item.id, 'groups', records.group.id)
-          assert.ok(await fixture.api.resources.items[method]({ id: records.item.id, format, queryParams: { include: ['subject'] } }))
+          const restored = await fixture.api.resources.items[method]({ id: records.item.id, format, queryParams: { include: ['subject'] } })
+          assert.deepEqual(subjectOf(rowsOf(restored, method, format), records.item.id, format), format === 'plain' ? records.group.id : { type: 'groups', id: records.group.id })
         })
       }
 
@@ -187,7 +200,7 @@ describe(`Stored relationship metadata (${storageMode.mode})`, () => {
           assert.ok(calls >= index)
         }
       } finally { Object.defineProperty(relationships, 'subject', definition) }
-      assert.ok(await read())
+      assert.deepEqual(subjectOf(rowsOf(await read(), method, 'jsonapi'), records.item.id, 'jsonapi'), { type: 'groups', id: records.group.id })
     })
   }
 })
@@ -199,9 +212,8 @@ for (const connector of ['express', 'fastify']) {
       app = connector === 'express' ? express() : fastify()
       fixture = await createConformanceFixture({ createApi: createIdConformanceApi, tables, apiOptions: { app, connector } })
       if (connector === 'express') {
-        server = await new Promise(resolve => {
-          const listening = app.listen(0, '127.0.0.1', () => resolve(listening))
-        })
+        server = app.listen(0, '127.0.0.1')
+        await once(server, 'listening')
         baseUrl = `http://127.0.0.1:${server.address().port}`
       } else baseUrl = await app.listen({ host: '127.0.0.1', port: 0 })
     })

@@ -127,6 +127,9 @@ describe(`Write read-back costs (${storageMode.mode})`, () => {
       outcomes[name].storedTitles = stored.data.map(task => task.title).filter(title => !/^Task \d+$|^Observed$/.test(title)).sort()
     }
     assert.ok(outcomes.plain.hiddenProject.error, JSON.stringify(outcomes.plain))
+    // A project the viewer cannot see is refused as one that does not exist.
+    assert.deepEqual(outcomes.plain.hiddenProject.error.slice(0, 2), ['REST_API_RESOURCE', 'not_found'], JSON.stringify(outcomes.plain))
+    assert.equal(outcomes.plain.hiddenProject.error[2], `Cannot create relationship to non-existent policy_projects with id ${fixtures.plain.projects.b.id}`)
     assert.equal(outcomes.plain.allowedFull.attributes.title, 'Allowed')
     assert.deepEqual(outcomes.plain, outcomes.observed)
   })

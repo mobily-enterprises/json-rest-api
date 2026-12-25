@@ -50,15 +50,30 @@ npm run verify
 ```
 
 This runs checked JavaScript/types, packed public declarations and imports,
-query budgets, both complete SQLite storage suites, Express 4 checks, lint and
-the documentation build. A storage-specific test may be skipped in one mode
-and executed in the other; inspect both results before calling it untested.
+query budgets, the complete SQLite suite and its storage-dependent files again
+with AnyAPI storage, Express 4 checks, lint and the documentation build. It runs
+every part even after one fails, then names each failed part. A storage-specific
+test may be skipped in one mode and executed in the other; inspect both results
+before calling it untested.
+
+`npm test`, `npm run test:anyapi` and the other Node test scripts take test files
+(`npm test -- tests/cors.test.js` runs that file alone) and add `--list` to print
+the files a run would take. `scripts/test-config.js` holds each part's files, the
+per-test time limit and its written exceptions, and the concurrency: each test
+has 30 seconds (a test that needs more carries a written exception with its measured
+time), each storage-mode run of the SQLite parts 10 minutes, and files run side by side
+within `V64_TEST_CONCURRENCY`, otherwise half the CPUs.
 
 `npm run test:clean-package` installs the actual tarball in a fresh temporary
 consumer and checks optional dependencies plus ordinary/canonical CRUD.
-The `test:*guide`, `test:quickstart`, `test:api-reference` and `test:server-examples`
-commands execute maintained documentation examples. CI's `examples` job runs all of them on every
-push and pull request; run them locally when a change touches what they show.
+`test:api-reference`, `test:quickstart`, `test:setup-guide`, `test:relationship-guides`,
+`test:tutorial-guides`, `test:server-examples`, `test:migration-guide`,
+`test:migration-guide:package`, `test:socket-guide` and `test:file-guide` execute
+maintained documentation examples on SQLite; `npm run test:doc-examples` runs all of
+them side by side and names each one that failed. CI's `examples` job runs it on every
+push and pull request; `npm run verify` runs none of them, so run it when a change
+touches what the examples show. The native variants `test:tutorial-guides:databases` and
+`test:migration-guide:databases` run only when launched, and need the native database setup.
 `npm run test:migration-guide:package` executes the migration guide's selected
 examples against an extracted tarball and reports its hash. It reuses local test
 dependencies; the separate clean-package check verifies fresh installation.
@@ -90,8 +105,9 @@ runtime metadata lookups are enforced. SQL attribution failures fail the run.
 To save one JSON report directly:
 
 ```sh
-node scripts/stress-resources.js > /tmp/json-rest-api-stress-knex.json
-JSON_REST_API_STORAGE=anyapi node scripts/stress-resources.js > /tmp/json-rest-api-stress-anyapi.json
+out=$(mktemp -d)
+node scripts/stress-resources.js > "$out/knex.json"
+JSON_REST_API_STORAGE=anyapi node scripts/stress-resources.js > "$out/anyapi.json"
 ```
 
 Store reports outside the tracked source tree. The report includes configuration,
@@ -117,7 +133,8 @@ SQLite writers. Writes are sequential on every backend.
 For a longer bounded run with explicit retained-heap sampling:
 
 ```sh
-JSON_REST_API_STRESS_BATCHES=10 node --expose-gc scripts/stress-resources.js > /tmp/json-rest-api-stress-soak.json
+out=$(mktemp -d)
+JSON_REST_API_STRESS_BATCHES=10 node --expose-gc scripts/stress-resources.js > "$out/soak.json"
 ```
 
 Without `--expose-gc`, memory samples describe ordinary heap/RSS fluctuations.
@@ -170,13 +187,18 @@ rechecking a backend-specific failure:
 JSON_REST_API_RUNNER_STORAGE=anyapi npm run test:databases:pg
 ```
 
-Test files run side by side, each in databases of its own: by default as many as
-half the machine's CPUs, and at least two. `JSON_REST_API_TEST_CONCURRENCY` sets
-the number; Redis files always run one at a time.
+Test files run side by side, each in databases of its own, within the machine's
+test budget: `V64_TEST_CONCURRENCY` where the host sets it, otherwise half the
+CPUs, at least one. The Redis files share one Redis server, so each passes its
+own adapter `key` (its file name) and receives only its own broadcasts. `--list`
+prints how many files run side by side.
 
-A complete backend/storage selection has a 30-minute limit; explicitly selected
-test files retain a 15-minute limit. Both limits terminate the owned process group
-and dispose of the database. They do not retry tests or relax assertions.
+Each test has a 30-second limit, and each backend/storage run a 15-minute one; a
+test that needs longer carries a written exception with its measured time
+(`git grep -n "Time-limit exception"`). The runner runs every backend and storage
+mode even after one fails, names each failed one, and prints each run's slowest
+tests. Its limits terminate the owned process group and dispose of the database.
+They do not retry tests or relax assertions.
 
 See [backend capabilities](GUIDE/30-backend-capabilities.md) for supported semantics.
 The CI workflow documents its disposable binary setup and database matrix: PostgreSQL 16,

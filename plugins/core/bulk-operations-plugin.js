@@ -81,7 +81,7 @@ export const BulkOperationsPlugin = {
         handler: async ({ context, body, queryString }) => {
           const ids = bodyRows(body, queryString).map((identifier, index) => {
             if (identifier?.type !== scopeName || identifier.id === undefined || identifier.id === null) {
-              throw new RestApiValidationError(`data[${index}] must be a resource identifier { type: '${scopeName}', id }`, { fields: [`data[${index}]`] })
+              throw new RestApiValidationError(`data[${index}] must be a resource identifier { type: '${scopeName}', id }`, { fields: [`data.${index}`] })
             }
             return identifier.id
           })

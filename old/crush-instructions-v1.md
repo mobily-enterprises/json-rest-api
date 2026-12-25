@@ -1,3 +1,5 @@
+> Historical record, superseded: its commands, counts, paths, test evidence and API names describe 2026-09 work, not the current project, and its relative links may point at pre-archive paths. Do not follow it; see `old/README.md`, and [tests/README.md](../tests/README.md) for how the current suite runs.
+
 # CRUSH.md - JSON REST API Development Guide
 
 ## Development Commands

@@ -305,7 +305,8 @@ export const loadHasOne = async (scope, deps) => {
     db: knex,
     tableName: targetTable
   })
-  query = scopedQueryState.query
+  // Ordered by target id, so the last row kept for a parent (below) is the highest on every plan.
+  query = scopedQueryState.query.orderBy(`${targetTable}.${storageAdapter.getIdColumn()}`)
 
   const relatedRecords = await query
   await loadRelationshipMetadata(scopes, relatedRecords, targetScope)

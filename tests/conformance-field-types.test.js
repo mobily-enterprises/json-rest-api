@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { createConformanceFixture } from './fixtures/conformance.js'
 import { createFieldTypesApi, seedStorageAdapterRecords } from './fixtures/api-configs.js'
 import { storageMode } from './helpers/storage-mode.js'
+import { cleanTables } from './helpers/test-utils.js'
 import { createTestDatabase, databaseClient } from './helpers/test-database.js'
 import { RestApiValidationError } from '../lib/rest-api-errors.js'
 
@@ -45,6 +46,16 @@ describe(`Field types and retired fields (${storageMode.mode})`, () => {
     assert.deepEqual(await names({ token }), ['Ann'])
     // Partial matches search fragments, which are not addresses.
     assert.deepEqual(await names({ emailContains: 'example' }), ['Ann'])
+  })
+
+  it('stores a number field as the double the number is, on every database', async () => {
+    // Past a float(8,2) column's range, with more digits than single precision keeps, and below its 2 decimals.
+    const values = [1234567.891, 0.001, -98765432.125]
+    for (const score of values) {
+      const created = await post({ name: 'Ann', score })
+      assert.equal(created.data.attributes.score, score)
+      assert.equal((await contacts().get({ id: created.data.id })).data.attributes.score, score)
+    }
   })
 
   it('rejects malformed emails and uuids on writes and equality filters', async () => {
@@ -91,6 +102,23 @@ describe(`Field types and retired fields (${storageMode.mode})`, () => {
     await assert.rejects(register({ ownerId: { type: 'id', belongsTo: 'contacts', as: 'owner', retired: true } }), /'ownerId'.*cannot be retired/)
     await assert.rejects(register({ extra: { type: 'string', retired: 'yes' } }), /non-boolean retired option/)
   })
+
+  it('leaves the format out of the JSON Schema of a partial-match search field', () => {
+    const exported = contacts().vars.schemaInfo.searchSchemaInstance.toJsonSchema()
+    const properties = exported.properties ?? exported
+    assert.equal(properties.emailContains.type, 'string')
+    assert.equal(Object.hasOwn(properties.emailContains, 'format'), false, JSON.stringify(properties.emailContains))
+    assert.equal(Object.hasOwn(properties.emailContains, 'pattern'), false, JSON.stringify(properties.emailContains))
+  })
+
+  it('keeps the spaces of an email or uuid declared noTrim, so a padded value is refused', async () => {
+    const api = await register({ strict: { type: 'email', noTrim: true, nullable: true }, strictToken: { type: 'uuid', noTrim: true, nullable: true } })
+    const create = attributes => api.resources.contacts.post({ document: { data: { type: 'contacts', attributes: { name: 'Ann', ...attributes } } } })
+    await rejectsWith(create({ strict: ' ann@example.com ' }), null, /validation failed/i)
+    await rejectsWith(create({ strictToken: ` ${token}` }), null, /validation failed/i)
+    const created = await create({ strict: 'ann@example.com', strictToken: token, email: ' ann@example.com ' })
+    assert.deepEqual([created.data.attributes.strict, created.data.attributes.strictToken, created.data.attributes.email], ['ann@example.com', token, 'ann@example.com'])
+  })
 })
 
 // Applications' migrations give money fields BIGINT columns, which PostgreSQL
@@ -110,6 +138,8 @@ describe(`Integer fields over BIGINT columns (${storageMode.mode})`, { skip: sto
     }
   })
   after(async () => { try { await database?.close() } finally { if (database) storageMode.clearRegistry(database.knex) } })
+  // The first test asserts the whole collection, so each test starts from an empty table.
+  beforeEach(async () => { await cleanTables(database.knex, ['field_type_contacts']) })
 
   it('reads safe values as numbers through postMany, get, query and patch, and longer ones as strings', async () => {
     const created = await contacts.postMany({ format: 'plain', returning: 'full', data: [{ name: 'Ann', total_minor: 4400 }, { name: 'Bob', total_minor: -1 }] })

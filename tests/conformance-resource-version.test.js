@@ -61,6 +61,10 @@ describe(`Atomic resource revision storage (${storageMode.mode})`, () => {
     assert.equal(succeeded.length, 1)
     assert.equal(failed.length, 1)
     const error = failed[0].reason
+    // On SQLite (busy_timeout 0) the loser may write while the winner holds the
+    // write lock and fail with SQLITE_BUSY instead; the conflict refusal of this
+    // concurrent case is proved on the native drivers (npm run test:databases:proven),
+    // and on SQLite by the sequential stale-revision test in this file.
     const sqliteBusy = fixture.knex.client.config.client === 'better-sqlite3' && /^SQLITE_BUSY/.test(error.code)
     assert.ok(sqliteBusy || (error instanceof RestApiResourceError && error.subtype === 'conflict'))
     assert.equal(await read(), succeeded[0].value)

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
-import { JsonRestApi, RestApiPlugin, RestApiKnexPlugin, RestApiAnyapiKnexPlugin } from '../index.js'
+import { JsonRestApi, RestApiPlugin, RestApiKnexPlugin, RestApiAnyapiKnexPlugin, createSystemContext } from '../index.js'
 import { createTestDatabase, databaseClient } from '../tests/helpers/test-database.js'
 import { storageMode } from '../tests/helpers/storage-mode.js'
 import { ensureAnyApiSchema } from '../plugins/core/lib/anyapi/schema-utils.js'
@@ -77,6 +77,43 @@ for (const mode of modes) {
     await assert.rejects(run(managedCode))
     assert.equal((await api.resources.books.get({ id: '42' })).title, 'Before failed unit')
     console.log(`Migration guide after-snippets passed: ${mode} / ${databaseClient}`)
+  } finally { await database.close() }
+}
+
+// The v3 guide's After blocks: many-row patch, batch hook registration and a system-context query.
+const v3Source = await readFile(new URL('../docs/GUIDE/35-migrating-to-v3.md', import.meta.url), 'utf8')
+const v3Blocks = [...v3Source.matchAll(/```js\n([\s\S]*?)\n```/g)].map(match => after(match[1]))
+assert.equal(v3Blocks.length, 3, 'The v3 guide keeps its three Before/After examples: patchMany, batch hooks, createSystemContext')
+for (const mode of modes) {
+  const database = await createTestDatabase()
+  const knex = database.knex
+  try {
+    const api = new JsonRestApi({ name: `migration-guide-v3-${mode}` })
+    await api.use(RestApiPlugin)
+    if (mode === 'anyapi') {
+      await ensureAnyApiSchema(knex)
+      await api.use(RestApiAnyapiKnexPlugin, { knex, tenantId: 'migration-guide-v3' })
+    } else await api.use(RestApiKnexPlugin, { knex })
+    await api.addResource('books', { schema: { title: { type: 'string', required: true } } })
+    await api.addResource('entries', { schema: { note: { type: 'string', required: true } } })
+    await api.resources.books.createKnexTable()
+    await api.resources.entries.createKnexTable()
+    const first = await api.resources.books.post({ data: { title: 'First' } })
+    const second = await api.resources.books.post({ data: { title: 'Second' } })
+    const audited = { one: [], many: [] }
+    const run = (code, names = [], values = []) => new AsyncFunction('api', ...names, code)(api, ...values)
+    const rows = [{ id: first.id, title: 'First, patched' }, { id: second.id, title: 'Second, patched' }]
+    await run(v3Blocks[0], ['rows'], [rows])
+    assert.deepEqual((await api.resources.books.query({})).data.map(book => book.title).sort(), ['First, patched', 'Second, patched'])
+    await run(v3Blocks[1], ['auditOne', 'auditMany'], [() => { audited.one.push('post') }, ids => { audited.many.push(...ids) }])
+    await api.resources.books.post({ data: { title: 'Single' } })
+    await api.resources.books.postMany({ data: [{ title: 'Many A' }, { title: 'Many B' }] })
+    assert.deepEqual(audited.one, ['post'])
+    assert.equal(audited.many.length, 2)
+    await api.resources.entries.post({ data: { note: 'Monthly' } })
+    const report = await run(`return ${v3Blocks[2].replace(/^await /, '')}`, ['createSystemContext'], [createSystemContext])
+    assert.deepEqual(report.data.map(entry => entry.note), ['Monthly'])
+    console.log(`Migration guide v3 after-snippets passed: ${mode} / ${databaseClient}`)
   } finally { await database.close() }
 }
 

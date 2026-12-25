@@ -4,6 +4,7 @@ import { createConformanceFixture } from './fixtures/conformance.js'
 import { createSchemaEnrichmentApi } from './fixtures/api-configs.js'
 import { createJsonApiDocument } from './helpers/test-utils.js'
 import { storageMode } from './helpers/storage-mode.js'
+import { useRefusalDatabase } from './helpers/test-database.js'
 import { RestApiValidationError } from '../lib/rest-api-errors.js'
 import { parseJsonApiQuery } from '../plugins/core/lib/querying-writing/connectors-query-parser.js'
 
@@ -160,6 +161,9 @@ describe(`Custom scalar serialization (${storageMode.mode})`, () => {
       for (const filters of [{ coded: 'original' }, { codes: ['original'] }]) {
         await assert.rejects(items.query({ queryParams: { filters } }), /storage\.serialize.*synchronous/)
       }
+      // A rejected serializer promise the product left unowned is reported as an
+      // unhandled rejection after the microtask queue drains; this turn lets that
+      // happen while this test still runs, so it fails here.
       await new Promise(resolve => setImmediate(resolve))
     })
   }
@@ -189,39 +193,35 @@ describe(`Custom scalar serialization (${storageMode.mode})`, () => {
   }
 })
 
-for (const origin of ['authored', 'enriched']) {
-  for (const field of ['id', 'recordId', 'ownerId', 'subjectId', 'subjectType']) {
-    it(`rejects ${origin} serialization on identity field ${field} (${storageMode.mode})`, async () => {
-      const fields = {
-        id: { type: 'id' },
-        recordId: { type: 'id', nullable: true },
-        ownerId: { type: 'id', nullable: true, belongsTo: 'items', as: 'owner' },
-        subjectId: { type: 'id', nullable: true },
-        subjectType: { type: 'string', nullable: true }
-      }
-      const serializer = { serialize: value => value }
-      if (origin === 'authored') fields[field].storage = serializer
-      let fixture
-      try {
-        await assert.rejects(async () => {
-          fixture = await createConformanceFixture({
-            createApi: createSchemaEnrichmentApi,
-            tables,
-            apiOptions: {
-              fields,
-              resourceOptions: {
-                ...(field === 'recordId' ? { idProperty: 'recordId' } : {}),
-                relationships: { subject: { belongsToPolymorphic: { types: ['items'], typeField: 'subjectType', idField: 'subjectId' } } }
-              },
-              ...(origin === 'enriched'
-                ? {
-                    hooks: { 'schema:enrich': { functionName: 'unsupported-identity-serializer', handler: ({ context }) => { context.fields[field].storage = serializer } } }
-                  }
-                : {})
-            }
-          })
-        }, /storage\.serialize.*identity|identity.*storage\.serialize/)
-      } finally { await fixture?.close() }
-    })
+describe(`Identity field serialization (${storageMode.mode})`, () => {
+  // Each declaration fails while its schema compiles, before its table is
+  // created, so one database serves every case.
+  const database = useRefusalDatabase()
+  for (const origin of ['authored', 'enriched']) {
+    for (const field of ['id', 'recordId', 'ownerId', 'subjectId', 'subjectType']) {
+      it(`rejects ${origin} serialization on identity field ${field} (${storageMode.mode})`, async () => {
+        const fields = {
+          id: { type: 'id' },
+          recordId: { type: 'id', nullable: true },
+          ownerId: { type: 'id', nullable: true, belongsTo: 'items', as: 'owner' },
+          subjectId: { type: 'id', nullable: true },
+          subjectType: { type: 'string', nullable: true }
+        }
+        const serializer = { serialize: value => value }
+        if (origin === 'authored') fields[field].storage = serializer
+        await assert.rejects(createSchemaEnrichmentApi(database.knex, {
+          fields,
+          resourceOptions: {
+            ...(field === 'recordId' ? { idProperty: 'recordId' } : {}),
+            relationships: { subject: { belongsToPolymorphic: { types: ['items'], typeField: 'subjectType', idField: 'subjectId' } } }
+          },
+          ...(origin === 'enriched'
+            ? {
+                hooks: { 'schema:enrich': { functionName: 'unsupported-identity-serializer', handler: ({ context }) => { context.fields[field].storage = serializer } } }
+              }
+            : {})
+        }), /storage\.serialize.*identity|identity.*storage\.serialize/)
+      })
+    }
   }
-}
+})

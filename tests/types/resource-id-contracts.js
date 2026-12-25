@@ -22,20 +22,20 @@ export function checkResourceIdContracts (input) {
   normalizeRelationshipIdentifiers([{ type: 'books', id: input }], { api })
   resolveResourceIdNormalizer({ vars: { normalizeId: () => undefined } })(input)
 
-  // @ts-expect-error An optional normalized ID must be narrowed before use.
+  // @ts-expect-error TS2531 An optional normalized ID must be narrowed before use.
   defaultNormalizeResourceId(input).toUpperCase()
-  // @ts-expect-error Normalizers are synchronous.
+  // @ts-expect-error TS2322 Normalizers are synchronous.
   normalizeResourceId(input, { scopeOptions: { normalizeId: async () => '42' } })
-  // @ts-expect-error A normalizer must return an ID scalar or absence, not an object.
+  // @ts-expect-error TS2322 A normalizer must return an ID scalar or absence, not an object.
   resolveResourceIdNormalizer({ vars: { normalizeId: () => ({ id: '42' }) } })
-  // @ts-expect-error A callback must accept unvalidated input, not only strings.
+  // @ts-expect-error TS2322 A callback must accept unvalidated input, not only strings.
   normalizeResourceId(input, { vars: { normalizeId: (/** @type {string} */ value) => value.trim() } })
-  // @ts-expect-error Resource lookup names must be strings.
+  // @ts-expect-error TS2345 Resource lookup names must be strings.
   requireReferencedResourceId(42, input, { api })
-  // @ts-expect-error Scope metadata cannot supply a non-callable normalizer.
+  // @ts-expect-error TS2322 Scope metadata cannot supply a non-callable normalizer.
   requireExistingResourceId(input, { scopeOptions: { normalizeId: true } })
-  // @ts-expect-error Relationship normalization does not validate the document shape.
+  // @ts-expect-error TS2571 Relationship normalization does not validate the document shape.
   normalizeRelationshipIdentifiers(input, { api }).id.toString()
-  // @ts-expect-error Referenced resource configuration uses the same normalizer contract.
+  // @ts-expect-error TS2322 Referenced resource configuration uses the same normalizer contract.
   requireReferencedResourceId('books', input, { api: { resources: { books: { vars: { normalizeId: () => false } } } } })
 }

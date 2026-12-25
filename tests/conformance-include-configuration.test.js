@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { createConformanceFixture } from './fixtures/conformance.js'
 import { createSchemaEnrichmentApi, seedStorageAdapterRecords } from './fixtures/api-configs.js'
 import { storageMode } from './helpers/storage-mode.js'
+import { useRefusalDatabase } from './helpers/test-database.js'
 
 const tables = { items: 'schema_enrichment_items' }
 const options = include => ({
@@ -10,18 +11,14 @@ const options = include => ({
   resourceOptions: { relationships: { children: { type: 'hasMany', target: 'items', foreignKey: 'parentId', include } } }
 })
 const create = apiOptions => createConformanceFixture({ createApi: createSchemaEnrichmentApi, tables, apiOptions })
-const rejected = async (apiOptions, expected) => {
-  let fixture
-  try { await assert.rejects(async () => { fixture = await create(apiOptions) }, expected) } finally { await fixture?.close() }
-}
 
 describe(`Compiled include configuration (${storageMode.mode})`, () => {
-  it('uses an explicit resource maximum before validating include limits', async () => {
-    const config = options({ limit: 1500 })
-    config.resourceOptions.queryMaxLimit = 2000
-    let fixture
-    try { fixture = await create(config) } finally { await fixture?.close() }
-  })
+  // Each refused declaration fails while its schema compiles, before its table is
+  // created, so one database serves every refusal.
+  const refusals = useRefusalDatabase()
+  const rejected = (apiOptions, expected) => assert.rejects(createSchemaEnrichmentApi(refusals.knex, apiOptions), expected)
+
+  // Also proves an explicit resource maximum is used before include limits are validated.
   it('returns every included record up to a validated limit above 1000', async () => {
     const config = options({ limit: 1500 })
     config.resourceOptions.queryMaxLimit = 2000
@@ -61,7 +58,17 @@ describe(`Compiled include configuration (${storageMode.mode})`, () => {
   for (const limit of [0, null, false]) {
     it(`accepts the supported include limit ${String(limit)}`, async () => {
       let fixture
-      try { fixture = await create(options({ limit })) } finally { await fixture?.close() }
+      try {
+        fixture = await create(options({ limit }))
+        assert.equal(fixture.api.resources.items.vars.schemaInfo.schemaRelationships.children.include.limit, limit)
+        const parent = await fixture.seed('items', { name: 'Parent' })
+        for (const name of ['First', 'Second']) await fixture.seed('items', { name }, { parent: { data: { type: 'items', id: parent.id } } })
+        const result = await fixture.api.resources.items.get({ id: parent.id, queryParams: { include: ['children'] } })
+        // Zero includes no child; null and false set no limit.
+        const expected = limit === 0 ? [] : ['2', '3']
+        assert.deepEqual(result.data.relationships.children.data.map(child => child.id), expected)
+        assert.deepEqual((result.included || []).map(child => child.id), expected)
+      } finally { await fixture?.close() }
     })
   }
 })
@@ -101,3 +108,49 @@ if (storageMode.mode === 'anyapi') {
     })
   })
 }
+
+describe(`Include orderBy shape (${storageMode.mode})`, () => {
+  const refusals = useRefusalDatabase()
+  const rejected = (apiOptions, expected) => assert.rejects(createSchemaEnrichmentApi(refusals.knex, apiOptions), expected)
+  // A sort may be one string elsewhere; an include orderBy must be a list.
+  for (const orderBy of ['-name', {}]) {
+    it(`rejects the non-array include orderBy ${JSON.stringify(orderBy)}`, async () => {
+      await rejected(options({ orderBy }), /Invalid include orderBy for items\.children: orderBy must be an array/)
+    })
+  }
+})
+
+describe(`Include limits and temporary columns (${storageMode.mode})`, () => {
+  it('caps a default include at 1000 rows when the resource default is higher', async () => {
+    const config = options()
+    config.resourceOptions.queryDefaultLimit = 1500
+    config.resourceOptions.queryMaxLimit = 2000
+    let fixture
+    try {
+      fixture = await create(config)
+      const seed = records => seedStorageAdapterRecords(fixture.knex, fixture.api.resources.items.vars.schemaInfo, records)
+      await seed([{ id: '1', name: 'Parent' }])
+      for (let offset = 0; offset < 1001; offset += 200) {
+        await seed(Array.from({ length: Math.min(200, 1001 - offset) }, (_, index) => ({ id: String(offset + index + 2), name: 'Child', parentId: '1' })))
+      }
+      const result = await fixture.api.resources.items.get({ id: '1', queryParams: { include: ['children'] } })
+      assert.equal(result.included.length, 1000)
+      assert.equal(result.data.relationships.children.data.length, 1000)
+    } finally { await fixture?.close() }
+  })
+
+  // The include query adds its parent column to the target's own columns under a name none of them uses.
+  it('keeps a target column named like the include\'s parent column apart from it', { skip: storageMode.isAnyApi() && 'AnyAPI attributes live in slots' }, async () => {
+    const config = options()
+    config.fields.marker = { type: 'string', nullable: true, storage: { column: '__jra_include_parent' } }
+    let fixture
+    try {
+      fixture = await create(config)
+      const seed = records => seedStorageAdapterRecords(fixture.knex, fixture.api.resources.items.vars.schemaInfo, records)
+      await seed([{ id: '1', name: 'Parent', marker: 'parent' }, { id: '2', name: 'Child', marker: 'own-2', parentId: '1' }, { id: '3', name: 'Child', marker: 'own-3', parentId: '1' }])
+      const result = await fixture.api.resources.items.get({ id: '1', queryParams: { include: ['children'] } })
+      assert.deepEqual(result.data.relationships.children.data.map(child => child.id), ['2', '3'])
+      assert.deepEqual(result.included.map(record => [record.id, record.attributes.marker]).sort(), [['2', 'own-2'], ['3', 'own-3']])
+    } finally { await fixture?.close() }
+  })
+})

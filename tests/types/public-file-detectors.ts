@@ -19,16 +19,16 @@ const custom: ExpressFileOptions = {
 }
 void [builtin, custom]
 
-// @ts-expect-error Detector decisions are booleans, not a parser name.
+// @ts-expect-error TS2322 Detector decisions are booleans, not a parser name.
 const invalidDetector: FileDetector = { name: 'invalid', detect: () => 'busboy', parse: () => parsed }
-// @ts-expect-error A detector file carries a numeric byte size for configured limits.
+// @ts-expect-error TS2322 A detector file carries a numeric byte size for configured limits.
 const invalidSize: DetectedFile = { filename: 'photo.png', mimetype: 'image/png', size: '4' }
-// @ts-expect-error Detected files need their MIME type for acceptance checks.
+// @ts-expect-error TS2741 Detected files need their MIME type for acceptance checks.
 const missingMime: DetectedFile = { filename: 'photo.png', size: 4 }
-// @ts-expect-error One file per field is the parser result contract.
+// @ts-expect-error TS2739 One file per field is the parser result contract.
 const fileArray: ParsedFiles = { files: { image: [file] } }
-// @ts-expect-error Only the two built-in parser names are supported.
+// @ts-expect-error TS2322 Only the two built-in parser names are supported.
 const invalidParser: ExpressFileOptions = { fileParser: 'multer' }
-// @ts-expect-error Factories must produce a complete detector.
+// @ts-expect-error TS2322 Factories must produce a complete detector.
 const invalidFactory: ExpressFileOptions = { fileParser: () => ({ name: 'incomplete' }) }
 void [invalidDetector, invalidSize, missingMime, fileArray, invalidParser, invalidFactory]

@@ -28,8 +28,8 @@ jobs:
           bundler-cache: true
           working-directory: docs
       - run: npm ci
+      # verify runs the whole SQLite suite (with the disposable-database check) in both storage modes.
       - run: npm run verify
-      - run: npm run test:databases:sqlite
 
   databases:
     name: Database / Node 24 / ${{ matrix.database }}
@@ -92,7 +92,7 @@ jobs:
       - name: Verify failure and interruption cleanup on the real server
         env:
           JSON_REST_API_RUNNER_DATABASE: ${{ matrix.database }}
-        run: node --test tests/database-runner.test.js
+        run: npm test -- tests/database-runner.test.js
 
   examples:
     name: Documentation examples / Node 24
@@ -107,16 +107,8 @@ jobs:
           node-version: '24.6.0'
           cache: npm
       - run: npm ci
-      - run: npm run test:api-reference
-      - run: npm run test:quickstart
-      - run: npm run test:setup-guide
-      - run: npm run test:relationship-guides
-      - run: npm run test:tutorial-guides
-      - run: npm run test:server-examples
-      - run: npm run test:migration-guide
-      - run: npm run test:migration-guide:package
-      - run: npm run test:socket-guide
-      - run: npm run test:file-guide
+      # Every example check runs, side by side, and the step names each one that failed.
+      - run: npm run test:doc-examples
 
   package:
     name: Clean package / Node 24

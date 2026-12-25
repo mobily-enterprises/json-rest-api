@@ -57,8 +57,9 @@ for (const connector of ['express', 'fastify']) {
       })
       await fixture.api.customize({ hooks: { 'transport:request': { functionName: 'include-limit-viewer', handler: ({ context }) => { context.hideRows = true } } } })
       if (connector === 'fastify') await app.ready()
+      // Every test only reads, so the rows are seeded once.
+      await seedIncludeLimits(fixture)
     })
-    beforeEach(async () => { await seedIncludeLimits(fixture) })
     after(async () => {
       try { if (connector === 'fastify') await app?.close() } finally { await fixture?.close() }
     })
@@ -173,9 +174,15 @@ for (const include of configurations) {
           }
         })
       })
-      beforeEach(async () => {
-        await seedIncludeLimits(fixture)
+      // The tests share one seed; ensure() reseeds after a test that changed it, and a
+      // write the fixture does not see calls seeding.changed().
+      let seeding
+      before(() => {
+        seeding = fixture.seedOnce(async () => {
+          await seedIncludeLimits(fixture)
+        })
       })
+      beforeEach(async () => { await seeding.ensure() })
       after(async () => { await fixture?.close() })
 
       for (const [type, relationship, target] of [['groups', 'items', 'items'], ['groups', 'mentions', 'items'], ['items', 'groups', 'groups']]) {
@@ -215,7 +222,19 @@ for (const include of configurations) {
           })
         }
       }
+      it('uses the caller transaction before choosing limited children', async () => {
+        const transaction = await fixture.knex.transaction()
+        try {
+          const adapter = fixture.api.knex.helpers.getStorageAdapter('items')
+          await adapter.buildBaseQuery({ transaction }).where(adapter.getIdColumn(), '103').update({ [adapter.translateColumn('name')]: 'Hidden changed' })
+          const result = await fixture.api.resources.groups.get({ id: '100', transaction, queryParams: { include: ['items'] } }, viewer)
+          assert.deepEqual(result.data.relationships.items.data.map(row => row.id), ['102'])
+          assert.equal(transaction.isCompleted(), false)
+        } finally { await transaction.rollback() }
+        assert.equal((await fixture.api.resources.items.get({ id: '103' })).data.attributes.name, 'Visible A')
+      })
       it('deduplicates physical links before applying the include limit', async () => {
+        seeding.changed()
         if (fixture.storage === 'anyapi') {
           const row = { ...await fixture.knex('any_links').where({ left_id: '100', right_id: '102' }).first() }
           delete row.id
@@ -231,17 +250,6 @@ for (const include of configurations) {
         }
         const result = await fixture.api.resources.items.get({ id: '100', queryParams: { include: ['groups'] } }, viewer)
         assert.deepEqual(result.data.relationships.groups.data.map(row => row.id), include.limit === 1 ? ['102'] : ['101', '102'])
-      })
-      it('uses the caller transaction before choosing limited children', async () => {
-        const transaction = await fixture.knex.transaction()
-        try {
-          const adapter = fixture.api.knex.helpers.getStorageAdapter('items')
-          await adapter.buildBaseQuery({ transaction }).where(adapter.getIdColumn(), '103').update({ [adapter.translateColumn('name')]: 'Hidden changed' })
-          const result = await fixture.api.resources.groups.get({ id: '100', transaction, queryParams: { include: ['items'] } }, viewer)
-          assert.deepEqual(result.data.relationships.items.data.map(row => row.id), ['102'])
-          assert.equal(transaction.isCompleted(), false)
-        } finally { await transaction.rollback() }
-        assert.equal((await fixture.api.resources.items.get({ id: '103' })).data.attributes.name, 'Visible A')
       })
     })
   }

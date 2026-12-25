@@ -1,5 +1,6 @@
 import { after, before, beforeEach, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
+import { once } from 'node:events'
 import express from 'express'
 import fastify from 'fastify'
 import { createConformanceFixture } from './fixtures/conformance.js'
@@ -30,15 +31,15 @@ const seed = async fixture => {
   })
 }
 const cases = [
-  { source: 'items', id: '1', name: 'Item', relationship: 'group', target: 'groups', names: ['Group'], nested: 'items' },
-  { source: 'items', id: '1', name: 'Item', relationship: 'groups', target: 'groups', names: ['Group', 'Other'], nested: 'items' },
-  { source: 'items', id: '1', name: 'Item', relationship: 'subject', target: 'groups', names: ['Other'], nested: 'mentions' },
-  { source: 'groups', id: '1', name: 'Group', relationship: 'items', target: 'items', names: ['Item'], nested: 'group' },
-  { source: 'groups', id: '1', name: 'Group', relationship: 'firstItem', target: 'items', names: ['Item'], nested: 'group' },
-  { source: 'groups', id: '2', name: 'Other', relationship: 'mentions', target: 'items', names: ['Item'], nested: 'group' }
+  { source: 'items', id: '1', name: 'Item', relationship: 'group', target: 'groups', names: ['Group'], nested: 'items', nestedIncluded: ['items:1'] },
+  { source: 'items', id: '1', name: 'Item', relationship: 'groups', target: 'groups', names: ['Group', 'Other'], nested: 'items', nestedIncluded: ['items:1'] },
+  { source: 'items', id: '1', name: 'Item', relationship: 'subject', target: 'groups', names: ['Other'], nested: 'mentions', nestedIncluded: ['items:1'] },
+  { source: 'groups', id: '1', name: 'Group', relationship: 'items', target: 'items', names: ['Item'], nested: 'group', nestedIncluded: ['groups:1'] },
+  { source: 'groups', id: '1', name: 'Group', relationship: 'firstItem', target: 'items', names: ['Item'], nested: 'group', nestedIncluded: ['groups:1'] },
+  { source: 'groups', id: '2', name: 'Other', relationship: 'mentions', target: 'items', names: ['Item'], nested: 'group', nestedIncluded: ['groups:1'] }
 ]
 
-describe('Response-only dependency metadata cleanup', () => {
+describe('Response-only dependency metadata cleanup', storageMode.only('knex', 'Pure unit code that reads no storage'), () => {
   const scopes = { items: { vars: { schemaInfo: { outputFields: { name: { type: 'string' }, [COMPUTED_DEPENDENCIES_KEY]: { type: 'array' } } } } } }
   it('preserves dependencies during database normalization and removes them only from final resources', () => {
     const dependencies = ['name']
@@ -128,7 +129,7 @@ for (const strategy of ['standard', 'window']) {
           relationshipName: entry.relationship,
           queryParams: { include: [entry.nested], fields: { items: 'derivedName,group', groups: 'derivedName,items,mentions' } }
         })
-        assert.ok(result.included.length > 0)
+        assert.deepEqual(result.included.map(row => `${row.type}:${row.id}`), entry.nestedIncluded)
         assertPublicResources(result)
         assert.ok(result.included.every(row => row.attributes.derivedName.startsWith('Computed ')))
         assert.ok(result.included.every(row => !Object.hasOwn(row.attributes, 'name')))
@@ -208,7 +209,8 @@ for (const connector of ['express', 'fastify']) {
       app = connector === 'express' ? express() : fastify()
       fixture = await createConformanceFixture({ createApi: createIdConformanceApi, tables, apiOptions: { app, connector, fieldCallback: (kind, _type, value) => kind === 'computed' ? `Computed ${value}` : value } })
       if (connector === 'express') {
-        server = await new Promise(resolve => { const listening = app.listen(0, '127.0.0.1', () => resolve(listening)) })
+        server = app.listen(0, '127.0.0.1')
+        await once(server, 'listening')
         baseUrl = `http://127.0.0.1:${server.address().port}`
       } else baseUrl = await app.listen({ host: '127.0.0.1', port: 0 })
     })
@@ -230,7 +232,7 @@ for (const connector of ['express', 'fastify']) {
           const result = await response.json()
           validateJsonApiStructure(result)
           assertPublicResources(result)
-          assert.ok(result.included.length > 0)
+          assert.deepEqual(result.included.filter(row => row.type === 'groups').map(row => row.id).sort(), method === 'GET' ? ['1', '2'] : ['1'])
           assert.ok(result.included.every(row => row.attributes.derivedName.startsWith('Computed ')))
         })
       }

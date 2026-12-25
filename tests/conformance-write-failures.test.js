@@ -92,82 +92,80 @@ describe(`Write outcome snapshots (${storageMode.mode})`, () => {
   })
 })
 
-if (databaseClient === 'pg') {
-  describe(`Aborted PostgreSQL commits (${storageMode.mode})`, () => {
-    let fixture, group, item, other, enabled, state, afterCommit, afterRollback, participants
-    before(async () => {
-      fixture = await createConformanceFixture({
-        createApi: createIdConformanceApi,
-        apiOptions: { inverseMembership: true },
-        tables: { memberships: 'conformance_memberships', items: 'conformance_items', groups: 'conformance_groups' }
-      })
-      await fixture.api.customize({
-        hooks: {
-          finish: {
-            functionName: 'abort-postgres-before-commit',
-            handler: ({ context }) => {
-              if (enabled && operations.some(operation => operation.method === context.method)) {
-                participants.add(context)
-                state ||= abortTransactionBeforeCommit(context.transaction)
-              }
+describe(`Aborted PostgreSQL commits (${storageMode.mode})`, { skip: databaseClient !== 'pg' && 'needs a PostgreSQL commit that aborts; covered by npm run test:databases:pg' }, () => {
+  let fixture, group, item, other, enabled, state, afterCommit, afterRollback, participants
+  before(async () => {
+    fixture = await createConformanceFixture({
+      createApi: createIdConformanceApi,
+      apiOptions: { inverseMembership: true },
+      tables: { memberships: 'conformance_memberships', items: 'conformance_items', groups: 'conformance_groups' }
+    })
+    await fixture.api.customize({
+      hooks: {
+        finish: {
+          functionName: 'abort-postgres-before-commit',
+          handler: ({ context }) => {
+            if (enabled && operations.some(operation => operation.method === context.method)) {
+              participants.add(context)
+              state ||= abortTransactionBeforeCommit(context.transaction)
             }
-          },
-          afterCommit: { functionName: 'count-aborted-commit-hooks', handler: () => { if (enabled) afterCommit++ } },
-          afterRollback: { functionName: 'count-confirmed-rollback-hooks', handler: () => { if (enabled) afterRollback++ } }
-        }
-      })
+          }
+        },
+        afterCommit: { functionName: 'count-aborted-commit-hooks', handler: () => { if (enabled) afterCommit++ } },
+        afterRollback: { functionName: 'count-confirmed-rollback-hooks', handler: () => { if (enabled) afterRollback++ } }
+      }
     })
-    beforeEach(async () => {
-      enabled = false
-      state = undefined
-      afterCommit = afterRollback = 0
-      participants = new Set()
-      await fixture.reset()
-      group = await fixture.seed('groups', { name: 'Group' })
-      item = await fixture.seed('items', { name: 'Original' })
-      other = await fixture.seed('items', { name: 'Other' })
-      await fixture.api.resources.groups.postRelationship({
-        id: group.id, relationshipName: 'members', relationshipData: [{ type: 'items', id: item.id }]
-      })
-    })
-    after(async () => { await fixture?.close() })
-
-    for (const operation of operations) {
-      it(`${operation.name} rejects a confirmed rollback without issuing a second rollback or a commit hook`, async () => {
-        const record = (id, name) => ({ type: 'items', id, attributes: { name, ...(operation.method === 'put' ? { active: true, score: 0 } : {}) } })
-        const id = operation.creates || operation.method === 'post' ? '99' : operation.method === 'delete' ? other.id : item.id
-        const params = operation.relationship
-          ? { id: group.id, relationshipName: 'members', relationshipData: [{ type: 'items', id: operation.method === 'deleteRelationship' ? item.id : other.id }] }
-          : { id, document: { data: record(id, 'Changed') }, format: 'jsonapi', returning: 'full' }
-        const resource = fixture.api.resources[operation.relationship ? 'groups' : 'items']
-        const context = {}
-        enabled = true
-        let error
-        try {
-          try { await resource[operation.method](params, context) } catch (caught) { error = caught }
-          assert.equal(state.command, 'ROLLBACK')
-          assert.equal(state.resolved, true)
-          assert.equal(state.transaction.isCompleted(), true)
-          assert.equal(state.commits, 1)
-          assert.equal(state.rollbacks, 0)
-        } finally {
-          enabled = false
-          await state?.close()
-        }
-        assert.equal(await fixture.count('items'), 2)
-        assert.equal((await fixture.api.resources.items.get({ id: item.id, format: 'plain' })).name, 'Original')
-        assert.deepEqual((await fixture.api.resources.groups.getRelationship({ id: group.id, relationshipName: 'members' })).data, [{ type: 'items', id: item.id }])
-        assert.ok(error instanceof Error, 'The API must reject a write that PostgreSQL rolled back')
-        assert.match(error.message, /rolled back instead of committed/i)
-        assert.equal(context.error, error.cause)
-        assert.equal(afterCommit, 0)
-        assert.equal(afterRollback, participants.size)
-        assert.equal(context.transactionCommitted, false)
-        assert.deepEqual(context.cleanupErrors, [])
-      })
-    }
   })
-}
+  beforeEach(async () => {
+    enabled = false
+    state = undefined
+    afterCommit = afterRollback = 0
+    participants = new Set()
+    await fixture.reset()
+    group = await fixture.seed('groups', { name: 'Group' })
+    item = await fixture.seed('items', { name: 'Original' })
+    other = await fixture.seed('items', { name: 'Other' })
+    await fixture.api.resources.groups.postRelationship({
+      id: group.id, relationshipName: 'members', relationshipData: [{ type: 'items', id: item.id }]
+    })
+  })
+  after(async () => { await fixture?.close() })
+
+  for (const operation of operations) {
+    it(`${operation.name} rejects a confirmed rollback without issuing a second rollback or a commit hook`, async () => {
+      const record = (id, name) => ({ type: 'items', id, attributes: { name, ...(operation.method === 'put' ? { active: true, score: 0 } : {}) } })
+      const id = operation.creates || operation.method === 'post' ? '99' : operation.method === 'delete' ? other.id : item.id
+      const params = operation.relationship
+        ? { id: group.id, relationshipName: 'members', relationshipData: [{ type: 'items', id: operation.method === 'deleteRelationship' ? item.id : other.id }] }
+        : { id, document: { data: record(id, 'Changed') }, format: 'jsonapi', returning: 'full' }
+      const resource = fixture.api.resources[operation.relationship ? 'groups' : 'items']
+      const context = {}
+      enabled = true
+      let error
+      try {
+        try { await resource[operation.method](params, context) } catch (caught) { error = caught }
+        assert.equal(state.command, 'ROLLBACK')
+        assert.equal(state.resolved, true)
+        assert.equal(state.transaction.isCompleted(), true)
+        assert.equal(state.commits, 1)
+        assert.equal(state.rollbacks, 0)
+      } finally {
+        enabled = false
+        await state?.close()
+      }
+      assert.equal(await fixture.count('items'), 2)
+      assert.equal((await fixture.api.resources.items.get({ id: item.id, format: 'plain' })).name, 'Original')
+      assert.deepEqual((await fixture.api.resources.groups.getRelationship({ id: group.id, relationshipName: 'members' })).data, [{ type: 'items', id: item.id }])
+      assert.ok(error instanceof Error, 'The API must reject a write that PostgreSQL rolled back')
+      assert.match(error.message, /rolled back instead of committed/i)
+      assert.equal(context.error, error.cause)
+      assert.equal(afterCommit, 0)
+      assert.equal(afterRollback, participants.size)
+      assert.equal(context.transactionCommitted, false)
+      assert.deepEqual(context.cleanupErrors, [])
+    })
+  }
+})
 
 describe(`Driver completion failures (${storageMode.mode})`, () => {
   let fixture, group, item, other, enabled, state, failure, afterCommit, afterRollback

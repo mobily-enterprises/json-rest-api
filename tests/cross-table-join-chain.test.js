@@ -74,3 +74,18 @@ it('preserves an existing hasMany path regardless of manyToMany declaration orde
   assert.equal(result.isMultiLevel, undefined)
   assert.equal(result.joinCondition, 'books.id = books_to_authors_authors.bookId')
 })
+
+it('refuses each misconfigured path with its configuration message', async () => {
+  const scopes = () => ({
+    books: scope('books', { authorId: { type: 'id', belongsTo: 'authors' } }),
+    authors: scope('authors', { name: { type: 'string', indexed: true } }, { books: { type: 'hasMany', target: 'books', foreignKey: 'authorId' } }),
+    shelves: scope('shelves')
+  })
+  await assert.rejects(buildJoinChain(scopes(), log, 'books', 'shelves.name'), { message: "No searchable relationship from 'books' to 'shelves'. " })
+  await assert.rejects(buildJoinChain(scopes(), log, 'books', 'authors.books.name'), { message: 'Circular reference detected: books -> books -> authors' })
+  await assert.rejects(buildJoinChain(scopes(), log, 'books', 'authors.books.authors.name'), { message: 'Circular reference detected in path: books -> authors -> books' })
+  await assert.rejects(buildJoinChain(scopes(), log, 'books', 'authors.nope'), { message: "Field 'nope' not found in scope 'authors'" })
+  const schemaless = scopes()
+  schemaless.authors.vars.schemaInfo.schemaInstance = null
+  await assert.rejects(buildJoinChain(schemaless, log, 'books', 'authors.name'), { message: "Target scope 'authors' has no schema" })
+})

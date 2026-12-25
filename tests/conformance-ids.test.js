@@ -190,6 +190,16 @@ for (const idType of ['integer', 'string']) {
           assert.equal(await fixture.count('items'), 0)
         }
       })
+      it(`persists an explicit non-zero string POST ID in the mapped key column (${format})`, async () => {
+        const result = await items.post({ format, returning: 'full', [format === 'plain' ? 'data' : 'document']: body(format, '7', { name: 'Seven' }) })
+        assert.equal(format === 'plain' ? result.id : result.data.id, '7')
+        assert.equal((await items.get({ id: '7', format: 'jsonapi' })).data.attributes.name, 'Seven')
+        if (fixture.storage === 'knex') {
+          const row = await fixture.knex('conformance_items').where('items_key', '7').first()
+          assert.deepEqual({ key: String(row.items_key), name: row.display_name }, { key: '7', name: 'Seven' })
+        }
+        assert.equal(await fixture.count('items'), 1)
+      })
       for (const returning of ['none', 'minimal', 'full']) {
         it(`preserves an explicit zero POST ID (${format}, ${returning})`, async () => {
           const result = await items.post({ format, returning, [format === 'plain' ? 'data' : 'document']: body(format, 0, { name: 'Zero' }) })
@@ -278,3 +288,18 @@ for (const idType of ['integer', 'string']) {
     })
   })
 }
+
+describe(`Bulk zero ID (${storageMode.mode})`, () => {
+  let fixture
+  before(async () => {
+    fixture = await createConformanceFixture({ createApi: createIdConformanceApi, tables: { memberships: 'conformance_memberships', items: 'conformance_items', groups: 'conformance_groups' } })
+  })
+  beforeEach(async () => { await fixture.reset() })
+  after(async () => { await fixture?.close() })
+  it('accepts zero when the declared ID schema allows it', async () => {
+    await fixture.api.resources.items.post({ document: { data: { type: 'items', id: '0', attributes: { name: 'Zero' } } } })
+    const result = await fixture.api.resources.items.patchMany({ document: { data: [{ type: 'items', id: '0', attributes: { name: 'Updated zero' } }] }, format: 'jsonapi', returning: 'full' })
+    assert.equal(result.data[0].id, '0')
+    assert.equal(result.data[0].attributes.name, 'Updated zero')
+  })
+})

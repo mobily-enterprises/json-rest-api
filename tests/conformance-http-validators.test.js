@@ -7,7 +7,6 @@ import { createConformanceFixture } from './fixtures/conformance.js'
 import { createSchemaEnrichmentApi } from './fixtures/api-configs.js'
 import { createStrongEntityTag } from '../plugins/core/connectors/lib/http-validators.js'
 import { storageMode } from './helpers/storage-mode.js'
-import { databaseClient } from './helpers/test-database.js'
 import { RestApiResourceError } from '../lib/rest-api-errors.js'
 
 for (const connector of ['express', 'fastify']) {
@@ -172,6 +171,7 @@ for (const connector of ['express', 'fastify']) {
       const result = await send('PATCH', `/api/unchecked-items/${parent.id}`, body, { 'if-match': '"stale"' })
       assert.equal(result.status, 422)
       assert.equal(JSON.parse(result.text).errors[0].meta.transactionOutcome, 'rolledBack')
+      assert.equal(JSON.parse(result.text).errors[0].detail, 'Resource handler did not evaluate its HTTP precondition')
       assert.equal((await fixture.api.resources.items.get({ id: parent.id })).data.attributes.name, 'Parent')
     })
     it('ignores valid and malformed If-Match on OPTIONS', async () => {
@@ -408,11 +408,8 @@ for (const connector of ['express', 'fastify']) {
       it(`does not recreate a wildcard ${method} target deleted after its existence read`, async () => {
         const body = method === 'DELETE' ? undefined : { data: { type: 'items', id: parent.id, attributes: { name: 'Recreated' } } }
         const result = await send(method, `/api/items/${parent.id}`, body, { 'if-match': '*', 'x-delete-after-read': 'yes' })
-        if (databaseClient === 'better-sqlite3') {
-          // SQLite refuses the second connection's delete while the write holds the lock.
-          assert.equal(result.status, 500)
-          assert.equal(JSON.parse(result.text).errors[0].detail, 'An unexpected error occurred')
-        } else assert.equal(result.status, method === 'PUT' ? 412 : 404)
+        // Every database answers as for a target that is gone, SQLite included.
+        assert.equal(result.status, method === 'PUT' ? 412 : 404, result.text)
         await assert.rejects(fixture.api.resources.items.get({ id: parent.id }), error => error.subtype === 'not_found')
       })
       it(`rolls back wildcard ${method} when its write hook fails`, async () => {

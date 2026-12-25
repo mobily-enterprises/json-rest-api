@@ -1,4 +1,4 @@
-import { after, before, beforeEach, describe, it } from 'node:test'
+import { after, before, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { createConformanceFixture } from './fixtures/conformance.js'
 import { createIdConformanceApi } from './fixtures/api-configs.js'
@@ -16,7 +16,7 @@ describe(`Response option rejection before storage (${storageMode.mode})`, () =>
       tables: { memberships: 'conformance_memberships', items: 'conformance_items', groups: 'conformance_groups' }
     })
   })
-  beforeEach(async () => { await fixture.reset() })
+  // Every test asserts that no statement ran, so nothing is written to reset.
   after(async () => { await fixture?.close() })
 
   async function rejectsBeforeStorage (method, options, field) {
@@ -36,7 +36,7 @@ describe(`Response option rejection before storage (${storageMode.mode})`, () =>
         ...options
       }), error => {
         assert.equal(error.code, 'REST_API_VALIDATION')
-        assert.ok(error.details.fields.includes(field), JSON.stringify(error.details))
+        assert.deepEqual(error.details.fields, [field], JSON.stringify(error.details))
         return true
       })
       assert.deepEqual(statements, [], 'invalid controls must reject before SQL or transaction acquisition')

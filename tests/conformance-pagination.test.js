@@ -92,6 +92,26 @@ for (const counts of [true, false]) {
       assert.equal(countQueries(), 0)
     })
 
+    it('pages forward and backward in ID order when the query names no sort', async () => {
+      const unsorted = page => items.query({ queryParams: { fields: { items: 'name' }, page } })
+      const pages = []
+      let result = await unsorted({ size: 2 })
+      for (let index = 0; index < 4; index++) {
+        pages.push(result.data.map(row => row.id))
+        if (!result.links?.next) break
+        // The meta cursor and the next link name the page's last record.
+        assert.equal(result.meta.pagination.cursor.next, `id:${result.data.at(-1).id}`)
+        assert.equal(fromLink(result.links.next).page.after, result.meta.pagination.cursor.next)
+        result = await items.query({ queryParams: fromLink(result.links.next) })
+      }
+      assert.deepEqual(pages, [['1', '2'], ['3', '4'], ['5', '6'], ['7']])
+      const backward = await unsorted({ before: 'id:6', size: 2 })
+      assert.deepEqual(backward.data.map(row => row.id), ['4', '5'])
+      const previous = await items.query({ queryParams: fromLink(backward.links.next) })
+      assert.deepEqual(previous.data.map(row => row.id), ['2', '3'])
+      assert.equal(countQueries(), 0)
+    })
+
     it('returns empty cursor pages without a next link or count', async () => {
       for (const page of [{ after: 'id:7' }, { before: 'id:1' }]) {
         const result = await query(page)

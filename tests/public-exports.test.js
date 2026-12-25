@@ -2,21 +2,10 @@ import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import * as entry from '../index.js'
-import { RowPolicyPlugin, SocketIOPlugin } from '../index.js'
 
 const declaredPlugin = /export const (\w+): LibraryPlugin<'([^']+)'>/g
 
 describe('Public exports', () => {
-  it('exports the documented Socket.IO plugin from the package entrypoint', () => {
-    assert.equal(SocketIOPlugin.name, 'socketio')
-    assert.equal(typeof SocketIOPlugin.install, 'function')
-  })
-
-  it('exports the row-policy plugin from the package entrypoint', () => {
-    assert.equal(RowPolicyPlugin.name, 'row-policy')
-    assert.equal(typeof RowPolicyPlugin.install, 'function')
-  })
-
   it("every exported plugin's runtime name matches its declared name", async () => {
     const declarations = [...(await readFile(new URL('../index.d.ts', import.meta.url), 'utf8')).matchAll(declaredPlugin)]
     assert.equal(declarations.length, 12)

@@ -1,4 +1,4 @@
-import { after, before, beforeEach, describe, it } from 'node:test'
+import { after, before, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { createConformanceFixture } from './fixtures/conformance.js'
 import { createIdConformanceApi, seedStorageAdapterRecords } from './fixtures/api-configs.js'
@@ -22,9 +22,7 @@ describe(`Large plain include conversion (${storageMode.mode})`, () => {
         }
       }
     })
-  })
-  beforeEach(async () => {
-    await fixture.reset()
+    // Both tests only read, so the rows are seeded once.
     const seed = async (type, rows) => {
       for (let offset = 0; offset < rows.length; offset += 100) await seedStorageAdapterRecords(fixture.knex, fixture.api.resources[type].vars.schemaInfo, rows.slice(offset, offset + 100))
     }

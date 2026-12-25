@@ -8,6 +8,13 @@ import { alterKnexFields, generateKnexMigrationDiff } from '../plugins/core/lib/
 
 const tableName = 'schema_records'
 const role = { type: 'string', enum: ['Owner', "O'Brien", 'Member'], required: true, defaultTo: 'Member' }
+// The database's own refusal of a value outside a CHECK or ENUM list, and of a missing foreign-key target
+const checkRefusal = {
+  'better-sqlite3': /CHECK constraint failed/,
+  pg: /violates check constraint/,
+  mysql2: /Data truncated for column|CONSTRAINT .* failed|Check constraint .* is violated/
+}[databaseClient]
+const foreignKeyRefusal = /FOREIGN KEY constraint failed/
 
 describe(`Direct field alterations (${databaseClient}, regular storage)`, () => {
   let database, db, items
@@ -40,7 +47,7 @@ describe(`Direct field alterations (${databaseClient}, regular storage)`, () => 
     await db(tableName).insert({ record_key: 2 })
     await db(tableName).insert({ record_key: 3, role: "O'Brien" })
     assert.deepEqual((await db(tableName).orderBy('record_key')).map(row => row.role), ['Member', 'Owner', "O'Brien"])
-    await assert.rejects(db(tableName).insert({ role: 'Invalid' }))
+    await assert.rejects(db(tableName).insert({ role: 'Invalid' }), checkRefusal)
     if (databaseClient !== 'mysql2') assert.equal((await snapshot()).checkConstraints.length, 1)
   })
 
@@ -76,7 +83,7 @@ describe(`Direct field alterations (${databaseClient}, regular storage)`, () => 
         const value = change === 'remove' ? 'Free' : 'Admin'
         await db(tableName).insert({ [column]: value })
         assert.equal((await db(tableName).where('record_key', '>', 1).first())[column], value)
-        if (change !== 'remove') await assert.rejects(db(tableName).insert({ [column]: 'Invalid' }))
+        if (change !== 'remove') await assert.rejects(db(tableName).insert({ [column]: 'Invalid' }), checkRefusal)
         assert.equal((await db(tableName).where({ record_key: 1 }).first()).role, 'Member')
       }
     })
@@ -94,7 +101,7 @@ describe(`Direct field alterations (${databaseClient}, regular storage)`, () => 
     await assert.rejects(items.alterKnexFields({ fields: { role: { ...role, enum: ['Admin', 'Member'], defaultTo: 'Admin' } } }), refusal)
     assert.deepEqual(await snapshot(), initial)
     assert.equal((await db(tableName).first()).role, 'Owner')
-    await assert.rejects(db(tableName).insert({ role: 'Admin' }))
+    await assert.rejects(db(tableName).insert({ role: 'Admin' }), checkRefusal)
   })
 
   it('rolls back earlier column changes when a later not-null alteration fails', async () => {
@@ -422,6 +429,15 @@ describe(`Direct field alterations (${databaseClient}, regular storage)`, () => 
     })
   }
 
+  if (databaseClient === 'mysql2') {
+    it('refuses a MySQL alteration inside a caller transaction, whose DDL would commit it', async () => {
+      const initial = await snapshot()
+      await assert.rejects(db.transaction(trx => alterKnexFields(trx, tableName, { structure: { role: { ...role, defaultTo: 'Owner' } } })),
+        { message: 'MySQL field alterations cannot run in a caller transaction because DDL implicitly commits it.' })
+      assert.deepEqual(await snapshot(), initial)
+    })
+  }
+
   if (databaseClient === 'better-sqlite3') {
     it('rejects a borrowed rebuild before SQLite can cascade deletion of referencing rows', async () => {
       await db.raw('PRAGMA foreign_keys = ON')
@@ -449,7 +465,7 @@ describe(`Direct field alterations (${databaseClient}, regular storage)`, () => 
       await items.alterKnexFields({ fields: { role: { ...role, defaultTo: 'Owner' } } })
       assert.equal((await db('schema_children')).length, 1)
       assert.equal((await db.raw('PRAGMA foreign_keys'))[0].foreign_keys, 1)
-      await assert.rejects(db('schema_children').insert({ parent_id: 999 }))
+      await assert.rejects(db('schema_children').insert({ parent_id: 999 }), foreignKeyRefusal)
     })
   }
 
@@ -457,7 +473,7 @@ describe(`Direct field alterations (${databaseClient}, regular storage)`, () => 
     it('alters a schema-qualified table and creates an unqualified constraint name', async () => {
       await alterKnexFields(db, `public.${tableName}`, { structure: { optionalNote: { type: 'string', enum: ['Alpha', 'Beta'], defaultTo: 'Alpha' } } })
       await db(tableName).insert({ optional_note: 'Beta' })
-      await assert.rejects(db(tableName).insert({ optional_note: 'Gamma' }))
+      await assert.rejects(db(tableName).insert({ optional_note: 'Gamma' }), checkRefusal)
       assert.ok((await snapshot()).checkConstraints.some(check => check.name === 'schema_records_optional_note_check'))
     })
 
@@ -465,8 +481,8 @@ describe(`Direct field alterations (${databaseClient}, regular storage)`, () => 
       await db.schema.alterTable(tableName, table => table.text('Role Label').checkIn(role.enum))
       await items.alterKnexFields({ fields: { title: { type: 'string', enum: ['Admin', 'Member'], storage: { column: 'Role Label' } } } })
       await db(tableName).insert({ 'Role Label': 'Admin' })
-      await assert.rejects(db(tableName).insert({ 'Role Label': 'Owner' }))
-      await assert.rejects(db(tableName).insert({ role: 'Admin' }))
+      await assert.rejects(db(tableName).insert({ 'Role Label': 'Owner' }), checkRefusal)
+      await assert.rejects(db(tableName).insert({ role: 'Admin' }), checkRefusal)
     })
 
     for (const method of ['direct', 'generated']) {
@@ -482,7 +498,7 @@ describe(`Direct field alterations (${databaseClient}, regular storage)`, () => 
           new Function('exports', change.migration)(migration)
           await migration.up(db)
         }
-        await assert.rejects(db(tableName).insert({ Role: 'Admin' }))
+        await assert.rejects(db(tableName).insert({ Role: 'Admin' }), checkRefusal)
         await db(tableName).insert({ role: 'Admin', Role: 'Owner' })
         assert.equal((await snapshot()).checkConstraints.length, 2)
       })

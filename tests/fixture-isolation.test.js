@@ -4,6 +4,7 @@ import knexLib from 'knex'
 import { createFixtureIsolationApis, seedFixtureIsolationApis } from './fixtures/api-configs.js'
 import { cleanTables, countRecords } from './helpers/test-utils.js'
 
+// SQLite on purpose: the subject is fixture isolation between in-memory databases.
 const sharedDb = knexLib({ client: 'better-sqlite3', connection: { filename: ':memory:' }, useNullAsDefault: true })
 const separateDb = knexLib({ client: 'better-sqlite3', connection: { filename: ':memory:' }, useNullAsDefault: true })
 

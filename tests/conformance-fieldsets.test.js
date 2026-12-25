@@ -60,10 +60,16 @@ describe(`Sparse resource fields (${storageMode.mode})`, () => {
       }
     })
   })
+  // Most tests only read, so they share one seeding (fixture.seedOnce); a test that writes other than
+  // through the fixture calls changesSeed() first.
+  let seeding
+  const changesSeed = () => seeding?.changed()
   beforeEach(async () => {
-    await fixture.reset()
-    group = await fixture.seed('groups', { name: 'Group' })
-    item = await fixture.seed('items', { name: 'Item' }, { group: { data: { type: 'groups', id: group.id } } })
+    seeding ??= fixture.seedOnce(async () => {
+      group = await fixture.seed('groups', { name: 'Group' })
+      item = await fixture.seed('items', { name: 'Item' }, { group: { data: { type: 'groups', id: group.id } } })
+    })
+    await seeding.ensure()
     computations = 0
   })
   after(async () => { await fixture?.close() })
@@ -144,6 +150,7 @@ describe(`Sparse resource fields (${storageMode.mode})`, () => {
       for (const phase of ['finish', 'specific', 'afterCommit']) {
         for (const fields of ['', 'name,group']) {
           it(`${method} preserves '${fields}' on primary and included fields through ${phase} hooks (${format})`, async () => {
+            changesSeed()
             const id = method === 'post' ? '99' : item.id
             const inputRecord = format === 'plain'
               ? { id, name: 'Changed', group: group.id }
@@ -167,6 +174,7 @@ describe(`Sparse resource fields (${storageMode.mode})`, () => {
         }
       }
       it(`${method} applies the fieldset to its full response without losing stored input (${format})`, async () => {
+        changesSeed()
         const attributes = { name: 'Changed', transient: 'Input only' }
         const inputRecord = format === 'plain'
           ? { ...attributes, group: group.id }
@@ -194,6 +202,18 @@ describe(`Sparse resource fields (${storageMode.mode})`, () => {
       })
     }
   }
+
+  it('refuses a fieldset that is not a comma-separated string', async () => {
+    for (const value of [5, ['name'], { name: true }, null]) {
+      await assert.rejects(fixture.api.resources.items.query({ queryParams: { fields: { items: value } } }), error => {
+        const failure = error?.cause ?? error
+        assert.equal(failure.code, 'REST_API_VALIDATION', failure.stack)
+        assert.deepEqual(failure.details.violations.map(violation => [violation.field, violation.rule, violation.message]),
+          [['queryParams.fields', 'INVALID_MAP_VALUE', "Value for key 'items' must be a string."]])
+        return true
+      }, JSON.stringify(value))
+    }
+  })
 })
 
 for (const kind of ['hasOne', 'polymorphic', 'manyToMany']) {

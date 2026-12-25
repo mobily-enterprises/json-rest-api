@@ -1,16 +1,21 @@
 import { after, before, beforeEach, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import knexLib from 'knex'
 import { createIncludeTraversalApi, seedIncludeTraversalApi } from './fixtures/api-configs.js'
 import { cleanTables, validateJsonApiStructure } from './helpers/test-utils.js'
+import { createTestDatabase } from './helpers/test-database.js'
 
-const knex = knexLib({ client: 'better-sqlite3', connection: { filename: ':memory:' }, useNullAsDefault: true })
+let database
+let knex
 
 describe('Include traversal across paths, parents and resource types', () => {
   let api
   let branches
-  before(async () => { api = await createIncludeTraversalApi(knex) })
-  after(async () => { await knex.destroy() })
+  before(async () => {
+    database = await createTestDatabase()
+    knex = database.knex
+    api = await createIncludeTraversalApi(knex)
+  })
+  after(async () => { await database?.close() })
   beforeEach(async () => {
     await cleanTables(knex, ['comments', 'profiles', 'books', 'writers', 'publishers', 'countries'].map(name => `traversal_${name}`))
     branches = await seedIncludeTraversalApi(api)

@@ -1,5 +1,5 @@
 import { JsonRestApi } from '../../lib/runtime/json-rest-api.js'
-import { AutoFilterPlugin, RestApiPlugin, RowPolicyPlugin } from '../../index.js'
+import { AutoFilterPlugin, RestApiAnyapiKnexPlugin, RestApiPlugin, RowPolicyPlugin } from '../../index.js'
 import { createTestDatabase } from '../helpers/test-database.js'
 import { storageMode } from '../helpers/storage-mode.js'
 import { cleanTables } from '../helpers/test-utils.js'
@@ -159,8 +159,8 @@ export async function createDataAccessFixture (options = {}) {
     const api = await createDataAccessApi(knex, options)
     // In slices: SQLite takes at most 500 rows in one multi-row INSERT.
     const seed = async (type, records) => {
-      for (let offset = 0; offset < records.length; offset += 100) {
-        await seedStorageAdapterRecords(knex, api.resources[type].vars.schemaInfo, records.slice(offset, offset + 100))
+      for (let offset = 0; offset < records.length; offset += 500) {
+        await seedStorageAdapterRecords(knex, api.resources[type].vars.schemaInfo, records.slice(offset, offset + 500))
       }
       // PostgreSQL sequences do not see explicit ids: move them past the seed.
       if (knex.client.config.client === 'pg' && storage === 'knex') {
@@ -168,12 +168,16 @@ export async function createDataAccessFixture (options = {}) {
         await knex.raw("select setval(pg_get_serial_sequence(?, 'id'), coalesce((select max(id) from ??), 0) + 1, false)", [table, table])
       }
     }
+    // The ledger's tables, then those addLedgerResources adds, emptied in reverse.
+    const tables = Object.values(DATA_ACCESS_TABLES)
     return {
       api,
       knex,
+      tables,
       client: knex.client.config.client,
+      storage,
       seed,
-      reset: () => cleanTables(knex, Object.values(DATA_ACCESS_TABLES).reverse()),
+      reset: () => cleanTables(knex, [...tables].reverse(), { storage }),
       // A table's rows by id. On AnyAPI: a resource's canonical rows with field
       // names, or a many-to-many link table's links with its key names.
       async rows (table) {
@@ -237,10 +241,211 @@ export async function seedLedger (fixture, { entriesPerAccount = 3 } = {}) {
         workspace_id: account === 3 ? 'ws-b' : 'ws-a',
         access_group: account === 2 ? 'g2' : 'g1',
         account_id: account,
-        ...(storageMode.isAnyApi() ? {} : { lock_version: 0 })
+        ...(fixture.storage === 'anyapi' ? {} : { lock_version: 0 })
       })
     }
   }
   await fixture.seed('da_entries', entries)
   return entries
+}
+
+// A resource with neither owners nor a row policy, keyed by e-mail: it takes upserts on the id.
+export async function addSignInsResource (api) {
+  await api.addResource('da_sign_ins', {
+    idProperty: 'email',
+    schema: {
+      // AnyAPI keeps the id in its logical id column.
+      id: { type: 'string', primary: true, required: true, maxLength: 100, ...(storageMode.isAnyApi() ? {} : { storage: { column: 'email' } }) },
+      name: { type: 'string', required: true, max: 40 },
+      visits: { type: 'integer', defaultTo: 0 }
+    },
+    tableName: 'da_sign_ins'
+  })
+  await api.resources.da_sign_ins.createKnexTable()
+  return api.resources.da_sign_ins
+}
+
+// A resource with a per-record patch hook, which many-row patches refuse, and a batchable post hook.
+export async function addPerRecordHookedResource (api) {
+  await api.addResource('da_hooked', {
+    schema: { id: { type: 'id' }, name: { type: 'string', required: true, max: 40 } },
+    tableName: 'da_hooked',
+    hooks: {
+      beforeDataCallPatch: { functionName: 'per-record-only', handler: () => {} },
+      beforeDataCallPost: { functionName: 'batchable', batch: true, handler: () => {} }
+    }
+  })
+  await api.resources.da_hooked.createKnexTable()
+  return api.resources.da_hooked
+}
+
+// No lock version: a patch of its virtual field alone stores nothing.
+export async function addVirtualNotesResource (api) {
+  await api.addResource('da_notes', {
+    schema: { id: { type: 'id' }, name: { type: 'string', required: true, max: 40 }, note: { type: 'string', virtual: true } },
+    tableName: 'da_notes'
+  })
+  await api.resources.da_notes.createKnexTable()
+  return api.resources.da_notes
+}
+
+// Tasks of a workspace, linked to an account and to a polymorphic owner, an account or a label.
+export async function addTasksResource (fixture) {
+  await fixture.api.addResource('da_tasks', {
+    schema: {
+      id: { type: 'id' },
+      code: { type: 'string', required: true, max: 40, search: true },
+      amount: { type: 'integer', required: true },
+      workspace_id: { type: 'string', required: true, max: 40 },
+      account_id: { type: 'number', nullable: true, belongsTo: 'da_accounts', as: 'account' },
+      owner_type: { type: 'string', nullable: true, max: 40 },
+      owner_id: { type: 'string', nullable: true, max: 40 }
+    },
+    relationships: { owner: { belongsToPolymorphic: { types: ['da_accounts', 'da_labels'], typeField: 'owner_type', idField: 'owner_id' } } },
+    autofilter: 'workspace',
+    indexes: [{ columns: ['workspace_id', 'code'], unique: true }],
+    tableName: 'da_tasks'
+  })
+  if (storageMode.isAnyApi()) storageMode.registerTable(fixture.knex, 'da_tasks', 'da_tasks', fixture.api.anyapi.tenantId)
+  else await fixture.api.resources.da_tasks.createKnexTable()
+  return fixture.api.resources.da_tasks
+}
+
+// A named counter with neither owners nor a row policy: it takes upserts on the id, on either storage.
+export async function addCounterResource (fixture, name) {
+  await fixture.api.addResource(name, {
+    schema: { id: { type: 'id' }, name: { type: 'string', required: true, max: 40 }, uses: { type: 'integer', defaultTo: 0 } },
+    tableName: name
+  })
+  if (storageMode.isAnyApi()) storageMode.registerTable(fixture.knex, name, name, fixture.api.anyapi.tenantId)
+  else await fixture.api.resources[name].createKnexTable()
+  return fixture.api.resources[name]
+}
+
+// The hardening suite's table-storage resources, in the order cleanTables empties them.
+export const HARDENING_TABLES = ['da_tag_items', 'da_tags', 'da_notes', 'da_assets', 'da_merge_hooked', 'da_ranked', 'da_docs', 'da_flags', 'da_stock']
+
+// Adds HARDENING_TABLES' resources to a data-access API on table storage, each in a table of its own name.
+export async function addHardeningResources (api) {
+  const add = async (name, options) => {
+    await api.addResource(name, { tableName: name, ...options })
+    await api.resources[name].createKnexTable()
+  }
+  await add('da_tags', {
+    schema: { id: { type: 'id' }, name: { type: 'string', required: true, max: 40 }, workspace_id: { type: 'string', nullable: true, max: 40 } },
+    relationships: { items: { type: 'manyToMany', target: 'da_entries', through: 'da_tag_items', foreignKey: 'tag_id', otherKey: 'entry_id' } },
+    autofilter: 'workspace_or_shared'
+  })
+  await add('da_tag_items', {
+    schema: {
+      id: { type: 'id' },
+      tag_id: { type: 'number', required: true, belongsTo: 'da_tags', as: 'tag' },
+      entry_id: { type: 'number', required: true, belongsTo: 'da_entries', as: 'entry' }
+    }
+  })
+  await add('da_notes', {
+    schema: { id: { type: 'id' }, body: { type: 'string', required: true, max: 40 }, workspace_id: { type: 'string', nullable: true, max: 40 } },
+    autofilter: [{ field: 'workspace_id', resolver: 'workspace', shared: true, required: false }]
+  })
+  await add('da_assets', {
+    schema: {
+      id: { type: 'id' },
+      name: { type: 'string', required: true, max: 40 },
+      owner_type: { type: 'string', nullable: true, max: 40 },
+      owner_id: { type: 'string', required: true, max: 40 }
+    },
+    relationships: { owner: { belongsToPolymorphic: { types: ['da_accounts', 'da_labels'], typeField: 'owner_type', idField: 'owner_id' } } },
+    autofilter: [{ field: 'owner_id', resolver: 'workspace' }]
+  })
+  await add('da_merge_hooked', {
+    schema: { id: { type: 'id' }, name: { type: 'string', required: true, max: 40 }, color: { type: 'string', nullable: true, max: 20 } },
+    indexes: [{ columns: ['name'], unique: true }],
+    hooks: { beforeDataCallPatch: { functionName: 'per-record-patch', handler: () => {} } }
+  })
+  await add('da_ranked', { schema: { id: { type: 'id' }, name: { type: 'string', required: true, max: 40 }, position: { type: 'string', nullable: true, max: 255 } } })
+  await add('da_docs', {
+    schema: { id: { type: 'id' }, title: { type: 'string', required: true, max: 40 }, attachment: { type: 'file', nullable: true, storage: { upload: async () => 'stored' } } }
+  })
+  await add('da_flags', { schema: { id: { type: 'id' }, name: { type: 'string', required: true, max: 40 }, color: { type: 'string', nullable: true, max: 20 }, note: { type: 'string', virtual: true } } })
+  await add('da_stock', {
+    schema: {
+      id: { type: 'id' },
+      sku: { type: 'string', required: true, max: 40 },
+      active: { type: 'boolean', required: true },
+      qty: { type: 'integer', defaultTo: 0 },
+      note: { type: 'string', defaultTo: 'none', max: 40 },
+      // A setter that produces its field from another one.
+      label: { type: 'string', nullable: true, max: 40, runSetterAfter: ['sku'], setter: (_value, { attributes }) => `label-${attributes.sku}` }
+    },
+    indexes: [{ columns: ['sku', 'active'], unique: true }]
+  })
+}
+
+// An app importing into a wide AnyAPI resource: string fields `fieldNames` and a row
+// policy that hides obsolete rows unless the caller's context includes them.
+export async function createWideImportApi (knex, fieldNames) {
+  const api = new JsonRestApi({ name: 'wide-import-test' })
+  await api.use(RestApiPlugin, { format: 'plain', returning: 'full', queryMaxLimit: 100 })
+  await api.use(RestApiAnyapiKnexPlugin, { knex, tenantId: 'ws:1', ownsKnex: false, slots: { string: fieldNames.length + 5 } })
+  await api.use(RowPolicyPlugin)
+  await api.addResource('da_imports', {
+    schema: {
+      id: { type: 'id' },
+      obsolete_at: { type: 'dateTime', nullable: true },
+      ...Object.fromEntries(fieldNames.map(field => [field, { type: 'string', nullable: true, max: 60 }]))
+    },
+    rowPolicy: ({ query, column, context }) => {
+      if (!context?.includeObsolete) query.whereNull(column('obsolete_at'))
+      return true
+    }
+  })
+  return api
+}
+
+// Resources the lock suite adds to the ledger, each for one shape a test pins. A resource
+// with `createTable` has a hand-built table; the others get the one their schema makes.
+const LEDGER_RESOURCES = {
+  // Areas of an owner, with no links and no row policy, so a read of the code reads only columns the index holds.
+  da_areas: () => ({
+    schema: { id: { type: 'id' }, workspace_id: { type: 'string', required: true, max: 40 }, code: { type: 'string', required: true, max: 40 } },
+    autofilter: 'workspace',
+    indexes: [{ columns: ['workspace_id', 'code'] }]
+  }),
+  // A parent row that child rows reference through a real foreign key.
+  da_lm_parents: () => ({
+    schema: {
+      id: { type: 'id' },
+      name: { type: 'string', required: true, max: 40, search: true },
+      note: { type: 'string', nullable: true, max: 40 }
+    },
+    createTable: knex => knex.schema.createTable('da_lm_parents', table => {
+      table.increments('id')
+      // lockWhere on MySQL and MariaDB needs an index that starts with a filtered column.
+      table.string('name', 40).notNullable().index()
+      table.string('note', 40).nullable()
+    })
+  }),
+  da_lm_children: () => ({
+    schema: {
+      id: { type: 'id' },
+      parent_id: { type: 'number', required: true, belongsTo: 'da_lm_parents', as: 'parent' }
+    },
+    createTable: knex => knex.schema.createTable('da_lm_children', table => {
+      table.increments('id')
+      table.integer('parent_id').unsigned().notNullable().references('id').inTable('da_lm_parents')
+    })
+  })
+}
+
+// Adds the named LEDGER_RESOURCES to a data-access fixture, in order, each in a table of
+// its own name, which the fixture's reset() then empties too.
+export async function addLedgerResources (fixture, names) {
+  for (const name of names) {
+    const { createTable, ...declaration } = LEDGER_RESOURCES[name](fixture.storage)
+    if (createTable) await createTable(fixture.knex)
+    await fixture.api.addResource(name, { ...declaration, tableName: name })
+    if (fixture.storage === 'knex' && !createTable) await fixture.api.resources[name].createKnexTable()
+    mapTable(fixture.knex, fixture.api, name, name)
+    fixture.tables.push(name)
+  }
 }

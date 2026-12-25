@@ -106,6 +106,27 @@ describe(`AnyAPI unique fields on populated resources (${databaseClient})`, () =
     await assert.rejects(server({ code: { ...base.code, unique: { scope: ['owner'] } } }), sharedValue('code', 'A'))
   })
 
+  // MySQL's collation folds case and accents; the keys compare bytes, so must the search for the shared value.
+  it('names only a value shared byte for byte, not one equal only by case or accent', async () => {
+    // The run's MySQL databases compare bytes; a server's default collation folds case and accents, so this case takes one that does.
+    const folding = databaseClient === 'mysql2' ? await createTestDatabase(undefined, { mysqlCollation: 'utf8mb4_general_ci' }) : null
+    const db = folding?.knex ?? knex
+    try {
+      if (folding) await ensureAnyApiSchema(db)
+      const declare = fields => createAnyApiFieldEvolutionApi(db, { fields: { ...base, ...fields } })
+      const api = await declare()
+      for (const code of ['A', 'a', 'e', '\u00e9', 'B', 'B']) await post(api, { code })
+      if (folding) {
+        const config = await db('any_resource_configs').where({ tenant_id: tenant, resource: 'items' }).first()
+        const { slot_column: slot } = await db('any_field_configs').where({ resource_config_id: config.id, field_name: 'code' }).first()
+        for (const value of ['a', 'e']) assert.equal(Number((await db('any_records').where(slot, value).count({ n: '*' }).first()).n), 2, value)
+      }
+      await assert.rejects(declare({ code: { ...base.code, unique: true } }), sharedValue('code', 'B'))
+    } finally {
+      try { await folding?.close() } finally { if (folding) storageMode.clearRegistry(folding.knex) }
+    }
+  })
+
   it('frees the key of a retired field, and migrateField refuses to copy shared values into a unique field', async () => {
     const api = await server({ note: { type: 'string', nullable: true } })
     await post(api, { code: 'x', note: 'same' })

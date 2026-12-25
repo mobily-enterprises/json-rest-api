@@ -58,22 +58,13 @@ export const applyPaginationToQuery = ({ query, page = {}, vars, pageSizeLimit, 
  * @param {number} page - Current page number (1-based)
  * @param {number} pageSize - Number of records per page
  * @returns {Object} Pagination metadata including page count and hasMore flag
- * @throws {Error} If pageSize <= 0 or page < 1
  */
 export const calculatePaginationMeta = (total, page, pageSize) => {
-  if (pageSize <= 0) {
-    throw new Error('Page size must be greater than 0')
-  }
-  if (page < 1) {
-    throw new Error('Page number must be greater than 0')
-  }
-
   const pageCount = Math.ceil(total / pageSize)
-  const currentPage = page || 1
-  const hasMore = currentPage < pageCount
+  const hasMore = page < pageCount
 
   return {
-    page: currentPage,
+    page,
     pageSize,
     pageCount,
     total,

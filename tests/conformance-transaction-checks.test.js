@@ -219,6 +219,29 @@ describe(`Checks remembered in a transaction (${storageMode.mode})`, () => {
     assert.equal(lockStrength({}, fixture.knex), LOCK_STRENGTH.share)
     assert.equal(lockStrength({ keyShare: true }, fixture.knex), databaseClient === 'pg' ? LOCK_STRENGTH.keyShare : LOCK_STRENGTH.share)
   })
+
+  it('remembers at most 10,000 rows per transaction, then lets checks read again', async () => {
+    await fixture.api.transaction(async transaction => {
+      const checks = transactionChecks(transaction)
+      const adapter = people()
+      const scopeFor = workspace => {
+        const query = adapter.buildBaseQuery({ transaction }).where(adapter.translateColumn('workspace'), workspace).whereIn(adapter.getIdColumn(), ['1'])
+        return checks.scopeOf(query, query._statements.at(-1), adapter.getIdColumn())
+      }
+      const first = scopeFor('w1')
+      const second = scopeFor('w2')
+      const ids = Array.from({ length: 10001 }, (_, index) => String(index + 1))
+      checks.remember(first, ids, LOCK_STRENGTH.none, checks.started())
+      const known = checks.known(first, ids, LOCK_STRENGTH.none)
+      assert.equal(known.size, 10000)
+      assert.equal(known.has('10001'), false)
+      // The cap counts every check's rows; a row already remembered still takes a stronger lock.
+      checks.remember(second, ['1'], LOCK_STRENGTH.none, checks.started())
+      assert.equal(checks.known(second, ['1'], LOCK_STRENGTH.none).size, 0)
+      checks.remember(first, ['1'], LOCK_STRENGTH.update, checks.started())
+      assert.deepEqual([...checks.known(first, ['1'], LOCK_STRENGTH.update)], ['1'])
+    })
+  })
 })
 
 describe('What a statement a transaction sends may change', () => {

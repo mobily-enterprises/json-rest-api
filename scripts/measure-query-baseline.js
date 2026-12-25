@@ -143,7 +143,7 @@ try {
     const retained = await projects.getRelationship({ id: project.id, relationshipName: 'shared_tasks' }, viewer)
     assert.deepEqual(retained.data.map(row => row.id).sort(), [...expectedIds].sort())
 
-    // AnyAPI storage takes single writes only.
+    // Table storage only: AnyAPI many-row write counts are held flat by tests/data-access-writes.test.js.
     if (storageMode.isAnyApi()) continue
     const resources = Array.from({ length: size }, (_, index) => ({
       type: 'policy_tasks',

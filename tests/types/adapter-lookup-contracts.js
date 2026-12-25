@@ -7,12 +7,12 @@ export function checkAdapterLookup (knex, resource) {
   const lookup = createStorageAdapterLookup({ knex, getResource: () => resource })
   const adapter = lookup('items')
   if (adapter) adapter.translateColumn('name').toUpperCase()
-  // @ts-expect-error Resource names are strings.
+  // @ts-expect-error TS2345 Resource names are strings.
   lookup(1)
-  // @ts-expect-error Lookup resolves a current resource synchronously.
+  // @ts-expect-error TS2559 Lookup resolves a current resource synchronously.
   createStorageAdapterLookup({ knex, getResource: async () => resource })
-  // @ts-expect-error Resource metadata must include a valid storage schema shape.
+  // @ts-expect-error TS2741 Resource metadata must include a valid storage schema shape.
   createStorageAdapterLookup({ knex, getResource: () => ({ vars: { schemaInfo: { tableName: 'items' } } }) })
-  // @ts-expect-error Missing resources return null, not an adapter.
+  // @ts-expect-error TS2531 Missing resources return null, not an adapter.
   lookup('missing').getTableName()
 }

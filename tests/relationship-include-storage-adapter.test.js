@@ -1,24 +1,21 @@
 import { after, before, beforeEach, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import knexLib from 'knex'
 import {
   createRelationshipIncludeStorageAdapterApi,
   seedRelationshipIncludeStorageAdapterApi
 } from './fixtures/api-configs.js'
 import { cleanTables } from './helpers/test-utils.js'
+import { createTestDatabase } from './helpers/test-database.js'
 
-const knex = knexLib({
-  client: 'better-sqlite3',
-  connection: {
-    filename: ':memory:'
-  },
-  useNullAsDefault: true
-})
+let database
+let knex
 
 describe('Relationship include storage adapters', () => {
   let api
 
   before(async () => {
+    database = await createTestDatabase()
+    knex = database.knex
     api = await createRelationshipIncludeStorageAdapterApi(knex)
   })
 
@@ -31,7 +28,7 @@ describe('Relationship include storage adapters', () => {
   })
 
   after(async () => {
-    await knex.destroy()
+    await database?.close()
   })
 
   it('maps sparse fields for an included scope whose adapter is not initialized', async () => {

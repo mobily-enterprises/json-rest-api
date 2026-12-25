@@ -14,14 +14,14 @@ export function checkSortContracts (input) {
     const sqlDirection = descriptor.sqlDirection
     if (direction === 'desc') sqlDirection.toLowerCase()
   }
-  // @ts-expect-error Identifier fields must be names.
+  // @ts-expect-error TS2322 Identifier fields must be names.
   normalizeStableSort(input, { idField: 1 })
-  // @ts-expect-error The parser consumes a normalized string entry.
+  // @ts-expect-error TS2345 The parser consumes a normalized string entry.
   parseSortEntry(1)
-  // @ts-expect-error Normalized entries cannot include numeric fields.
+  // @ts-expect-error TS2345 Normalized entries cannot include numeric fields.
   fields.push(1)
   /** @type {'asc' | 'desc'} */
-  // @ts-expect-error SQL direction spelling is distinct from logical direction spelling.
+  // @ts-expect-error TS2322 SQL direction spelling is distinct from logical direction spelling.
   const invalidDirection = parseSortEntry('id').sqlDirection
   return { descriptors, invalidDirection }
 }

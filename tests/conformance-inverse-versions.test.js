@@ -19,6 +19,21 @@ describe(`Inverse resource revisions (${storageMode.mode})`, () => {
         }
       }
     })
+    // A delete whose context asks for it loses its row first, as a concurrent delete would.
+    await fixture.api.customize({
+      hooks: {
+        beforeDataCallDelete: {
+          functionName: 'inverse-revisions-vanish',
+          handler: async ({ context }) => {
+            if (!context.vanish) return
+            const removed = fixture.storage === 'anyapi'
+              ? context.transaction('any_records').where({ tenant_id: fixture.api.anyapi.tenantId, resource: 'items', logical_id: String(context.id) }).delete()
+              : context.transaction('conformance_items').where('id', context.id).delete()
+            assert.equal(await removed, 1, 'the hook removed the row')
+          }
+        }
+      }
+    })
   })
   beforeEach(async () => {
     await fixture.reset()
@@ -80,21 +95,19 @@ describe(`Inverse resource revisions (${storageMode.mode})`, () => {
     assert.notEqual(await revision(second), second.attributes.revision)
   })
 
-  if (databaseClient !== 'better-sqlite3') {
-    it('locks versioned parents for update before advancing their revisions', async () => {
-      const queries = []
-      const capture = query => queries.push(query)
-      fixture.knex.on('query', capture)
-      try {
-        await fixture.seed('items', { name: 'Child' }, { ...link(first), collections: { data: [{ type: 'groups', id: second.id }] } })
-      } finally { fixture.knex.off('query', capture) }
-      // Two writers upgrading a shared lock on one parent would deadlock.
-      const parentLocks = queries.filter(({ sql, bindings }) => /for update|for share|lock in share mode/.test(sql) &&
-        (sql.includes('conformance_groups') || (sql.includes('any_records') && bindings.includes('groups'))))
-      assert.equal(parentLocks.length, 2)
-      assert.ok(parentLocks.every(({ sql }) => sql.endsWith('for update')), parentLocks.map(({ sql }) => sql).join('\n'))
-    })
-  }
+  it('locks versioned parents for update before advancing their revisions', { skip: databaseClient === 'better-sqlite3' && 'SQLite takes no row locks; covered by npm run test:databases:proven' }, async () => {
+    const queries = []
+    const capture = query => queries.push(query)
+    fixture.knex.on('query', capture)
+    try {
+      await fixture.seed('items', { name: 'Child' }, { ...link(first), collections: { data: [{ type: 'groups', id: second.id }] } })
+    } finally { fixture.knex.off('query', capture) }
+    // Two writers upgrading a shared lock on one parent would deadlock.
+    const parentLocks = queries.filter(({ sql, bindings }) => /for update|for share|lock in share mode/.test(sql) &&
+      (sql.includes('conformance_groups') || (sql.includes('any_records') && bindings.includes('groups'))))
+    assert.equal(parentLocks.length, 2)
+    assert.ok(parentLocks.every(({ sql }) => sql.endsWith('for update')), parentLocks.map(({ sql }) => sql).join('\n'))
+  })
 
   for (const method of ['postRelationship', 'patchRelationship', 'deleteRelationship']) {
     it(`invalidates many-to-many inverse revisions through ${method}`, async () => {
@@ -252,24 +265,9 @@ describe(`Inverse resource revisions (${storageMode.mode})`, () => {
     assert.deepEqual(await members(), [])
   })
 
-  // Registers a hook, so it runs last.
   it('answers a plain not found for a member whose row vanished before its delete, and advances no revision', async () => {
     const child = await fixture.seed('items', { name: 'Child' }, link(first))
     const token = await revision(first)
-    // The row goes from its own table, or from AnyAPI's canonical records.
-    const vanish = (transaction, id) => fixture.storage === 'anyapi'
-      ? transaction('any_records').where({ tenant_id: fixture.api.anyapi.tenantId, resource: 'items', logical_id: String(id) }).delete()
-      : transaction('conformance_items').where('id', id).delete()
-    await fixture.api.customize({
-      hooks: {
-        beforeDataCallDelete: {
-          functionName: 'inverse-revisions-vanish',
-          handler: async ({ context }) => {
-            if (context.vanish) assert.equal(await vanish(context.transaction, context.id), 1, 'the hook removed the row')
-          }
-        }
-      }
-    })
     await assert.rejects(fixture.api.resources.items.delete({ id: child.id }, { vanish: true }), error => {
       const cause = error.cause ?? error
       return cause.subtype === 'not_found' && cause.message === 'Resource not found'

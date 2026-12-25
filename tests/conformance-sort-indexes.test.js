@@ -1,4 +1,4 @@
-import { after, before, beforeEach, describe, it } from 'node:test'
+import { after, before, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { createConformanceFixture } from './fixtures/conformance.js'
 import { seedStorageAdapterRecords } from './fixtures/api-configs.js'
@@ -29,9 +29,7 @@ describe(`Indexed ordering and null placement (${storageMode.mode})`, () => {
     if (!storageMode.isAnyApi()) {
       await fixture.knex.schema.alterTable(adapter.getTableName(), table => table.index([adapter.translateColumn('name'), idColumn], 'sort_conformance_name'))
     }
-  })
-  beforeEach(async () => {
-    await fixture.reset()
+    // Every test only reads, so the rows are seeded once.
     await seedStorageAdapterRecords(fixture.knex, fixture.api.resources.items.vars.schemaInfo, rows)
   })
   after(async () => { await fixture?.close() })
@@ -192,4 +190,19 @@ describe(`Indexed ordering and null placement (${storageMode.mode})`, () => {
       }
     })
   }
+})
+
+// The paging oracle above derives its keys from normalizeStableSort, so its rules are pinned here on their own.
+describe('Stable sort keys', () => {
+  it('keeps the first entry of a repeated field, drops empty entries and appends the id in the last key\'s direction', () => {
+    assert.deepEqual(normalizeStableSort(['rank', '-name']), ['rank', '-name', '-id'])
+    assert.deepEqual(normalizeStableSort(['-rank', 'name']), ['-rank', 'name', 'id'])
+    assert.deepEqual(normalizeStableSort(['name', '-name']), ['name', 'id'])
+    assert.deepEqual(normalizeStableSort(['-name', 'rank', 'name']), ['-name', 'rank', 'id'])
+    assert.deepEqual(normalizeStableSort(['', '  ', 3, 'name']), ['name', 'id'])
+    assert.deepEqual(normalizeStableSort(['-id', 'name']), ['-id', 'name'])
+    assert.deepEqual(normalizeStableSort([]), ['id'])
+    assert.deepEqual(normalizeStableSort('name'), ['id'])
+    assert.deepEqual(normalizeStableSort(['-code'], { idField: 'key' }), ['-code', '-key'])
+  })
 })

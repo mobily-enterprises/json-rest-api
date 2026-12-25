@@ -35,14 +35,12 @@ describe(`Explicit custom-filter translation (${storageMode.mode})`, () => {
         }
       }
     })
-  })
-  beforeEach(async () => {
-    await fixture.reset()
+    // Every test reads inside a transaction it rolls back, so the rows are seeded once.
     const owner = await fixture.seed('groups', { name: 'Group', code: 'needle' })
     await fixture.seed('items', { name: 'Owner', code: 'needle' })
     await fixture.seed('items', { name: 'Child', code: 'different' }, { group: { data: { type: 'groups', id: owner.id } } })
-    calls.length = 0
   })
+  beforeEach(() => { calls.length = 0 })
   after(async () => { await fixture?.close() })
 
   for (const format of ['jsonapi', 'plain']) {
@@ -57,12 +55,14 @@ describe(`Explicit custom-filter translation (${storageMode.mode})`, () => {
           }, { marker: 'custom filter context' })
           assert.deepEqual(result.data.map(row => format === 'plain' ? row.name : row.attributes.name), [expected])
           assert.equal(result.meta.pagination.total, 1)
-          assert.ok(calls.length > 0)
+          // The page and its total each apply the filter once.
+          assert.equal(calls.length, 2)
+          const stored = fixture.api.knex.helpers.getStorageAdapter(field === 'codeMatches' ? 'items' : 'groups').translateColumn('code')
           for (const call of calls) {
             assert.equal(call.value, 'stored:needle')
             assert.equal(call.scopeName, 'items')
             assert.equal(call.marker, 'custom filter context')
-            assert.ok(call.column.includes('.'))
+            assert.ok(call.column.endsWith(`.${stored}`), call.column)
           }
           assert.equal(transaction.isCompleted(), false)
         } finally { await transaction.rollback() }

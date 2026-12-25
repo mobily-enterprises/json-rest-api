@@ -20,7 +20,7 @@ const original = { photo: 'ann.png', workspace_id: 'ws-a', role: 'member' }
 const validationCause = error => error instanceof RestApiValidationError ? error : error?.cause
 
 // AnyAPI storage has no 'none' or 'blob' fields; its field types refuse objects in validation.
-describe(`Object values in scalar fields (${storageMode.mode})`, { skip: storageMode.isAnyApi() }, () => {
+describe(`Object values in scalar fields (${storageMode.mode})`, storageMode.only('knex', "AnyAPI storage has no 'none' or 'blob' fields"), () => {
   let fixture, contact
   const contacts = () => fixture.api.resources.contacts
   const document = (attributes, id) => ({ data: { type: 'contacts', ...(id ? { id } : {}), attributes } })
@@ -88,5 +88,21 @@ describe(`Object values in scalar fields (${storageMode.mode})`, { skip: storage
     assert.deepEqual(await stored(contact.id), { ...original, photo: null })
     const names = async filters => (await contacts().query({ queryParams: { filters } })).data.length
     assert.equal(await names({ photo: 'new.png' }), 0)
+  })
+
+  // The path alone would match another refusal of the same field; the rule names this one.
+  it('names the single-value rule for an object or an array in a write and a filter', async () => {
+    const singleValue = (path, kind) => error => {
+      const cause = validationCause(error)
+      assert.ok(cause instanceof RestApiValidationError, error?.stack)
+      const message = `Field 'photo' takes a single value, not ${kind}. Declare it with type 'object' or 'array', or give it a storage serializer.`
+      assert.equal(cause.message, message)
+      assert.deepEqual(cause.details.violations, [{ field: path, rule: 'single_value', message }])
+      return true
+    }
+    await assert.rejects(contacts().post({ document: document({ name: 'Bob', photo: injected }) }), singleValue('data.attributes.photo', 'an object'))
+    await assert.rejects(contacts().patch({ id: contact.id, document: document({ photo: ['a', 'b'] }, contact.id) }), singleValue('data.attributes.photo', 'an array'))
+    await assert.rejects(contacts().query({ queryParams: { filters: { photo: { name: 'nobody' } } } }), singleValue('filters.photo', 'an object'))
+    assert.deepEqual(await stored(contact.id), original)
   })
 })

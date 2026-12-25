@@ -2,8 +2,9 @@ import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { buildTransportData, executeConnectorRoute, handleConnectorError } from '../plugins/core/connectors/lib/connector-core.js'
 import { createStrongEntityTag } from '../plugins/core/connectors/lib/http-validators.js'
-import { RestApiResourceError } from '../lib/rest-api-errors.js'
+import { RestApiPreconditionFailedError, RestApiResourceError, RestApiWriteError } from '../lib/rest-api-errors.js'
 import { cloneRequestHeaders } from '../plugins/core/connectors/lib/request-helpers.js'
+import { addMultipartField } from '../plugins/core/connectors/lib/multipart-helpers.js'
 
 describe('Connector response body replacement', () => {
   it('copies repeated request header values for speculative views', () => {
@@ -77,4 +78,69 @@ describe('Connector response body replacement', () => {
       })
     }
   }
+})
+
+// The database is the edge here: each error is shaped as its driver raises it.
+describe('A conditional write that loses a serializable race', () => {
+  const lose = error => executeConnectorRoute({
+    api: { transaction: async () => { throw error } },
+    httpValidators: true,
+    method: 'PATCH',
+    headers: { 'if-match': '"tag"' },
+    params: { id: '7' },
+    context: {},
+    transportData: buildTransportData({ method: 'PATCH' }),
+    routeMeta: { kind: 'resource', operation: 'patch', scopeName: 'items' },
+    handler: async () => ({ data: null })
+  })
+  const preconditionFailed = error => {
+    assert.ok(error instanceof RestApiPreconditionFailedError, `${error?.name}: ${error?.message}`)
+    assert.deepEqual([error.code, error.message, error.details], ['REST_API_PRECONDITION_FAILED', 'HTTP representation precondition failed', { resourceType: 'items', resourceId: '7' }])
+    return true
+  }
+  for (const [driver, failure] of [
+    ['PostgreSQL serialization failure', { code: '40001' }],
+    ['PostgreSQL deadlock', { code: '40P01' }],
+    ['MySQL deadlock', { code: 'ER_LOCK_DEADLOCK' }],
+    ['MySQL read-check failure', { code: 'ER_CHECKREAD' }],
+    ['MySQL errno 1020', { errno: 1020 }],
+    ['MySQL errno 1213', { errno: 1213 }],
+    ['SQLite busy database', { code: 'SQLITE_BUSY' }],
+    ['SQLite stale snapshot', { code: 'SQLITE_BUSY_SNAPSHOT' }]
+  ]) {
+    it(`answers a ${driver} as a failed precondition`, async () => {
+      await assert.rejects(lose(Object.assign(new Error(driver), failure)), preconditionFailed)
+    })
+  }
+
+  it('finds the race in the cause chain and keeps a write error with its outcome', async () => {
+    const race = Object.assign(new Error('could not serialize access'), { code: '40001' })
+    await assert.rejects(lose(new Error('Write failed', { cause: race })), preconditionFailed)
+    await assert.rejects(lose(new RestApiWriteError('Write failed', { cause: race, transactionOutcome: 'rolledBack' })), error => {
+      assert.ok(error instanceof RestApiWriteError, `${error?.name}: ${error?.message}`)
+      assert.equal(error.transactionOutcome, 'rolledBack')
+      return preconditionFailed(error.cause)
+    })
+  })
+
+  it('leaves a committed write and an unrelated database error as they are', async () => {
+    const committed = new RestApiWriteError('Committed', { cause: Object.assign(new Error('late'), { code: '40001' }), transactionOutcome: 'committed' })
+    await assert.rejects(lose(committed), error => error === committed)
+    const unique = Object.assign(new Error('duplicate key'), { code: '23505', errno: 1062 })
+    await assert.rejects(lose(unique), error => error === unique)
+  })
+})
+
+describe('Multipart field names', () => {
+  it('refuses a nameless or non-string field name and collects repeated and bracketed names', () => {
+    const fields = new Map()
+    for (const name of ['', undefined, 7]) {
+      assert.throws(() => addMultipartField(fields, name, 'x'), { code: 'REST_API_PAYLOAD', message: 'Multipart fields must have a name' })
+    }
+    assert.equal(fields.size, 0)
+    addMultipartField(fields, 'tag', 'a')
+    addMultipartField(fields, 'tag', 'b')
+    addMultipartField(fields, 'list[]', 'c')
+    assert.deepEqual(Object.fromEntries(fields), { tag: ['a', 'b'], list: ['c'] })
+  })
 })

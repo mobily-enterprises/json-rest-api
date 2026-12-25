@@ -368,55 +368,53 @@ describe(`Concurrent transactions on ${databaseClient} (${storageMode.mode})`, (
     }
   })
 
-  if (!sqlite) {
-    it('reports a native deadlock and preserves only the surviving transaction\'s writes', async () => {
-      const first = await transaction()
-      const second = await transaction()
-      if (databaseClient === 'pg') {
-        await first.transaction.raw("SET LOCAL lock_timeout = '3s'")
-        await second.transaction.raw("SET LOCAL lock_timeout = '3s'")
-      }
-      await patch(item, { name: 'Writer A' }, first.transaction)
-      await patch(other, { name: 'Writer B' }, second.transaction)
-      const results = await Promise.allSettled([
-        patch(other, { name: 'Writer A' }, first.transaction),
-        patch(item, { name: 'Writer B' }, second.transaction)
-      ])
-      assert.equal(results.filter(result => result.status === 'rejected').length, 1)
-      const failed = results.findIndex(result => result.status === 'rejected')
-      assert.equal(results[failed].reason.code, databaseClient === 'pg' ? '40P01' : 'ER_LOCK_DEADLOCK')
-      assert.equal(first.transaction.isCompleted(), false)
-      assert.equal(second.transaction.isCompleted(), false)
-      await (failed === 0 ? first : second).rollback()
-      await (failed === 0 ? second : first).commit()
-      const expected = failed === 0 ? 'Writer B' : 'Writer A'
-      assert.equal((await get(item)).attributes.name, expected)
-      assert.equal((await get(other)).attributes.name, expected)
-    })
+  it('reports a native deadlock and preserves only the surviving transaction\'s writes', { skip: sqlite && 'needs native row locks and deadlock detection; covered by npm run test:databases:proven' }, async () => {
+    const first = await transaction()
+    const second = await transaction()
+    if (databaseClient === 'pg') {
+      await first.transaction.raw("SET LOCAL lock_timeout = '3s'")
+      await second.transaction.raw("SET LOCAL lock_timeout = '3s'")
+    }
+    await patch(item, { name: 'Writer A' }, first.transaction)
+    await patch(other, { name: 'Writer B' }, second.transaction)
+    const results = await Promise.allSettled([
+      patch(other, { name: 'Writer A' }, first.transaction),
+      patch(item, { name: 'Writer B' }, second.transaction)
+    ])
+    assert.equal(results.filter(result => result.status === 'rejected').length, 1)
+    const failed = results.findIndex(result => result.status === 'rejected')
+    assert.equal(results[failed].reason.code, databaseClient === 'pg' ? '40P01' : 'ER_LOCK_DEADLOCK')
+    assert.equal(first.transaction.isCompleted(), false)
+    assert.equal(second.transaction.isCompleted(), false)
+    await (failed === 0 ? first : second).rollback()
+    await (failed === 0 ? second : first).commit()
+    const expected = failed === 0 ? 'Writer B' : 'Writer A'
+    assert.equal((await get(item)).attributes.name, expected)
+    assert.equal((await get(other)).attributes.name, expected)
+  })
 
-    it('lets concurrent POST, PATCH and PUT writers reference the same target', async () => {
-      const first = await transaction()
-      const second = await transaction()
-      const references = { group: { data: identifier(group) }, subject: { data: identifier(group) } }
-      await fixture.api.resources.items.post({
-        document: document('items', '99', { name: 'Created' }, references), transaction: first.transaction
-      })
-      const restore = await boundLockWait(second.transaction)
-      try {
-        await fixture.api.resources.items.patch({
-          id: item.id, document: document('items', item.id, undefined, references), transaction: second.transaction
-        })
-        await fixture.api.resources.items.put({
-          id: other.id, document: document('items', other.id, { name: 'Replaced', active: true, score: 2 }, references), transaction: second.transaction
-        })
-      } finally { await restore() }
-      await second.commit()
-      await first.commit()
-      const expected = [item.id, other.id, '99'].sort()
-      assert.deepEqual((await linkage(group, 'items')).map(row => row.id).sort(), expected)
-      assert.deepEqual((await linkage(group, 'mentions')).map(row => row.id).sort(), expected)
+  it('lets concurrent POST, PATCH and PUT writers reference the same target', { skip: sqlite && 'needs native row locks and deadlock detection; covered by npm run test:databases:proven' }, async () => {
+    const first = await transaction()
+    const second = await transaction()
+    const references = { group: { data: identifier(group) }, subject: { data: identifier(group) } }
+    await fixture.api.resources.items.post({
+      document: document('items', '99', { name: 'Created' }, references), transaction: first.transaction
     })
-  }
+    const restore = await boundLockWait(second.transaction)
+    try {
+      await fixture.api.resources.items.patch({
+        id: item.id, document: document('items', item.id, undefined, references), transaction: second.transaction
+      })
+      await fixture.api.resources.items.put({
+        id: other.id, document: document('items', other.id, { name: 'Replaced', active: true, score: 2 }, references), transaction: second.transaction
+      })
+    } finally { await restore() }
+    await second.commit()
+    await first.commit()
+    const expected = [item.id, other.id, '99'].sort()
+    assert.deepEqual((await linkage(group, 'items')).map(row => row.id).sort(), expected)
+    assert.deepEqual((await linkage(group, 'mentions')).map(row => row.id).sort(), expected)
+  })
 
   for (const method of ['post', 'put', 'patch']) {
     for (const relationshipName of ['group', 'subject']) {

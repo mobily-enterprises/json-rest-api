@@ -95,7 +95,7 @@ export function createCanonicalDataHelpers ({
         ...(reference || {}),
         direction,
         definition: scope.vars.schemaInfo.schemaStructure[actualField] || fieldInfo.definition || null,
-        isRelationship: fieldInfo.isRelationship || false,
+        isRelationship: false,
         nullable,
       })
     }

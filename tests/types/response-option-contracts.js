@@ -15,19 +15,19 @@ export function checkResponseOptions (input, fallback) {
   if (input && typeof input === 'object') rejectRemovedOptions(input)
 
   /** @type {'plain'} */
-  // @ts-expect-error An unvalidated input may select either supported format.
+  // @ts-expect-error TS2322 An unvalidated input may select either supported format.
   const assumedPlain = resolveFormat(input)
   /** @type {WriteReturning} */
-  // @ts-expect-error Formats and returning modes are separate contracts.
+  // @ts-expect-error TS2322 Formats and returning modes are separate contracts.
   const swapped = format
   /** @type {boolean} */
-  // @ts-expect-error Resolving a returning mode does not produce a boolean.
+  // @ts-expect-error TS2322 Resolving a returning mode does not produce a boolean.
   const oldReturning = returning
-  // @ts-expect-error Unknown input must be narrowed to an options object first.
+  // @ts-expect-error TS2345 Unknown input must be narrowed to an options object first.
   rejectRemovedOptions(input)
-  // @ts-expect-error Options are not nullable.
+  // @ts-expect-error TS2345 Options are not nullable.
   rejectRemovedOptions(null)
-  // @ts-expect-error Validation does not return replacement options.
+  // @ts-expect-error TS2339 Validation does not return replacement options.
   rejectRemovedOptions({ format }).format.toString()
   return { assumedPlain, swapped, oldReturning }
 }

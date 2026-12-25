@@ -28,16 +28,16 @@ if (scopeConfig) {
 }
 void [options, resource, filtersOnly, publicResource, disabled]
 
-// @ts-expect-error Every filter needs a resolver or resolve entry.
+// @ts-expect-error TS2322 Every filter needs a resolver or resolve entry.
 const missingResolver: AutoFilterDefinition = { field: 'workspace_id' }
-// @ts-expect-error Every filter targets a persisted field by name.
+// @ts-expect-error TS2322 Every filter targets a persisted field by name.
 const missingField: AutoFilterDefinition = { resolver: 'workspace' }
-// @ts-expect-error Registry entries are functions, not resolved values.
+// @ts-expect-error TS2322 Registry entries are functions, not resolved values.
 const invalidResolver: AutoFilterPluginOptions = { resolvers: { workspace: 'w1' } }
-// @ts-expect-error Preset objects require a filters array.
+// @ts-expect-error TS2322 Preset objects require a filters array.
 const invalidPreset: AutoFilterPluginOptions = { presets: { workspace: {} } }
-// @ts-expect-error Resource objects need filters or a preset.
+// @ts-expect-error TS2322 Resource objects need filters or a preset.
 const emptyResource: ResourceAutoFilter = {}
-// @ts-expect-error Required is a boolean, not a string toggle.
+// @ts-expect-error TS2322 Required is a boolean, not a string toggle.
 const invalidRequired: AutoFilterDefinition = { field: 'workspace_id', resolver: 'workspace', required: 'false' }
 void [missingResolver, missingField, invalidResolver, invalidPreset, emptyResource, invalidRequired]

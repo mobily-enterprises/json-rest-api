@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { createConformanceFixture } from './fixtures/conformance.js'
 import { createSchemaEnrichmentApi } from './fixtures/api-configs.js'
 import { storageMode } from './helpers/storage-mode.js'
+import { useRefusalDatabase } from './helpers/test-database.js'
 import { RestApiValidationError } from '../lib/rest-api-errors.js'
 import { parseJsonApiQuery } from '../plugins/core/lib/querying-writing/connectors-query-parser.js'
 
@@ -21,6 +22,9 @@ const invalidHiddenSort = error => {
 }
 
 describe(`Hidden sort declarations (${storageMode.mode})`, () => {
+  // Each declaration fails while its schema compiles, before its table is
+  // created, so one database serves every case.
+  const database = useRefusalDatabase()
   const cases = [
     ['stored allowlist', { sortableFields: ['secret'] }],
     ['stored default', { defaultSort: ['secret'] }],
@@ -34,29 +38,15 @@ describe(`Hidden sort declarations (${storageMode.mode})`, () => {
   ]
   for (const [name, resourceOptions] of cases) {
     it(`rejects ${name} during compilation`, async () => {
-      let fixture
-      try {
-        await assert.rejects(async () => {
-          fixture = await createConformanceFixture({ createApi: createSchemaEnrichmentApi, tables, apiOptions: { projections: true, fields, searchSchema, resourceOptions } })
-        }, invalidHiddenSort)
-      } finally { await fixture?.close() }
+      await assert.rejects(createSchemaEnrichmentApi(database.knex, { projections: true, fields, searchSchema, resourceOptions }), invalidHiddenSort)
     })
   }
 
   it('respects hidden relationship backing fields through their public alias', async () => {
-    let fixture
-    try {
-      await assert.rejects(async () => {
-        fixture = await createConformanceFixture({
-          createApi: createSchemaEnrichmentApi,
-          tables,
-          apiOptions: {
-            fields: { ownerId: { type: 'id', hidden: true, nullable: true, belongsTo: 'items', as: 'owner', search: true } },
-            resourceOptions: { sortableFields: ['owner'] }
-          }
-        })
-      }, invalidHiddenSort)
-    } finally { await fixture?.close() }
+    await assert.rejects(createSchemaEnrichmentApi(database.knex, {
+      fields: { ownerId: { type: 'id', hidden: true, nullable: true, belongsTo: 'items', as: 'owner', search: true } },
+      resourceOptions: { sortableFields: ['owner'] }
+    }), invalidHiddenSort)
   })
 })
 

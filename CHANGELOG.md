@@ -57,6 +57,26 @@ These change behaviour an application may rely on; each was a defect or an unenf
   refused when loaded. Table storage is unchanged.
 - On PostgreSQL, upserts no longer pick a deferrable unique constraint as their arbiter; when no other unique index
   covers the keys they refuse with `RestApiBulkWriteUnsupportedError` instead of a raw `ON CONFLICT` error.
+- On Knex table storage, a `type: 'number'` field without `precision`/`scale` gets a double-precision column (`double`
+  on MySQL/MariaDB, `double precision` on PostgreSQL), as on SQLite and AnyAPI storage, and generated migrations emit
+  `table.double(...)`. Before, MySQL and MariaDB used `float(8,2)`, which refused values of 1000000 or more and rounded
+  to two decimals, and PostgreSQL used `real`, which kept about 7 significant digits. Existing columns are not
+  changed and migration diffs do not alter them: tables created earlier need a manual `ALTER` to `double` /
+  `double precision` to get the fix.
+- On AnyAPI storage, an included resource no longer carries to-many or `hasOne` linkage no include path asked for
+  (for example `books` on an author included through `books.authors`); as on table storage it carries belongs-to
+  linkage plus what the include path loads.
+- HTTP: write-document refusals point at the member they refuse: an unknown or invalid top-level member (such as a
+  `meta` that is not an object) at `/<member>` (before, no `source`, or `pointer: ""` for a member named `document`),
+  `errors` and `included` with one error each, and a relationship route's linkage at its body's `/data`. Programmatic
+  violations name such a top-level member `document.<member>`.
+- HTTP: a 422 without per-field violations gives a `source.pointer` (or `source.parameter`) for its field instead of
+  copying the error's `details` (`{ fields, violations }`) into `source`. A bulk DELETE with a bad identifier names it
+  `data.<index>` in `details.fields` (before, `data[<index>]`) and points at `/data/<index>`.
+- A many-row write that refuses a whole row names it `data.N` in `details.fields` and violations, not `data.N.data`.
+- A relationship write naming a resource type that was never registered is refused with `RestApiResourceError`
+  (subtype `related_type_not_found`, "Related resource type 'x' not found"), as `getRelated` already was, instead of a
+  plain `Error` answered 500.
 
 ### Added
 
@@ -67,6 +87,10 @@ These change behaviour an application may rely on; each was a defect or an unenf
   floating-point field keeps the database's exact value, as a decimal sum does.
 - A batch hook, `beforeMergePostMany`, runs before a `postMany` upsert updates its matched rows, with their ids in
   `context.mergedIds`; Socket.IO uses it to report merged rows as `resource.updated`.
+- Socket.IO: a `redisAdapter` option (plugin or `startSocketServer` options, the latter winning) is passed to
+  `@socket.io/redis-adapter`'s `createAdapter`. Its `key` gives a server its own channel prefix, so applications can
+  share one Redis server without receiving each other's broadcasts; without it the adapter keeps its default
+  `socket.io`.
 
 ### Fixed
 
@@ -138,6 +162,28 @@ These change behaviour an application may rely on; each was a defect or an unenf
   declarations for the `BulkOperationsPlugin` and `PositioningPlugin` path imports.
 - The AnyAPI temporal migration example adds `clearAnyApiTemporalSourceSlots`, and guide 33 adds the step that empties
   the old date slots once the copy is verified.
+- Fastify: a write document carrying `included` or `errors` is refused with the same 422 message as on Express ("Write
+  documents do not support errors or included resources") instead of "Field not allowed".
+- A `hasOne` with several matching rows links the row whose target id sorts last, with and without `include`, on
+  table and AnyAPI storage: the highest number for a numeric id column; AnyAPI storage keeps ids as text, so there
+  `'9'` sorts after `'10'`, as in its `sort=id`. Before, the choice depended on the database's plan.
+- HTTP with `httpValidators` on SQLite: an `If-Match: *` PUT, PATCH or DELETE whose target another connection
+  deleted after its existence read answers 412 (PUT) or 404, as on PostgreSQL and MariaDB, instead of 500. A wildcard
+  write that SQLite refuses for a stale snapshot (`SQLITE_BUSY_SNAPSHOT`) runs once more from the committed state.
+- On PostgreSQL, filters, sorts and visibility checks through a `belongsToPolymorphic` link, or through its reverse
+  (`via`), no longer fail with `operator does not exist` when the id field and the id it names are stored one as text
+  and one as a number: a `string` id field naming table storage's integer ids, or a numeric id field naming AnyAPI's
+  text ids. The numeric side is compared as text only when the two columns' stored types differ (on AnyAPI the id and
+  `id`, `string` and belongsTo fields are text; in a table, `string` fields).
+- On MySQL and MariaDB, a `postMany` with `onConflict` `ignore` whose row clashes, on a unique index narrower than the
+  keys, with a stored row the keys do not match is refused as a `conflict`, as on PostgreSQL and SQLite, instead of
+  failing with a raw duplicate-key error.
+- AnyAPI: unique fields on MySQL and MariaDB no longer fail every write with "Illegal mix of collations ... 'nullif'"
+  when the database's collation differs from the connection's (for example MariaDB's default `utf8mb4_general_ci`
+  with mysql2's `utf8mb4_unicode_ci`); the unique-key trigger compares slot text in `utf8mb4_bin` and is reinstalled
+  at the next start.
+- AnyAPI: a resource loaded from storage lists, in its "hides stored fields" warning, the filters it hid because they
+  read a field whose callbacks this server lacks (before, `filters: []`).
 
 ### Documentation, tests and CI
 
@@ -155,6 +201,25 @@ These change behaviour an application may rely on; each was a defect or an unenf
   job on MariaDB 11.4 too and an `examples` job for every documentation and example check; the Publish workflow refuses
   a commit whose Verify run has not passed.
 - Repository: `.env` files are git-ignored; historical agent instruction files under `old/` no longer load as current.
+- Guides: the backend capabilities and v2 migration guides name the SQLite engine the locked `better-sqlite3` bundles
+  (3.53.4, not 3.49.2); the Socket.IO, scoped-reads, v2 migration, version-field and Fastify guides state native
+  coverage as the runs prove it (PostgreSQL and MariaDB through `test:databases:proven`, MySQL only in CI's MySQL job,
+  the Fastify parity suite on SQLite only); the contributing guide lists every documentation-example check, says
+  `verify` runs none of them, and writes stress reports to a fresh temporary directory.
+- Test runs: `npm test`, `npm run test:anyapi` and the other Node test scripts take test files and run only those
+  (`--list` prints them), limit each test to 30 seconds and print the slowest tests; `test:anyapi` runs only the files
+  whose work depends on the storage mode; `npm run verify` runs every part even after one fails and names each failed
+  part; the native database runner runs every client and storage mode, names each failed one and gives tests a
+  test-only environment; the Redis test files run side by side, each with its own adapter key
+  (`test-databases.js --list` prints how many run side by side); `npm run test:doc-examples` runs every
+  documentation-example check, now including the v3 migration guide and the CORS and positioning chapters.
+- `npm run typecheck` requires each negative type contract in `tests/types/` to fail with the diagnostic code its
+  `@ts-expect-error` comment names, and nothing else to fail; `npm run test:clean-package` checks the missing-peer
+  messages of the positioning plugin, both multipart parsers, Knex and Socket.IO.
+- Code: unreachable checks removed (the `calculatePaginationMeta` page guards, the time-column precision check, the
+  relationship validators' `foreignKey`/`otherKey` type checks, which registration's field-name check already makes,
+  and Socket.IO's `FILTERING_NOT_ENABLED` subscription refusal: every compiled resource has a search schema, so a
+  filter on a resource without search fields is `INVALID_FILTERS`, as before); behaviour unchanged.
 
 ## 3.7.1
 

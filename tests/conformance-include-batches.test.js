@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { assertWriteFailure } from './helpers/test-utils.js'
 import { RestApiResourceError, RestApiValidationError } from '../lib/rest-api-errors.js'
 import { createConformanceFixture } from './fixtures/conformance.js'
-import { analyzeSeededTables, createIdConformanceApi, seedStorageAdapterRecords, seedUnqueriedIdConformanceApi } from './fixtures/api-configs.js'
+import { analyzeSeededTables, createIdConformanceApi, seedStorageAdapterRecords, seedUnqueriedIdConformanceRows } from './fixtures/api-configs.js'
 import { storageMode } from './helpers/storage-mode.js'
 import { databaseClient } from './helpers/test-database.js'
 import { groupByPolymorphicType } from '../plugins/core/lib/querying/include-query-helpers.js'
@@ -85,7 +85,8 @@ for (const kind of ['belongsTo', 'polymorphic']) {
     before(async () => { fixture = await createFixture() })
     beforeEach(async () => { await fixture.reset() })
     after(async () => { await fixture?.close() })
-    it('loads all 33,000 children and visible targets without exceeding SQL parameter limits', async () => {
+    // Time-limit exception: measured up to 23.0 s (MariaDB AnyAPI on a 2-CPU test machine; 20.3 s on SQLite AnyAPI); it seeds and reads 33,000 rows, the realistic size this proves.
+    it('loads all 33,000 children and visible targets without exceeding SQL parameter limits', { timeout: 60000 }, async () => {
       await seedTree(fixture, kind, 33000)
       await analyzeSeededTables(fixture.knex)
       const includeProbe = probe()
@@ -232,7 +233,7 @@ describe(`Polymorphic batches across resource types (${storageMode.mode})`, () =
   })
 })
 
-it('groups polymorphic IDs without changing first values, type keys or duplicate semantics', () => {
+it('groups polymorphic IDs without changing first values, type keys or duplicate semantics', storageMode.only('knex', 'a unit check with no storage'), () => {
   const token = Symbol('type')
   const sharedId = {}
   const records = [
@@ -258,10 +259,10 @@ if (storageMode.isAnyApi()) {
   describe('Canonical parent link batches', () => {
     let fixture
     const ids = Array.from({ length: 205 }, (_, index) => String(index + 1))
-    before(async () => { fixture = await createFixture({ inverseMembership: true }) })
-    beforeEach(async () => {
-      await fixture.reset()
-      await seedUnqueriedIdConformanceApi(fixture.knex, fixture.api, ['0', ...ids])
+    // Every test only reads the links, or rolls back what it does, so they share one seeding.
+    before(async () => {
+      fixture = await createFixture({ inverseMembership: true })
+      await seedUnqueriedIdConformanceRows(fixture.knex, fixture.api, ['0', ...ids])
     })
     after(async () => { await fixture?.close() })
     const fetch = (scopeName, relName, parentIds, context = {}) => fixture.api.anyapi.links.fetchManyToManyRows({ scopeName, relName, parentIds, context })

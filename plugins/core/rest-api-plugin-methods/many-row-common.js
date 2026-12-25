@@ -203,7 +203,8 @@ export function toDocument ({ record, inputKey, scopeName, schemaInfo, allowRaw 
  */
 export function atIndex (error, index) {
   if (!(error instanceof RestApiValidationError)) return error
-  const prefix = path => typeof path === 'string' ? path.replace(/^(data\.)?/, `data.${index}.`) : path
+  // `data` itself is the row: data.N, not data.N.data.
+  const prefix = path => typeof path !== 'string' ? path : path === 'data' ? `data.${index}` : path.replace(/^(data\.)?/, `data.${index}.`)
   const details = /** @type {any} */ (error.details || {})
   if (Array.isArray(details.fields)) details.fields = details.fields.map(prefix)
   if (Array.isArray(details.violations)) details.violations = details.violations.map(violation => ({ ...violation, field: prefix(violation.field) }))

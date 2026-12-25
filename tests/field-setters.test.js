@@ -1,30 +1,26 @@
 import { describe, it, before, beforeEach, after } from 'node:test'
 import assert from 'node:assert/strict'
-import knexLib from 'knex'
-import { createFieldSettersApi } from './fixtures/api-configs.js'
+import { addFieldDependencyResource, createFieldSettersApi } from './fixtures/api-configs.js'
 import { assertWriteFailure, cleanTables } from './helpers/test-utils.js'
+import { createTestDatabase } from './helpers/test-database.js'
 
-// Create Knex instance for tests
-const knex = knexLib({
-  client: 'better-sqlite3',
-  connection: {
-    filename: ':memory:'
-  },
-  useNullAsDefault: true
-})
+let database
+let knex
 
 // API instance that persists across tests
 let api
 
 describe('Field Setters', () => {
   before(async () => {
+    database = await createTestDatabase()
+    knex = database.knex
     // Initialize API once
     api = await createFieldSettersApi(knex)
   })
 
   after(async () => {
     // Close database connection to allow tests to exit
-    await knex.destroy()
+    await database?.close()
   })
 
   describe('Basic Field Transformations', () => {
@@ -134,7 +130,7 @@ describe('Field Setters', () => {
 
   describe('Error Handling', () => {
     beforeEach(async () => {
-      await cleanTables(knex, ['setter_users'])
+      await cleanTables(knex, ['setter_errors'])
     })
 
     it('should reject setter errors and roll back the write', async () => {
@@ -150,8 +146,6 @@ describe('Field Setters', () => {
 
       const records = await api.resources.error_test.query()
       assert.equal(records.data.length, 0)
-
-      await cleanTables(knex, ['setter_errors'])
     })
   })
 
@@ -200,38 +194,12 @@ describe('Field Setters', () => {
 
   describe('Circular Dependencies', () => {
     it('should detect circular setter dependencies', async () => {
-      await assert.rejects(
-        api.addResource('circular_setters', {
-          schema: {
-            fieldA: {
-              type: 'string',
-              setter: (v) => v,
-              runSetterAfter: ['fieldB']
-            },
-            fieldB: {
-              type: 'string',
-              setter: (v) => v,
-              runSetterAfter: ['fieldA']
-            }
-          },
-          tableName: 'circular_setters'
-        }),
-        /Circular dependency detected/
-      )
+      await assert.rejects(addFieldDependencyResource(api, { transform: 'setter', dependency: 'circular' }), /Circular dependency detected/)
     })
 
     it('should detect unknown setter dependencies', async () => {
       await assert.rejects(
-        api.addResource('unknown_deps', {
-          schema: {
-            field1: {
-              type: 'string',
-              setter: (v) => v,
-              runSetterAfter: ['nonexistent']
-            }
-          },
-          tableName: 'unknown_deps'
-        }),
+        addFieldDependencyResource(api, { transform: 'setter', dependency: 'unknown' }),
         /setter dependency 'nonexistent' that does not exist/
       )
     })

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { assertWriteFailure } from './helpers/test-utils.js'
 import { createConformanceFixture } from './fixtures/conformance.js'
 import { createIdConformanceApi, seedStorageAdapterRecords } from './fixtures/api-configs.js'
+import { storageMode } from './helpers/storage-mode.js'
 import { databaseClient } from './helpers/test-database.js'
 import { RestApiResourceError, RestApiValidationError } from '../lib/rest-api-errors.js'
 import { holdManagedTransaction } from './helpers/transaction-completion.js'
@@ -213,7 +214,7 @@ for (const relationshipName of ['items', 'mentions']) {
   })
 }
 
-describe('Reverse membership database identity equality', () => {
+describe('Reverse membership database identity equality', storageMode.only('knex', 'Pins table storage: pivot rows compared by database identity'), () => {
   let fixture
   const writes = []
   before(async () => {

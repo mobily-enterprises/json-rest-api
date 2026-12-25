@@ -9,7 +9,7 @@ import { holdManagedTransaction } from './helpers/transaction-completion.js'
 // Always canonical storage: both runner invocations exercise the same physical link table.
 for (const direction of ['unpaired', 'forward', 'inverse']) {
   describe(`Canonical link prefetch pages, ${direction}`, () => {
-    let fixture, template, targetColumn, parentColumn
+    let fixture, template, targetColumn, parentColumn, writePageFailure
     const ownerType = direction === 'forward' ? 'groups' : 'items'
     const targetType = direction === 'forward' ? 'items' : 'groups'
     const relationship = direction === 'forward' ? 'members' : 'groups'
@@ -40,6 +40,19 @@ for (const direction of ['unpaired', 'forward', 'inverse']) {
               if (scopeName === targetType && context.method === 'query' && request?.denyLinkage) throw new RestApiResourceError('Target query denied', { subtype: 'forbidden' })
             }
           },
+          beforeDataCall: {
+            functionName: 'link-prefetch-write-failure',
+            handler: ({ context }) => {
+              const probe = writePageFailure
+              if (!context.injectLinkPageFailure || !probe || probe.observed) return
+              probe.observed = context.transaction
+              const query = probe.observed.client.query
+              probe.t.mock.method(probe.observed.client, 'query', function (connection, statement) {
+                if (isPrefetch(statement) && ++probe.attempts === 2) throw probe.failure
+                return query.call(this, connection, statement)
+              })
+            }
+          },
           knexQueryFiltering: {
             functionName: 'linkage-allocation-filter-builder',
             handler: ({ context, scopeName }) => {
@@ -61,17 +74,24 @@ for (const direction of ['unpaired', 'forward', 'inverse']) {
       }
       return row
     }
+    // Most tests only read, so they share one seeding (fixture.seedOnce); a test that writes other than
+    // through the fixture calls changesSeed() first.
+    let seeding
+    const changesSeed = () => seeding?.changed()
     beforeEach(async () => {
-      await fixture.reset()
-      await seed(ownerType, [{ id: '100000', name: 'Parent' }, { id: '100001', name: 'Parent' }, { id: '1', name: 'Wrong target type' }])
-      await seed(targetType, Array.from({ length: size }, (_, i) => ({ id: String(i + 1), name: `${(i + 1) % 100 ? 'Target' : 'Hidden'} ${i + 1}` })))
-      await fixture.api.anyapi.links.attachMany({ scopeName: ownerType, relName: relationship, relData: [{ type: targetType, id: '1' }], context: { id: '100000', db: fixture.knex } })
-      const { id, ...row } = await fixture.knex('any_links').first()
-      template = row
-      targetColumn = row.left_resource === targetType ? 'left_id' : 'right_id'
-      parentColumn = targetColumn === 'left_id' ? 'right_id' : 'left_id'
-      await seedCanonicalLinkRows(fixture.knex, Array.from({ length: size - 1 }, (_, i) => linkRow(String(i + 2))))
-      await seedCanonicalLinkRows(fixture.knex, [linkRow('1', '100001')])
+      writePageFailure = undefined
+      seeding ??= fixture.seedOnce(async () => {
+        await seed(ownerType, [{ id: '100000', name: 'Parent' }, { id: '100001', name: 'Parent' }, { id: '1', name: 'Wrong target type' }])
+        await seed(targetType, Array.from({ length: size }, (_, i) => ({ id: String(i + 1), name: `${(i + 1) % 100 ? 'Target' : 'Hidden'} ${i + 1}` })))
+        await fixture.api.anyapi.links.attachMany({ scopeName: ownerType, relName: relationship, relData: [{ type: targetType, id: '1' }], context: { id: '100000', db: fixture.knex } })
+        const { id, ...row } = await fixture.knex('any_links').first()
+        template = row
+        targetColumn = row.left_resource === targetType ? 'left_id' : 'right_id'
+        parentColumn = targetColumn === 'left_id' ? 'right_id' : 'left_id'
+        await seedCanonicalLinkRows(fixture.knex, Array.from({ length: size - 1 }, (_, i) => linkRow(String(i + 2))))
+        await seedCanonicalLinkRows(fixture.knex, [linkRow('1', '100001')])
+      })
+      await seeding.ensure()
     })
     after(async () => { await fixture?.close() })
     const measured = async operation => {
@@ -145,6 +165,7 @@ for (const direction of ['unpaired', 'forward', 'inverse']) {
     })
 
     it('filters missing targets while preserving each caller\'s duplicate-edge behavior', async () => {
+      changesSeed()
       await seedCanonicalLinkRows(fixture.knex, [linkRow('1'), linkRow('206')])
       const { value, reads } = await measureVisible(() => get({ queryParams: { fields: { [ownerType]: relationship } } }))
       const identifiers = value.data.relationships[relationship].data
@@ -160,6 +181,7 @@ for (const direction of ['unpaired', 'forward', 'inverse']) {
     })
 
     it('keeps visibility scoped to every parent across parent batches', async () => {
+      changesSeed()
       const ids = Array.from({ length: size }, (_, i) => String(200000 + i))
       await seed(ownerType, ids.map(id => ({ id, name: 'Batch parent' })))
       await seedCanonicalLinkRows(fixture.knex, ids.map(id => linkRow('1', id)))
@@ -215,6 +237,7 @@ for (const direction of ['unpaired', 'forward', 'inverse']) {
     })
 
     it('finishes an exact full page and orders mixed orientations by physical link ID', async () => {
+      changesSeed()
       await seed(ownerType, [{ id: '100002', name: 'Boundary parent' }])
       await seedCanonicalLinkRows(fixture.knex, Array.from({ length: 101 }, (_, i) => linkRow(String(i + 1), '100002')))
       const { value, reads } = await measured(() => fetch(['100002']))
@@ -223,6 +246,7 @@ for (const direction of ['unpaired', 'forward', 'inverse']) {
     })
 
     it('preserves duplicate stored edges across page boundaries', async () => {
+      changesSeed()
       await seed(targetType, [{ id: '206', name: 'Last target' }])
       await seedCanonicalLinkRows(fixture.knex, [...Array.from({ length: 102 }, () => linkRow('1')), linkRow('206')])
       const { value, reads } = await measured(() => fetch(['100000']))
@@ -265,6 +289,7 @@ for (const direction of ['unpaired', 'forward', 'inverse']) {
     }
 
     it('keeps other tenants, relationships and target resource types out of the prefetch', async () => {
+      changesSeed()
       const targetResource = targetColumn === 'left_id' ? 'left_resource' : 'right_resource'
       await seedCanonicalLinkRows(fixture.knex, [
         { ...template, tenant_id: 'other' },
@@ -317,24 +342,8 @@ for (const direction of ['unpaired', 'forward', 'inverse']) {
         const failure = new RestApiValidationError('Write response link page failed')
         const unit = borrowed ? await holdManagedTransaction(fixture.api) : undefined
         const transaction = unit?.transaction
-        let attempts = 0; let injected = false; let observed
-        await fixture.api.customize({
-          hooks: {
-            beforeDataCall: {
-              functionName: 'link-prefetch-write-failure',
-              handler: ({ context }) => {
-                if (!context.injectLinkPageFailure || injected) return
-                injected = true
-                observed = context.transaction
-                const query = observed.client.query
-                t.mock.method(observed.client, 'query', function (connection, statement) {
-                  if (isPrefetch(statement) && ++attempts === 2) throw failure
-                  return query.call(this, connection, statement)
-                })
-              }
-            }
-          }
-        })
+        const probe = { t, failure, attempts: 0, observed: undefined }
+        writePageFailure = probe
         try {
           await assert.rejects(fixture.api.resources[ownerType].patch({
             id: '100000',
@@ -343,10 +352,10 @@ for (const direction of ['unpaired', 'forward', 'inverse']) {
             returning: 'full',
             document: { data: { type: ownerType, id: '100000', attributes: { name: 'Pending' } } }
           }, { injectLinkPageFailure: true }), error => assertWriteFailure(error, { cause: failure, outcome: borrowed ? 'pending' : 'rolledBack' }))
-          assert.equal(attempts, 2)
-          assert.equal(observed.isCompleted(), !borrowed)
+          assert.equal(probe.attempts, 2)
+          assert.equal(probe.observed.isCompleted(), !borrowed)
           if (borrowed) {
-            assert.equal(observed, transaction)
+            assert.equal(probe.observed, transaction)
             assert.equal((await get({ transaction })).data.attributes.name, 'Pending')
           }
         } finally {

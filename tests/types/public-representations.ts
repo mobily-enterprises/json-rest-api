@@ -15,18 +15,18 @@ const minimalDocument: WriteResult<'jsonapi', 'minimal', Fields, 'items'> = { da
 const nothing: WriteResult<'plain', 'none', Fields> = undefined
 void [collection, jsonCollection, minimalDocument, nothing]
 
-// @ts-expect-error Output IDs are normalized strings, unlike input IDs.
+// @ts-expect-error TS2322 Output IDs are normalized strings, unlike input IDs.
 const numericOutput: ResourceIdentifier = { type: 'items', id: 42 }
-// @ts-expect-error Plain query results retain a data envelope.
+// @ts-expect-error TS2741 Plain query results retain a data envelope.
 const bareCollection: CollectionResult<'plain', Fields> = [plain]
-// @ts-expect-error Minimal responses do not promise attributes.
+// @ts-expect-error TS2339 Minimal responses do not promise attributes.
 minimal.name
-// @ts-expect-error No-return writes cannot yield a record.
+// @ts-expect-error TS2322 No-return writes cannot yield a record.
 const unexpectedRecord: WriteResult<'jsonapi', 'none'> = document
-// @ts-expect-error Sparse fieldsets can omit a declared property.
+// @ts-expect-error TS2322 Sparse fieldsets can omit a declared property.
 const requiredName: string = plain.name
-// @ts-expect-error JSON:API responses require the selected resource type.
+// @ts-expect-error TS2322 JSON:API responses require the selected resource type.
 const wrongType: SingleResourceResult<'jsonapi', Fields, 'items'> = { data: { type: 'groups', id: '1' } }
-// @ts-expect-error Removed representation aliases are not public formats.
+// @ts-expect-error TS2344 Removed representation aliases are not public formats.
 type RemovedFormat = SingleResourceResult<'simplified', Fields>
 void [numericOutput, bareCollection, unexpectedRecord, requiredName, wrongType]

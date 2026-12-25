@@ -3,13 +3,17 @@ import assert from 'node:assert/strict'
 import { createTestDatabase, databaseClient } from './helpers/test-database.js'
 import { io as ioClient } from 'socket.io-client'
 import { createRowPolicyApi, createQueryConformanceApi, createWebSocketApi, closeWebSocketApi, seedPolicyConformanceApi } from './fixtures/api-configs.js'
-import { assertWriteFailure, cleanTables } from './helpers/test-utils.js'
+import { assertWriteFailure, causesOf, cleanTables } from './helpers/test-utils.js'
 import { drainSocketEvents, installSocketBarrier, waitForSocketEvent } from './helpers/socketio.js'
 import { storageMode } from './helpers/storage-mode.js'
 import { RestApiValidationError } from '../lib/rest-api-errors.js'
 
+// The behavior matrix runs over websocket. Over polling run only the checks whose outcome depends on
+// delivery: ordering after commit, a discarded rollback and one SQL-filter case.
 for (const transport of ['websocket', 'polling']) {
-  describe(`Real Socket.IO authorization over ${transport} (${storageMode.mode})`, { timeout: 120000 }, () => {
+  // Defines a test on every transport when `delivery` is true, otherwise over websocket only.
+  const itOver = (delivery, name, fn) => { if (delivery || transport === 'websocket') it(name, fn) }
+  describe(`Real Socket.IO authorization over ${transport} (${storageMode.mode})`, () => {
     let api, server, knex, database, seeded, failQuery, failWrite, deliveryGate, gateEntered, requireContext
     const cleanupError = new Error('Bulk rollback hook failed')
     const managedError = new RestApiValidationError('Managed write rejected')
@@ -147,7 +151,7 @@ for (const transport of ['websocket', 'polling']) {
       }
     })
 
-    it('delivers repeated managed changes in order only after commit, and awaits completion hooks', async () => {
+    itOver(true, 'delivers repeated managed changes in order only after commit, and awaits completion hooks', async () => {
       const socket = await connect()
       const events = await subscribe(socket)
       const entered = Promise.withResolvers()
@@ -192,7 +196,7 @@ for (const transport of ['websocket', 'polling']) {
       assert.equal((await api.resources.policy_projects.query({}, seeded.admin)).data.some(row => row.id === created.id), false)
     })
 
-    it('captures overlapping notifications in write-finish order while completion hooks retain enlistment order', async () => {
+    itOver(true, 'captures overlapping notifications in write-finish order while completion hooks retain enlistment order', async () => {
       const socket = await connect()
       const events = await subscribe(socket)
       const started = Promise.withResolvers()
@@ -223,7 +227,7 @@ for (const transport of ['websocket', 'polling']) {
 
     for (const failure of ['callback', 'caught write', 'caught SQL']) {
       for (const cleanupFailure of [false, true]) {
-        it(`discards every managed notification after ${failure} failure with ${cleanupFailure ? 'failed' : 'successful'} rollback hooks`, async () => {
+        itOver(failure === 'callback' && !cleanupFailure, `discards every managed notification after ${failure} failure with ${cleanupFailure ? 'failed' : 'successful'} rollback hooks`, async () => {
           const socket = await connect()
           const events = await subscribe(socket)
           const original = await api.resources.policy_projects.get({ id: seeded.project.id, format: 'plain' }, seeded.admin)
@@ -264,7 +268,7 @@ for (const transport of ['websocket', 'polling']) {
       }
     }
 
-    it('flushes the managed notification queue once through a later operation after the first completion chain fails', async () => {
+    itOver(false, 'flushes the managed notification queue once through a later operation after the first completion chain fails', async () => {
       const socket = await connect()
       const events = await subscribe(socket)
       const managedCompletions = []
@@ -282,7 +286,7 @@ for (const transport of ['websocket', 'polling']) {
       assert.equal((await api.resources.policy_projects.get({ id: seeded.project.id, format: 'plain' }, seeded.admin)).name, 'Managed change 2')
     })
 
-    it('attempts later queued notices after adapter delivery failures without undoing committed writes', async t => {
+    itOver(false, 'attempts later queued notices after adapter delivery failures without undoing committed writes', async t => {
       const socket = await connect()
       const events = await subscribe(socket)
       const entered = Promise.withResolvers()
@@ -323,7 +327,7 @@ for (const transport of ['websocket', 'polling']) {
     })
 
     for (const hiddenBy of ['policy', 'workspace']) {
-      it(`notifies only visible CRUD changes when hidden by ${hiddenBy}`, async () => {
+      itOver(false, `notifies only visible CRUD changes when hidden by ${hiddenBy}`, async () => {
         const socket = await connect()
         const events = await subscribe(socket)
         const hiddenContext = hiddenBy === 'workspace'
@@ -344,7 +348,7 @@ for (const transport of ['websocket', 'polling']) {
       })
     }
 
-    it('isolates two subscriber workspaces from the administrator writer context', async () => {
+    itOver(false, 'isolates two subscriber workspaces from the administrator writer context', async () => {
       const a = await connect()
       const b = await connect('other')
       const aEvents = await subscribe(a)
@@ -359,7 +363,7 @@ for (const transport of ['websocket', 'polling']) {
       assert.deepEqual(serialized.subscriptions[0].context, { visibility: { groups: ['group-a'] }, scopeValues: { workspaceId: 'workspace-a' } })
     })
 
-    it('invalidates records entering or leaving policy visibility without notifying hidden-to-hidden changes', async () => {
+    itOver(false, 'invalidates records entering or leaving policy visibility without notifying hidden-to-hidden changes', async () => {
       const socket = await connect()
       const events = await subscribe(socket)
       await patch(seeded.project.id, { access_group: 'group-b' })
@@ -369,7 +373,7 @@ for (const transport of ['websocket', 'polling']) {
       assert.deepEqual(events.map(event => event.id), [seeded.project.id, seeded.project.id])
     })
 
-    it('intersects client ID filters with the actual changed ID', async () => {
+    itOver(false, 'intersects client ID filters with the actual changed ID', async () => {
       const socket = await connect()
       const events = await subscribe(socket, { id: seeded.project.id })
       const other = await post('Other visible record')
@@ -379,7 +383,7 @@ for (const transport of ['websocket', 'polling']) {
       assert.deepEqual(events.map(event => event.id), [seeded.project.id])
     })
 
-    it('supplies trusted subscriber context to admission and notification permissions', async () => {
+    itOver(false, 'supplies trusted subscriber context to admission and notification permissions', async () => {
       requireContext = true
       const socket = await connect()
       const events = await subscribe(socket)
@@ -388,7 +392,7 @@ for (const transport of ['websocket', 'polling']) {
       assert.deepEqual(events.map(event => event.id), [created.id])
     })
 
-    it('captures leaving visibility after reusing a PUT-create context', async () => {
+    itOver(false, 'captures leaving visibility after reusing a PUT-create context', async () => {
       const socket = await connect()
       const events = await subscribe(socket)
       const context = { ...seeded.admin }
@@ -403,7 +407,7 @@ for (const transport of ['websocket', 'polling']) {
       ])
     })
 
-    it('notifies only committed visible many-row writes', async () => {
+    itOver(false, 'notifies only committed visible many-row writes', async () => {
       const socket = await connect()
       const events = await subscribe(socket)
       const result = await api.resources.policy_projects.postMany({
@@ -418,12 +422,17 @@ for (const transport of ['websocket', 'polling']) {
       assert.deepEqual(events.map(event => event.id), [result.data[0].id])
     })
 
-    it('discards notifications for rolled-back many-row writes', async () => {
+    itOver(false, 'discards notifications for rolled-back many-row writes', async () => {
       const socket = await connect()
       const events = await subscribe(socket)
       await assert.rejects(api.resources.policy_projects.postMany({
         format: 'plain', data: [{ name: 'Rolled back', access_group: 'group-a' }, { access_group: 'group-a' }]
-      }, seeded.admin))
+      }, seeded.admin), error => {
+        assertWriteFailure(error, { type: RestApiValidationError, outcome: 'rolledBack' })
+        // The second row is refused for its missing name.
+        assert.deepEqual(causesOf(error).at(-1).details?.violations?.map(violation => [violation.field, violation.rule]), [['data.1.attributes.name', 'REQUIRED']])
+        return true
+      })
       await drainSocketEvents(socket)
       assert.deepEqual(events, [])
       const rows = (await api.resources.policy_projects.query({}, seeded.admin)).data
@@ -431,7 +440,7 @@ for (const transport of ['websocket', 'polling']) {
     })
 
     for (const method of ['postMany', 'patchMany', 'deleteMany']) {
-      it(`${method} notifies each row the subscriber can see`, async () => {
+      itOver(false, `${method} notifies each row the subscriber can see`, async () => {
         const groups = ['group-a', 'group-a', 'group-b', 'group-a']
         const ids = []
         if (method === 'postMany') ids.push('90', '91', '92', '93')
@@ -449,7 +458,7 @@ for (const transport of ['websocket', 'polling']) {
     }
 
     for (const token of ['viewer', 'missing-context']) {
-      it(`suppresses notifications on ${token === 'viewer' ? 'query failure' : 'missing required subscriber context'}`, async () => {
+      itOver(false, `suppresses notifications on ${token === 'viewer' ? 'query failure' : 'missing required subscriber context'}`, async () => {
         const socket = await connect(token)
         const events = await subscribe(socket)
         failQuery = true
@@ -460,7 +469,7 @@ for (const transport of ['websocket', 'polling']) {
       })
     }
 
-    it('emits no notification after a failed write rolls back', async () => {
+    itOver(false, 'emits no notification after a failed write rolls back', async () => {
       const socket = await connect()
       const events = await subscribe(socket)
       failWrite = true
@@ -470,7 +479,7 @@ for (const transport of ['websocket', 'polling']) {
       assert.equal((await api.resources.policy_projects.get({ id: seeded.project.id, format: 'plain' }, seeded.admin)).name, 'Visible parent')
     })
 
-    it('does not deliver a queued change to a replacement subscription with the same public ID', async () => {
+    itOver(false, 'does not deliver a queued change to a replacement subscription with the same public ID', async () => {
       const socket = await connect()
       const events = await subscribe(socket)
       let release
@@ -491,7 +500,7 @@ for (const transport of ['websocket', 'polling']) {
     })
 
     for (const operation of ['postRelationship', 'patchRelationship', 'deleteRelationship']) {
-      it(`applies subscriber visibility to ${operation} parent events`, async () => {
+      itOver(false, `applies subscriber visibility to ${operation} parent events`, async () => {
         if (operation === 'deleteRelationship') {
           for (const project of [seeded.project, seeded.hiddenProject]) {
             await api.resources.policy_projects.postRelationship({
@@ -514,7 +523,8 @@ for (const transport of ['websocket', 'polling']) {
 }
 
 for (const transport of ['websocket', 'polling']) {
-  describe(`Real Socket.IO SQL filters over ${transport} (${storageMode.mode})`, { timeout: 120000 }, () => {
+  const itOver = (delivery, name, fn) => { if (delivery || transport === 'websocket') it(name, fn) }
+  describe(`Real Socket.IO SQL filters over ${transport} (${storageMode.mode})`, () => {
     let api, server, knex, database, socket, rows, group
     const input = [
       { name: 'Alpha', rank: 0, note: 'special' },
@@ -569,7 +579,7 @@ for (const transport of ['websocket', 'polling']) {
       [{ relatedAllWords: 'Alpha,First' }, databaseClient === 'better-sqlite3' ? [0, 1] : [0]],
       [{ customRank: 1 }, [1, 3]]
     ]) {
-      it(`uses SQL membership for updates and deletion with ${JSON.stringify(filters)}`, async () => {
+      itOver(filters.nameContains !== undefined, `uses SQL membership for updates and deletion with ${JSON.stringify(filters)}`, async () => {
         const subscribed = await socket.timeout(3000).emitWithAck('subscribe', { resource: 'items', filters })
         assert.equal(subscribed.success, true, JSON.stringify(subscribed))
         const events = []
@@ -584,7 +594,7 @@ for (const transport of ['websocket', 'polling']) {
       })
     }
 
-    it('captures relationship filter membership before removing the last matching child', async () => {
+    itOver(false, 'captures relationship filter membership before removing the last matching child', async () => {
       const subscribed = await socket.timeout(3000).emitWithAck('subscribe', { resource: 'groups', filters: { childName: 'Alpha' } })
       assert.equal(subscribed.success, true, JSON.stringify(subscribed))
       const events = []

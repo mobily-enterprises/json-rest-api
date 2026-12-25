@@ -1,33 +1,32 @@
 import { describe, it, before, beforeEach, after } from 'node:test'
 import assert from 'node:assert/strict'
-import express from 'express'
-import fastify from 'fastify'
-import request from 'supertest'
 import knexLib from 'knex'
 import { CorsPlugin } from '../plugins/core/rest-api-cors-plugin.js'
 import { createConnectorParityApi } from './fixtures/api-configs.js'
 import { cleanTables, createJsonApiDocument } from './helpers/test-utils.js'
 import { storageMode } from './helpers/storage-mode.js'
+import { JsonRestApi } from '../lib/runtime/json-rest-api.js'
+import { RestApiPlugin } from '../index.js'
+import { connectorClient, createConnectorApp } from './helpers/http.js'
 
 const jsonapi = 'application/vnd.api+json'
 const allowedOrigin = 'https://app.example.com'
 const deniedOrigin = 'https://denied.example.com'
 
+it('refuses CORS before an HTTP connector is installed', async () => {
+  const api = new JsonRestApi({ name: 'cors-without-connector' })
+  await api.use(RestApiPlugin)
+  await assert.rejects(api.use(CorsPlugin), { message: 'CorsPlugin requires an HTTP connector to be installed first' })
+})
+
 for (const connector of ['express', 'fastify']) {
   describe(`Real ${connector} CORS boundaries (${storageMode.mode})`, { timeout: 15000 }, () => {
-    let api, app, knex, defaults
+    let api, app, connectorApp, client, knex, defaults
     let requests, responses, responseFailure
     const send = async (method, url = '/api/countries', body, headers = {}) => {
       headers = { accept: jsonapi, origin: allowedOrigin, ...(body === undefined ? {} : { 'content-type': jsonapi }), ...headers }
       for (const key of Object.keys(headers)) if (headers[key] === undefined) delete headers[key]
-      if (connector === 'fastify') {
-        const result = await app.inject({ method, url, headers, ...(body === undefined ? {} : { payload: body }) })
-        return { status: result.statusCode, headers: result.headers, body: result.body ? result.json() : undefined }
-      }
-      let req = request(app)[method.toLowerCase()](url).set(headers).timeout({ response: 3000, deadline: 5000 })
-      if (body !== undefined) req = req.send(body)
-      const result = await req
-      return { status: result.status, headers: result.headers, body: result.text ? result.body : undefined }
+      return client.send(method, url, { body, headers })
     }
     const assertVary = (result, expected = ['Accept', 'Origin']) => {
       assert.deepEqual(result.headers.vary?.split(',').map(value => value.trim().toLowerCase()).sort(), expected.map(value => value.toLowerCase()).sort())
@@ -41,8 +40,11 @@ for (const connector of ['express', 'fastify']) {
     }
 
     before(async () => {
+      // SQLite on purpose: the subject is the HTTP transport, not storage.
       knex = knexLib({ client: 'better-sqlite3', connection: { filename: ':memory:' }, useNullAsDefault: true })
-      app = connector === 'fastify' ? fastify({ bodyLimit: 1024 }) : express()
+      connectorApp = await createConnectorApp(connector, { bodyLimit: 1024 })
+      app = connectorApp.app
+      client = connectorClient(app, connector)
       if (connector === 'express') {
         app.use((req, res, next) => {
           if (req.headers['x-host-vary']) res.set('Vary', req.headers['x-host-vary'])
@@ -95,7 +97,7 @@ for (const connector of ['express', 'fastify']) {
           }
         }
       })
-      if (connector === 'fastify') await app.ready()
+      await connectorApp.ready()
     })
     beforeEach(async () => {
       await cleanTables(knex, ['connector_cities', 'connector_countries'])
@@ -105,7 +107,7 @@ for (const connector of ['express', 'fastify']) {
       responseFailure = false
     })
     after(async () => {
-      try { if (connector === 'fastify') await app?.close() } finally {
+      try { await connectorApp?.close() } finally {
         try { await knex?.destroy() } finally { storageMode.clearRegistry(knex) }
       }
     })
@@ -271,6 +273,20 @@ for (const connector of ['express', 'fastify']) {
       api.vars.cors.origin = origin
       for (let i = 0; i < 3; i++) assertCors(await send('GET'), 200)
       assert.equal(origin.lastIndex, 3)
+    })
+
+    it('refuses origins a regular expression does not match, on requests and preflights', async () => {
+      api.vars.cors.origin = /^https:\/\/app\.example\.com$/
+      for (const origin of [deniedOrigin, 'https://app.example.com.evil.test']) {
+        const result = await send('GET', undefined, undefined, { origin })
+        assert.equal(result.status, 200)
+        assert.equal(result.headers['access-control-allow-origin'], undefined, origin)
+        assert.equal(result.headers['access-control-allow-credentials'], undefined, origin)
+        assertVary(result)
+      }
+      const preflight = await send('OPTIONS', '/api/countries', undefined, { origin: deniedOrigin, 'access-control-request-method': 'POST' })
+      assert.equal(preflight.status, 403)
+      assert.equal(preflight.headers['access-control-allow-origin'], undefined)
     })
 
     it('varies reflected responses for denied and absent origins as well as allowed origins', async () => {

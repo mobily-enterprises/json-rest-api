@@ -1,33 +1,27 @@
 import { describe, it, before, beforeEach, after } from 'node:test'
 import assert from 'node:assert/strict'
-import knexLib from 'knex'
 import {
   cleanTables,
   createJsonApiDocument,
 } from './helpers/test-utils.js'
 import { storageMode } from './helpers/storage-mode.js'
 import { createSearchSchemaMergeApi } from './fixtures/api-configs.js'
+import { createTestDatabase } from './helpers/test-database.js'
 
-const maybeDescribe = storageMode.isAnyApi() ? describe.skip : describe
+let database
+let knex
 
-// Create Knex instance for tests - always use SQLite in-memory
-const knex = knexLib({
-  client: 'better-sqlite3',
-  connection: {
-    filename: ':memory:'
-  },
-  useNullAsDefault: true
-})
-
-maybeDescribe('SearchSchema Merge Behavior (Knex execution)', () => {
+describe(`SearchSchema Merge Behavior (${storageMode.mode} execution)`, () => {
   let api
 
   before(async () => {
+    database = await createTestDatabase()
+    knex = database.knex
     api = await createSearchSchemaMergeApi(knex)
   })
 
   after(async () => {
-    await knex.destroy()
+    await database?.close()
   })
 
   beforeEach(async () => {

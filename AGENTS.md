@@ -7,11 +7,12 @@
 - Tests sit in `tests/` with fixtures at `tests/fixtures/`, helpers in `tests/helpers/`, and `quickTest.js` provides a throwaway API for manual poking.
 
 ## Build, Test, and Development Commands
-- `npm test` runs `node --test tests/*.test.js` against the in-memory SQLite fixtures; run it before every push.
-- Use Node 24 (`nvm use`). `npm run verify` runs types, public package types, query budgets, both SQLite suite invocations, Express 4, lint and docs.
-- Run affected native checks separately with `npm run test:databases` and `npm run test:redis`; `npm run test:connectors` selects the full connector matrix. See `tests/README.md` for scope and prerequisites.
+- `npm test` runs every `tests/*.test.js` (and the disposable-database check) against the in-memory SQLite fixtures through `scripts/run-tests.js`; while working, run the focused files (`npm test -- <file>...` runs only those, as `tests/README.md` shows), and run `npm test` before every push.
+- Use Node 24 (`nvm use`). `npm run verify` runs types, public package types, query budgets, `npm test`, `npm run test:anyapi` (storage-dependent files only), Express 4, lint and docs, every part even after one fails, naming the failed ones.
+- Run affected native checks separately with `npm run test:databases:proven` (PostgreSQL and MariaDB; plain `test:databases` also selects MySQL, which the test environment lacks) and `npm run test:redis`; `npm run test:connectors` selects the full connector matrix. See `tests/README.md` for scope and prerequisites.
 - `node quickTest.js` spins up an in-memory API instance for experimenting with endpoints during development.
-- `npm run docs` rebuilds the static docs via `scripts/run-docs.js` whenever reference prose changes.
+- `npm run docs` rebuilds the static docs via `scripts/run-docs.js` whenever reference prose changes. It runs no example: when an edit touches an executed example in `docs/`, `README.md` or `examples/`, also run `npm run test:doc-examples`, which runs every example check side by side and names each one that failed (`verify` skips it; CI's `examples` job runs it).
+- Test files, the per-test time limit (30 s, with written exceptions) and concurrency live in `scripts/test-config.js`; package scripts name no test files.
 
 ## Coding Style & Naming Conventions
 - Stay with ESM (`"type": "module"`) and export named symbols only; avoid `default` exports for predictable tree-shaking.
@@ -21,7 +22,7 @@
 
 ## Testing Guidelines
 - Instantiate the API once per suite using the shared conformance fixtures in `tests/fixtures/conformance.js`, and call `cleanTables()` in `beforeEach` to reset state.
-- Seed data through helpers in `tests/fixtures/api-configs.js`; never invoke `api.addResource` directly in test code.
+- Declare resources through the factory modules under `tests/fixtures/` (mostly `api-configs.js`), never `api.addResource` directly in test code (the compile-only type contracts in `tests/types/` are exempt); seed data through the public API or the fixture's `seed()`.
 - Run suites with `format: 'jsonapi'` unless testing `format: 'plain'`; use `returning` for write responses. Removed options belong only in rejection/migration tests.
 - Use `createConformanceFixture` for driver-aware suites; its `reset()` calls `cleanTables()`. Historical direct SQLite fixtures do not establish native-driver coverage.
 - Prefer the shared assertion helpers for response checks to keep expectations consistent.

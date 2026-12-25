@@ -1,17 +1,22 @@
 import { after, before, beforeEach, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import knexLib from 'knex'
 import { createTemporalBoundaryApi } from './fixtures/api-configs.js'
 import { cleanTables, createJsonApiDocument } from './helpers/test-utils.js'
+import { createTestDatabase } from './helpers/test-database.js'
 import { createCursor, parseCursor } from '../plugins/core/lib/querying/knex-pagination-helpers.js'
 
-const knex = knexLib({ client: 'better-sqlite3', connection: { filename: ':memory:' }, useNullAsDefault: true })
+let database
+let knex
 let api
 let ids
 
 describe('Pagination boundary audit', () => {
-  before(async () => { api = await createTemporalBoundaryApi(knex) })
-  after(async () => { await knex.destroy() })
+  before(async () => {
+    database = await createTestDatabase()
+    knex = database.knex
+    api = await createTemporalBoundaryApi(knex)
+  })
+  after(async () => { await database?.close() })
   beforeEach(async () => {
     await cleanTables(knex, ['temporal_events', 'temporal_people'])
     ids = []

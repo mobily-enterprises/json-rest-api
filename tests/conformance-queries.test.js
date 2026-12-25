@@ -64,23 +64,29 @@ describe(`Shared query conformance (${storageMode.mode})`, () => {
       }
     })
   })
+  // Most tests only read, so they share one seeding (fixture.seedOnce); a test that writes other than
+  // through the fixture calls changesSeed() first.
+  let seeding
+  const changesSeed = () => seeding?.changed()
   beforeEach(async () => {
-    await fixture.reset()
     nestedIds = undefined
-    await fixture.seed('groups', { name: 'First' })
-    await fixture.seed('groups', { name: 'Other' })
-    await fixture.seed('groups', { name: 'Empty' })
-    for (const [index, record] of records.entries()) {
-      await fixture.seed('items', { ...record, secret: 'Hidden' }, index < 5
-        ? { group: { data: { type: 'groups', id: index < 4 ? '1' : '2' } } }
-        : undefined)
-    }
-    await fixture.api.resources.groups.postRelationship({
-      id: '1', relationshipName: 'members', relationshipData: ['4', '2', '6', '3'].map(id => ({ type: 'items', id }))
+    seeding ??= fixture.seedOnce(async () => {
+      await fixture.seed('groups', { name: 'First' })
+      await fixture.seed('groups', { name: 'Other' })
+      await fixture.seed('groups', { name: 'Empty' })
+      for (const [index, record] of records.entries()) {
+        await fixture.seed('items', { ...record, secret: 'Hidden' }, index < 5
+          ? { group: { data: { type: 'groups', id: index < 4 ? '1' : '2' } } }
+          : undefined)
+      }
+      await fixture.api.resources.groups.postRelationship({
+        id: '1', relationshipName: 'members', relationshipData: ['4', '2', '6', '3'].map(id => ({ type: 'items', id }))
+      })
+      await fixture.api.resources.groups.postRelationship({
+        id: '2', relationshipName: 'members', relationshipData: [{ type: 'items', id: '5' }]
+      })
     })
-    await fixture.api.resources.groups.postRelationship({
-      id: '2', relationshipName: 'members', relationshipData: [{ type: 'items', id: '5' }]
-    })
+    await seeding.ensure()
   })
   after(async () => { await fixture?.close() })
 
@@ -146,6 +152,7 @@ describe(`Shared query conformance (${storageMode.mode})`, () => {
 
     for (const sort of ['sortLabel', '-sortLabel']) {
       it(`orders distinct parents by bound nullable projection ${sort} with sparse pages (${format})`, async () => {
+        changesSeed()
         const groups = fixture.api.resources.groups
         await groups.patch({ id: '3', format: 'plain', data: { name: 'Other' } })
         await items.patch({ id: '6', format: 'plain', data: { name: 'Alpha', group: '3' } })
@@ -227,25 +234,26 @@ describe(`Shared query conformance (${storageMode.mode})`, () => {
     }
 
     it(`keeps projection input out of storage and rejects invalid query fields (${format})`, async () => {
+      changesSeed()
       const attributes = { name: 'Created', rank: 3, displayName: 'Injected' }
       const result = await items.post({
         format,
         [format === 'plain' ? 'data' : 'document']: format === 'plain' ? { id: '100', ...attributes } : { data: { ...createJsonApiDocument('items', attributes).data, id: '100' } }
       })
       assert.equal(format === 'plain' ? result.displayName : result.data.attributes.displayName, 'created ·')
-      for (const queryParams of [
-        { filters: { range: [] } },
-        { filters: { range: [1] } },
-        { filters: { range: [0, 1, 2] } },
-        { filters: { range: [null, 1] } },
-        { filters: { displayName: 'alpha ·' } },
-        { sort: ['privateRank'] },
-        { sort: ['missing'] },
-        { fields: { items: 'missing' } },
-        { include: ['missing'] }
+      for (const [queryParams, code] of [
+        [{ filters: { range: [] } }, 'REST_API_VALIDATION'],
+        [{ filters: { range: [1] } }, 'REST_API_VALIDATION'],
+        [{ filters: { range: [0, 1, 2] } }, 'REST_API_VALIDATION'],
+        [{ filters: { range: [null, 1] } }, 'REST_API_VALIDATION'],
+        [{ filters: { displayName: 'alpha ·' } }, 'REST_API_VALIDATION'],
+        [{ sort: ['privateRank'] }, 'REST_API_VALIDATION'],
+        [{ sort: ['missing'] }, 'REST_API_VALIDATION'],
+        [{ fields: { items: 'missing' } }, 'REST_API_FIELDSET_INVALID'],
+        [{ include: ['missing'] }, 'REST_API_INCLUDE_INVALID']
       ]) {
         await assert.rejects(items.query({ format, queryParams }), error => {
-          assert.match(error.code, /^REST_API_(VALIDATION|FIELDSET_INVALID|INCLUDE_INVALID)$/)
+          assert.equal(error.code, code, JSON.stringify(queryParams))
           return true
         }, JSON.stringify(queryParams))
       }
@@ -304,6 +312,7 @@ describe(`Shared query conformance (${storageMode.mode})`, () => {
     }
 
     it(`reads both orientations of many-to-many links and empty parents (${format})`, async () => {
+      changesSeed()
       await items.postRelationship({ id: '1', relationshipName: 'collections', relationshipData: [{ type: 'groups', id: '2' }] })
       const parents = await items.getRelated({ id: '2', relationshipName: 'collections', format })
       assert.deepEqual(ids(parents), ['1'])
@@ -331,6 +340,7 @@ describe(`Shared query conformance (${storageMode.mode})`, () => {
     })
 
     it(`reads uncommitted many-to-many changes and leaves rollback to the caller (${format})`, async () => {
+      changesSeed()
       const unit = await holdManagedTransaction(fixture.api)
       const transaction = unit.transaction
       const params = { id: '1', relationshipName: 'members' }
@@ -364,19 +374,18 @@ describe(`Shared query conformance (${storageMode.mode})`, () => {
       } finally { fixture.knex.off('query', capture) }
     })
 
-    if (storageMode.mode === 'knex') {
-      it(`retains pivot-resource permission and filter hooks (${format})`, async () => {
-        const params = { id: '1', relationshipName: 'members', format, queryParams: { page: { number: 1, size: 3 } } }
-        await assert.rejects(fixture.api.resources.groups.getRelated(params, { denyQueryScope: 'memberships' }), { code: 'REST_API_RESOURCE', subtype: 'forbidden' })
-        const result = await fixture.api.resources.groups.getRelated(params, {
-          hideQueryScope: 'memberships', hideQueryField: 'itemId', hideQueryValue: '2'
-        })
-        assert.deepEqual(ids(result), ['3', '4', '6'])
-        assert.equal(result.meta.pagination.total, 3)
+    it(`retains pivot-resource permission and filter hooks (${format})`, { skip: storageMode.mode !== 'knex' && 'pivot resources run on table storage; covered by npm test' }, async () => {
+      const params = { id: '1', relationshipName: 'members', format, queryParams: { page: { number: 1, size: 3 } } }
+      await assert.rejects(fixture.api.resources.groups.getRelated(params, { denyQueryScope: 'memberships' }), { code: 'REST_API_RESOURCE', subtype: 'forbidden' })
+      const result = await fixture.api.resources.groups.getRelated(params, {
+        hideQueryScope: 'memberships', hideQueryField: 'itemId', hideQueryValue: '2'
       })
-    }
+      assert.deepEqual(ids(result), ['3', '4', '6'])
+      assert.equal(result.meta.pagination.total, 3)
+    })
 
     it(`returns many-to-many members once despite duplicate physical links (${format})`, async () => {
+      changesSeed()
       const { knex, api } = fixture
       if (api.anyapi) {
         const row = await knex('any_links').where({ tenant_id: api.anyapi.tenantId }).first()

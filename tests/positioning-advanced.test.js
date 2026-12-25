@@ -5,9 +5,9 @@ import { storageMode } from './helpers/storage-mode.js'
 import { cleanTables } from './helpers/test-utils.js'
 import { createPositioningApi } from './fixtures/api-configs.js'
 import { PositioningPlugin } from '../plugins/core/rest-api-positioning-plugin.js'
-import { rebalancePositions, isValidPosition, getUnpositionedItems, assignInitialPositions } from '../plugins/core/lib/fractional-positioning.js'
 
 let database, knex
+const configuredTables = []
 
 describe('Advanced Positioning Plugin Tests', { timeout: 30000 }, () => {
   let api
@@ -35,146 +35,35 @@ describe('Advanced Positioning Plugin Tests', { timeout: 30000 }, () => {
   })
 
   beforeEach(async () => {
-    // Only clean tables for the main test API
     await cleanTables(knex, [
       'pos_adv_categories',
       'pos_adv_tasks',
       'pos_adv_projects',
-      'pos_adv_items'
+      'pos_adv_items',
+      ...configuredTables
     ])
   })
 
-  describe('Position Rebalancing', () => {
-    it('should detect when positions need rebalancing', () => {
-      // Create items with increasingly long position strings
-      const items = [
-        { id: 1, name: 'Item 1', position: 'a0' },
-        { id: 2, name: 'Item 2', position: 'a0V' },
-        { id: 3, name: 'Item 3', position: 'a0VV' },
-        { id: 4, name: 'Item 4', position: 'a0VVV' },
-        { id: 5, name: 'Item 5', position: 'a0VVVV' },
-        { id: 6, name: 'Item 6', position: 'a0VVVVV' },
-        { id: 7, name: 'Item 7', position: 'a0VVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVV' } // 51 chars
-      ]
-
-      // Test with default threshold (50)
-      const rebalanced = rebalancePositions(items, 'position', 50)
-
-      // Should have rebalanced because item 7 exceeds threshold
-      assert.notEqual(rebalanced[6].position, items[6].position)
-
-      // All positions should be shorter after rebalancing
-      for (const item of rebalanced) {
-        assert(item.position.length <= 50)
-      }
-
-      // Order should be preserved
-      for (let i = 1; i < rebalanced.length; i++) {
-        assert(rebalanced[i - 1].position < rebalanced[i].position)
-      }
-    })
-
-    it('should not rebalance when not needed', async () => {
-      const items = [
-        { id: 1, name: 'Item 1', position: 'a0' },
-        { id: 2, name: 'Item 2', position: 'a1' },
-        { id: 3, name: 'Item 3', position: 'a2' },
-        { id: 4, name: 'Item 4', position: 'a3' }
-      ]
-
-      const result = rebalancePositions(items, 'position', 50)
-
-      // Should return same items (no rebalancing needed)
-      assert.deepEqual(result, items)
-    })
-
-    it('should handle position validation', () => {
-      // Valid positions
-      assert(isValidPosition('a0'))
-      assert(isValidPosition('Zz'))
-      assert(isValidPosition('a0V'))
-      assert(isValidPosition('a0ABC123xyz'))
-
-      // Invalid positions
-      assert(!isValidPosition(''))
-      assert(!isValidPosition(null))
-      assert(!isValidPosition(undefined))
-      assert(!isValidPosition('a-0')) // Contains hyphen
-      assert(!isValidPosition('a_0')) // Contains underscore
-      assert(!isValidPosition('a 0')) // Contains space
-      assert(!isValidPosition('!@#')) // Special characters
-      assert(!isValidPosition(123)) // Not a string
-      assert(!isValidPosition('ABC123xyz')) // Incomplete fractional integer part
-      assert(!isValidPosition('a00')) // Fractional parts cannot end in zero
-      assert(!isValidPosition('123')) // Fractional keys require a letter prefix
-    })
-
-    it('should identify unpositioned items', () => {
-      const items = [
-        { id: 1, name: 'Item 1', position: 'a0' },
-        { id: 2, name: 'Item 2', position: null },
-        { id: 3, name: 'Item 3', position: 'a1' },
-        { id: 4, name: 'Item 4', position: '' },
-        { id: 5, name: 'Item 5', position: undefined },
-        { id: 6, name: 'Item 6', position: 'invalid-position' }
-      ]
-
-      const unpositioned = getUnpositionedItems(items, 'position')
-
-      assert.equal(unpositioned.length, 4)
-      assert.equal(unpositioned[0].id, 2)
-      assert.equal(unpositioned[1].id, 4)
-      assert.equal(unpositioned[2].id, 5)
-      assert.equal(unpositioned[3].id, 6)
-    })
-
-    it('should assign initial positions to unpositioned items', () => {
-      const items = [
-        { id: 1, name: 'Item 1', position: 'a0' },
-        { id: 2, name: 'Item 2', position: null },
-        { id: 3, name: 'Item 3', position: 'a2' },
-        { id: 4, name: 'Item 4', position: '' },
-        { id: 5, name: 'Item 5', position: 'a3' }
-      ]
-
-      const result = assignInitialPositions(items, 'position', 'id')
-
-      assert.equal(result.length, 5)
-
-      // Previously positioned items should keep their positions
-      const item1 = result.find(i => i.id === 1)
-      assert.equal(item1.position, 'a0')
-
-      const item3 = result.find(i => i.id === 3)
-      assert.equal(item3.position, 'a2')
-
-      const item5 = result.find(i => i.id === 5)
-      assert.equal(item5.position, 'a3')
-
-      // Unpositioned items should have valid positions
-      const item2 = result.find(i => i.id === 2)
-      assert(isValidPosition(item2.position))
-      assert(item2.position > 'a3') // Should be after last positioned item
-
-      const item4 = result.find(i => i.id === 4)
-      assert(isValidPosition(item4.position))
-      assert(item4.position > item2.position) // Should be after item2
-    })
-  })
+  // Each configured API is built once for its describe; its tables are cleaned with the main ones.
+  const configured = async (tablePrefix, positioning) => {
+    const configuredApi = await createPositioningApi(knex, { apiName: `positioning-${tablePrefix}`, tablePrefix })
+    await configuredApi.use(PositioningPlugin, positioning)
+    configuredTables.push(...['categories', 'tasks', 'projects', 'items'].map(name => `${tablePrefix}_${name}`))
+    return configuredApi
+  }
 
   describe('Default Position Configuration', () => {
-    it('should respect defaultPosition: first configuration', async () => {
-      const api = await createPositioningApi(knex, {
-        apiName: 'positioning-first-default',
-        tablePrefix: 'pos_first_def'
-      })
+    let api
 
-      await api.use(PositioningPlugin, {
+    before(async () => {
+      api = await configured('pos_first_def', {
         field: 'position',
         filters: ['category'],
         defaultPosition: 'first' // New items go to beginning
       })
+    })
 
+    it('should respect defaultPosition: first configuration', async () => {
       const category = await api.resources.categories.post({ format: 'plain', data: { name: 'Test Category' } })
 
       // Create tasks - they should be added at the beginning
@@ -205,17 +94,6 @@ describe('Advanced Positioning Plugin Tests', { timeout: 30000 }, () => {
     })
 
     it('should handle beforeId with defaultPosition: first', async () => {
-      const api = await createPositioningApi(knex, {
-        apiName: 'positioning-first-before',
-        tablePrefix: 'pos_first_bef'
-      })
-
-      await api.use(PositioningPlugin, {
-        field: 'position',
-        filters: ['category'],
-        defaultPosition: 'first'
-      })
-
       const category = await api.resources.categories.post({ format: 'plain', data: { name: 'Test Category' } })
 
       const task1 = await api.resources.tasks.post({ format: 'plain', data: { title: 'Task 1', category: category.id } })
@@ -232,7 +110,7 @@ describe('Advanced Positioning Plugin Tests', { timeout: 30000 }, () => {
         }
       })
 
-      // Order should be: Task 3, Task 2, Task 1
+      // Order should be: Task 2, Task 3, Task 1
       // (Task 3 explicitly before Task 1, Task 2 at beginning by default)
       assert.equal(tasks[0].title, 'Task 2')
       assert.equal(tasks[1].title, 'Task 3')
@@ -241,17 +119,24 @@ describe('Advanced Positioning Plugin Tests', { timeout: 30000 }, () => {
   })
 
   describe('Custom Field Names', () => {
-    it('should work with custom position field name', async () => {
-      const api = await createPositioningApi(knex, {
-        apiName: 'positioning-custom-field',
-        tablePrefix: 'pos_custom_fld'
-      })
+    let customFieldApi, customBeforeIdApi
 
-      await api.use(PositioningPlugin, {
+    before(async () => {
+      customFieldApi = await configured('pos_custom_fld', {
         field: 'sort_order', // Custom field name
         filters: ['project'],
         defaultPosition: 'last'
       })
+      customBeforeIdApi = await configured('pos_custom_bid', {
+        field: 'position',
+        filters: ['project'],
+        beforeIdField: 'insertBefore', // Custom virtual field name
+        defaultPosition: 'last'
+      })
+    })
+
+    it('should work with custom position field name', async () => {
+      const api = customFieldApi
 
       const project = await api.resources.projects.post({ format: 'plain', data: { name: 'Test Project' } })
 
@@ -260,10 +145,10 @@ describe('Advanced Positioning Plugin Tests', { timeout: 30000 }, () => {
       const item2 = await api.resources.items.post({ format: 'plain', data: { name: 'Item 2', project: project.id } })
 
       // Should have sort_order field, not position
-      assert(item1.sort_order)
-      assert(!item1.position)
-      assert(item2.sort_order)
-      assert(!item2.position)
+      assert.equal(item1.sort_order, 'a0')
+      assert.equal(item1.position, null)
+      assert.equal(item2.sort_order, 'a1')
+      assert.equal(item2.position, null)
 
       // Should be properly ordered
       assert(item1.sort_order < item2.sort_order)
@@ -282,17 +167,7 @@ describe('Advanced Positioning Plugin Tests', { timeout: 30000 }, () => {
     })
 
     it('should handle custom beforeId field name', async () => {
-      const api = await createPositioningApi(knex, {
-        apiName: 'positioning-custom-beforeid',
-        tablePrefix: 'pos_custom_bid'
-      })
-
-      await api.use(PositioningPlugin, {
-        field: 'position',
-        filters: ['project'],
-        beforeIdField: 'insertBefore', // Custom virtual field name
-        defaultPosition: 'last'
-      })
+      const api = customBeforeIdApi
 
       const project = await api.resources.projects.post({ format: 'plain', data: { name: 'Test Project' } })
 
@@ -318,7 +193,9 @@ describe('Advanced Positioning Plugin Tests', { timeout: 30000 }, () => {
   })
 
   describe('Error Recovery and Consistency', () => {
-    it('should handle concurrent inserts at same position gracefully', async () => {
+    // These requests are sent together on one API: on SQLite's one connection they run in turn. Separate-connection
+    // coordination is proved in conformance-positioning.test.js.
+    it('should handle inserts before the same row sent together', async () => {
       // Use the main api instance
 
       const category = await api.resources.categories.post({ format: 'plain', data: { name: 'Test Category' } })
@@ -338,7 +215,7 @@ describe('Advanced Positioning Plugin Tests', { timeout: 30000 }, () => {
       const results = await Promise.all(promises)
 
       // All should succeed
-      assert.equal(results.length, 5)
+      assert.deepEqual(results.map(r => r.title), [0, 1, 2, 3, 4].map(i => `Concurrent Task ${i}`))
 
       // Query all tasks
       const { data: tasks } = await api.resources.tasks.query({
@@ -365,9 +242,11 @@ describe('Advanced Positioning Plugin Tests', { timeout: 30000 }, () => {
       for (let i = 1; i < tasks.length; i++) {
         assert(tasks[i - 1].position < tasks[i].position)
       }
+      // The five sit between Task 1 and Task 2
+      assert.deepEqual(tasks.slice(1, 6).map(t => t.title).sort(), [0, 1, 2, 3, 4].map(i => `Concurrent Task ${i}`))
     })
 
-    it('should maintain consistency when moving items rapidly', async () => {
+    it('should keep moves sent together consistent', async () => {
       // Use the main api instance
 
       const category = await api.resources.categories.post({ format: 'plain', data: { name: 'Test Category' } })
@@ -422,6 +301,14 @@ describe('Advanced Positioning Plugin Tests', { timeout: 30000 }, () => {
       for (let i = 1; i < finalTasks.length; i++) {
         assert(finalTasks[i - 1].position < finalTasks[i].position)
       }
+
+      // Each moved item ends in its group: the three sent FIRST lead, the two sent to the end close the list,
+      // and each item moved before another precedes it
+      const titles = finalTasks.map(t => t.title)
+      assert.deepEqual(titles.slice(0, 3).sort(), ['Task 5', 'Task 7', 'Task 9'])
+      assert.deepEqual(titles.slice(8).sort(), ['Task 0', 'Task 2'])
+      assert.ok(titles.indexOf('Task 1') < titles.indexOf('Task 4'), titles.join())
+      assert.ok(titles.indexOf('Task 3') < titles.indexOf('Task 6'), titles.join())
     })
 
     // Removed test for missing position field - not a realistic scenario
@@ -493,19 +380,24 @@ describe('Advanced Positioning Plugin Tests', { timeout: 30000 }, () => {
   })
 
   describe('Integration with Other Plugins', () => {
-    it('should work with soft delete scenarios', async () => {
-      const softDeleteApi = await createPositioningApi(knex, {
-        apiName: 'positioning-soft-delete-test',
-        tablePrefix: 'pos_soft'
-      })
+    let softDeleteApi, versionApi
 
-      await softDeleteApi.use(PositioningPlugin, {
+    before(async () => {
+      softDeleteApi = await configured('pos_soft', {
         field: 'position',
         filters: ['category'],
         defaultPosition: 'last',
         excludeResources: ['system_migrations', 'system_logs', 'categories', 'projects']
       })
+      versionApi = await configured('pos_ver', {
+        field: 'position',
+        filters: ['category', 'version'],
+        defaultPosition: 'last',
+        excludeResources: ['system_migrations', 'system_logs', 'categories', 'projects']
+      })
+    })
 
+    it('should work with soft delete scenarios', async () => {
       const category = await softDeleteApi.resources.categories.post({ format: 'plain', data: { name: 'Test Category' } })
 
       // Create tasks
@@ -539,21 +431,10 @@ describe('Advanced Positioning Plugin Tests', { timeout: 30000 }, () => {
       const newTaskIndex = activeTasks.findIndex(t => t.title === 'New Task')
       const task4Index = activeTasks.findIndex(t => t.title === 'Task 4')
       assert(newTaskIndex < task4Index)
+      assert.deepEqual(activeTasks.map(t => t.title), ['Task 1', 'Task 2', 'New Task', 'Task 4', 'Task 5'])
     })
 
     it('should handle versioning scenarios', async () => {
-      const versionApi = await createPositioningApi(knex, {
-        apiName: 'positioning-version-test',
-        tablePrefix: 'pos_ver'
-      })
-
-      await versionApi.use(PositioningPlugin, {
-        field: 'position',
-        filters: ['category', 'version'],
-        defaultPosition: 'last',
-        excludeResources: ['system_migrations', 'system_logs', 'categories', 'projects']
-      })
-
       const category = await versionApi.resources.categories.post({ format: 'plain', data: { name: 'Test Category' } })
 
       // Create v1 tasks

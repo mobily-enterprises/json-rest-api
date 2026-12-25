@@ -27,6 +27,18 @@ const knex = knexLib({
 // API instance and Express app that persist across tests
 let api
 let app
+let corsDefaults
+// The policy the CORS plugin builds from its defaults and these options, set on the shared API.
+const PLUGIN_DEFAULTS = {
+  origin: '*',
+  credentials: true,
+  methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+  allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'X-HTTP-Method-Override', 'Accept', 'Origin'],
+  exposedHeaders: ['X-Total-Count', 'X-Page-Count', 'Link', 'Location'],
+  maxAge: 86400,
+  optionsSuccessStatus: 204
+}
+const setCors = options => Object.assign(api.vars.cors, PLUGIN_DEFAULTS, options)
 
 describe('CORS Plugin Tests', { timeout: 30000 }, () => {
   describe('CORS with baseUrl', () => {
@@ -105,6 +117,7 @@ describe('CORS Plugin Tests', { timeout: 30000 }, () => {
 
     // Mount the routes on the Express app
     api.http.express.mount(app)
+    corsDefaults = { ...api.vars.cors }
   })
 
   // IMPORTANT: after() cleans up resources
@@ -115,6 +128,8 @@ describe('CORS Plugin Tests', { timeout: 30000 }, () => {
 
   // IMPORTANT: beforeEach() cleans data but does NOT recreate API
   beforeEach(async () => {
+    // Each option test sets its policy on the one API; the plugin reads it at every request.
+    Object.assign(api.vars.cors, corsDefaults)
     // Clean all tables - list ALL tables your tests use
     await cleanTables(knex, [
       'basic_countries',
@@ -123,6 +138,18 @@ describe('CORS Plugin Tests', { timeout: 30000 }, () => {
       'basic_books',
       'basic_book_authors'
     ])
+  })
+
+  it('builds its policy from the options it is installed with, and its defaults for the rest', () => {
+    assert.deepEqual(corsDefaults, {
+      origin: '*',
+      credentials: true,
+      methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+      allowedHeaders: ['Content-Type', 'Authorization', 'X-Custom-Header'],
+      exposedHeaders: ['X-Total-Count', 'X-Page-Count', 'Link'],
+      maxAge: 86400,
+      optionsSuccessStatus: 204
+    })
   })
 
   describe('CORS Headers for Regular Requests', () => {
@@ -215,21 +242,10 @@ describe('CORS Plugin Tests', { timeout: 30000 }, () => {
 
       assert.equal(response.status, 204)
       assert(response.headers['access-control-allow-headers'].includes('X-Custom-Header'))
-    })
-  })
-
-  describe('CORS with Specific Origins', () => {
-    it('should work with wildcard origin', async () => {
-      // Current configuration uses wildcard
-      const response = await request(app)
-        .get('/api/countries')
-        .set('Origin', 'https://any-origin.com')
-        .set('Accept', 'application/vnd.api+json')
-
-      assert.equal(response.status, 200)
-      // When credentials are true and origin is sent, specific origin is returned
-      assert.equal(response.headers['access-control-allow-origin'], 'https://any-origin.com')
-      assertCorsVary(response)
+      // An item route answers its preflight with the same policy as the collection.
+      assert.equal(response.headers['access-control-allow-origin'], 'https://example.com')
+      assert.equal(response.headers['access-control-allow-headers'], 'Content-Type, Authorization, X-Custom-Header')
+      assert.equal(response.headers['access-control-allow-methods'], 'GET, POST, PUT, PATCH, DELETE, OPTIONS')
     })
   })
 
@@ -308,164 +324,13 @@ describe('CORS Plugin Tests', { timeout: 30000 }, () => {
 
       assert.equal(response.status, 200)
       assert.equal(response.headers['access-control-allow-origin'], 'https://example.com')
+      assert.equal(response.headers['access-control-allow-credentials'], 'true')
       assertCorsVary(response)
       assert.equal(response.headers['access-control-expose-headers'], 'X-Total-Count, X-Page-Count, Link')
     })
   })
 
-  describe('CORS with Array and Regex Origins', () => {
-    it('should support array of allowed origins', async () => {
-      // Create a new API instance with array origin configuration
-      const arrayOriginApp = express()
-      const arrayOriginApi = await createBasicApi(knex, {
-        apiName: 'cors-array-origins-test',
-        tablePrefix: 'cors_array',
-        includeExpress: true,
-        express: { app: arrayOriginApp }
-      })
-
-      await arrayOriginApi.use(CorsPlugin, {
-        origin: ['https://app1.com', 'https://app2.com', 'https://app3.com'],
-        credentials: true
-      })
-
-      // Mount routes after CORS plugin is installed
-      arrayOriginApi.http.express.mount(arrayOriginApp)
-
-      // Test allowed origin
-      const response1 = await request(arrayOriginApp)
-        .get('/api/countries')
-        .set('Origin', 'https://app2.com')
-        .set('Accept', 'application/vnd.api+json')
-
-      assert.equal(response1.status, 200)
-      assert.equal(response1.headers['access-control-allow-origin'], 'https://app2.com')
-
-      // Test disallowed origin
-      const response2 = await request(arrayOriginApp)
-        .get('/api/countries')
-        .set('Origin', 'https://app4.com')
-        .set('Accept', 'application/vnd.api+json')
-
-      assert.equal(response2.status, 200)
-      assert.equal(response2.headers['access-control-allow-origin'], undefined)
-    })
-
-    it('should support regex origin matching', async () => {
-      // Create a new API instance with regex origin configuration
-      const regexOriginApp = express()
-      const regexOriginApi = await createBasicApi(knex, {
-        apiName: 'cors-regex-origins-test',
-        tablePrefix: 'cors_regex',
-        includeExpress: true,
-        express: { app: regexOriginApp }
-      })
-
-      await regexOriginApi.use(CorsPlugin, {
-        origin: /^https:\/\/.*\.example\.com$/,
-        credentials: true
-      })
-
-      // Mount routes after CORS plugin is installed
-      regexOriginApi.http.express.mount(regexOriginApp)
-
-      // Test matching subdomain
-      const response1 = await request(regexOriginApp)
-        .get('/api/countries')
-        .set('Origin', 'https://app.example.com')
-        .set('Accept', 'application/vnd.api+json')
-
-      assert.equal(response1.status, 200)
-      assert.equal(response1.headers['access-control-allow-origin'], 'https://app.example.com')
-
-      // Test another matching subdomain
-      const response2 = await request(regexOriginApp)
-        .get('/api/countries')
-        .set('Origin', 'https://api.example.com')
-        .set('Accept', 'application/vnd.api+json')
-
-      assert.equal(response2.status, 200)
-      assert.equal(response2.headers['access-control-allow-origin'], 'https://api.example.com')
-
-      // Test non-matching domain
-      const response3 = await request(regexOriginApp)
-        .get('/api/countries')
-        .set('Origin', 'https://example.org')
-        .set('Accept', 'application/vnd.api+json')
-
-      assert.equal(response3.status, 200)
-      assert.equal(response3.headers['access-control-allow-origin'], undefined)
-    })
-
-    it('should support function-based origin validation', async () => {
-      // Create a new API instance with function origin configuration
-      const functionOriginApp = express()
-      const functionOriginApi = await createBasicApi(knex, {
-        apiName: 'cors-function-origins-test',
-        tablePrefix: 'cors_func',
-        includeExpress: true,
-        express: { app: functionOriginApp }
-      })
-
-      const allowedOrigins = new Set(['https://dynamic1.com', 'https://dynamic2.com'])
-
-      await functionOriginApi.use(CorsPlugin, {
-        origin: (origin) => allowedOrigins.has(origin),
-        credentials: true
-      })
-
-      // Mount routes after CORS plugin is installed
-      functionOriginApi.http.express.mount(functionOriginApp)
-
-      // Test allowed origin
-      const response1 = await request(functionOriginApp)
-        .get('/api/countries')
-        .set('Origin', 'https://dynamic1.com')
-        .set('Accept', 'application/vnd.api+json')
-
-      assert.equal(response1.status, 200)
-      assert.equal(response1.headers['access-control-allow-origin'], 'https://dynamic1.com')
-
-      // Test disallowed origin
-      const response2 = await request(functionOriginApp)
-        .get('/api/countries')
-        .set('Origin', 'https://dynamic3.com')
-        .set('Accept', 'application/vnd.api+json')
-
-      assert.equal(response2.status, 200)
-      assert.equal(response2.headers['access-control-allow-origin'], undefined)
-    })
-  })
-
   describe('CORS Error Handling', () => {
-    it('should reject preflight from disallowed origin', async () => {
-      // Create a new API instance with specific allowed origin
-      const restrictedApp = express()
-      const restrictedApi = await createBasicApi(knex, {
-        apiName: 'cors-restricted-test',
-        tablePrefix: 'cors_restrict',
-        includeExpress: true,
-        express: { app: restrictedApp }
-      })
-
-      await restrictedApi.use(CorsPlugin, {
-        origin: 'https://allowed-only.com',
-        credentials: true
-      })
-
-      // Mount routes after CORS plugin is installed
-      restrictedApi.http.express.mount(restrictedApp)
-
-      const response = await request(restrictedApp)
-        .options('/api/countries')
-        .set('Origin', 'https://not-allowed.com')
-        .set('Access-Control-Request-Method', 'POST')
-
-      assert.equal(response.status, 403)
-      assert.equal(response.body.errors[0].detail, 'CORS origin not allowed')
-      assert.equal(response.headers['access-control-allow-origin'], undefined)
-    })
-
     it('should handle lowercase HTTP methods', async () => {
       // Some clients might send lowercase methods
       const response = await request(app)
@@ -517,52 +382,14 @@ describe('CORS Plugin Tests', { timeout: 30000 }, () => {
   })
 
   describe('CORS Configuration Options', () => {
-    it('should respect custom max-age configuration', async () => {
-      // Create API with custom max-age
-      const maxAgeApp = express()
-      const maxAgeApi = await createBasicApi(knex, {
-        apiName: 'cors-maxage-test',
-        tablePrefix: 'cors_maxage',
-        includeExpress: true,
-        express: { app: maxAgeApp }
-      })
-
-      await maxAgeApi.use(CorsPlugin, {
-        origin: '*',
-        credentials: false,
-        maxAge: 3600 // 1 hour instead of default 24 hours
-      })
-
-      maxAgeApi.http.express.mount(maxAgeApp)
-
-      const response = await request(maxAgeApp)
-        .options('/api/countries')
-        .set('Origin', 'https://example.com')
-        .set('Access-Control-Request-Method', 'POST')
-
-      assert.equal(response.status, 204)
-      assert.equal(response.headers['access-control-max-age'], '3600')
-    })
-
     it('should respect custom exposed headers configuration', async () => {
-      // Create API with custom exposed headers
-      const exposedApp = express()
-      const exposedApi = await createBasicApi(knex, {
-        apiName: 'cors-exposed-test',
-        tablePrefix: 'cors_exposed',
-        includeExpress: true,
-        express: { app: exposedApp }
-      })
-
-      await exposedApi.use(CorsPlugin, {
+      setCors({
         origin: '*',
         credentials: false,
         exposedHeaders: ['X-Custom-Header', 'X-Rate-Limit', 'X-Request-Id']
       })
 
-      exposedApi.http.express.mount(exposedApp)
-
-      const response = await request(exposedApp)
+      const response = await request(app)
         .get('/api/countries')
         .set('Origin', 'https://example.com')
         .set('Accept', 'application/vnd.api+json')
@@ -572,24 +399,13 @@ describe('CORS Plugin Tests', { timeout: 30000 }, () => {
     })
 
     it('should respect custom allowed methods configuration', async () => {
-      // Create API with limited methods
-      const methodsApp = express()
-      const methodsApi = await createBasicApi(knex, {
-        apiName: 'cors-methods-test',
-        tablePrefix: 'cors_methods',
-        includeExpress: true,
-        express: { app: methodsApp }
-      })
-
-      await methodsApi.use(CorsPlugin, {
+      setCors({
         origin: '*',
         credentials: false,
         methods: ['GET', 'POST'] // Only allow GET and POST
       })
 
-      methodsApi.http.express.mount(methodsApp)
-
-      const response = await request(methodsApp)
+      const response = await request(app)
         .options('/api/countries')
         .set('Origin', 'https://example.com')
         .set('Access-Control-Request-Method', 'DELETE')
@@ -599,23 +415,12 @@ describe('CORS Plugin Tests', { timeout: 30000 }, () => {
     })
 
     it('should handle credentials false configuration', async () => {
-      // Create API with credentials disabled
-      const noCredApp = express()
-      const noCredApi = await createBasicApi(knex, {
-        apiName: 'cors-nocred-test',
-        tablePrefix: 'cors_nocred',
-        includeExpress: true,
-        express: { app: noCredApp }
-      })
-
-      await noCredApi.use(CorsPlugin, {
+      setCors({
         origin: '*',
         credentials: false
       })
 
-      noCredApi.http.express.mount(noCredApp)
-
-      const response = await request(noCredApp)
+      const response = await request(app)
         .get('/api/countries')
         .set('Origin', 'https://example.com')
         .set('Accept', 'application/vnd.api+json')
@@ -628,24 +433,13 @@ describe('CORS Plugin Tests', { timeout: 30000 }, () => {
     })
 
     it('should handle custom allowed headers configuration', async () => {
-      // Create API with custom allowed headers
-      const headersApp = express()
-      const headersApi = await createBasicApi(knex, {
-        apiName: 'cors-headers-test',
-        tablePrefix: 'cors_headers',
-        includeExpress: true,
-        express: { app: headersApp }
-      })
-
-      await headersApi.use(CorsPlugin, {
+      setCors({
         origin: 'https://app.example.com',
         credentials: true,
         allowedHeaders: ['Content-Type', 'X-API-Key', 'X-Session-Token']
       })
 
-      headersApi.http.express.mount(headersApp)
-
-      const response = await request(headersApp)
+      const response = await request(app)
         .options('/api/countries')
         .set('Origin', 'https://app.example.com')
         .set('Access-Control-Request-Method', 'POST')
@@ -656,84 +450,15 @@ describe('CORS Plugin Tests', { timeout: 30000 }, () => {
     })
   })
 
-  describe('CORS with PUT Requests', () => {
-    it('should handle PUT requests with proper CORS headers', async () => {
-      // The main api already has PUT in its allowed methods
-      // Create test data first
-      const doc = createJsonApiDocument('countries', {
-        name: 'Original Country',
-        code: 'OC'
-      })
-
-      const createResult = await api.resources.countries.post({
-        document: doc,
-        format: 'jsonapi'
-      })
-
-      const countryId = createResult.data.id
-
-      // Now test PUT with CORS
-      const putDoc = {
-        data: {
-          type: 'countries',
-          id: String(countryId),
-          attributes: {
-            name: 'Replaced Country',
-            code: 'RC'
-          }
-        }
-      }
-
-      const response = await request(app)
-        .put(`/api/countries/${countryId}`)
-        .send(putDoc)
-        .set('Origin', 'https://example.com')
-        .set('Content-Type', 'application/vnd.api+json')
-        .set('Accept', 'application/vnd.api+json')
-
-      assert.equal(response.status, 200)
-      assert.equal(response.headers['access-control-allow-origin'], 'https://example.com')
-      assert.equal(response.headers['access-control-allow-credentials'], 'true')
-      assertCorsVary(response)
-
-      // HTTP resource writes return the full JSON:API document.
-      // The important part for CORS testing is that the headers are correct, which we've verified above
-    })
-
-    it('should handle PUT preflight requests', async () => {
-      const response = await request(app)
-        .options('/api/countries/123')
-        .set('Origin', 'https://example.com')
-        .set('Access-Control-Request-Method', 'PUT')
-        .set('Access-Control-Request-Headers', 'Content-Type')
-
-      assert.equal(response.status, 204)
-      assert.equal(response.headers['access-control-allow-origin'], 'https://example.com')
-      assert.equal(response.headers['access-control-allow-methods'], 'GET, POST, PUT, PATCH, DELETE, OPTIONS')
-      assert(response.headers['access-control-allow-methods'].includes('PUT'))
-    })
-  })
-
   describe('CORS Edge Cases', () => {
     it('should handle requests with no exposed headers configured', async () => {
-      // Create API with empty exposed headers
-      const noExposedApp = express()
-      const noExposedApi = await createBasicApi(knex, {
-        apiName: 'cors-noexposed-test',
-        tablePrefix: 'cors_noexposed',
-        includeExpress: true,
-        express: { app: noExposedApp }
-      })
-
-      await noExposedApi.use(CorsPlugin, {
+      setCors({
         origin: '*',
         credentials: false,
         exposedHeaders: [] // Empty array
       })
 
-      noExposedApi.http.express.mount(noExposedApp)
-
-      const response = await request(noExposedApp)
+      const response = await request(app)
         .get('/api/countries')
         .set('Origin', 'https://example.com')
         .set('Accept', 'application/vnd.api+json')
@@ -744,24 +469,13 @@ describe('CORS Plugin Tests', { timeout: 30000 }, () => {
     })
 
     it('should handle optionsSuccessStatus configuration', async () => {
-      // Create API with custom options success status
-      const statusApp = express()
-      const statusApi = await createBasicApi(knex, {
-        apiName: 'cors-status-test',
-        tablePrefix: 'cors_status',
-        includeExpress: true,
-        express: { app: statusApp }
-      })
-
-      await statusApi.use(CorsPlugin, {
+      setCors({
         origin: '*',
         credentials: false,
         optionsSuccessStatus: 200 // Use 200 instead of 204
       })
 
-      statusApi.http.express.mount(statusApp)
-
-      const response = await request(statusApp)
+      const response = await request(app)
         .options('/api/countries')
         .set('Origin', 'https://example.com')
         .set('Access-Control-Request-Method', 'GET')

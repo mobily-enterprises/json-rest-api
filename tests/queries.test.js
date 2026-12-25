@@ -1,6 +1,5 @@
 import { describe, it, before, beforeEach, after } from 'node:test'
 import assert from 'node:assert/strict'
-import knexLib from 'knex'
 import { createBasicApi, createExtendedApi } from './fixtures/api-configs.js'
 import {
   validateJsonApiStructure,
@@ -8,17 +7,14 @@ import {
   cleanTables,
   createJsonApiDocument,
   createRelationship,
-  createToManyRelationship
+  createToManyRelationship,
+  refusedAt
 } from './helpers/test-utils.js'
 
-// Create Knex instance for tests
-const knex = knexLib({
-  client: 'better-sqlite3',
-  connection: {
-    filename: ':memory:'
-  },
-  useNullAsDefault: true
-})
+import { createTestDatabase } from './helpers/test-database.js'
+import { storageMode } from './helpers/storage-mode.js'
+
+let database, knex
 
 // API instances that persist across tests
 let basicApi
@@ -26,6 +22,8 @@ let extendedApi
 
 describe('Query Operations', () => {
   before(async () => {
+    database = await createTestDatabase()
+    knex = database.knex
     // Initialize APIs once
     basicApi = await createBasicApi(knex)
     extendedApi = await createExtendedApi(knex)
@@ -33,7 +31,7 @@ describe('Query Operations', () => {
 
   after(async () => {
     // Close database connection to allow tests to exit
-    await knex.destroy()
+    try { await database?.close() } finally { storageMode.clearRegistry(knex) }
   })
 
   describe('Filtering', () => {
@@ -131,13 +129,8 @@ describe('Query Operations', () => {
       assert.equal(result.data.length, 2, 'Should return 2 books from US')
 
       // Verify all returned books are from the correct country
-      for (const book of result.data) {
-        const bookData = testData.books.find(b => b.id === book.id)
-        assert(bookData)
-        const originalBook = testData.books.find(b => b.id === book.id)
-        assert.equal(originalBook.attributes.title.startsWith('Book A') ||
-                    originalBook.attributes.title.startsWith('Book B'), true)
-      }
+      assert.deepEqual(result.data.map(book => book.attributes.title).sort(), ['Book A', 'Book B'])
+      assert.deepEqual(result.data.map(book => book.relationships.country.data.id), [testData.countries[0].id, testData.countries[0].id])
     })
 
     it('should filter by multiple fields', async () => {
@@ -179,7 +172,10 @@ describe('Query Operations', () => {
           })
         },
         (err) => {
-          return err.code === 'REST_API_VALIDATION'
+          assert.equal(err.code, 'REST_API_VALIDATION')
+          refusedAt('queryParams.filters.invalid_field', { rule: 'FIELD_NOT_ALLOWED' })(err)
+          assert.deepEqual(err.details?.violations?.map(({ field, rule }) => ({ field, rule })), [{ field: 'queryParams.filters.invalid_field', rule: 'FIELD_NOT_ALLOWED' }])
+          return true
         },
         'Should throw validation error for invalid filter field'
       )
@@ -491,8 +487,9 @@ describe('Query Operations', () => {
 
       // Verify included countries have the expected fields
       for (const country of includedCountries) {
-        assert(country.attributes.name)
-        assert(country.attributes.currency)
+        const seeded = countries.find(c => c.id === country.id)
+        assert.equal(country.attributes.name, seeded.attributes.name)
+        assert.equal(country.attributes.currency, seeded.attributes.currency)
       }
     })
   })

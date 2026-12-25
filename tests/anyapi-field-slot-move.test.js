@@ -142,6 +142,9 @@ describe(`AnyAPI field slot moves (${databaseClient})`, () => {
     assert.equal(record.attributes[`extra${taker}`], null)
     assert.equal(record.attributes.link, 'kept')
     await moved.resources.items.patch({ id: record.id, document: { data: { type: 'items', id: record.id, attributes: { [`extra${taker}`]: 'new' } } } })
+    const patched = (await moved.resources.items.get({ id: record.id })).data.attributes
+    assert.deepEqual([patched[`extra${taker}`], patched.link], ['new', 'kept'], 'the field that took the slot stores its own value')
+    assert.equal((await knex('any_records').where({ logical_id: record.id }).first(plainSlot))[plainSlot], 'new')
   })
 
   it('refuses, changing nothing, when no indexed slot of the kind is free', async () => {

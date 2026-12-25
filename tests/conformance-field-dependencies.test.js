@@ -113,35 +113,33 @@ describe(`Transitive field dependencies (${storageMode.mode})`, () => {
     assert.equal(result.data.attributes.base, 'item')
   })
 
-  if (storageMode.isAnyApi()) {
-    it('recompiles added dependencies and preserves the active graph after rejection', async () => {
-      const items = fixture.api.resources.items
-      await items.addKnexFields({
-        fields: {
-          tail: { type: 'string', computed: true, dependencies: ['final', 'final'], compute: ({ attributes }) => `${attributes.final}!` }
-        }
-      })
-      const result = await items.get({ id: item.id, queryParams: { fields: { items: 'tail' } } })
-      assert.deepEqual(result.data.attributes, { tail: '<item:middle:ITEM:source>|item:middle:ITEM:source|ITEM!' })
-      assert.deepEqual(calls, ['suffix', 'upperSource', 'middle', 'final'].map(field => `items:${item.id}:${field}`))
-      const schemaInfo = items.vars.schemaInfo
-      await assert.rejects(items.addKnexFields({
-        fields: {
-          invalid: { type: 'string', computed: true, dependencies: ['invalid'], compute: () => '' }
-        }
-      }), /Circular dependency detected/)
-      assert.equal(items.vars.schemaInfo, schemaInfo)
-      for (const fields of [
-        { projected: { type: 'string' } },
-        { projected: { type: 'string', computed: true, compute: () => '' } },
-        { otherGroup: { type: 'id', belongsTo: 'groups', as: 'projected' } }
-      ]) {
-        await assert.rejects(items.addKnexFields({ fields }), /conflicts with an existing schema, computed, or relationship name/)
-        assert.equal(items.vars.schemaInfo, schemaInfo)
+  it('recompiles added dependencies and preserves the active graph after rejection', { skip: !storageMode.isAnyApi() && 'field additions after start exist only in canonical storage; covered by npm run test:anyapi' }, async () => {
+    const items = fixture.api.resources.items
+    await items.addKnexFields({
+      fields: {
+        tail: { type: 'string', computed: true, dependencies: ['final', 'final'], compute: ({ attributes }) => `${attributes.final}!` }
       }
-      assert.deepEqual((await items.get({ id: item.id, queryParams: { fields: { items: 'tail' } } })).data.attributes, result.data.attributes)
     })
-  }
+    const result = await items.get({ id: item.id, queryParams: { fields: { items: 'tail' } } })
+    assert.deepEqual(result.data.attributes, { tail: '<item:middle:ITEM:source>|item:middle:ITEM:source|ITEM!' })
+    assert.deepEqual(calls, ['suffix', 'upperSource', 'middle', 'final'].map(field => `items:${item.id}:${field}`))
+    const schemaInfo = items.vars.schemaInfo
+    await assert.rejects(items.addKnexFields({
+      fields: {
+        invalid: { type: 'string', computed: true, dependencies: ['invalid'], compute: () => '' }
+      }
+    }), /Circular dependency detected/)
+    assert.equal(items.vars.schemaInfo, schemaInfo)
+    for (const fields of [
+      { projected: { type: 'string' } },
+      { projected: { type: 'string', computed: true, compute: () => '' } },
+      { otherGroup: { type: 'id', belongsTo: 'groups', as: 'projected' } }
+    ]) {
+      await assert.rejects(items.addKnexFields({ fields }), /conflicts with an existing schema, computed, or relationship name/)
+      assert.equal(items.vars.schemaInfo, schemaInfo)
+    }
+    assert.deepEqual((await items.get({ id: item.id, queryParams: { fields: { items: 'tail' } } })).data.attributes, result.data.attributes)
+  })
 })
 
 describe(`Projection getter dependencies (${storageMode.mode})`, () => {

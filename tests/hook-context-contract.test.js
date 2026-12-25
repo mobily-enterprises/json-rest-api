@@ -17,7 +17,7 @@ describe(`Mutable hook context contract (${storageMode.mode})`, () => {
 
   before(async () => {
     fixture = await createConformanceFixture()
-    fixture.api.customize({
+    await fixture.api.customize({
       hooks: Object.fromEntries(events.map(event => [event, {
         functionName: `context-contract-${event}`,
         handler: args => handlers[event]?.(args)

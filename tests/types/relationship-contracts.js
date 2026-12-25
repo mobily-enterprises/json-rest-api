@@ -18,20 +18,20 @@ export function checkRelationshipContracts (storedType, storedId) {
   getRelationshipCardinality()
   getRelationshipCardinality(null)
 
-  // @ts-expect-error Stored absence produces null linkage.
+  // @ts-expect-error TS2531 Stored absence produces null linkage.
   getPolymorphicLinkage(input).id.toUpperCase()
-  // @ts-expect-error Declared target resource names must be strings.
+  // @ts-expect-error TS2322 Declared target resource names must be strings.
   getPolymorphicLinkage({ ...input, types: [42] })
-  // @ts-expect-error Diagnostic resource names are optional strings.
+  // @ts-expect-error TS2322 Diagnostic resource names are optional strings.
   getPolymorphicLinkage({ ...input, scopeName: 42 })
-  // @ts-expect-error Unknown metadata keys may have no relationship definition.
+  // @ts-expect-error TS2531 Unknown metadata keys may have no relationship definition.
   findRelationshipDefinition({ outputRelationships: { groups: { type: 'hasMany' } } }, 'missing').type.toUpperCase()
-  // @ts-expect-error Relationship lookup names are strings.
+  // @ts-expect-error TS2345 Relationship lookup names are strings.
   findRelationshipDefinition({ outputRelationships: {} }, 42)
   /** @type {boolean} */
-  // @ts-expect-error Cardinality is a nullable discriminator, not a boolean.
+  // @ts-expect-error TS2322 Cardinality is a nullable discriminator, not a boolean.
   const assumedBoolean = getRelationshipCardinality({ type: 'hasOne' })
-  // @ts-expect-error Validation reports invalid shapes by throwing, not returning data.
+  // @ts-expect-error TS2339 Validation reports invalid shapes by throwing, not returning data.
   validateRelationshipDataCardinality({ relationshipName: 'groups', data: storedId }).id.toString()
   return { selected, assumedBoolean }
 }

@@ -21,7 +21,9 @@ const ROLLED_BACK = new Error('probe rolled back')
 
 for (const ownerIndex of [false, true]) {
   const label = ownerIndex ? 'stages with an index that starts with the workspace' : 'stages with no index but the primary key'
-  describe(`A lock read's link check holds the linked rows alone: ${label} (${databaseClient})`, { skip: storageMode.isAnyApi() && 'locks need table storage' }, () => {
+  // PostgreSQL and SQLite run one test, which holds for any index; it runs with the workspace index.
+  const skip = storageMode.only('knex', 'locks need table storage').skip ?? (!isMysql && !ownerIndex && 'PostgreSQL and SQLite: the variant with the workspace index runs this file\'s one test there')
+  describe(`A lock read's link check holds the linked rows alone: ${label} (${databaseClient})`, { skip }, () => {
     let fixture
     // Each task's stage: task 1 names another workspace's stage, hidden from the caller; every other task a stage
     // of its own workspace, a different one each, spread over its stages.
@@ -42,6 +44,8 @@ for (const ownerIndex of [false, true]) {
         return String(task.id)
       })
       if (isMysql) await knex.raw('analyze table ??, ??', [fixture.stages, fixture.tasks])
+      // The probes serve the MySQL and MariaDB tests alone.
+      if (!isMysql) return
       const linked = new Set(stageOf.values())
       const byName = async (workspace, name) => String((await knex(fixture.stages).where({ workspace_id: workspace, name }).first('id')).id)
       probes = {

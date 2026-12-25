@@ -77,7 +77,7 @@ describe(`Read validation per read (${storageMode.mode})`, () => {
       }
     })
     const pageValidations = schemas.filter(isPageSchema)
-    assert.ok(pageValidations.length >= 5, `${pageValidations.length} page validations`)
+    assert.equal(pageValidations.length, 5, `${pageValidations.length} page validations`)
     assert.equal(new Set(pageValidations).size, 1)
   })
 
@@ -118,7 +118,7 @@ describe(`Read validation per read (${storageMode.mode})`, () => {
   })
 })
 
-describe('The response pass after a read', () => {
+describe('The response pass after a read', storageMode.only('knex', 'Pure unit code that reads no storage'), () => {
   const outputFields = {
     occurredAt: { type: 'dateTime', temporalPrecision: 6 },
     day: { type: 'date' },

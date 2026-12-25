@@ -1,6 +1,8 @@
+> Historical record, superseded: its commands, counts, paths, test evidence and API names describe 2026-09 work, not the current project, and its relative links may point at pre-archive paths. Do not follow it; see `old/README.md`, and [tests/README.md](../../tests/README.md) for how the current suite runs.
+
 # Test development guide
 
-The maintained contributor instructions are in [Testing json-rest-api](README.md).
+The maintained contributor instructions are in [Testing json-rest-api](../../tests/README.md).
 They cover the current request contract, shared fixtures, assertion helpers,
 Node 24, focused checks, the full gate, real databases and connectors.
 
