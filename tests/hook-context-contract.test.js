@@ -125,9 +125,22 @@ describe(`Mutable hook context contract (${storageMode.mode})`, () => {
     }
 
     const result = await fixture.api.resources.items.get({ id: item.id, format: 'jsonapi' }, context)
-    assert.equal(wrappers.length, 2)
+    // The method-level permission check, the record-level one, then the enrichment.
+    assert.deepEqual(wrappers.map(wrapper => wrapper.stage ?? 'enrichment'), ['request', 'record', 'enrichment'])
     assert.equal(result.data.attributes.name, 'Enriched')
     assert.equal(context.enrichmentVisited, true)
+  })
+
+  it('tells a permission hook which stage asks: the method-level request check or a later record check', async () => {
+    const stages = []
+    handlers.checkPermissions = ({ context: permission }) => { stages.push([permission.method, permission.stage]) }
+    const items = fixture.api.resources.items
+    await items.checkPermissions({ method: 'post', originalContext: {}, stage: 'request' })
+    await items.checkPermissions({ method: 'post', originalContext: {}, stage: 'record' })
+    await items.checkPermissions({ method: 'post', originalContext: {} })
+    assert.deepEqual(stages, [['post', 'request'], ['post', 'record'], ['post', 'record']])
+    await assert.rejects(items.checkPermissions({ method: 'post', originalContext: {}, stage: 'later' }), /stage must be 'request' or 'record'/)
+    assert.equal(stages.length, 3, 'an unknown stage reaches no hook')
   })
 
   it('keeps a full-response GET separate while inheriting application references and the transaction', async () => {

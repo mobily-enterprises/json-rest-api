@@ -10,7 +10,7 @@ import { getRequestedComputedFields, validateRequestedFieldsets } from '../lib/q
 import { getEffectiveSortableFields } from '../lib/querying/query-field-sort-helpers.js'
 import { transformJsonApiToSimplified } from '../lib/querying-writing/simplified-helpers.js'
 import { getRequestContracts, validateRequestContractOrThrow } from '../lib/querying-writing/request-contracts.js'
-import { validateRequestedIncludes, filterToOneResponseLinkage, snapshotReadRecord } from './common.js'
+import { askedNamedTypes, checkNamedTypePermissions, validateRequestedIncludes, filterToOneResponseLinkage, snapshotReadRecord } from './common.js'
 import { queryConstraint, readsLockedRows } from '../lib/querying/query-constraint.js'
 import { RestApiValidationError } from '../../../lib/rest-api-errors.js'
 import { assertBlobReads } from '../lib/querying-writing/blob-fields.js'
@@ -71,6 +71,8 @@ export default async function queryMethod ({
 
   callerContext.scopeName = scopeName
   const context = /** @type {QueryContext} */ (callerContext)
+  // A caller who may not query learns nothing from the request's validation.
+  await scope.checkPermissions({ method: 'query', originalContext: context, stage: 'request' })
 
   const schemaStructure = context.schemaInfo.schemaInstance.structure
   const schemaRelationships = context.schemaInfo.schemaRelationships
@@ -98,6 +100,7 @@ export default async function queryMethod ({
     originalContext: context,
   })
 
+  await checkNamedTypePermissions(context, scopes, { asked: params[askedNamedTypes] })
   await validateRequestedFieldsets(context, scopes)
   assertBlobReads({ context, scopes, scopeName, rows: effectivePageSize({ page: context.queryParams.page, vars, pageSizeLimit: context.pageSizeLimit }), operation: 'query' })
   validateRequestedIncludes(context, scopes)
@@ -146,7 +149,7 @@ export default async function queryMethod ({
   if (context.simplified) {
     return transformJsonApiToSimplified(
       { record: context.record },
-      { context: { schemaStructure, schemaRelationships, scopes } }
+      { context: { schemaStructure, schemaRelationships, scopes, include: context.queryParams.include } }
     )
   }
 

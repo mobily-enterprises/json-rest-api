@@ -22,7 +22,7 @@ without `inputRecord` or a spread, exactly three are reported:
 The probe does not prove the contents of variable arguments, spread objects,
 generated strings or dynamic method names. Runtime conformance and the separate
 example runners remain necessary evidence for those paths. Artifacts:
-`/tmp/library-local-call-audit.mjs` and `.log`.
+`<tmp>/library-local-call-audit.mjs` and `.log`.
 
 ## Removed-option spellings
 
@@ -39,7 +39,7 @@ No active source import of the removed query-adapter or writing-transformer
 module was found. Their names remain in migration explanations. The old
 `return-record-settings.test.js` filename now contains new control/record
 separation and rejection coverage; its name does not justify deleting useful
-tests. Artifacts: `/tmp/library-legacy-option-sites.txt` and the current
+tests. Artifacts: `<tmp>/library-legacy-option-sites.txt` and the current
 `response-options.js`, public resource types and listed test sources.
 
 ## Documentation inspection
@@ -49,7 +49,7 @@ reference, quickstart and the guides: 106 property calls across 37 Markdown
 files. The only literal CRUD shorthand candidate is the intentionally labelled
 old call in the migration guide. The probe's printed line numbers refer to
 concatenated JavaScript fences, not Markdown line numbers. Artifacts:
-`/tmp/library-doc-call-audit.mjs` and `.log`.
+`<tmp>/library-doc-call-audit.mjs` and `.log`.
 
 Removed option names in current guide prose are confined to migration mappings
 and a statement that the old transport switch does not exist. However, the
@@ -101,8 +101,8 @@ integration calls are separately covered by the earlier 92-case Redis evidence;
 this checkpoint does not rerun Redis. The measurement script's calls use the
 retained linkage contract. The scans are review aids, not proof of arbitrary
 runtime-generated JavaScript. Probe artifacts are
-`/tmp/library-dynamic-call-audit.mjs` / `.log` and
-`/tmp/library-element-call-audit.mjs` / `.log`.
+`<tmp>/library-dynamic-call-audit.mjs` / `.log` and
+`<tmp>/library-element-call-audit.mjs` / `.log`.
 
 The accumulated Node 24 verification passes 12,973 tests, zero failures and one
 existing skip, plus internal/public types, both query budgets, lint and docs.
@@ -114,8 +114,8 @@ Both SQLite modes pass the selected After snippets, including successful managed
 writes/raw SQL and rollback on SQL failure. The mapped-ID schema example also
 passes generated migration up/introspection/diff/down. This is packed-library
 execution, not a clean dependency installation or consumer migration.
-Artifacts: `/tmp/library-packed-migration-probe.py` and
-`/tmp/library-packed-migration-pause.log`.
+Artifacts: `<tmp>/library-packed-migration-probe.py` and
+`<tmp>/library-packed-migration-pause.log`.
 
 B0-08 remains unticked solely for its explicitly paused positioning example.
 Library-side B0-12 example acceptance is established; consumer artifacts,

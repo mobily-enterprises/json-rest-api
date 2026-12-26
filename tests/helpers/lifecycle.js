@@ -7,21 +7,35 @@ import { createConformanceFixture } from '../fixtures/conformance.js'
 import { createIdConformanceApi } from '../fixtures/api-configs.js'
 import { storageMode } from './storage-mode.js'
 
+// A read's method-level permission check (stage 'request') comes before the one that sees the record.
 const readStages = [
-  'checkPermissions', 'beforeData', 'beforeDataGet', 'checkDataPermissions',
+  'checkPermissionsRequest', 'checkPermissions', 'beforeData', 'beforeDataGet', 'checkDataPermissions',
   'checkDataPermissionsGet', 'enrichRecord', 'getter', 'enrichAttributes',
   'enrichRecordWithRelationships', 'finish', 'finishGet'
 ].map(name => `get:${name}`)
 
-/** The hooks a write runs, in order, as `method:hook`. */
-export function writeStages (method, returning, managed) {
+/**
+ * A `checkPermissions` call's stage name: `checkPermissionsRequest` for the
+ * method-level check, `checkPermissions` for the record check, with `Post` for
+ * the create permission a PUT that creates asks for.
+ */
+export function permissionStage (permission, operation) {
+  const asPost = permission.method === 'post' && operation.method === 'put' ? 'Post' : ''
+  return `checkPermissions${asPost}${permission.stage === 'request' ? 'Request' : ''}`
+}
+
+/** The hooks a write runs, in order, as `method:hook`; `creates` marks a PUT that creates. */
+export function writeStages (method, returning, managed, creates = false) {
   const suffix = method[0].toUpperCase() + method.slice(1)
+  const createsByPut = method === 'put' && creates
   const names = method === 'delete'
-    ? ['checkPermissions', 'beforeDataCall', 'beforeDataCallDelete', 'afterDataCallDelete', 'afterDataCall']
+    ? ['checkPermissionsRequest', 'checkPermissions', 'beforeDataCall', 'beforeDataCallDelete', 'afterDataCallDelete', 'afterDataCall']
     : [
-        'beforeProcessing', `beforeProcessing${suffix}`,
+        'checkPermissionsRequest', 'beforeProcessing', `beforeProcessing${suffix}`,
+        ...(createsByPut ? ['checkPermissionsPostRequest'] : []),
         'beforeSchemaValidate', `beforeSchemaValidate${suffix}`,
         `afterSchemaValidate${suffix}`, 'afterSchemaValidate', 'checkPermissions',
+        ...(createsByPut ? ['checkPermissionsPost'] : []),
         'beforeDataCall', `beforeDataCall${suffix}`, 'setter',
         `afterDataCall${suffix}`, 'afterDataCall'
       ]
@@ -50,7 +64,7 @@ export function describeRelationshipLifecycle (part) {
     const label = (scopeName, id, method, hook) => `${scopeName}/${id}/${method}/${hook}`
     const compose = (parent, method, children) => {
       const outer = hook => label(parent.type, parent.id, method, hook)
-      const patch = (record, hooks = patchStages) => hooks.map(hook => label(record.type, hook.startsWith('beforeProcessing') ? undefined : record.id, 'patch', hook))
+      const patch = (record, hooks = patchStages) => hooks.map(hook => label(record.type, hook.startsWith('beforeProcessing') || hook === 'checkPermissionsRequest' ? undefined : record.id, 'patch', hook))
       const stages = [outer('checkPermissions'), outer(`checkPermissions${suffix(method)}`)]
       const participants = [{ record: parent, method, start: 0 }]
       if (method === 'patchRelationship') {
@@ -80,7 +94,7 @@ export function describeRelationshipLifecycle (part) {
         apiOptions: { inverseMembership: true },
         tables: { memberships: 'conformance_memberships', items: 'conformance_items', groups: 'conformance_groups' }
       })
-      const names = new Set([...patchStages, 'afterCommit', 'afterRollback', ...methods.flatMap(method => [
+      const names = new Set([...patchStages.filter(name => name !== 'checkPermissionsRequest'), 'afterCommit', 'afterRollback', ...methods.flatMap(method => [
         `checkPermissions${suffix(method)}`, `beforeDataCall${suffix(method)}`, `finish${suffix(method)}`
       ])])
       await fixture.api.customize({
@@ -89,7 +103,7 @@ export function describeRelationshipLifecycle (part) {
           handler: async ({ context }) => {
             const operation = context.originalContext || context
             if (!enabled || ![...methods, 'patch'].includes(operation.method)) return
-            const stage = label(operation.scopeName, operation.id, operation.method, name)
+            const stage = label(operation.scopeName, operation.id, operation.method, context.originalContext ? permissionStage(context, operation) : name)
             events.push(`${stage}:enter`)
             snapshots.push({ stage, context: operation, transaction: operation.transaction, completed: operation.transaction.isCompleted() })
             await setImmediate()
@@ -213,7 +227,8 @@ export function describeRelationshipLifecycle (part) {
                 else {
                   stages.slice(0, failureIndex + 1).forEach((stage, index) => append(stage, index === failureIndex))
                   for (const participant of [...reached].reverse()) {
-                    const earlyPatch = participant.method === 'patch' && failureIndex < participant.start + 2
+                    // A patch has no id through its request permission check and processing hooks.
+                    const earlyPatch = participant.method === 'patch' && failureIndex < participant.start + 3
                     append(label(participant.record.type, earlyPatch ? undefined : participant.record.id, participant.method, 'afterRollback'))
                   }
                 }

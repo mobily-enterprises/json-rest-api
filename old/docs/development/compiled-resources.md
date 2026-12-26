@@ -139,8 +139,8 @@ to number, records both hook maps and adds the numeric search alias. Its results
 | `nameAlias` present in search schema | no | no |
 | Both structures alias their schema instance | yes | yes |
 
-The probe and raw logs are `/tmp/library-schema-compilation-probe.mjs` and
-`/tmp/library-schema-compilation-probe-{regular,canonical}.log`. These are
+The probe and raw logs are `<tmp>/library-schema-compilation-probe.mjs` and
+`<tmp>/library-schema-compilation-probe-{regular,canonical}.log`. These are
 initialization/metadata observations, not tests of stored values or HTTP.
 To reproduce from the repository root with Node 24 selected:
 
@@ -238,7 +238,7 @@ entry. LabelPlugin injects it in `scope:added`; candidate recompilation does not
 run that extension. Regression acceptance includes preserving/recomputing label
 metadata and dependency selection through supported resource recompilation,
 without copying stale derived definitions forward. Raw output is in
-`/tmp/library-label-recompile-probe.log`.
+`<tmp>/library-label-recompile-probe.log`.
 
 The correction moves LabelPlugin's derivation from `scope:added` to
 `computedSchema:enrich`, called by the existing compiler after both attribute
@@ -260,18 +260,18 @@ labels, failed compilation, descriptor refresh and restart.
 **A5-F6 — Falsy computed callbacks bypassed validation (fixed).** The compiler
 checked callback truthiness before its type. Authored `compute: null`, `false`,
 `0` or `''` therefore registered successfully and silently produced no field.
-The Node 24 public probe is `/tmp/library-computed-falsy-probe.log`.
+The Node 24 public probe is `<tmp>/library-computed-falsy-probe.log`.
 The corrected check accepts an omitted callback but rejects any supplied
 non-function, after enrichment. Authored and hook-generated cases now use the
 same validation; the migration guide explains how to retain deliberately
 hook-supplied computed values. The clean pre-fix regression run passes four
 already-rejected values and fails eight falsy cases across the two origins:
-`/tmp/library-computed-callback-clean-before.log`.
+`<tmp>/library-computed-callback-clean-before.log`.
 
 **A5-F7 — Dependency ordering and sparse fetching disagreed (fixed in the
-A5-04 implementation).** The probe in `/tmp/library-field-dependency-probe.log`
+A5-04 implementation).** The probe in `<tmp>/library-field-dependency-probe.log`
 showed ordinary fields were incorrectly rejected as getter/setter prerequisites.
-The computed-chain probe in `/tmp/library-computed-dependencies-probe.log`
+The computed-chain probe in `<tmp>/library-computed-dependencies-probe.log`
 returned an undefined prerequisite in both full and sparse reads. Computations
 ran in declaration order, and intermediate results were not visible to later
 callbacks. Selection only fetched direct stored dependencies.
@@ -292,14 +292,14 @@ A5-04 implementation).** Enrichment copied a parent's virtual values onto any
 included resource with the same virtual field name. The regression checks
 POST/PATCH/PUT with same-type and different-type includes, both formats and
 inherited GET/query contexts. The clean pre-fix run had one pass and seven
-assertion failures in `/tmp/library-virtual-owner-clean-before.log`.
+assertion failures in `<tmp>/library-virtual-owner-clean-before.log`.
 
 The existing full-response read now receives a copy of the input document with
 the written ID. Enrichment checks that identity and primary-resource ownership
 before adding selected/required virtual input. Virtual getters run before
 computations with their dependencies fetched; unused virtual input does not
 trigger callbacks. A separate sparse-selection regression failed before that
-correction (`/tmp/library-virtual-selection-before.log`).
+correction (`<tmp>/library-virtual-selection-before.log`).
 
 **A5-F9 — Hidden sort eligibility contradicted response visibility (corrected
 under A5-03/A5-10).** Explicit sortable stored fields could be hidden from
@@ -330,12 +330,12 @@ lookup; see [type-checking evidence](verification-progress.md#2026-09-10-increme
 
 **A5-F12 — Prototype-named attributes are inconsistent (partly fixed; open,
 A5-03/A5-10).**
-A read-only public probe (`/tmp/library-special-field-public-probe.log`) declares
+A read-only public probe (`<tmp>/library-special-field-public-probe.log`) declares
 string attributes named `constructor` and `toString`, writes `Special`, then
 reads them. Ordinary storage returns null; canonical storage retains `Special`.
 The ordinary serializer tests `fieldName in computed`, so inherited properties
 are mistaken for computed fields. A direct mapping probe
-(`/tmp/library-storage-special-fields-probe.log`) also loses `__proto__` metadata
+(`<tmp>/library-storage-special-fields-probe.log`) also loses `__proto__` metadata
 and row keys through ordinary object assignment; public writes using that
 declaration currently reject schema validation in both modes.
 
@@ -360,7 +360,7 @@ rejection and undeclared fields. `constructor` and `prototype` use explicit
 physical mappings in ordinary storage; canonical slots retain those public
 names without an override.
 
-The dependency probe in `/tmp/library-field-names-knex-dependency.log` showed
+The dependency probe in `<tmp>/library-field-names-knex-dependency.log` showed
 that Knex 3.1's update compiler discards physical keys `constructor`, `prototype`
 and `__proto__`, even with its single-column overload or a null-prototype input.
 Those physical mappings and ID columns now reject at the ordinary registration,
@@ -388,7 +388,7 @@ foreign-key attributes named `constructor` now receive the same validation error
 as other foreign-key attributes, instead of being silently removed.
 
 The schema dependency itself preserves all three original probe names;
-`/tmp/library-field-schema-dependency-probe.log` confirms own keys survive its
+`<tmp>/library-field-schema-dependency-probe.log` confirms own keys survive its
 `create()` validation. `hooked-api` separately rejects resource names
 `__proto__`, `constructor` and `prototype`; the library retains that upstream
 contract while testing other prototype-named resources. The migration guide
@@ -418,7 +418,7 @@ representations.
 (fixed).** Registry tamper-test cleanup invalidated its descriptor
 cache; the next POST held SQLite's only connection and attempted to load the
 descriptor through the global Knex pool. The independent public probe
-`/tmp/library-cold-descriptor-write-probe.log` uses a single connection and a
+`<tmp>/library-cold-descriptor-write-probe.log` uses a single connection and a
 100 ms acquisition timeout: cold POST fails after 109 ms with zero stored rows;
 loading the descriptor before the next POST makes that write succeed. The
 plugin's `getDescriptor` closure did not pass the operation transaction to
@@ -470,7 +470,7 @@ The existing benchmark script now reports metadata-query counts and write
 scenarios. In its books fixture, full PATCH drops from 32 to 11 statements and
 nested PATCH from 59 to 17, with zero metadata queries. Two post-change runs
 match all statement/result counts; ordinary storage counts are unchanged.
-The earlier probe was `/tmp/library-descriptor-transactions-query-cost.log`;
+The earlier probe was `<tmp>/library-descriptor-transactions-query-cost.log`;
 the reproducible [measurement guide](query-measurements.md) documents the current
 script, exact shapes and limitations. Request-time database-descriptor failure
 injection tests were replaced with direct registry/refresh failure tests,
@@ -535,12 +535,12 @@ shape across create/add/alter/generation/diff helpers. Six SQLite probe cases pa
 one verifies generated column names; five verify ambiguous bare maps reject with
 no emitted SQL. A TypeScript-AST call-site inventory found 75 direct calls across
 the ordinary plugin and seven test files. Initial caller migrations are overlaid
-only in `/tmp/library-table-schema-draft.json`, with
-`/tmp/library-table-schema-loader.mjs` and
-`/tmp/library-table-schema-probe.test.mjs`; this is not applied library code.
+only in `<tmp>/library-table-schema-draft.json`, with
+`<tmp>/library-table-schema-loader.mjs` and
+`<tmp>/library-table-schema-probe.test.mjs`; this is not applied library code.
 The public resource methods retain their existing arguments; their storage-helper
 boundary performs the explicit wrapping. The caller-selection experiment log is
-`/tmp/library-table-schema-caller-probe.log`.
+`<tmp>/library-table-schema-caller-probe.log`.
 
 The initial draft ports 13 calls in three files (one plugin call and twelve test
 calls); existing wrapped calls remain unchanged. The overlaid direct-table,
@@ -552,7 +552,7 @@ foreign-key caller-correction checkpoint until its full verification completes.
 The focused draft probe has expanded to ten passing cases, checking null/missing
 schemas, array structures and invalid field definitions across all five helpers
 without SQL. The exact proposed migration text is prepared separately in
-`/tmp/library-table-schema-migration.md`; it is not yet published as an applied
+`<tmp>/library-table-schema-migration.md`; it is not yet published as an applied
 API contract. Public resource-method argument shapes remain unchanged in the
 draft. The active foreign-key correction still awaits its full gate.
 
@@ -560,7 +560,7 @@ The draft's PostgreSQL selection passes 120 tests per runner storage setting
 (240 total); it exercises ordinary table helpers in both settings, not canonical
 DDL. Its disposable server and directory are removed. MySQL's matching draft
 selection is in progress. Native draft logs use
-`/tmp/library-table-schema-draft-native-`; the active full-gate source remains
+`<tmp>/library-table-schema-draft-native-`; the active full-gate source remains
 unchanged and does not contain these drafts.
 
 MySQL's isolated draft selection also passes: 107 tests per runner setting (214
@@ -629,8 +629,8 @@ the still-live field definition. The canonical branch tests the current field
 definition. This explains the mode difference without a database-specific cause.
 The experiment contains four scenarios, not a full conformance suite or native
 server verification. Temporary script and output:
-`/tmp/library-configuration-lifetime-probe.mjs` and
-`/tmp/library-configuration-lifetime-probe.log`.
+`<tmp>/library-configuration-lifetime-probe.mjs` and
+`<tmp>/library-configuration-lifetime-probe.log`.
 
 The migration contract already disallows arbitrary in-place metadata edits.
 This finding does **not** introduce support for those edits or prove supported
@@ -759,8 +759,8 @@ three enrichment-original copies (about 0.560ms). The baseline already includes
 the preceding input/publication snapshots. This measures compiler work only,
 not complete API startup, request latency or application throughput; no database
 or consumer was benchmarked. The before variant used an isolated loader, never
-shipped. Source and output are `/tmp/library-enrichment-copy-benchmark*.mjs` and
-`/tmp/library-enrichment-copy-benchmark.log`.
+shipped. Source and output are `<tmp>/library-enrichment-copy-benchmark*.mjs` and
+`<tmp>/library-enrichment-copy-benchmark.log`.
 
 This defines the A5-08/A5-09 lifetime requirements. It does not complete A5's
 remaining metadata-derivation removal, value-boundary migration, impossible-schema
@@ -835,13 +835,13 @@ A5-03/A5-10. See the [migration guide](../GUIDE/MIGRATING_API_V2.md#relationship
 
 ### Relationship markers on derived attributes
 
-The read-only compiler probe `/tmp/library-derived-relationship-probe.mjs`
+The read-only compiler probe `<tmp>/library-derived-relationship-probe.mjs`
 reproduces an additional A5-03/A5-10 ambiguity after ordinary alias validation:
 both a computed field and a query projection can carry `belongsTo`/`as` and
 replace a stored relationship's entry in `outputRelationships`. In both cases,
 `findRelationshipDefinition(info, 'parent')` targets `items`, while the output
 index targets `other`. The compiler accepts both declarations. The probe log is
-`/tmp/library-derived-relationship-probe.log`.
+`<tmp>/library-derived-relationship-probe.log`.
 
 The compiler now rejects both relationship markers on computed fields and query
 projections after their enrichment and normalization. Output relationship index
@@ -872,15 +872,15 @@ lookup in `outputRelationships`, retaining null for absent names. It passes
 include permissions, field names and output definitions, with zero failures,
 cancellations or skips. The draft is not applied to repository runtime source;
 the corrected full gate is still verifying the preceding source checkpoint.
-Artifacts: `/tmp/library-relationship-lookup-loader.mjs` and
-`/tmp/library-relationship-lookup-draft{,-anyapi}.log`.
+Artifacts: `<tmp>/library-relationship-lookup-loader.mjs` and
+`<tmp>/library-relationship-lookup-draft{,-anyapi}.log`.
 
 The isolated lookup probe compares a compiled 101-field resource with one
 belongs-to alias; 10,000 alternating present/absent lookups trigger 10,000 field-map
 enumerations before and zero with the draft. It asserts definition identity and
 unknown/prototype-name behavior. Timing samples were collected while another
 verification job was active and are not used for a performance claim. The probe
-is `/tmp/library-relationship-lookup-benchmark.mjs` with its `.log`.
+is `<tmp>/library-relationship-lookup-benchmark.mjs` with its `.log`.
 
 Before application, review remaining accepted relationship declaration shapes,
 synthetic metadata users and error boundaries. After application, run checks
@@ -892,7 +892,7 @@ a raw-schema fallback merely to support synthetic metadata using the old shape.
 Historical draft record; the applied result is recorded below.
 
 The accepted-shape review found another unresolved configuration inconsistency.
-`/tmp/library-stored-polymorphic-probe.mjs` registers a stored field carrying
+`<tmp>/library-stored-polymorphic-probe.mjs` registers a stored field carrying
 `belongsToPolymorphic` and `as` in both storage modes. Registration succeeds;
 lookup returns null, the output index contains the relationship, and the compiled
 foreign-key set is empty. Move this declaration to the resource's `relationships`
@@ -907,10 +907,10 @@ cancellations or skips, across the new declaration tests, enrichment, output
 indexes and relationship metadata. This supplements the earlier 594-check lookup
 draft; it is not a claim of applied-source verification.
 
-Candidate artifacts are `/tmp/library-stored-polymorphic-candidate.js`,
-`/tmp/library-stored-polymorphic-loader.mjs`,
-`/tmp/library-stored-polymorphic-tests-body.txt`, and logs
-`/tmp/library-stored-polymorphic-{before,draft-knex,draft-anyapi}.log`.
+Candidate artifacts are `<tmp>/library-stored-polymorphic-candidate.js`,
+`<tmp>/library-stored-polymorphic-loader.mjs`,
+`<tmp>/library-stored-polymorphic-tests-body.txt`, and logs
+`<tmp>/library-stored-polymorphic-{before,draft-knex,draft-anyapi}.log`.
 The loader also contains the drafted `findRelationshipDefinition` replacement.
 Runtime source is still the 284-file derived-relationship checkpoint while its
 full gate runs. Apply only after reconciling that checkpoint; then verify normal
@@ -963,7 +963,7 @@ See the [migration note](../GUIDE/MIGRATING_API_V2.md#request-contracts-reuse-co
 
 ## Metadata authority audit: remaining plugin boundaries
 
-The follow-up source audit is `/tmp/library-metadata-authority-audit.txt`.
+The follow-up source audit is `<tmp>/library-metadata-authority-audit.txt`.
 Compiler input reads and projection enrichment legitimately consume authored
 options before publication. Relationship validation also runs before compilation.
 These are not request-time raw-schema fallbacks. Remaining consumers needing
@@ -983,7 +983,7 @@ The probe accesses the underlying retained option through `_scopes`, so it is
 not yet the public retained-input regression needed for acceptance. The dependency
 stores a shallow copy of scope options; an explicit caller-held MIME array must
 be used in the permanent regression. Artifacts are
-`/tmp/library-file-metadata-probe.mjs` and `-knex.log`/`-anyapi.log`.
+`<tmp>/library-file-metadata-probe.mjs` and `-knex.log`/`-anyapi.log`.
 
 The same probe reports `compiled.storage !== suppliedStorage` for a plain-object
 file backend. Blindly switching upload handling to that copy would change backend

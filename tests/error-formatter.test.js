@@ -4,7 +4,9 @@ import Database from 'better-sqlite3'
 import { formatDiagnosticValue, formatError, formatErrorString, formatErrorSummary, readDiagnosticProperty } from '../lib/error-formatter.js'
 import { createEnhancedLogger } from '../lib/enhanced-logger.js'
 import { wrapUnexpectedError } from '../lib/error-context.js'
-import { RestApiValidationError } from '../lib/rest-api-errors.js'
+import * as restApiErrors from '../lib/rest-api-errors.js'
+
+const { RestApiValidationError } = restApiErrors
 
 for (const includeStack of [false, true]) {
   it(`retains a SQLite error cause with includeStack=${includeStack}`, () => {
@@ -336,6 +338,25 @@ describe('Error cause diagnostics', () => {
     assert.equal(calls[0][1].error.cause.stack, undefined)
     const withStack = formatError(new Error('Outer', { cause: new Error('Inner') }))
     assert.match(withStack.cause.stack, /Error: Inner/)
+  })
+})
+
+describe('Library error JSON', () => {
+  const errorClasses = Object.entries(restApiErrors).filter(([, value]) => typeof value === 'function' && value.prototype instanceof Error)
+  const messageFirst = new Set(['RestApiError', 'RestApiValidationError', 'RestApiResourceError', 'RestApiPayloadError'])
+  const build = (name, ErrorClass) => {
+    if (name === 'RestApiWriteError') return new ErrorClass('Write failed', { cause: new Error('Inner'), transactionOutcome: 'rolledBack' })
+    return messageFirst.has(name) ? new ErrorClass('Library failure') : new ErrorClass({ resourceType: 'items' })
+  }
+
+  it('leaves the stack out of what an application can send to a client, and keeps it in logs', () => {
+    assert.ok(errorClasses.length >= 17, errorClasses.map(([name]) => name).join(', '))
+    for (const [name, ErrorClass] of errorClasses) {
+      const error = build(name, ErrorClass)
+      assert.equal(Object.hasOwn(JSON.parse(JSON.stringify(error)), 'stack'), false, name)
+      assert.match(formatError(error).stack, new RegExp(`^${name}: `), name)
+      assert.equal(Object.hasOwn(formatError(error, { includeStack: false }), 'stack'), false, name)
+    }
   })
 })
 

@@ -6,7 +6,7 @@ import { initializeResourceVersion, applyResourceVersion, captureInverseVersions
 import { beginWriteTransaction } from '../../../lib/error-context.js'
 import { rejectRemovedOptions, resolveFormat } from '../lib/querying-writing/response-options.js'
 import { RestApiResourceError } from '../../../lib/rest-api-errors.js'
-import { commitOwnedTransaction, handleWriteMethodError, recordScope, storedRowRead, writePrecondition } from './common.js'
+import { clearOperationState, commitOwnedTransaction, handleWriteMethodError, recordScope, storedRowRead, writePrecondition } from './common.js'
 import { requireExistingResourceId } from '../lib/querying-writing/resource-id-normalization.js'
 
 /**
@@ -32,13 +32,7 @@ export default async function deleteMethod ({
   rejectRemovedOptions(params)
   if (params.format !== undefined) resolveFormat(params.format)
   callerContext.method = 'delete'
-
-  // Set the ID in context
-  callerContext.id = requireExistingResourceId(params.id, {
-    scopeOptions,
-    vars,
-    scopeName
-  })
+  clearOperationState(callerContext)
 
   // Set scopeName in context (needed for broadcasting)
   callerContext.scopeName = scopeName
@@ -51,6 +45,15 @@ export default async function deleteMethod ({
   const context = /** @type {IdentityContext} */ (callerContext)
 
   try {
+    // The method-level decision precedes the id's validation and the stored read.
+    await scope.checkPermissions({ method: 'delete', originalContext: context, stage: 'request' })
+
+    context.id = requireExistingResourceId(params.id, {
+      scopeOptions,
+      vars,
+      scopeName
+    })
+
     const versionState = initializeResourceVersion({ context, expectedVersion: params.expectedVersion })
 
     // The stored row serves the permission check and the hooks; otherwise the

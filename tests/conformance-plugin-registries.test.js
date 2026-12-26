@@ -130,7 +130,8 @@ if (storageMode.mode === 'anyapi') {
         autofilterOptions: {},
         fields: { ownerId: { type: 'id', belongsTo: 'items', as: 'owner', nullable: true } },
         resourceOptions: {
-          autofilter: [{ field: 'ownerId', resolve: ({ filter }) => { observed.push(filter.fieldDef.as); return null } }]
+          // Optional: a required owner may not resolve to null.
+          autofilter: [{ field: 'ownerId', required: false, resolve: ({ filter }) => { observed.push(filter.fieldDef.as); return null } }]
         },
         hooks: {
           'schema:enrich': {

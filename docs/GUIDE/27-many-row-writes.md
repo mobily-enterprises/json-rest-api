@@ -17,7 +17,11 @@ Every resource, on table or AnyAPI storage, has six methods that write many rows
 | `deleteMany({ ids })` | the listed records |
 | `deleteWhere({ filters })` | every record the filters select (or `all: true`) |
 
-Each call is all-or-nothing. Every row still goes through validation,
+Each call is all-or-nothing. It first asks `checkPermissions` once, with
+`stage: 'request'` and `method` `'post'`, `'patch'` or `'delete'`, before it
+checks any option, row, id or filter, opens a transaction, or reads or locks a
+stored record: a caller refused there learns nothing about the batch or the
+stored records. Every row then still goes through validation,
 ownership stamping (autofilter), setters, relationship checks and
 `checkPermissions`, but in memory; the database then sees one statement per
 chunk of rows, not one per row. A batch of 10 rows and a batch of 200 run the
@@ -349,7 +353,11 @@ number of statements per chunk. The records it updates go through a patch's
 checks as well as a create's: `checkPermissions` runs with `method: 'patch'`
 and the matched record as `minimalRecord`, the resource is refused if a
 per-record patch hook without `{ batch: true }` runs for it, and a key that
-matches a record the caller cannot see fails the batch as `forbidden`. The
+matches a record the caller cannot see fails the batch as `forbidden`. A merge
+also asks `checkPermissions` with `method: 'patch'` and `stage: 'request'`;
+when that refuses, rows that only insert still go in, and a row whose keys a
+stored record holds fails the batch with that refusal, found by a read that
+locks nothing. The
 caller's scope is checked on the records as locked: on MySQL and MariaDB, whose
 plain reads keep a REPEATABLE READ transaction's first snapshot, that check is
 a locking read too, so a matching record another transaction committed after
@@ -536,8 +544,10 @@ entries fail with 422 before anything runs.
 
 Responses are full JSON:API records. The routes take no query parameters and
 no `If-Match`. The request's authenticated context reaches every permission
-check. Ids the caller cannot see give 404, a permission denial 403, invalid
-rows and refused resources 422. Nothing is written in any of these cases. The
+check. Access is decided first: a caller the request-stage check refuses gets
+403 before the query string, the body's shape, its size limit, identifiers or
+rows are checked. Ids the caller cannot see give 404, a permission denial 403,
+invalid rows and refused resources 422. Nothing is written in any of these cases. The
 plugin reserves `/RESOURCE/bulk`, including when the resource accepts opaque
 ids. This protocol is not the JSON:API Atomic Operations extension.
 

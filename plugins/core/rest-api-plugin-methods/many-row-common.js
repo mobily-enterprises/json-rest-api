@@ -12,6 +12,7 @@ import { isRawValue } from '../lib/storage/many-row-data-helpers.js'
 import { queryConstraint } from '../lib/querying/query-constraint.js'
 import { getRequestContracts, validateRequestContractOrThrow } from '../lib/querying-writing/request-contracts.js'
 import { assertBlobReads } from '../lib/querying-writing/blob-fields.js'
+import { askedNamedTypes, checkNamedTypePermissions } from './common.js'
 
 export const DEFAULT_CHUNK_SIZE = 500
 const READ_CHUNK_SIZE = 1000
@@ -33,6 +34,33 @@ const BULK_OPTIONS = {
   expectedVersion: 'Many-row writes refuse versioned resources; use a lockVersionField and onlyIf.',
   expectedVersions: 'Many-row writes refuse versioned resources; use a lockVersionField and onlyIf.',
   operations: 'Pass the rows as data: [{ id, ...attributes }] or document: { data: [...] }.'
+}
+
+// Operation contexts whose request check a bulk route has made, for the method it calls.
+const decidedRequests = new WeakMap()
+
+/**
+ * The method-level permission check of a many-row write (stage 'request'),
+ * then the owners the write needs (the autofilter's `requireWriteOwners`),
+ * made before it validates anything or reads or locks a stored row. A bulk
+ * route makes it before it checks the body; the method it then calls with the
+ * same context does not ask again.
+ * @param {{ scope: any, helpers: any, context: any, scopeName: string, operation: string, method: 'post' | 'patch' | 'delete' }} request
+ */
+export async function checkManyRowRequest ({ scope, helpers, context, scopeName, operation, method }) {
+  context.method = operation
+  context.scopeName = scopeName
+  if (decidedRequests.get(context) === operation) {
+    decidedRequests.delete(context)
+    return
+  }
+  await scope.checkPermissions({ method, originalContext: context, stage: 'request' })
+  await helpers.requireWriteOwners?.({ scopeName, context })
+}
+
+/** @param {any} context @param {string} operation */
+export function passManyRowRequest (context, operation) {
+  decidedRequests.set(context, operation)
 }
 
 /** @param {Record<string, unknown>} params */
@@ -275,11 +303,16 @@ export function validateFilters ({ filters, scopeName, schemaInfo, vars }) {
 /**
  * Refuse a full answer of `rows` written records whose fields name blobs it
  * cannot hold (see assertBlobReads); called before the write when the rows are known.
- * @param {{ api: any, scopeName: string, context: any, returning: string, queryParams?: any, rows: number }} request
+ * First asks the query permission of the other types the fields and includes
+ * name (see checkNamedTypePermissions), skipping those `asked` already holds.
+ * @param {{ api: any, scopeName: string, context: any, returning: string, queryParams?: any, rows: number, asked?: Iterable<string> }} request
+ * @returns {Promise<Set<string> | undefined>} The types asked, for the read-back
  */
-export function assertManyRowBlobReads ({ api, scopeName, context, returning, queryParams = {}, rows }) {
-  if (returning !== 'full') return
+export async function assertManyRowBlobReads ({ api, scopeName, context, returning, queryParams = {}, rows, asked }) {
+  if (returning !== 'full') return undefined
+  const named = await checkNamedTypePermissions({ ...context, scopeName, queryParams: { fields: queryParams?.fields, include: queryParams?.include } }, api.resources, { asked })
   assertBlobReads({ context: { ...context, queryParams: { fields: queryParams?.fields } }, scopes: api.resources, scopeName, rows, operation: context.method })
+  return named
 }
 
 /**
@@ -288,12 +321,12 @@ export function assertManyRowBlobReads ({ api, scopeName, context, returning, qu
  * `locked`: the transaction holds row locks on the ids, so they are read as locked.
  * @param {{ api: any, scopeName: string, context: any, ids: unknown[], returning: string, format: string, queryParams?: any, locked?: boolean }} request
  */
-export async function manyRowResponse ({ api, scopeName, context, ids, returning, format, queryParams = {}, locked = false }) {
+export async function manyRowResponse ({ api, scopeName, context, ids, returning, format, queryParams = {}, locked = false, asked }) {
   if (returning === 'none') return undefined
   const present = ids.filter(id => id !== undefined && id !== null).map(String)
   if (returning === 'count') return { meta: { count: present.length } }
   if (returning === 'minimal') return { data: present.map(id => ({ type: scopeName, id })) }
-  assertManyRowBlobReads({ api, scopeName, context, returning, queryParams, rows: present.length })
+  const named = await assertManyRowBlobReads({ api, scopeName, context, returning, queryParams, rows: present.length, asked })
 
   const byId = new Map()
   /** @type {Map<string, any>} */
@@ -305,7 +338,8 @@ export async function manyRowResponse ({ api, scopeName, context, ids, returning
       transaction: context.transaction,
       pageSizeLimit: part.length,
       queryParams: { fields: queryParams.fields, include: queryParams.include, sort: ['id'], page: { size: part.length } },
-      [queryConstraint]: { scopeName, idsQuery: part, locked }
+      [queryConstraint]: { scopeName, idsQuery: part, locked },
+      [askedNamedTypes]: named
     }, { ...context, method: undefined, knexQuery: undefined })
     for (const record of page.data) byId.set(String(record.id), record)
     for (const resource of page.included || []) included.set(`${resource.type}:${resource.id}`, resource)

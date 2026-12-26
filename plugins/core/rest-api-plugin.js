@@ -28,6 +28,7 @@ import releaseMethod from './rest-api-plugin-methods/release.js'
 import { defaultDataHelpers } from './lib/querying-writing/default-data-helpers.js'
 import { DEFAULT_QUERY_LIMIT, DEFAULT_MAX_QUERY_LIMIT, DEFAULT_INCLUDE_DEPTH_LIMIT } from './lib/querying-writing/knex-constants.js'
 import { rejectRemovedOptions, resolveFormat, resolveReturning } from './lib/querying-writing/response-options.js'
+import { assertIncludeDepthLimit } from './lib/querying-writing/request-contracts.js'
 
 import getRelatedMethod from './rest-api-plugin-methods/get-related.js'
 import postRelationshipMethod from './rest-api-plugin-methods/post-relationship.js'
@@ -60,7 +61,9 @@ export const RestApiPlugin = {
     // they are not set in the scope options
     vars.queryDefaultLimit = restApiOptions.queryDefaultLimit || DEFAULT_QUERY_LIMIT
     vars.queryMaxLimit = restApiOptions.queryMaxLimit || DEFAULT_MAX_QUERY_LIMIT
-    vars.includeDepthLimit = restApiOptions.includeDepthLimit || DEFAULT_INCLUDE_DEPTH_LIMIT
+    vars.includeDepthLimit = restApiOptions.includeDepthLimit === undefined
+      ? DEFAULT_INCLUDE_DEPTH_LIMIT
+      : assertIncludeDepthLimit(restApiOptions.includeDepthLimit)
     vars.enablePaginationCounts = restApiOptions.enablePaginationCounts ?? true
 
     vars.format = resolveFormat(restApiOptions.format)

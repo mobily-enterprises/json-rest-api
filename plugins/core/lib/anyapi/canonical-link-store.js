@@ -1,5 +1,5 @@
 import { whereInIdentifiers } from '../querying/identifier-query.js'
-import { applyScopeFiltersToIncludeQuery } from '../querying/include-query-helpers.js'
+import { applyScopeFiltersToIncludeQuery, filterVisibleIdentifiers } from '../querying/include-query-helpers.js'
 import { RestApiResourceError } from '../../../../lib/rest-api-errors.js'
 import { lockRelationshipTargets } from '../writing/relationship-processor.js'
 import {
@@ -7,7 +7,7 @@ import {
   hasVersionedInverse,
   invalidateManyToManyVersions,
 } from '../writing/resource-version.js'
-import { RELATIONSHIP_WRITE_BATCH_SIZE, RELATIONSHIP_READ_BATCH_SIZE } from '../querying-writing/knex-constants.js'
+import { LINK_VISIBILITY_BATCH_SIZE, RELATIONSHIP_WRITE_BATCH_SIZE, RELATIONSHIP_READ_BATCH_SIZE } from '../querying-writing/knex-constants.js'
 import { normalizeId } from './utils/descriptor-helpers.js'
 
 const LINKS_TABLE = 'any_links'
@@ -344,7 +344,7 @@ export function createCanonicalLinkStore ({ api, getDescriptor, getScopeStorageA
         db,
       })
     },
-    syncMany: async ({ context, scopeName, relName, relDef, relData, isUpdate }) => {
+    syncMany: async ({ context, scopeName, relName, relDef, relData, isUpdate, hiddenTargets }) => {
       const info = getManyToManyInfo(scopeName, relName)
       if (!info) {
         throw new Error(`Many-to-many relationship '${relName}' not found on '${scopeName}'`)
@@ -360,6 +360,7 @@ export function createCanonicalLinkStore ({ api, getDescriptor, getScopeStorageA
           leftId,
           relData,
           db,
+          hiddenTargets,
         })
       } else {
         await attachLinks({
@@ -407,17 +408,23 @@ export function createCanonicalLinkStore ({ api, getDescriptor, getScopeStorageA
         context
       })
     },
+    // Only links to targets `context` can see. Visibility is one read after the
+    // link pages, so those keep their own bounded statements.
     fetchManyToManyRows: async ({ scopeName, relName, parentIds, context }) => {
       const info = getManyToManyInfo(scopeName, relName)
       if (!info) return []
       const db = context.db || context.transaction || api.knex.instance
-      return fetchLinksForParents({
+      const rows = await fetchLinksForParents({
         descriptor: info.descriptor,
         relationshipKey: info.relationshipKey,
         targetResource: info.relInfo.target,
         parentIds,
         db,
       })
+      if (!rows.length) return rows
+      const identifiers = [...new Set(rows.map(row => String(row.childId)))].map(id => ({ type: info.relInfo.target, id }))
+      const visible = new Set((await filterVisibleIdentifiers({ identifiers, scopes: api.resources, knex: db, context })).map(({ id }) => id))
+      return rows.filter(row => visible.has(String(row.childId)))
     },
   }
 
@@ -435,11 +442,14 @@ export function createCanonicalLinkStore ({ api, getDescriptor, getScopeStorageA
     }
   }
 
+  // The target of a link row of the parent `options` names, stored either way round.
+  const linkTarget = (options, row) => row.relationship === options.relationshipKey && row.left_resource === options.descriptor.resource && normalizeId(row.left_id) === options.leftId ? row.right_id : row.left_id
+
   const invalidateRemovedLinkVersions = (options, query) => invalidateLinkQueryVersions({
     query,
     db: options.db,
     relDef: options.relInfo,
-    resolveId: row => row.relationship === options.relationshipKey && row.left_resource === options.descriptor.resource && normalizeId(row.left_id) === options.leftId ? row.right_id : row.left_id
+    resolveId: row => linkTarget(options, row)
   })
 
   // Advances the versions of parents linked to a record about to be deleted.
@@ -475,10 +485,23 @@ export function createCanonicalLinkStore ({ api, getDescriptor, getScopeStorageA
     const relArray = Array.isArray(options.relData) ? options.relData : []
     const ids = [...new Set(relArray.map(identifier => normalizeId(identifier.id)).filter(id => id !== null))]
     await attachLinks(options)
-    // The entire keep-list belongs in one predicate, even when it exceeds a read batch.
-    const removals = buildLinkMutationQuery(options, (query, column) => {
-      query.whereNot(removed => removed.modify(whereInIdentifiers, column, ids))
+    const outside = keep => buildLinkMutationQuery(options, (query, column) => {
+      query.whereNot(removed => removed.modify(whereInIdentifiers, column, keep))
     })
+    // Links to the targets `hiddenTargets` (hiddenLinkTargets) keeps stay, as if
+    // they had been sent; they are found in pages of the link rows.
+    const keep = [...ids]
+    let afterId
+    while (options.hiddenTargets) {
+      const page = outside(ids).orderBy('id').limit(LINK_VISIBILITY_BATCH_SIZE).select('id', 'relationship', 'left_resource', 'left_id', 'right_id')
+      if (afterId !== undefined) page.where('id', '>', afterId)
+      const rows = await page
+      if (rows.length) keep.push(...await options.hiddenTargets([...new Set(rows.map(row => String(linkTarget(options, row))))]))
+      if (rows.length < LINK_VISIBILITY_BATCH_SIZE) break
+      afterId = rows.at(-1).id
+    }
+    // The entire keep-list belongs in one predicate, even when it exceeds a read batch.
+    const removals = outside(keep)
     await invalidateRemovedLinkVersions(options, removals)
     await removals.delete()
   }

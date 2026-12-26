@@ -45,5 +45,12 @@ runtime and CRUD core, so its behavior is a contract for those consumers.
   supported database.
 - The cost of a request follows the rows it handles, not the size of the
   stored data.
+- Access is decided first: a caller refused an action learns nothing from the
+  answer about the data, its fields or its stored records, and nothing is read,
+  locked or stored on its behalf.
+- Defaults are safe: credentialed browser access from other sites, live-update
+  connections from other sites or without a signed-in caller, and writes by a
+  caller whose owner cannot be determined are refused until the application
+  allows them.
 - Documentation, examples and published types stay true to the library's
   actual behavior.

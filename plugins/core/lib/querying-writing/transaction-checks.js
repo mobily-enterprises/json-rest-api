@@ -27,18 +27,22 @@ import { databaseFamily } from './database-capabilities.js'
 //
 // The memo watches every statement the transaction sends, the library's and any
 // sent on it by hand:
-// - a SELECT changes nothing;
+// - a SELECT changes nothing, unless it changes session state a PostgreSQL row
+//   security policy or a policy's SQL may read: a set_config call, or a MySQL
+//   or MariaDB user variable assigned with := or INTO @;
 // - an INSERT or UPDATE of a table forgets every check whose statement names that
 //   table, its policy's subqueries included;
 // - an UPDATE that sets a column any remembered check names (an ownership column
 //   such as workspace_id, an id) forgets everything, since another table's
 //   foreign key may cascade it;
 // - a DELETE (whose foreign key actions reach other tables), an upsert, a
-//   savepoint's rollback or release, several statements sent as one, and any
-//   other statement forget everything.
+//   savepoint's rollback or release, several statements sent as one, a SET or
+//   RESET, any statement calling set_config or assigning a user variable, and
+//   any other statement forget everything.
 // It cannot see what the database does by itself: a trigger's writes, a cascade
-// from a key column no remembered check names, or a policy that reads a table
-// only through a view, a function or session state.
+// from a key column no remembered check names, a policy that reads a table only
+// through a view or a function, or session state a function or procedure the
+// statement calls changes.
 //
 // The memo belongs to the transaction object and ends with it: never shared
 // with another transaction, and none outside a transaction.
@@ -193,7 +197,8 @@ function checkScope (query, idPredicate, idColumn) {
   }
   const words = new Set(String(sql).toLowerCase().match(/[a-z_][\w$]*/g) || [])
   words.add(idColumn.split('.').pop()?.toLowerCase() ?? idColumn)
-  return { key: `${sql}\u0000${values.join('\u0001')}`, words }
+  // JSON keeps each value whole, whatever characters the values hold.
+  return { key: JSON.stringify([sql, values]), words }
 }
 
 /**
@@ -229,6 +234,12 @@ const UPDATE_SET = new RegExp(String.raw`^update\s+${TABLE}\s+set\s`, 'i')
 const ASSIGNED_COLUMN = new RegExp(String.raw`^\s*${TABLE}\s*=`, 'i')
 // The clause that ends an UPDATE's SET list, at a given position.
 const AFTER_SET = /\s(?:where|returning|from|order\s+by|limit)\b/iy
+// A call of PostgreSQL's set_config, schema-qualified or quoted.
+const SET_CONFIG_CALL = /\bset_config["`]?\s*\(/i
+// A MySQL or MariaDB user variable assignment (`@x := 1`, `select ... into @x`),
+// looked for outside string literals and quoted names.
+const VARIABLE_ASSIGNMENT = /:=|\binto\s+@/i
+const QUOTED = /'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|`[^`]*`/gs
 
 /** @param {string} name */
 const unqualified = name => (name.split('.').pop() || name).replace(/[`"\s]/g, '').toLowerCase()
@@ -243,6 +254,8 @@ export function classifyStatement (sql) {
   const text = sql.trimStart().replace(/^\(+\s*/, '')
   // Several statements in one (PostgreSQL runs them when nothing is bound).
   if (/;\s*\S/.test(text)) return FORGETS_ALL
+  // Session state a policy may read, changed by any statement.
+  if (SET_CONFIG_CALL.test(text) || VARIABLE_ASSIGNMENT.test(text.replace(QUOTED, "''"))) return FORGETS_ALL
   const head = /^[a-z]+/i.exec(text)?.[0].toLowerCase()
   if (head === 'select') return READS
   if (head === 'with') return /\b(?:insert|update|delete|merge)\b/i.test(text) ? FORGETS_ALL : READS

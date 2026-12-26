@@ -307,7 +307,7 @@ await api.addResource('categories', {
 - Many-row writes, `lockByIds`, `lockWhere`, `claim` and `scopedQuery` with purpose
   `'bulk-write'`, `'lock'` or `'claim'` see only the owner's rows.
 - Single `patch`, `put` and `delete` of a shared row fail as `forbidden`, and so
-  does a create whose owner value resolves to NULL.
+  does a create whose optional owner value resolves to NULL.
 - Shared rows are created and changed with a system context (below).
 
 `shared` must be `true` or `false` (the default).
@@ -437,38 +437,68 @@ await api.resources.tasks.post({
 
 ### Many-to-Many Pivots
 
-On table storage, the pivot resource of a `manyToMany` relationship (its
-`through`) cannot have ownership fields; registering one, before or after the
-resources that link through it, throws. Link writes insert pivot rows with the
-two keys only, so the owner value would be missing, and the pivot's own filter
-would then hide those links from relationship reads and includes. Put
+The pivot resource of a `manyToMany` relationship (its `through`) cannot have
+ownership fields; registering one, before or after the resources that link
+through it, throws on either storage. On table storage, link writes insert
+pivot rows with the two keys only, so the owner value would be missing, and
+the pivot's own filter would then hide those links from relationship reads and
+includes. Canonical (AnyAPI) storage keeps links in its own link table, not as
+pivot rows, so the pivot's filter would limit no membership at all. Put
 `autofilter` on the two linked resources instead: relationship reads and writes
 check the linked records through their own filters, so a caller cannot link or
 see a record outside its scope. A pivot with `autofilter: 'public'` (no
-filters) is allowed. Canonical (AnyAPI) storage keeps links outside the pivot
-and is not affected.
+filters) is allowed.
 
 ## Missing Scope Values
 
-By default, each filter is required.
-
-If a resolver returns `undefined`, the plugin throws:
-
-```text
-Missing autofilter value for resolver 'workspace' on resource 'projects'
-```
-
-To make a filter optional, set `required: false`:
+By default, each filter is required, which is the safe setting for a tenant or
+owner field:
 
 ```js
 {
   field: 'workspace_id',
   resolver: 'workspace',
-  required: false
+  required: true // the default; a caller with no workspace is refused
 }
 ```
 
-When `required: false` and the resolver returns `undefined`, that filter is skipped.
+If a resolver of a required filter returns `undefined` or `null`, the plugin
+refuses the call, on reads and writes alike, with a `RestApiResourceError` of
+subtype `forbidden` and code `REST_API_AUTOFILTER_CONTEXT`. `null` is no owner:
+it would match, and stamp, ownerless rows. Over HTTP the refusal answers 403
+with its message and no field (a write's error also carries
+`meta.transactionOutcome`); a Socket.IO subscription answers its code and
+message.
+
+```text
+Missing autofilter value for resolver 'workspace' on resource 'projects'
+```
+
+To make a filter optional, set `required: false`. When the resolver then returns
+`undefined`, reads skip that filter, and skipping it does not narrow anything:
+on a tenant field such as `workspace_id`, a caller with no workspace reads every
+workspace's rows. Every write of that resource throws the same error instead:
+`post`, `put`, `patch`, `delete`, many-row writes and upserts, relationship
+writes, `lockByIds`, `lockWhere`, `claim` and `scopedQuery` with purpose
+`'bulk-write'`, `'lock'` or `'claim'`. A system context still writes, naming
+the owner explicitly. A many-row write throws it before it checks its rows,
+ids or filters, so a malformed batch gets this error, not field errors.
+
+With `required: false`, a resolver returning `null` is the owner value NULL:
+reads and writes see only rows whose field is NULL. On a `shared` filter those
+are the shared rows, which such a caller reads and cannot write.
+
+```js
+{
+  field: 'workspace_id',
+  resolver: 'workspace',
+  required: false // no workspace: read every workspace, write none
+}
+```
+
+Keep tenant and owner filters required. Use `required: false` only for a filter
+whose absence is meant to show every row, and refuse callers without the value
+in a `checkPermissions` hook when they must not see them all.
 
 ## BelongsTo Foreign Keys
 
@@ -491,6 +521,11 @@ data.relationships.user.data.id
 ```
 
 instead of treating it as a direct client-owned attribute.
+
+When the scoped field is the id field of a `belongsToPolymorphic`, the plugin checks
+`data.relationships.<name>.data.id`, and the row stays scoped by that id; the linked
+type is not pinned. Scope the polymorphic type field too when the owner's type must
+also come from the context, and the plugin checks `data.relationships.<name>.data.type`.
 
 ## Storage Mapping
 

@@ -10,6 +10,7 @@ import { cleanTables, createJsonApiDocument, validateJsonApiStructure } from './
 import { storageMode } from './helpers/storage-mode.js'
 import { CorsPlugin } from '../plugins/core/rest-api-cors-plugin.js'
 import { connectorClient, createConnectorApp } from './helpers/http.js'
+import { RestApiResourceError } from '../lib/rest-api-errors.js'
 
 // The subject is the HTTP transport, so each connector runs on its own in-memory SQLite on purpose (X7.22).
 const jsonapi = 'application/vnd.api+json'
@@ -59,6 +60,15 @@ for (const connector of ['express', 'fastify']) {
         api = await createConnectorParityApi(knex, { app, connector, returning, publicBaseUrl })
         await api.customize({
           hooks: {
+            // Stands for a permission decision the resource method takes before it validates the document.
+            beforeProcessing: {
+              functionName: 'refuse-marked-writes',
+              handler: ({ context }) => {
+                if (context.request?.headers?.['x-refuse-write'] === 'yes') {
+                  throw new RestApiResourceError('Write refused', { subtype: 'forbidden', resourceType: 'countries' })
+                }
+              }
+            },
             beforeDataCall: {
               functionName: 'capture-write-document-metadata',
               handler: ({ context }) => {
@@ -288,6 +298,20 @@ for (const connector of ['express', 'fastify']) {
           assert.deepEqual((await api.resources.countries.query()).data, [])
         })
 
+        it('answers another library\'s 4xx error with its status and the generic detail, not its message', async () => {
+          for (const statusField of ['status', 'statusCode']) {
+            for (const [method, body] of [['GET', undefined], ['POST', createJsonApiDocument('countries', { name: 'Rejected' })]]) {
+              const response = await send(method, '/api/countries', body, { 'x-throw-status': statusField })
+              assert.equal(response.status, 404, `${statusField} ${method}`)
+              assert.deepEqual(response.body.errors.map(({ status, title, detail }) => ({ status, title, detail })), [
+                { status: '404', title: 'Not Found', detail: 'Not Found' }
+              ], `${statusField} ${method}`)
+              assert.equal(JSON.stringify(response.body).includes('10.0.0.5'), false)
+            }
+          }
+          assert.deepEqual((await api.resources.countries.query()).data, [])
+        })
+
         for (const contentType of [jsonapi, 'application/json']) {
           it(`preserves accepted scalar coercion and nulls from the resource contract (${contentType})`, async () => {
             const body = createJsonApiDocument('countries', { name: 'Coerced', active: 'false', rank: '0' })
@@ -379,6 +403,46 @@ for (const connector of ['express', 'fastify']) {
             assert.equal(response.headers['content-type'], jsonapi)
           }
           assert.deepEqual((await api.resources.countries.query()).data, [])
+        })
+
+        it('lets the request hook refuse a caller before anything about the body is answered', async () => {
+          const oversized = createJsonApiDocument('countries', { name: 'x'.repeat(2048) })
+          const fieldErrors = createJsonApiDocument('countries', { code: 'TOO LONG', unknown: 1 })
+          const answers = []
+          for (const [name, body, contentType] of [
+            ['malformed JSON', '{"data":', jsonapi], ['unsupported type', '{', 'text/plain'],
+            ['oversized', oversized, jsonapi], ['field errors', fieldErrors, jsonapi], ['not a document', '3', 'application/json']
+          ]) {
+            const response = await send('POST', '/api/countries', body, { 'content-type': contentType, 'x-block-request': 'yes' })
+            answers.push([name, response.status, response.body.errors.map(error => error.status), response.body.errors.some(error => error.source)])
+          }
+          const patched = await send('PATCH', '/api/countries/1', '{', { 'x-block-request': 'yes' })
+          answers.push(['PATCH malformed', patched.status, patched.body.errors.map(error => error.status), false])
+          const unknown = await send('POST', '/api/missing', '{', { 'content-type': 'text/plain', 'x-block-request': 'yes' })
+          answers.push(['unknown route', unknown.status, unknown.body.errors.map(error => error.status), false])
+          assert.deepEqual(answers, [
+            ['malformed JSON', 401, ['401'], false], ['unsupported type', 401, ['401'], false],
+            ['oversized', 401, ['401'], false], ['field errors', 401, ['401'], false], ['not a document', 401, ['401'], false],
+            ['PATCH malformed', 401, ['401'], false], ['unknown route', 401, ['401'], false]
+          ])
+          assert.deepEqual((await api.resources.countries.query()).data, [])
+        })
+
+        it('lets the resource method refuse a write before the document is validated', async () => {
+          const existing = await seed('countries', { name: 'Existing' })
+          const fieldErrors = createJsonApiDocument('countries', { code: 'TOO LONG', unknown: 1 })
+          const answers = []
+          for (const [method, url, body] of [
+            ['POST', '/api/countries', fieldErrors],
+            ['PATCH', `/api/countries/${existing.id}`, { data: { type: 'countries', id: existing.id, attributes: { unknown: 1 } } }],
+            ['PUT', `/api/countries/${existing.id}`, { data: { type: 'countries', id: existing.id, attributes: { code: 'TOO LONG' } } }]
+          ]) {
+            const response = await send(method, url, body, { 'x-refuse-write': 'yes' })
+            answers.push([method, response.status, response.body.errors.map(error => error.source?.pointer ?? null)])
+          }
+          assert.deepEqual(answers, [['POST', 403, [null]], ['PATCH', 403, [null]], ['PUT', 403, [null]]])
+          const stored = (await api.resources.countries.query()).data
+          assert.deepEqual(stored.map(row => row.name), ['Existing'])
         })
 
         it('rejects fractional pagination and removed control options', async () => {
@@ -680,17 +744,17 @@ for (const connector of ['express', 'fastify']) {
       assert.equal(proxied.seen[0].request.protocol, 'https')
     })
 
-    it('builds the same token and cookies from the request on every connector', async () => {
+    it('builds the same token, its source and cookies from the request on every connector', async () => {
       const { send, seen } = shared
       const cases = [
-        [{ authorization: 'Bearer abc', cookie: 'authjs.session-token=s; a="b"' }, 'abc', { 'authjs.session-token': 's', a: 'b' }],
-        [{ cookie: 'authjs.session-token=s' }, 's', { 'authjs.session-token': 's' }],
-        [{ cookie: '__Secure-authjs.session-token=t; authjs.session-token=s' }, 't', { '__Secure-authjs.session-token': 't', 'authjs.session-token': 's' }],
-        [{ authorization: 'Basic abc' }, null, {}]
+        [{ authorization: 'Bearer abc', cookie: 'authjs.session-token=s; a="b"' }, 'abc', 'header', { 'authjs.session-token': 's', a: 'b' }],
+        [{ cookie: 'authjs.session-token=s' }, 's', 'cookie', { 'authjs.session-token': 's' }],
+        [{ cookie: '__Secure-authjs.session-token=t; authjs.session-token=s' }, 't', 'cookie', { '__Secure-authjs.session-token': 't', 'authjs.session-token': 's' }],
+        [{ authorization: 'Basic abc' }, null, undefined, {}]
       ]
       for (const [headers] of cases) assert.equal((await send('GET', '/api/countries', undefined, { 'user-agent': 'parity-agent', ...headers })).status, 200)
-      assert.deepEqual(seen.map(({ request }) => ({ token: request.token, cookies: request.cookies, method: request.method, userAgent: request.userAgent })),
-        cases.map(([, token, cookies]) => ({ token, cookies, method: 'GET', userAgent: 'parity-agent' })))
+      assert.deepEqual(seen.map(({ request }) => ({ token: request.token, tokenSource: request.tokenSource, cookies: request.cookies, method: request.method, userAgent: request.userAgent })),
+        cases.map(([, token, tokenSource, cookies]) => ({ token, tokenSource, cookies, method: 'GET', userAgent: 'parity-agent' })))
     })
 
     it('sends only the validator ETag and leaves If-None-Match unanswered', async () => {

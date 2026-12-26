@@ -1,6 +1,7 @@
 import { RestApiValidationError } from '../../../lib/rest-api-errors.js'
 import { snapshotResourceConfiguration } from '../lib/querying-writing/schema-helpers.js'
 import { rejectRemovedOptions, resolveFormat, resolveReturning } from '../lib/querying-writing/response-options.js'
+import { assertIncludeDepthLimit } from '../lib/querying-writing/request-contracts.js'
 
 export default async function turnScopeInitIntoVars ({ context, scopes, vars: apiVars }) {
   // Refer to the scope's vars
@@ -15,7 +16,7 @@ export default async function turnScopeInitIntoVars ({ context, scopes, vars: ap
   // The general ones that are also set at api level, but overrideable
   if (typeof scopeOptions.queryDefaultLimit !== 'undefined') vars.queryDefaultLimit = scopeOptions.queryDefaultLimit
   if (typeof scopeOptions.queryMaxLimit !== 'undefined') vars.queryMaxLimit = scopeOptions.queryMaxLimit
-  if (typeof scopeOptions.includeDepthLimit !== 'undefined') vars.includeDepthLimit = scopeOptions.includeDepthLimit
+  if (typeof scopeOptions.includeDepthLimit !== 'undefined') vars.includeDepthLimit = assertIncludeDepthLimit(scopeOptions.includeDepthLimit)
   if (typeof scopeOptions.enablePaginationCounts !== 'undefined') vars.enablePaginationCounts = scopeOptions.enablePaginationCounts
 
   rejectRemovedOptions(scopeOptions)

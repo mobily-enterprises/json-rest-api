@@ -70,6 +70,12 @@ await api.addResource('memberships', {
 })
 ```
 
+Generated migrations are JavaScript source, so the values they write are
+checked first: `maxLength`, `precision` and `scale` must be non-negative
+integers, and a non-unique index's `indexType` one of `BTREE`, `HASH`,
+`FULLTEXT`, `SPATIAL` (MySQL) or `GIN`, `GIST`, `SPGIST`, `BRIN` (PostgreSQL),
+in any case. Other values are refused before any code or DDL is produced.
+
 ## Default Column Naming
 
 Table-backed resources keep logical field names in the resource schema and map them to physical columns for Knex operations.
@@ -384,7 +390,29 @@ loads a stored resource, with the resources it relates to, and resolves to it, o
 `null` when none is stored. `api.anyapi.loadResources()` loads every stored resource
 of the tenant. A stored resource whose non-field options needed callbacks, such as
 `normalizeId`, must be declared in code. To load resources on demand over HTTP,
-call `loadResource` from middleware placed before the API router.
+call `loadResource` from middleware placed before the API router, and only for
+names on an allow-list; the request path is chosen by the caller:
+
+```js
+// Stored resources this server may serve; any other name is left to the router's 404.
+const loadable = new Set(['items', 'contacts'])
+app.use('/api', async (req, res, next) => {
+  const name = req.path.split('/')[1]
+  try {
+    if (loadable.has(name)) await api.anyapi.loadResource(name)
+    next()
+  } catch (error) {
+    next(error)
+  }
+})
+app.use(api.http.express.router)
+```
+
+Without the allow-list, any stored resource of the tenant is served on request,
+with only the permission hooks that happen to match its name. Loading a resource
+also loads the resources it relates to, so give each of them permissions too, and
+write permission hooks that refuse a scope they do not know rather than return
+early for it.
 
 ### Retiring and migrating AnyAPI fields
 

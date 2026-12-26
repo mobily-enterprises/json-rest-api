@@ -42,7 +42,8 @@ export type RuntimeMethod<Context extends object = Record<string, unknown>> = (a
 export type HookPlacement = { beforeFunction?: string; afterFunction?: never } | { beforeFunction?: never; afterFunction?: string }
 // batch: true marks a per-record handler that many-row operations may skip: its work
 // is done by a batch hook, or does not apply to them. Without it they refuse the resource.
-type HookDefinition<Handler> = Handler | (HookPlacement & { functionName?: string; batch?: boolean; handler: Handler })
+// guard: true marks a protection that runs even after an earlier handler of its list returned false.
+type HookDefinition<Handler> = Handler | (HookPlacement & { functionName?: string; batch?: boolean; guard?: boolean; handler: Handler })
 export type RuntimeHook<Context extends object = Record<string, unknown>> = HookDefinition<RuntimeMethod<Context>>
 export type RuntimeHooks<Context extends object = Record<string, unknown>> = {
   [Event in KnownHookName]?: HookDefinition<HookHandler<Event, Context>>
@@ -86,8 +87,8 @@ export interface PluginInstallation extends RuntimeArguments {
   pluginOptions: Record<string, unknown>
   addApiMethod(name: string, handler: RuntimeMethod): void
   addResourceMethod(name: string, handler: RuntimeMethod): void
-  // batch: true marks a per-record handler batch-safe (see HookDefinition).
-  addHook(event: string, name: string, placement: HookPlacement & { batch?: boolean }, handler: RuntimeMethod): void
+  // batch: true marks a per-record handler batch-safe; guard: true a protection (see HookDefinition).
+  addHook(event: string, name: string, placement: HookPlacement & { batch?: boolean; guard?: boolean }, handler: RuntimeMethod): void
 }
 export interface LibraryPlugin<Name extends string = string> {
   name: Name

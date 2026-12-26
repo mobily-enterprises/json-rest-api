@@ -154,9 +154,10 @@ shared: every owner reads them. The field must be `nullable`.
 | `post` | stamps the owner; a create that would leave the field NULL is `forbidden` |
 
 A filter with `required: false` may not resolve, for example for a caller
-without a workspace. Reads are then not narrowed by it, but writes, locks and
-claims still skip the shared rows, and a create outside a system context must
-name an owner.
+without a workspace. Reads are then not narrowed by it; every write, lock and
+claim of that resource, and `scopedQuery` with purpose `'bulk-write'`,
+`'lock'` or `'claim'`, is refused with `REST_API_AUTOFILTER_CONTEXT` outside a
+system context.
 
 `deleteRelationship` on a many-to-many relationship leaves links to targets
 the caller cannot see, as it leaves links to missing targets: when the target
@@ -412,15 +413,24 @@ lock, checks its links with a plain read. The link values themselves are the
 locked rows' latest. When the transaction changes a target, lock it with its
 own `lockByIds`.
 
-On MySQL and MariaDB, InnoDB locks each listed primary-key row before it
+On MySQL and MariaDB, InnoDB locks each row a locking read examines before it
 evaluates the ownership and row-policy predicates, and under REPEATABLE READ
-holds that lock until commit. A listed id the caller cannot see is therefore
-still locked, and waited for when another transaction holds it, although it
-is not returned: its lock is a short denial of service against the row's owner
-and its wait a timing signal that the row exists. This is how
-`WHERE id = ? AND owner = ? FOR UPDATE` behaves on InnoDB. Pass `lockByIds` ids
-from a scoped read or from a route that has already checked the caller may use
-them, never a raw list from a request.
+holds that lock until commit. A listed row that the read examines and the
+caller cannot see is therefore still locked, and waited for when another
+transaction holds it, although it is not returned: its lock is a short denial
+of service against the row's owner and its wait a timing signal that the row
+exists. So when the table has a visible, non-unique index whose columns are
+the caller's ownership columns alone (the id at most after them, for example
+`indexes: [{ columns: ['workspace_id'] }]`), `lockByIds` reads through it
+(`FORCE INDEX`): InnoDB ends the index with the primary key, so the read is a
+range of (owner, id) points that never reaches another owner's rows. The
+first call for a table and set of ownership columns reads the table's indexes,
+as `lockWhere` does. Without such an index, for a system context and for a
+resource without ownership fields, it reads the primary key, and a listed id
+of another owner is locked, as `WHERE id = ? AND owner = ? FOR UPDATE` is on
+InnoDB. Listed rows of the caller's owner that a row policy hides are locked
+either way. Pass `lockByIds` ids from a scoped read or from a route that has
+already checked the caller may use them, never a raw list from a request.
 
 `lockWhere({ filters, transaction, format, queryParams: { fields } })` locks
 every row the filters select that the caller can see, in id order, waiting for
@@ -528,7 +538,7 @@ database would lock the joined rows too.
 | Database | `lockByIds` | `lockWhere` | `claim` |
 | --- | --- | --- | --- |
 | PostgreSQL | `FOR UPDATE` on the visible ids | `FOR UPDATE`, read again until no new row appears (or `limit` rows are held) | `FOR UPDATE SKIP LOCKED` |
-| MySQL 8, MariaDB 10.6+ | `FOR UPDATE` on the listed ids, hidden ones included (above) | `FOR UPDATE`, forced onto an index that starts with the ownership or a filtered column, without `ORDER BY` unless `sort` or `limit` asks one the index reads in | reads candidates, then locks windows of them by primary key on the bare table with `SKIP LOCKED` (InnoDB locks every row a locking read examines), and reads the held rows again under the lock, by primary key too, to drop any that stopped matching |
+| MySQL 8, MariaDB 10.6+ | `FOR UPDATE` on the listed ids of the caller's owner through the ownership index, or, without one, on every listed id, hidden ones included (above) | `FOR UPDATE`, forced onto an index that starts with the ownership or a filtered column, without `ORDER BY` unless `sort` or `limit` asks one the index reads in | reads candidates, then locks windows of them by primary key on the bare table with `SKIP LOCKED` (InnoDB locks every row a locking read examines), and reads the held rows again under the lock, by primary key too, to drop any that stopped matching |
 | SQLite | the write lock, then a scoped read | the write lock, then a scoped read | the write lock, then a scoped read |
 
 On MySQL and MariaDB the candidate read of `claim` is a plain read, the only way

@@ -1,4 +1,4 @@
-import type { CorsPluginOptions, HttpConnectorOptions, RestApiPluginOptions } from '../../types/plugin-options.js'
+import type { CorsPluginOptions, HttpConnectorOptions, RestApiPluginOptions, SocketIOPluginOptions } from '../../types/plugin-options.js'
 import type { InputResourceIdentifier } from '../../types/representations.js'
 import type { RelationshipMethods } from '../../types/relationship-methods.js'
 
@@ -8,12 +8,15 @@ const core: RestApiPluginOptions = {
 }
 const http: HttpConnectorOptions = { httpValidators: true, mountPath: '/api' }
 const cors: CorsPluginOptions = {
-  origin: ['https://app.example.com', /^https:\/\/preview\./, async origin => origin.endsWith('.example.com')],
+  origin: ['https://app.example.com', /^https:\/\/preview\.example\.com$/, async origin => origin.endsWith('.example.com')],
   credentials: true, allowedHeaders: ['Content-Type', 'If-Match'], exposedHeaders: ['ETag']
 }
 declare const relationships: RelationshipMethods
 await relationships.getRelationship({ id: 1n, relationshipName: 'children' })
-void [core, http, cors]
+const socketio: SocketIOPluginOptions = {
+  auth: { requireAuth: false }, subscriptions: { maxPerSocket: 20, maxPerUser: 100, maxTotal: 10000 }
+}
+void [core, http, cors, socketio]
 
 // @ts-expect-error TS2322 HTTP validator opt-in is boolean.
 const invalidHttp: HttpConnectorOptions = { httpValidators: 'true' }
@@ -29,4 +32,9 @@ const invalidOrigin: CorsPluginOptions = { origin: () => 'https://app.example.co
 const invalidHeaders: CorsPluginOptions = { exposedHeaders: 'ETag' }
 // @ts-expect-error TS2322 Direct BigInt IDs must be converted before use in linkage payloads.
 const invalidLinkage: InputResourceIdentifier = { type: 'items', id: 1n }
+// @ts-expect-error TS2322 Subscription limits are numbers; integer/range validation is runtime.
+const invalidSubscriptionLimit: SocketIOPluginOptions = { subscriptions: { maxTotal: '10000' } }
+// @ts-expect-error TS2353 The per-user limit is maxPerUser.
+const unknownSubscriptionLimit: SocketIOPluginOptions = { subscriptions: { maxPerIdentity: 5 } }
+void [invalidSubscriptionLimit, unknownSubscriptionLimit]
 void [invalidHttp, oldCore, asyncNormalizer, objectNormalizer, invalidOrigin, invalidHeaders, invalidLinkage]

@@ -301,7 +301,15 @@ than a boolean, or `shared: true` on a field that is not `nullable`, fails when
 the resource is added. `getScopeConfig` reports `shared` for each filter.
 Outside a system context, shared rows refuse `patch`, `put`, `delete`,
 `postRelationship` and `deleteRelationship`, and a create may not leave the
-field NULL, also when an optional (`required: false`) filter does not resolve.
+field NULL.
+
+A required autofilter whose resolver returns `null` is refused like one that
+returns `undefined` (`REST_API_AUTOFILTER_CONTEXT`). An optional
+(`required: false`) filter that does not resolve still leaves reads
+unnarrowed, but refuses every write, lock and claim of its resource outside a
+system context, where it used to write across every owner and accept the
+owner the body named. An `autofilter` with ownership fields on a many-to-many
+pivot is refused on AnyAPI storage too.
 
 ## Values and links that read or write differently
 
@@ -388,7 +396,10 @@ A transaction checks a row again after it inserts into or updates a table the
 check's statement names (a row policy's subqueries included), after an update
 that sets a column any remembered check names (an ownership column such as
 `workspace_id`, or an id), and after a delete, an upsert, a savepoint's
-rollback or release, or any other statement. A check that found no row is not
+rollback or release, a `SET` or `RESET`, any statement that calls `set_config`
+(such as `select set_config('app.user_id', '7', true)`, which a PostgreSQL row
+security policy may read) or assigns a MySQL or MariaDB user variable
+(`select @app_user := 7`, `select ... into @app_user`), or any other statement. A check that found no row is not
 remembered, the hooks that build a check's statement still run for every
 check, and nothing is remembered outside a transaction or from one transaction
 to the next. Under AnyAPI storage every resource shares the `any_records`
@@ -410,10 +421,12 @@ already was not for the links made before the move.
 
 Upgrading: none. The library sees the statements a transaction sends, not what
 the database does by itself: a trigger's writes, a foreign key cascade from a
-key column no remembered check names, or a row policy that reads a table only
-through a view, a function or session state. A transaction that relies on one
-of those to hide a row it has already linked must not count on a later link
-check to refuse that row.
+key column no remembered check names, a row policy that reads a table only
+through a view or a function, or session state that a function or procedure
+the statement calls changes. A transaction that relies on one of those to hide
+a row it has already linked must not count on a later link check to refuse that
+row. Until the Unreleased change, a `SELECT` that called `set_config` or
+assigned a user variable also kept the remembered checks.
 
 ## Aggregates read only the rows they group (3.1.7)
 
@@ -618,6 +631,20 @@ binary logging on, MySQL may need `log_bin_trust_function_creators` or the
 `any_moved_slots` table cleared and dropped by the first `ensureAnyApiSchema`
 of 3.7.0 or later. See [AnyAPI indexed fields](21-schema-and-migrations.md#anyapi-indexed-fields)
 and [AnyAPI unique fields](21-schema-and-migrations.md#anyapi-unique-fields).
+
+## Plain output follows the include tree (Unreleased)
+
+| Before | Now |
+| --- | --- |
+| plain output expanded every link whose target was anywhere in the response (a primary row or an included record), once per path to it, stopping only at cycles | a link is expanded only along a requested include path, to that path's depth; every other link is `{ id }` (with `_type` when polymorphic), as JSON:API linkage is |
+| a peer in a primary collection expanded inside the rows that link to it, without an include | it stays `{ id }`; its own row in `data` carries its fields |
+
+A few rows that link to each other several times (two links to the next row,
+say) made one plain read build output exponential in the number of rows; the
+output and the work now follow the include tree. Upgrading: a client that read
+nested fields of a linked record without asking for it adds that path to
+`include` (`include: ['parent.owner']` for `record.parent.owner.name`). JSON:API
+responses are unchanged.
 
 ## Custom storage plugins
 

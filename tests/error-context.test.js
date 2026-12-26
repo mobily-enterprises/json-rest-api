@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import { RestApiValidationError, RestApiWriteError } from '../lib/rest-api-errors.js'
+import { RestApiError, RestApiValidationError, RestApiWriteError } from '../lib/rest-api-errors.js'
 import { beginWriteTransaction, causeChain, commitTransaction, getBinaryDiagnostic, isRestApiError, withWriteOutcome, wrapUnexpectedError, wrapWriteError } from '../lib/error-context.js'
 import { formatDiagnosticValue, formatError } from '../lib/error-formatter.js'
 import { throwMissingPackage } from '../lib/missing-package.js'
@@ -264,6 +264,25 @@ describe('HTTP error documents', () => {
       const response = mapRestApiErrorToHttp(error)
       assert.equal(response.status, 413)
       assert.equal(response.body.errors[0].title, 'Content Too Large')
+    }
+  })
+
+  it('keeps the message of a library or HTTP framework 4xx refusal and of no other error with a 4xx status', () => {
+    const kept = [
+      Object.assign(new RestApiError('Library refusal', 'REST_API_CUSTOM'), { statusCode: 409 }),
+      Object.assign(new Error('request entity too large'), { status: 413, statusCode: 413, type: 'entity.too.large' }),
+      Object.assign(new Error('Unexpected end of JSON input'), { status: 400, type: 'entity.parse.failed' }),
+      Object.assign(new Error('Body cannot be empty when content-type is set'), { statusCode: 400, code: 'FST_ERR_CTP_EMPTY_JSON_BODY' })
+    ]
+    for (const error of kept) {
+      for (const thrown of [error, wrapWriteError(error, {})]) assert.equal(mapRestApiErrorToHttp(thrown).body.errors[0].detail, error.message)
+    }
+    // http-errors marks its 4xx errors expose: true whatever library created them.
+    const other = Object.assign(new Error('Upstream http://10.0.0.5/internal failed'), { statusCode: 403, expose: true, type: 'upstream' })
+    for (const thrown of [other, wrapWriteError(other, {})]) {
+      const response = mapRestApiErrorToHttp(thrown)
+      assert.equal(response.status, 403)
+      assert.deepEqual(response.body.errors.map(({ status, title, detail }) => ({ status, title, detail })), [{ status: '403', title: 'Forbidden', detail: 'Forbidden' }])
     }
   })
 

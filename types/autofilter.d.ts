@@ -31,6 +31,8 @@ export interface CompiledAutoFilter<Context extends object = Record<string, unkn
 
 export type AutoFilterDefinition<Context extends object = Record<string, unknown>, Api extends object = object> = {
   field: string
+  // Default true: a resolver answering undefined or null is refused. False: an unresolved (undefined) owner reads every row
+  // and writes none, and null is the owner value NULL: reads and writes see only rows whose field is NULL (shared rows: read only).
   required?: boolean
   // The field must be nullable: NULL rows are shared reference rows.
   shared?: boolean

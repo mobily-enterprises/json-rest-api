@@ -1,5 +1,7 @@
 import { mergeResponseHeaders } from './connectors/lib/transport-http-helpers.js'
 
+const listsWildcard = origin => origin === '*' || (Array.isArray(origin) && origin.some(listsWildcard))
+
 export const CorsPlugin = {
   name: 'rest-api-cors',
   dependencies: ['rest-api'],
@@ -9,7 +11,7 @@ export const CorsPlugin = {
 
     const corsConfig = {
       origin: pluginOptions.origin ?? '*',
-      credentials: pluginOptions.credentials ?? true,
+      credentials: pluginOptions.credentials ?? false,
       methods: pluginOptions.methods ?? ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
       allowedHeaders: pluginOptions.allowedHeaders ?? [
         'Content-Type', 'Authorization', 'X-Requested-With', 'X-HTTP-Method-Override', 'Accept', 'Origin'
@@ -18,17 +20,24 @@ export const CorsPlugin = {
       maxAge: pluginOptions.maxAge ?? 86400,
       optionsSuccessStatus: pluginOptions.optionsSuccessStatus ?? 204
     }
+    if (corsConfig.credentials && listsWildcard(corsConfig.origin)) {
+      throw new Error("CorsPlugin cannot combine origin '*' with credentials: true; list the allowed origins, or pass a RegExp or function that matches only them")
+    }
     vars.cors = corsConfig
     const originDecision = Symbol('corsOriginDecision')
 
     async function isOriginAllowed (origin, allowedOrigin) {
       if (!origin) return allowedOrigin === '*' && !corsConfig.credentials
-      if (typeof allowedOrigin === 'string') return allowedOrigin === '*' || allowedOrigin === origin
-      if (allowedOrigin instanceof RegExp) return new RegExp(allowedOrigin.source, allowedOrigin.flags).test(origin)
+      // A credentialed wildcard would echo any site's Origin. Only the bare wildcard policy answers `null`
+      // (sandboxed and file pages), with the same literal `*` every caller gets; an echoed `null` needs a literal entry.
+      if (allowedOrigin === '*') return !corsConfig.credentials && (origin !== 'null' || corsConfig.origin === '*')
+      if (typeof allowedOrigin === 'string') return allowedOrigin === origin
       if (Array.isArray(allowedOrigin)) {
         for (const candidate of allowedOrigin) if (await isOriginAllowed(origin, candidate)) return true
         return false
       }
+      if (origin === 'null') return false
+      if (allowedOrigin instanceof RegExp) return new RegExp(allowedOrigin.source, allowedOrigin.flags).test(origin)
       if (typeof allowedOrigin === 'function') return !!(await allowedOrigin(origin))
       return false
     }

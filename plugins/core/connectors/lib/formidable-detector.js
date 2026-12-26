@@ -18,6 +18,9 @@ export const formidableFileSystem = Symbol('formidable file system')
 export function createFormidableDetector (options = {}) {
   const { [formidableFileSystem]: fileSystem = fs, ...parserOptions } = options
   const uploadDir = path.resolve(parserOptions.uploadDir || tmpdir())
+  // Formidable limits only the fields' total; each field also gets Busboy's
+  // default limit, or the total when one is configured.
+  const fieldSize = parserOptions.maxFieldsSize ?? multipartLimits.fieldSize
   return {
     name: 'formidable-multipart',
     detect: params => isMultipartContentType((params._httpReq || params._expressReq)?.headers?.['content-type']),
@@ -44,7 +47,13 @@ export function createFormidableDetector (options = {}) {
         })
         const entries = []
         const uploads = []
-        form.on('field', (name, value) => entries.push([name, value]))
+        form.on('field', (name, value) => {
+          if (Buffer.byteLength(value) > fieldSize) {
+            rejectParsing(new RestApiPayloadError(`Multipart limit exceeded: ${name}`, { path: name, statusCode: 413 }))
+            return
+          }
+          entries.push([name, value])
+        })
         form.on('file', (name, file) => uploads.push([name, file]))
         await new Promise((resolve, reject) => {
           rejectParsing = reject

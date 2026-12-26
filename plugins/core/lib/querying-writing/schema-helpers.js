@@ -314,6 +314,28 @@ export function getFieldDependencyClosure (schemaInfo, fields) {
   return selected
 }
 
+/**
+ * The many-to-many relationships that go through a pivot, met while
+ * `scopeName` compiles: those it declares and those of other resources whose
+ * pivot it is. `pivot` is the pivot's schema info and options, the compiling
+ * resource's own before they are published.
+ * @param {{ scopeName: string, schemaInfo: any, scopeOptions?: any, scopes: Record<string, any> }} compiling
+ * @returns {Array<{ owner: string, relName: string, relDef: any, pivot: { schemaInfo: any, scopeOptions: any } }>}
+ */
+export function pivotRelationships ({ scopeName, schemaInfo, scopeOptions, scopes }) {
+  const of = name => name === scopeName
+    ? { schemaInfo, scopeOptions }
+    : { schemaInfo: scopes[name]?.vars?.schemaInfo, scopeOptions: scopes[name]?.scopeOptions }
+  const found = []
+  for (const owner of new Set([scopeName, ...Object.keys(scopes)])) {
+    for (const [relName, relDef] of Object.entries(of(owner).schemaInfo?.schemaRelationships || {})) {
+      if (relDef?.type !== 'manyToMany' || !relDef.through || (owner !== scopeName && relDef.through !== scopeName)) continue
+      found.push({ owner, relName, relDef, pivot: of(relDef.through) })
+    }
+  }
+  return found
+}
+
 /** Copy declaration data without freezing caller-owned values or cloning callbacks. */
 export function snapshotResourceConfiguration (value, seen = new WeakMap()) {
   if (value === null || typeof value !== 'object') return value

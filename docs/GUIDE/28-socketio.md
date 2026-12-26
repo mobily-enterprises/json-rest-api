@@ -13,7 +13,8 @@ API using their own fields, includes and authorization context.
 ## Runnable public example
 
 This example deliberately exposes a public countries resource. It uses a local
-in-memory database and accepts anonymous subscriptions.
+in-memory database and accepts anonymous subscriptions, which needs
+`requireAuth: false`: by default a socket that nothing authenticates is refused.
 
 ```js
 import { JsonRestApi } from 'json-rest-api'
@@ -32,7 +33,7 @@ const app = express()
 await api.use(RestApiPlugin)
 await api.use(RestApiKnexPlugin, { knex: db })
 await api.use(ExpressPlugin, { mountPath: '/api' })
-await api.use(SocketIOPlugin, { subscriptions: { maxPerSocket: 20 } })
+await api.use(SocketIOPlugin, { auth: { requireAuth: false }, subscriptions: { maxPerSocket: 20 } })
 await api.addResource('countries', {
   schema: { id: { type: 'id' }, name: { type: 'string', required: true, search: true } }
 })
@@ -107,15 +108,52 @@ message } }`. Successful data contains `subscriptionId`, `resource`, normalized
 `filters` and `status: 'active'`. Without an acknowledgement callback, subscribe
 emits `subscription.created` or `subscription.error` instead.
 
+Refusals by the library (its own codes below, and any `RestApi*Error` a hook
+or policy throws) carry their code and message. Any other error, such as a
+database failure inside a hook (also when a failed write wraps it in its
+`RestApiWriteError`), answers `{ code: 'SUBSCRIBE_ERROR', message:
+'Subscription failed' }` (`UNSUBSCRIBE_ERROR` / `Unsubscribe failed`,
+`RESTORE_ERROR` / `Subscription restore failed`, and `Authentication failed`
+for a refused connection), as the HTTP connectors answer such errors; the
+details stay in the server log. Refuse with a library error, for example
+`RestApiResourceError` with `subtype: 'forbidden'`, when the client should
+see why.
+
 `include` and `fields` are not subscription options: notifications never return
 full records. Keep those options in the client's subsequent GET/query. Unknown
 options receive `UNSUPPORTED_OPTION`; malformed filter containers receive
 `INVALID_FILTERS` instead of becoming unfiltered subscriptions.
 
 IDs must be unique among the socket's active subscriptions. Reusing one returns
-`SUBSCRIPTION_EXISTS`; unsubscribe before replacing it. The default limit is
-100 active subscriptions per socket, controlled by `subscriptions.maxPerSocket`.
-Concurrent async admission hooks cannot exceed the configured limit.
+`SUBSCRIPTION_EXISTS`; unsubscribe before replacing it.
+
+Three limits bound the active subscriptions, each a positive integer that
+`api.use` checks when the plugin installs (an unknown `subscriptions` option
+is refused too):
+
+| Option | Default | Counts |
+| --- | --- | --- |
+| `subscriptions.maxPerSocket` | 100 | one socket's subscriptions |
+| `subscriptions.maxPerUser` | 500 | the subscriptions of every socket whose `auth.userId` is the same |
+| `subscriptions.maxTotal` | unset (no limit) | every subscription on the server |
+
+A socket without a user id (with `requireAuth: false`, or an `authenticate`
+that returns no `userId`) is limited by `maxPerSocket` and `maxTotal` only.
+Sockets given the same `anonymousContext` share its `userId`, and so its
+`maxPerUser` limit. The counts belong to one Socket.IO server: with the Redis
+adapter each server limits its own sockets, so a user connected to three
+servers may hold up to three times `maxPerUser`. Unsubscribing, and
+disconnecting, give the subscriptions back at once.
+
+Concurrent async admission hooks cannot exceed the configured limits. At a
+limit, a subscribe, and each restored entry past it, answers `SUBSCRIPTION_LIMIT`
+(`Subscription limit reached for this connection`, `... for this user` or
+`... for this server`) before its filters are validated or any hook or
+permission check runs. One `restore-subscriptions` message runs those checks
+for at most `maxPerSocket` entries, failed ones included; each later entry
+answers `SUBSCRIPTION_LIMIT`. Each distinct subscription (different filters,
+auth or context) adds up to two queries, inside the writer's transaction, to
+every write of its resource, so keep the limits as low as the clients need.
 
 To remove a subscription:
 
@@ -216,19 +254,75 @@ await api.use(SocketIOPlugin, {
 ```
 
 `verifyToken` is application code. A failed authentication rejects the connection.
+`requireAuth` defaults to true: a socket that `authenticate` (or, without
+`authenticate`, `anonymousContext`) gives no identity is refused with
+`Authentication required`.
+Set `requireAuth: false` to admit anonymous sockets with `auth: null`.
 Handshake fields do not become trusted identity unless the application explicitly
 enables `allowClientProvidedAuth`; the default is false. `anonymousContext` can
-supply a deliberate public context. `onAuthenticationFailed` can observe a
-failure; an error from that observer does not authorize the connection.
+supply a deliberate public context when there is no `authenticate`; that
+context satisfies `requireAuth`.
+`onAuthenticationFailed` can observe a failure; an error from that observer does
+not authorize the connection.
+
+### Allowed origins
+
+Every handshake is checked against its `Origin` header, the WebSocket
+transport included (a browser opens a WebSocket from any page without asking
+CORS). A client that sends no `Origin`, such as a server-side or command-line
+client, is admitted, and so is a page served from the same host as the socket
+server. Any other origin, or a malformed `Origin`, is refused with
+`Origin not allowed` (HTTP 403 for polling) and no connection is created.
+
+"The same host" compares the `Origin` with the `Host` header the browser sent.
+A page on another site whose name was made to resolve to this server (DNS
+rebinding) passes that comparison, but the browser sends it none of this site's
+cookies and the page has none of its tokens, so `authenticate` refuses it as it
+refuses any client without credentials. A server that admits sockets by network
+position instead (`requireAuth: false`, `anonymousContext`, or an
+`authenticate` that trusts the remote address) should refuse unknown `Host`
+names in front of the application, which its HTTP routes need as well.
+
+When neither `startSocketServer(server, { cors })` nor `transport.cors` is set,
+that is the whole rule: no other site may connect, and polling responses carry
+no `Access-Control-Allow-Origin`. To let pages on other origins connect, list
+them:
+
+```js
+await api.startSocketServer(server, {
+  cors: { origin: ['https://app.example.com'], methods: ['GET', 'POST'] }
+})
+```
+
+`cors.origin` takes what the `cors` package takes: `true` or `'*'` for any
+origin, a string, a RegExp, an array of strings and RegExps, or a function
+`(origin, callback)` that calls `callback(null, allowed)` with one of those.
+The same value decides both the CORS headers and which WebSocket handshakes
+are admitted, so `authenticate` need not check the origin itself, even when it
+trusts a cookie the browser sends on its own.
+
+### Permissions
 
 Resource query permission is checked when subscribing and again before each
-notification. A failing notification permission check suppresses that message
+notification. At subscribe and for each restored entry, the check runs after the
+checks that do not depend on the resource (the message's shape, the
+subscription limit) and the resource lookup, with stage `'request'`, and before
+the filters are validated against the resource's search schema: a caller without permission
+gets the refusal, never an answer about the resource's filters. Admission then
+runs the query a notification would run, matching no row, with the subscriber
+context: a subscription that context cannot query (a required autofilter value
+missing, answered `REST_API_AUTOFILTER_CONTEXT` with its message, or a refusing
+policy) is refused at subscribe instead of being admitted
+and never notified. A failing notification permission check suppresses that message
 and is logged. It does not undo the committed write. Authentication is performed
 when connecting, so applications that revoke sessions must also invalidate or
 disconnect their active sockets as appropriate.
 
 A `subscriptionFilters` hook can add filters and set trusted query context.
 Populate the same application context your row policies and autofilters need.
+Every `subscriptionFilters` handler runs, whatever an earlier one returns:
+returning `false` neither refuses the subscription nor skips a later handler's
+filters. Throw to refuse it.
 Hook arguments use the resource runtime envelope:
 
 ```js
@@ -246,12 +340,14 @@ await api.customize({ hooks: {
 } })
 ```
 
-The context property defaults to `{}` and must be an object. It is supplied to
-both admission and notification query permission checks; `auth` always comes
+The hook runs before the permission check and receives the filters as the
+client sent them (an object, not yet validated). The context property defaults
+to `{}` and must be an object. It is supplied to both admission and
+notification query permission checks; `auth` always comes
 from the stored subscription identity. Use JSON-serializable context for Redis
 adapter transport. Clients cannot supply `context` in subscribe/restore messages.
-The resulting filters are validated again, and the hook cannot change the
-resource or subscription ID. Replacing a subscription with the same public ID
+The resulting filters are validated after the permission check, and the hook
+cannot change the resource or subscription ID. Replacing a subscription with the same public ID
 creates a new generation: it receives subsequent changes only, not messages
 queued for the removed subscription.
 
@@ -348,4 +444,6 @@ timeouts remain part of the supplied Redis configuration.
 
 Socket.IO transport CORS is configured separately through
 `startSocketServer(server, { cors: ... })` or `transport.cors` in plugin options.
-It does not replace the HTTP [CORS plugin](24-cors.md) or authentication.
+Without it, only same-origin pages and clients that send no `Origin` connect.
+It does not replace the HTTP [CORS plugin](24-cors.md) or authentication, and it
+does not follow the CORS plugin's origins. See [Allowed origins](#allowed-origins).

@@ -134,7 +134,7 @@ const CONNECTOR_FILES = [
   'tests/http-validator-client-example.test.js', 'tests/http-validators.test.js', 'tests/http-response-replacement.test.js',
   'tests/conformance-versioned-bulk.test.js', 'tests/conformance-route-transactions.test.js',
   'tests/conformance-empty-includes.test.js', 'tests/conformance-response-metadata.test.js', 'tests/http-early-diagnostics.test.js',
-  'tests/structured-query-transport.test.js'
+  'tests/structured-query-transport.test.js', 'tests/security-hook-results.test.js'
 ]
 const BOTH = ['knex', 'anyapi']
 
@@ -158,7 +158,7 @@ export const SELECTIONS = {
       'Related HTTP authorization through express', 'Include HTTP authorization through express',
       'Search HTTP authorization through express', 'Reference sort HTTP authorization through express',
       'Include limit HTTP through express', 'Schema enrichment HTTP express', 'Early HTTP diagnostics express',
-      'Structured JSON HTTP express'
+      'Structured JSON HTTP express', 'returning false refuses the request express'
     ],
     files: [
       'tests/conformance-bulk-authorization.test.js', 'tests/conformance-related-permissions.test.js', 'tests/http-connectors-parity.test.js',
@@ -170,7 +170,7 @@ export const SELECTIONS = {
       'tests/conformance-schema-enrichment.test.js', 'tests/http-connector-diagnostics.test.js', 'tests/conformance-versioned-bulk.test.js',
       'tests/conformance-http-validators.test.js', 'tests/http-validator-client-example.test.js',
       'tests/conformance-empty-includes.test.js', 'tests/conformance-response-metadata.test.js', 'tests/http-early-diagnostics.test.js',
-      'tests/structured-query-transport.test.js'
+      'tests/structured-query-transport.test.js', 'tests/security-hook-results.test.js'
     ]
   },
   'id-contracts': {

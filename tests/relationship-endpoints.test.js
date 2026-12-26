@@ -328,14 +328,15 @@ describe(`Relationship Endpoints Plugin (${databaseClient})`, () => {
       assert.equal(pivotCount, 2, 'Should have 2 pivot records')
     })
 
-    it('answers an unknown relationship as relationship_not_found in every relationship operation, before permission hooks', async () => {
+    it('answers an unknown relationship as relationship_not_found in every relationship operation, after its permission hooks', async () => {
       const books = api.resources.books
       const params = { id: book1Id, relationshipName: 'nonexistent', relationshipData: [] }
       relationshipContexts.length = 0
       for (const operation of ['getRelationship', 'getRelated', 'postRelationship', 'patchRelationship', 'deleteRelationship']) {
         await assert.rejects(books[operation]({ ...params }), { subtype: 'relationship_not_found' }, operation)
       }
-      assert.deepEqual(relationshipContexts, [], 'no relationship operation reached checkPermissions')
+      // Every relationship operation asks permission first, so a refused caller learns no relationship name.
+      assert.deepEqual(relationshipContexts.map(entry => entry.method), ['getRelationship', 'getRelated', 'postRelationship', 'patchRelationship', 'deleteRelationship'])
     })
 
     it('refuses an unknown relationship name as relationship_not_found before reading or writing anything', async () => {

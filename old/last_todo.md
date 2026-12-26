@@ -63,7 +63,7 @@ Verified on Node 24.6.0:
   assets, duplicate IDs or primary-heading issues.
 - Comprehensive runtime/database suites were not repeated: their underlying
   implementations were unchanged by this work. Logs are under
-  `/tmp/jra-last-todo-*` and `/tmp/jra-hook-recipes.log`.
+  `<tmp>/jra-last-todo-*` and `<tmp>/jra-hook-recipes.log`.
 
 ## Deliberate typing limits
 
@@ -101,17 +101,16 @@ authorized separately. jskit-ai, vibe64 and their seeds remain untouched.
 
 Consumer migration evidence is in `old/consumer-migration-feature-usage.md`.
 The inspected local consumers and all five identified remote canonical apps
-(`sas/dogandgroom`, `sas/compas-next`, `sas/racing`, `pass/whs2` and
-`matt/beepollen`) use authored Knex migrations. No calls to json-rest-api's six
+(`<private repository C>`, `<private repository A>`, `<private repository B>`, `<private repository E>` and
+`<private repository D>`) use authored Knex migrations. No calls to json-rest-api's six
 schema/migration helpers, relevant deep imports or AnyAPI setup were found in
 their inspected application source or installed JSKIT runtime packages. The
-remote investigation used the matching access guidance in
-`vibe64-online/AGENTS.md`; the suggested `jskit-ai-online` checkout was absent.
+remote investigation followed the hosted service's private access guidance.
 
 The most recent materialized source checkout for each remote app matched the
 inspected canonical commit. Recorded current deployment artifacts were also
-inspected for DogAndGroom, CompAS and BeePollen, including older framework
-versions; their helper usage was also absent. Racing and WHS2 had no current
+inspected for application C, application A and application D, including older framework
+versions; their helper usage was also absent. Application B and application E had no current
 deployment pointer in the inspected state. The report distinguishes these
 snapshots and versions. This is source and installed-package evidence, not an
 audit of running processes or proof that a command was never run historically.
@@ -142,8 +141,8 @@ unattributed statements. Read maximum was 8 SQL statements; write maxima were
 10 for ordinary storage and 9 for canonical storage. Each run verified 16 commit
 and 16 rollback completions. A smaller three-batch GC run also passed both
 layouts (60 reads, 24 writes each); 16 invalid configurations failed before
-database setup. Reports: `/tmp/jra-stress-final-{knex,anyapi}.json` and
-`/tmp/jra-stress-soak-{knex,anyapi}.json`. These are bounded workload checks and
+database setup. Reports: `<tmp>/jra-stress-final-{knex,anyapi}.json` and
+`<tmp>/jra-stress-soak-{knex,anyapi}.json`. These are bounded workload checks and
 measurements, not evidence of production scale or absence of every memory leak.
 
 Migration safeguards now preserve undeclared indexes/foreign keys by default,
@@ -159,8 +158,8 @@ Final affected SQLite schema run: 155/155 passed. PostgreSQL schema/field checks
 schema/field run had 65 passes and one new test-assertion mismatch; that assertion
 was isolated correctly and passed on rerun. The final 11-case MySQL selection
 also passed, covering added snapshot rejection, dependencies and warnings.
-Logs are `/tmp/jra-migration-safeguards-*` and
-`/tmp/jra-migration-dependencies-*`; no comprehensive suite was repeated.
+Logs are `<tmp>/jra-migration-safeguards-*` and
+`<tmp>/jra-migration-dependencies-*`; no comprehensive suite was repeated.
 
 Positioning now uses a transaction-owned coordinator row per resource. The main
 plugin shrank from 618 lines to 210. Group moves, PUT, target permissions,
@@ -170,9 +169,9 @@ selection; allocation now uses position bounds, and group reads reuse the
 existing lossless identity expression and native read options. Final selected
 checks passed 17/17 on all three databases in both layouts: 102 passes, no skips.
 Earlier historical and native positioning checks also passed. Final logs include
-`/tmp/jra-positioning-exact-sqlite*.log`,
-`/tmp/jra-positioning-exact-{pg,mysql2}-final.log`, and
-`/tmp/jra-followup-positioning-lint-final.log`.
+`<tmp>/jra-positioning-exact-sqlite*.log`,
+`<tmp>/jra-positioning-exact-{pg,mysql2}-final.log`, and
+`<tmp>/jra-followup-positioning-lint-final.log`.
 
 Positioning requires bytewise column collation for ordinary sorting/cursors,
 serializes writes per resource, and leaves retries and offline rebalancing to
@@ -195,7 +194,7 @@ tarball SHA was `63f79885837dcf7076e1859bf51ab1ebce906466`. A subsequent one-lin
 documentation note explains the private position-helper signature; site checks
 were repeated for that prose change. The native SQLite dependency compiled from
 source in the isolated consumer. All local test/install processes completed.
-Logs: `/tmp/jra-followup-*`. No full runtime matrix was repeated, and no consumer
+Logs: `<tmp>/jra-followup-*`. No full runtime matrix was repeated, and no consumer
 repository, application database, deployment or migration was changed.
 
 ## What remains of the adoption assessment

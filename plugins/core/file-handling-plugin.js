@@ -3,6 +3,12 @@
 import { RestApiBulkWriteUnsupportedError, RestApiValidationError } from '../../lib/rest-api-errors.js'
 import { getOperationDiagnosticContext, wrapUnexpectedError } from '../../lib/error-context.js'
 import { createEnhancedLogger } from '../../lib/enhanced-logger.js'
+import { randomUUID } from 'node:crypto'
+
+/** The value a file field holds from parsing until its upload in beforeDataCall. */
+const PENDING_FILE_PREFIX = 'pending-file:'
+// json-rest-schema applies these to string fields only.
+const REFUSED_FILE_OPTIONS = ['maxLength', 'minLength', 'pattern']
 
 export const FileHandlingPlugin = {
   name: 'file-handling',
@@ -104,6 +110,10 @@ export const FileHandlingPlugin = {
       for (const [fieldName, fieldConfig] of Object.entries(context.schemaInfo.schemaStructure)) {
         if (fieldConfig?.type !== 'file') continue
         const where = `file field '${fieldName}' in resource '${context.scopeName}'`
+        const refused = REFUSED_FILE_OPTIONS.find(option => fieldConfig[option] !== undefined)
+        if (refused) {
+          throw new Error(`File field '${fieldName}' in resource '${context.scopeName}' cannot declare ${refused}, a string-field rule no file field enforces: use accepts and maxSize for the upload, and enum, length or validator for its stored URL.`)
+        }
         if (fieldConfig.maxSize !== undefined) {
           try {
             parseSize(fieldConfig.maxSize)
@@ -152,6 +162,7 @@ export const FileHandlingPlugin = {
       if (!parsed) return
 
       const { fields = {}, files = {} } = parsed
+      const pending = []
 
       try {
         boundedLog.debug(`Processing files with detector '${detectorUsed}'`)
@@ -212,37 +223,76 @@ export const FileHandlingPlugin = {
             throw new Error(`No storage configured for file field '${fieldConfig.field}'`)
           }
 
-          try {
-            const storedUrl = await fieldConfig.storage.upload(file)
-            Object.defineProperty(fields, fieldConfig.field, { value: storedUrl, enumerable: true, writable: true, configurable: true })
-            const uploads = context.fileHandlingUploads ||= []
-            uploads.push({
-              field: fieldConfig.field,
-              storage: fieldConfig.storage,
-              url: storedUrl,
-              transaction: context.transaction
-            })
-            boundedLog.debug(`Uploaded file for field '${fieldConfig.field}'`)
-          } catch (error) {
-            throw wrapUnexpectedError(error, {
-              message: `Failed to upload file for field '${fieldConfig.field}'`,
-              context: { scopeName, field: fieldConfig.field, phase: 'fileUpload' }
-            })
-          }
+          // Stored only once the record-stage permission check has passed (beforeDataCall).
+          const marker = `${PENDING_FILE_PREFIX}${randomUUID()}`
+          Object.defineProperty(fields, fieldConfig.field, { value: marker, enumerable: true, writable: true, configurable: true })
+          pending.push({ field: fieldConfig.field, storage: fieldConfig.storage, file, marker })
         }
 
         // Work on the canonical document, including calls using the plain format.
         context.inputRecord.data ||= { attributes: {} }
         context.inputRecord.data.attributes = { ...context.inputRecord.data.attributes, ...fields }
-      } finally {
+        context.fileHandlingPending = { scopeName, files, pending }
+        context.pendingAttributes = Object.fromEntries(pending.map(({ field, marker }) => [field, marker]))
+      } catch (error) {
         await cleanupParsedFiles(files, context)
+        throw error
       }
+    }
+
+    // A write's parsed files are taken once: by their upload, or when its transaction ends without it.
+    const takePendingFiles = context => {
+      const state = context.fileHandlingPending
+      context.fileHandlingPending = context.pendingAttributes = undefined
+      return state
+    }
+
+    const uploadPendingFiles = async context => {
+      const state = takePendingFiles(context)
+      if (!state) return
+      try {
+        const attributes = context.inputRecord?.data?.attributes || {}
+        for (const { field, storage, file, marker } of state.pending) {
+          // A hook that replaced the marker decided the value; its file is not stored.
+          if (attributes[field] !== marker) continue
+          let storedUrl
+          try {
+            storedUrl = await storage.upload(file)
+          } catch (error) {
+            throw wrapUnexpectedError(error, {
+              message: `Failed to upload file for field '${field}'`,
+              context: { scopeName: state.scopeName, field, phase: 'fileUpload' }
+            })
+          }
+          const uploads = context.fileHandlingUploads ||= []
+          uploads.push({ field, storage, url: storedUrl, transaction: context.transaction })
+          boundedLog.debug(`Uploaded file for field '${field}'`)
+          // Validation skipped the field's rules for the marker; they apply to the stored URL. A refusal
+          // rolls the write back, which deletes the file.
+          const { validatedValue, errors } = context.schemaInfo.schemaInstance.validateAt(field, { ...attributes, [field]: storedUrl })
+          const [error] = Object.values(errors)
+          if (error) {
+            const violation = { field: `data.attributes.${field}`, rule: error.code || 'invalid_value', message: error.message }
+            throw new RestApiValidationError('Schema validation failed for resource attributes', { fields: [violation.field], violations: [violation] })
+          }
+          attributes[field] = validatedValue
+        }
+      } finally {
+        await cleanupParsedFiles(state.files, context)
+      }
+    }
+
+    const discardPendingFiles = async context => {
+      const state = takePendingFiles(context)
+      if (state) await cleanupParsedFiles(state.files, context)
     }
 
     addHook('beforeProcessing', 'processFiles', { batch: true }, async ({ context }) => {
       if (!['post', 'put', 'patch'].includes(context.method)) return
       await processFiles(context.scopeName, context.params, context)
     })
+
+    addHook('beforeDataCall', 'uploadPendingFiles', { batch: true }, ({ context }) => uploadPendingFiles(context))
 
     // Uploads belong to one record each; many-row writes refuse rows that set file fields.
     const refuseFileFields = ({ context, scopeName }) => {
@@ -256,14 +306,16 @@ export const FileHandlingPlugin = {
         reason: `rows set file fields (${set.map(field => field.field).join(', ')}); upload files with single writes`
       })
     }
-    addHook('beforeProcessingPostMany', 'refuse-file-fields-post-many', {}, refuseFileFields)
-    addHook('beforeProcessingPatchMany', 'refuse-file-fields-patch-many', {}, refuseFileFields)
+    addHook('beforeProcessingPostMany', 'refuse-file-fields-post-many', { guard: true }, refuseFileFields)
+    addHook('beforeProcessingPatchMany', 'refuse-file-fields-patch-many', { guard: true }, refuseFileFields)
 
     addHook('afterRollback', 'cleanupUploadedFiles', {}, async ({ context }) => {
+      await discardPendingFiles(context)
       await cleanupUploadedFiles(context)
     })
 
-    addHook('afterCommit', 'releaseUploadedFiles', {}, ({ context }) => {
+    addHook('afterCommit', 'releaseUploadedFiles', {}, async ({ context }) => {
+      await discardPendingFiles(context)
       if (context.fileHandlingUploads) {
         context.fileHandlingUploads = context.fileHandlingUploads.filter(upload => upload.transaction !== context.transaction)
       }

@@ -8,6 +8,7 @@ import { beginWriteTransaction } from '../../../lib/error-context.js'
 import { rejectRemovedOptions, resolveFormat } from '../lib/querying-writing/response-options.js'
 import { RestApiResourceError, RestApiValidationError } from '../../../lib/rest-api-errors.js'
 import {
+  clearOperationState,
   commitOwnedTransaction,
   getVisibleRelationshipParent,
   handleWriteMethodError,
@@ -32,6 +33,7 @@ export default async function postRelationshipMethod ({ params, context: callerC
   rejectRemovedOptions(params)
   if (params.format !== undefined) resolveFormat(params.format)
   callerContext.method = 'postRelationship'
+  clearOperationState(callerContext)
   callerContext.scopeName = scopeName
   callerContext.id = requireExistingResourceId(params.id, {
     scopeOptions,
@@ -46,6 +48,11 @@ export default async function postRelationshipMethod ({ params, context: callerC
   const context = /** @type {WriteRelationshipContext} */ (callerContext)
 
   try {
+    // Authorize before the relationship name, the linkage or any stored row
+    // answers anything.
+    await runHooks('checkPermissions')
+    await runHooks('checkPermissionsPostRelationship')
+
     const relDef = requireRelationshipDefinition(context.schemaInfo, context.relationshipName, scopeName)
 
     if (relDef.type !== 'hasMany' && relDef.type !== 'manyToMany') {
@@ -63,10 +70,6 @@ export default async function postRelationshipMethod ({ params, context: callerC
       relationshipData: params.relationshipData
     })
     params.relationshipData = /** @type {Identifier[]} */ (normalizeRelationshipIdentifiers(params.relationshipData, { api }))
-
-    // Check permissions
-    await runHooks('checkPermissions')
-    await runHooks('checkPermissionsPostRelationship')
 
     // Verify the parent exists in the caller's visible dataset.
     const parentRecord = await getVisibleRelationshipParent({

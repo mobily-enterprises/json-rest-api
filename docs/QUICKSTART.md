@@ -147,6 +147,13 @@ process.once('SIGINT', shutdown)
 process.once('SIGTERM', shutdown)
 ```
 
+This server has no access control: anyone who can reach port 3000 (it listens
+on every network interface) may read, create, change and delete every record,
+as the commands below do. Every method is allowed until the application adds
+[permission hooks](GUIDE/13-hooks-and-lifecycle.md#cache-permission-information-across-hooks)
+or [row policies](GUIDE/17-row-policies.md), with the authenticated caller in
+the operation's `context`; add them before anyone else can reach the server.
+
 Run `node index.js`. HTTP requests use JSON:API documents. The connector handles
 request-body parsing. The following commands assume a fresh run of the example;
 use returned IDs when adapting them to an existing database. `--globoff` keeps

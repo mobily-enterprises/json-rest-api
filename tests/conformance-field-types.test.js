@@ -65,6 +65,26 @@ describe(`Field types and retired fields (${storageMode.mode})`, () => {
     await assert.rejects(names({ email: 'example' }), RestApiValidationError)
   })
 
+  it('refuses a long email in time that grows with its length, and any email over 254 characters', async () => {
+    // Each dot after the @ is a place the domain could split; the space at the end fails every one.
+    const hostile = 'a@' + 'a.'.repeat(30000) + ' x'
+    const started = performance.now()
+    await rejectsWith(post({ name: 'Ann', email: hostile }), null, /validation failed/i)
+    await assert.rejects(names({ email: hostile }), RestApiValidationError)
+    const elapsed = performance.now() - started
+    // Trying each split takes seconds here; one pass over 60 KB takes milliseconds.
+    assert.ok(elapsed < 2000, `refusing two 60 KB emails took ${Math.round(elapsed)} ms`)
+
+    const local = 'a'.repeat(64)
+    const longest = `${local}@${'b'.repeat(254 - 64 - 1 - 4)}.com`
+    assert.equal(longest.length, 254)
+    assert.equal((await post({ name: 'Ann', email: longest })).data.attributes.email, longest)
+    await rejectsWith(post({ name: 'Ann', email: `a${longest}` }), null, /validation failed/i)
+    // Dots anywhere but first or last in the domain are accepted, as before.
+    for (const email of ['a@b.c', 'a@.b.c', 'a@b..c', 'a.b@c.d.']) assert.equal((await post({ name: 'Ann', email })).data.attributes.email, email)
+    for (const email of ['a@b.', 'a@.b', 'a@b', '@b.c', 'a@b@c.d', 'a b@c.d']) await rejectsWith(post({ name: 'Ann', email }), null, /validation failed/i)
+  })
+
   it('exports formats for transport validation', () => {
     const exported = JSON.stringify(contacts().vars.schemaInfo.schemaInstance.toJsonSchema({ mode: 'patch' }))
     assert.match(exported, /"format":"email"/)

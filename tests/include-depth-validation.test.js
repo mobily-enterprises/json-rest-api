@@ -1,8 +1,8 @@
 import { describe, it, before, beforeEach, after } from 'node:test'
 import assert from 'node:assert/strict'
-import { createBasicApi, createLimitedDepthApi, seedIncludeDepthChain } from './fixtures/api-configs.js'
+import { createBasicApi, createLimitedDepthApi, createRegularSchemaApi, seedIncludeDepthChain } from './fixtures/api-configs.js'
 import { cleanTables } from './helpers/test-utils.js'
-import { createTestDatabase } from './helpers/test-database.js'
+import { createTestDatabase, useRefusalDatabase } from './helpers/test-database.js'
 
 let database
 let knex
@@ -226,5 +226,28 @@ describe('Include Depth Validation', () => {
         'Should count dots correctly'
       )
     })
+  })
+})
+
+// A limit that is not a positive integer would turn the depth check off, so it is refused when declared.
+describe('Include depth limit declarations', () => {
+  const database = useRefusalDatabase()
+  const schema = { id: { type: 'id', storage: { column: 'record_key' } }, name: { type: 'string' } }
+  for (const includeDepthLimit of ['3', 0, -1, 2.5, null, true, Infinity, Number.MAX_SAFE_INTEGER + 1]) {
+    it(`refuses includeDepthLimit=${String(includeDepthLimit)} on a resource and on the plugin`, async () => {
+      const refused = error => {
+        assert.equal(error.code, 'REST_API_VALIDATION')
+        assert.deepEqual(error.details.fields, ['includeDepthLimit'])
+        assert.match(error.message, /includeDepthLimit must be a positive safe integer/)
+        return true
+      }
+      await assert.rejects(createRegularSchemaApi(database.knex, { schema, includeDepthLimit }), refused)
+      await assert.rejects(createRegularSchemaApi(database.knex, { schema }, { includeDepthLimit }), refused)
+    })
+  }
+
+  it('keeps a positive integer limit on a resource', async () => {
+    const api = await createRegularSchemaApi(database.knex, { schema, includeDepthLimit: 1 })
+    assert.equal(api.resources.items.vars.includeDepthLimit, 1)
   })
 })

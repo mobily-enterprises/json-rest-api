@@ -39,7 +39,7 @@ Replace that loader with application-owned service access when integrating.
 
 ```javascript
 import { JsonRestApi } from 'json-rest-api'
-import { RestApiPlugin } from 'json-rest-api'
+import { RestApiPlugin, RestApiResourceError, RestApiValidationError } from 'json-rest-api'
 
 const serviceApi = new JsonRestApi({ name: 'service-example' })
 await serviceApi.use(RestApiPlugin)
@@ -48,8 +48,12 @@ const AvailabilityPlugin = {
   dependencies: ['rest-api'],
   install ({ addResourceMethod, pluginOptions }) {
     addResourceMethod('lookupAvailability', async ({ params, context }) => {
-      if (context.auth?.canCheckAvailability !== true) throw new Error('Availability access denied')
-      if (typeof params.sku !== 'string' || !params.sku.trim()) throw new Error('sku is required')
+      if (context.auth?.canCheckAvailability !== true) {
+        throw new RestApiResourceError('Availability access denied', { subtype: 'forbidden' })
+      }
+      if (typeof params.sku !== 'string' || !params.sku.trim()) {
+        throw new RestApiValidationError('sku is required', { fields: ['sku'] })
+      }
       return pluginOptions.loadAvailability(params.sku)
     })
   }
@@ -59,8 +63,11 @@ await serviceApi.use(AvailabilityPlugin, {
 })
 ```
 
-The method explicitly checks its application authorization and input. The
-loader is trusted application configuration, not client-supplied code.
+The method explicitly checks its application authorization and input, and
+refuses with the library's error classes: a `forbidden` resource error is a
+403 and a validation error a 422 when an HTTP route passes them on, where a
+plain `Error` would be reported as a 500 server fault. The loader is trusted
+application configuration, not client-supplied code.
 
 ```javascript
 await serviceApi.addResource('catalog', {

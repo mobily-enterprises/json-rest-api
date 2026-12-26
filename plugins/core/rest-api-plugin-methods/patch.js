@@ -21,7 +21,8 @@ import {
   commitOwnedTransaction,
   keepHiddenLinks,
   recordScope,
-  storedRowRead
+  storedRowRead,
+  hiddenLinkTargets
 } from './common.js'
 
 /**
@@ -52,6 +53,7 @@ export default async function patchMethod ({
       params,
       context: callerContext,
       vars,
+      scope,
       scopes,
       scopeName,
       api,
@@ -153,6 +155,8 @@ export default async function patchMethod ({
     // Process many-to-many relationships after main record update
     // For PATCH, we only update the relationships that were explicitly provided
     for (const { relName, relDef, relData } of manyToManyRelationships) {
+      // Links to targets the caller cannot see stay.
+      const hiddenTargets = hiddenLinkTargets({ context, scopes, target: /** @type {string} */ (relDef.target), hooks: { hookNames, hasHooks } })
       if (relDef?.through && api.anyapi?.links?.syncMany) {
         await api.anyapi.links.syncMany({
           context,
@@ -161,6 +165,7 @@ export default async function patchMethod ({
           relDef,
           relData,
           isUpdate: true,
+          hiddenTargets,
         })
         continue
       }
@@ -175,7 +180,8 @@ export default async function patchMethod ({
           relDef,
           relData,
           transaction: context.transaction
-        }
+        },
+        hiddenTargets
       })
     }
 

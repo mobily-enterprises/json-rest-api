@@ -9,6 +9,7 @@ import { requireExistingResourceId } from '../lib/querying-writing/resource-id-n
 import { databaseFamily } from '../lib/querying-writing/database-capabilities.js'
 import { commitOwnedTransaction, handleWriteMethodError } from './common.js'
 import {
+  checkManyRowRequest,
   keepVisible,
   refuseDuplicateIds,
   refuseUnsupportedResource,
@@ -22,11 +23,10 @@ import {
 } from './many-row-common.js'
 import { visibleIdsByFilters, visibleRows } from './patch-many.js'
 
-function setup ({ params, context, scopes, scopeName }, method) {
-  context.method = method
+async function setup ({ params, context, helpers, scope, scopes, scopeName }, method) {
+  await checkManyRowRequest({ scope, helpers, context, scopeName, operation: method, method: 'delete' })
   rejectRemovedOptions(params)
   rejectBulkOptions(params)
-  context.scopeName = scopeName
   context.schemaInfo = scopes[scopeName].vars.schemaInfo
   // Deletes return no records; a format is still checked like a single delete's.
   if (params.format !== undefined) resolveFormat(params.format)
@@ -93,7 +93,7 @@ function deleteResponse (context, scopeName, ids) {
 export async function deleteManyMethod (args) {
   const { params, context, scopeName, scopeOptions, vars, log } = args
   try {
-    setup(args, 'deleteMany')
+    await setup(args, 'deleteMany')
     if (!Array.isArray(params.ids) || !params.ids.length) {
       throw new RestApiValidationError('ids must be a non-empty array', { fields: ['ids'] })
     }
@@ -108,7 +108,7 @@ export async function deleteManyMethod (args) {
 export async function deleteWhereMethod (args) {
   const { params, context, scopeName, vars, helpers, log } = args
   try {
-    setup(args, 'deleteWhere')
+    await setup(args, 'deleteWhere')
     if (typeof helpers.dataVisibleIds !== 'function') {
       throw unsupported(scopeName, 'deleteWhere', 'its storage plugin has no many-row support')
     }

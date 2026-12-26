@@ -122,9 +122,9 @@ for (const connector of ['express', 'fastify']) {
     })
 
     const failures = [
-      { name: 'malformed JSON', method: 'POST', body: '{', status: 400, requestHooks: 0 },
-      { name: 'oversized JSON', method: 'POST', body: JSON.stringify({ data: { value: 'x'.repeat(2048) } }), status: 413, requestHooks: 0 },
-      { name: 'unsupported content type', method: 'POST', body: '{', headers: { 'content-type': 'text/plain' }, status: 415, requestHooks: 0 },
+      { name: 'malformed JSON', method: 'POST', body: '{', status: 400, requestHooks: 1 },
+      { name: 'oversized JSON', method: 'POST', body: JSON.stringify({ data: { value: 'x'.repeat(2048) } }), status: 413, requestHooks: 1 },
+      { name: 'unsupported content type', method: 'POST', body: '{', headers: { 'content-type': 'text/plain' }, status: 415, requestHooks: 1 },
       { name: 'unacceptable response type', method: 'GET', headers: { accept: 'text/html' }, status: 406, requestHooks: 1 },
       { name: 'explicit request rejection', method: 'GET', headers: { 'x-block-request': 'yes' }, status: 401, requestHooks: 1 },
       { name: 'thrown request hook', method: 'GET', headers: { 'x-throw-request': 'yes' }, status: 500, requestHooks: 1 },

@@ -113,7 +113,7 @@ Their counts describe those earlier source revisions.
 
 The label/include audit reproduced `REST_API_FIELDSET_INVALID` for a declared
 relationship alias. The completed fieldset regression file then failed all
-64 cases against the pre-fix runtime (`/tmp/library-node24-fieldsets-before.log`).
+64 cases against the pre-fix runtime (`<tmp>/library-node24-fieldsets-before.log`).
 It covers relationship names, omitted relationships, empty fieldsets, unselected
 computed functions, custom IDs/mappings, reverse/polymorphic/many-to-many
 relationships, nested included types and full write responses in both formats.

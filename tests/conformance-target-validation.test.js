@@ -1,7 +1,8 @@
 import { after, before, beforeEach, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import { assertWriteFailure } from './helpers/test-utils.js'
+import { assertWriteFailure, causesOf } from './helpers/test-utils.js'
 import { RestApiResourceError } from '../lib/rest-api-errors.js'
+import { createSystemContext } from '../lib/system-context.js'
 import { createConformanceFixture } from './fixtures/conformance.js'
 import { createIdConformanceApi, createConformanceApi, createAnyApiFieldEvolutionApi, seedStorageAdapterRecords } from './fixtures/api-configs.js'
 import { storageMode } from './helpers/storage-mode.js'
@@ -231,6 +232,98 @@ describe(`Relationship target validation (${storageMode.mode})`, () => {
     } finally { await unit.rollback() }
     await add(targets(205), context({ hideTargets: true }))
     assert.equal((await linked()).length, 205)
+  })
+})
+
+// Groups have neither owners nor a row policy: only the app's own filter and permission hook restrict them.
+describe(`Many-to-many removal of targets the app hides (${storageMode.mode})`, () => {
+  let fixture
+  before(async () => {
+    fixture = await createConformanceFixture({ createApi: createIdConformanceApi, tables })
+    await fixture.api.customize({
+      hooks: {
+        knexQueryFiltering: {
+          functionName: 'removal-hides-groups',
+          handler: ({ context }) => {
+            const { query, scopeName, tableName, storageAdapter } = context.knexQuery || {}
+            if (scopeName === 'groups' && context.hideTargets) query.whereNot(`${tableName}.${storageAdapter.translateColumn('name')}`, 'Hidden')
+          }
+        },
+        checkPermissions: {
+          functionName: 'removal-denies-groups',
+          handler: ({ context, scopeName }) => {
+            if (scopeName === 'groups' && context.method === 'query' && context.originalContext?.denyTargets) throw new RestApiResourceError('Groups denied', { subtype: 'forbidden' })
+          }
+        }
+      }
+    })
+  })
+  beforeEach(async () => {
+    await fixture.reset()
+    await seed(fixture, 'groups', [{ id: '1', name: 'Shown' }, { id: '2', name: 'Hidden' }])
+    await seed(fixture, 'items', [{ id: '1', name: 'Owner' }])
+    await fixture.api.resources.items.postRelationship({ id: '1', relationshipName: 'groups', relationshipData: targets(2) })
+  })
+  after(async () => { await fixture?.close() })
+
+  const remove = (data, request) => fixture.api.resources.items.deleteRelationship({ id: '1', relationshipName: 'groups', relationshipData: data }, request)
+  const linked = async () => (await fixture.api.resources.items.getRelationship({ id: '1', relationshipName: 'groups' })).data.map(row => row.id).sort()
+
+  it('keeps the links to targets a filtering hook of the app hides', async () => {
+    await remove(targets(2), { hideTargets: true })
+    assert.deepEqual(await linked(), ['2'])
+  })
+
+  it('refuses the removal when the target refuses the caller its query', async () => {
+    await assert.rejects(remove(targets(2), { denyTargets: true }), error => causesOf(error).some(reason => reason instanceof RestApiResourceError && reason.subtype === 'forbidden' && reason.message === 'Groups denied'))
+    assert.deepEqual(await linked(), ['1', '2'])
+  })
+
+  // Replacing the set unlinks only the targets the caller can see; a system context replaces it all.
+  const owner = { name: 'Owner', active: true, score: 0 }
+  const replacements = {
+    patch: (data, request) => fixture.api.resources.items.patch({ id: '1', document: { data: { type: 'items', id: '1', relationships: { groups: { data } } } }, returning: 'none' }, request),
+    put: (data, request) => fixture.api.resources.items.put({ id: '1', document: { data: { type: 'items', id: '1', attributes: owner, relationships: { groups: { data } } } }, returning: 'none' }, request),
+    patchRelationship: (data, request) => fixture.api.resources.items.patchRelationship({ id: '1', relationshipName: 'groups', relationshipData: data }, request)
+  }
+  for (const [method, replace] of Object.entries(replacements)) {
+    it(`keeps the links to hidden targets when ${method} replaces the set`, async () => {
+      await seed(fixture, 'groups', [{ id: '3', name: 'Added' }])
+      await replace([{ type: 'groups', id: '3' }], { hideTargets: true })
+      assert.deepEqual(await linked(), ['2', '3'])
+      await replace([], { hideTargets: true })
+      assert.deepEqual(await linked(), ['2'])
+      await replace([], createSystemContext('replace every link', { hideTargets: true }))
+      assert.deepEqual(await linked(), [])
+    })
+  }
+
+  it('keeps the links to hidden targets when a PUT\'s relationships omit the set', async () => {
+    await fixture.api.resources.items.put({ id: '1', document: { data: { type: 'items', id: '1', attributes: owner, relationships: {} } }, returning: 'none' }, { hideTargets: true })
+    assert.deepEqual(await linked(), ['2'])
+  })
+
+  it('refuses a replacement when the target refuses the caller its query', async () => {
+    await assert.rejects(replacements.patch([], { denyTargets: true }), error => causesOf(error).some(reason => reason instanceof RestApiResourceError && reason.subtype === 'forbidden' && reason.message === 'Groups denied'))
+    assert.deepEqual(await linked(), ['1', '2'])
+  })
+
+  it('reads the replaced links\' targets once per 1,000 links, whatever the size of the set', async () => {
+    const replaceAll = async size => {
+      await fixture.reset()
+      await seed(fixture, 'items', [{ id: '1', name: 'Owner' }])
+      const groups = Array.from({ length: size }, (_, index) => ({ id: String(index + 1), name: index % 2 ? 'Hidden' : 'Shown' }))
+      for (let offset = 0; offset < size; offset += 500) await seed(fixture, 'groups', groups.slice(offset, offset + 500))
+      await fixture.api.resources.items.postRelationship({ id: '1', relationshipName: 'groups', relationshipData: targets(size) })
+      const { statements } = await fixture.measure(() => replacements.patch([], { hideTargets: true }))
+      // Every other group is hidden, past the first page of links too.
+      assert.deepEqual(await linked(), targets(size).filter((_, index) => index % 2).map(row => row.id).sort())
+      return statements
+    }
+    const few = await replaceAll(4)
+    const many = await replaceAll(1205)
+    // One more page of links: its read and the visibility and existence reads of its targets; still one delete.
+    assert.ok(many - few <= 3, `${few} statements for 4 links, ${many} for 1,205`)
   })
 })
 

@@ -9,7 +9,7 @@ import type {
 } from '../lib/storage/storage-types.js'
 import type { MandatoryQueryConstraint } from '../lib/querying/query-constraint.js'
 import { linkageOf, queryConstraint } from '../lib/querying/query-constraint.js'
-import { writePrecondition } from './common.js'
+import { askedNamedTypes, writePrecondition } from './common.js'
 
 export type Identifier = ResourceIdentifier
 export type RelationshipData = Identifier | Identifier[] | null
@@ -42,9 +42,12 @@ export interface Field extends StorageFieldDefinition {
 }
 export interface Schema {
   structure: Record<string, Field>
-  create(attributes: StorageRow): Promise<ValidationResult>
-  patch(attributes: StorageRow): Promise<ValidationResult>
-  replace(attributes: StorageRow): Promise<ValidationResult>
+  create(attributes: StorageRow, options?: ValidationOptions): Promise<ValidationResult>
+  patch(attributes: StorageRow, options?: ValidationOptions): Promise<ValidationResult>
+  replace(attributes: StorageRow, options?: ValidationOptions): Promise<ValidationResult>
+}
+export interface ValidationOptions {
+  skipFields?: string[]
 }
 export interface ValidationResult {
   validatedObject: StorageRow & { id?: string | number }
@@ -104,6 +107,8 @@ export interface LifecycleContext<Data = Resource | Resource[] | null, Input = I
   minimalRecord?: (Omit<Resource, 'id'> & { id?: string }) | null
   originalMinimalRecord?: Omit<Resource, 'id'> & { id?: string }
   originalInputAttributes?: StorageRow
+  // Attributes holding a plugin's placeholder; validation skips their rules while they hold it.
+  pendingAttributes?: Record<string, string>
   originalRecord?: Document
   responseRecord?: Document | StorageRow
   isCreate?: boolean
@@ -133,6 +138,7 @@ export interface LifecycleParams extends Record<string, unknown> {
   relationshipData?: RelationshipData
   [queryConstraint]?: MandatoryQueryConstraint
   [linkageOf]?: string
+  [askedNamedTypes]?: Iterable<string>
   [writePrecondition]?: () => unknown
 }
 export interface LifecycleVars extends RestApiPluginOptions {
@@ -143,11 +149,11 @@ export interface LifecycleVars extends RestApiPluginOptions {
 export interface LifecycleResource {
   scopeOptions: RestApiPluginOptions
   vars: LifecycleVars
-  get(params: { id?: string | number; queryParams?: QueryParams; transaction?: OwnedTransaction; format: 'jsonapi'; [queryConstraint]?: MandatoryQueryConstraint; [linkageOf]?: string }, context?: LifecycleContext): Promise<Document<Resource>>
-  get(params: { id?: string | number; queryParams?: QueryParams; transaction?: OwnedTransaction; format: ResourceFormat; [queryConstraint]?: MandatoryQueryConstraint; [linkageOf]?: string }, context?: LifecycleContext): Promise<Document<Resource> | StorageRow>
-  query(params: { queryParams?: QueryParams; transaction?: OwnedTransaction; format: 'jsonapi'; [queryConstraint]?: MandatoryQueryConstraint }, context?: LifecycleContext): Promise<Document<Resource[]>>
+  get(params: { id?: string | number; queryParams?: QueryParams; transaction?: OwnedTransaction; format: 'jsonapi'; [queryConstraint]?: MandatoryQueryConstraint; [linkageOf]?: string; [askedNamedTypes]?: Iterable<string> }, context?: LifecycleContext): Promise<Document<Resource>>
+  get(params: { id?: string | number; queryParams?: QueryParams; transaction?: OwnedTransaction; format: ResourceFormat; [queryConstraint]?: MandatoryQueryConstraint; [linkageOf]?: string; [askedNamedTypes]?: Iterable<string> }, context?: LifecycleContext): Promise<Document<Resource> | StorageRow>
+  query(params: { queryParams?: QueryParams; transaction?: OwnedTransaction; format: 'jsonapi'; [queryConstraint]?: MandatoryQueryConstraint; [askedNamedTypes]?: Iterable<string> }, context?: LifecycleContext): Promise<Document<Resource[]>>
   patch(params: { id?: string | number; document: InputDocument; transaction?: OwnedTransaction; expectedVersion?: unknown; format: 'jsonapi'; returning: 'none' }, context?: LifecycleContext): Promise<void>
-  checkPermissions(params: { method: string; originalContext: LifecycleContext }): Promise<unknown>
+  checkPermissions(params: { method: string; originalContext: LifecycleContext; stage?: 'request' | 'record' }): Promise<unknown>
   applyQueryFilters(params: QueryFilteringState, context: LifecycleContext): Promise<{ query: QueryBuilderResult } | null | undefined>
   enrichAttributes(params: EnrichmentParams): Promise<StorageRow>
 }

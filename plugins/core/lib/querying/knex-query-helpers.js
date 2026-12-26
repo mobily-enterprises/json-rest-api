@@ -104,35 +104,58 @@ async function resolveSearchColumns (references, { scopes, context, adapterUtils
   return columns
 }
 
-export async function prepareReferenceSortColumns ({ query, fields, scopeName, tableAlias, context }, dependencies) {
+// The reference columns of `fields`, read in `scopeName`'s rows as `alias`, each
+// with its visibility selections when the field links a record.
+async function resolveReferenceColumns ({ fields, scopeName, alias, context, operation }, dependencies) {
+  const { scopes, knex, getStorageAdapter } = dependencies
+  const storageAdapter = getStorageAdapter(scopeName)
+  const adapterUtils = createStorageAdapterUtilities({
+    context: {
+      ...context, knexQuery: { scopeName, tableName: storageAdapter.getTableName(), storageAdapter }
+    }
+  }, dependencies)
+  const references = new Map(fields.map(field => [field, { scopeName, alias, field }]))
+  return resolveSearchColumns(references, { scopes, context, adapterUtils, db: context.db || context.transaction || knex, operation })
+}
+
+/**
+ * For each of `fields` that links a record (a belongs-to, or a polymorphic type
+ * or id), the EXISTS selections of which one holds when the caller sees the
+ * record its stored value names in a row of `scopeName` read as `alias`: none
+ * holds for a hidden or missing record. Fields that link nothing are left out.
+ * @param {{ fields: string[], scopeName: string, alias: string, context: any, operation?: string }} request
+ * @param {{ scopes: Record<string, any>, knex: any, getStorageAdapter: Function }} dependencies
+ * @returns {Promise<Map<string, any[]>>}
+ */
+export async function referenceVisibilitySelections ({ fields, scopeName, alias, context, operation = 'filter' }, dependencies) {
+  const selections = new Map()
+  if (!fields.length) return selections
+  for (const [field, reference] of await resolveReferenceColumns({ fields, scopeName, alias, context, operation }, dependencies)) {
+    if (reference?.[referenceVisibility]) selections.set(field, reference[referenceVisibility])
+  }
+  return selections
+}
+
+/**
+ * Left-joins to `query`, for each of `fields` that links a record, its value
+ * where the caller sees that record and NULL elsewhere, as reads show the link:
+ * `${joinAlias}.__jra_value`, a plain column a statement can group and order by.
+ * @returns {Promise<Map<string, { column: string, referenceField: string }>>}
+ */
+export async function joinVisibleReferenceValues ({ query, fields, scopeName, tableAlias, context, aliasPrefix, operation = 'filter' }, dependencies) {
   const { scopes, knex, getStorageAdapter } = dependencies
   const storageAdapter = getStorageAdapter(scopeName)
   const tableName = storageAdapter.getTableName()
   const db = context.db || context.transaction || knex
   const schemaInfo = scopes[scopeName].vars.schemaInfo
-  const adapterUtils = createStorageAdapterUtilities({
-    context: {
-      ...context, knexQuery: { scopeName, tableName, storageAdapter }
-    }
-  }, dependencies)
-  const references = new Map(fields.map(field => [field, {
-    scopeName, alias: tableName, field: resolveSortField(field, schemaInfo)
-  }]))
-  const resolved = await resolveSearchColumns(references, { scopes, context, adapterUtils, db, operation: 'sort' })
+  const referenceFields = new Map(fields.map(field => [field, resolveSortField(field, schemaInfo)]))
+  const resolved = await resolveReferenceColumns({ fields: [...new Set(referenceFields.values())], scopeName, alias: tableName, context, operation }, dependencies)
   const columns = new Map()
-  if (![...resolved.values()].some(reference => reference?.[referenceVisibility])) return columns
-  const resultNames = new Set([
-    ...fields,
-    ...Object.keys(scopes[scopeName].vars.schemaInfo?.queryFields || {}),
-    ...Object.keys(schemaInfo.schemaStructure).flatMap(field => [field, storageAdapter.translateColumn(field)])
-  ])
-  let resultIndex = 0
-  for (const [field, reference] of resolved) {
+  for (const [field, referenceField] of referenceFields) {
+    const reference = resolved.get(referenceField)
     const selections = reference?.[referenceVisibility]
     if (!selections) continue
-    const joinAlias = `__jra_sort_${columns.size}${tableAlias === `__jra_sort_${columns.size}` ? '_target' : ''}`
-    while (resultNames.has(`__jra_sort_value_${resultIndex}`)) resultIndex++
-    const resultColumn = `__jra_sort_value_${resultIndex++}`
+    const joinAlias = `${aliasPrefix}${columns.size}${tableAlias === `${aliasPrefix}${columns.size}` ? '_target' : ''}`
     // A filtered copy preserves the source column's affinity and collation.
     const visibleSource = storageAdapter.buildBaseQuery({ transaction: db })
       .select({ __jra_id: `${tableName}.${storageAdapter.getIdColumn()}`, __jra_value: reference.column })
@@ -140,10 +163,30 @@ export async function prepareReferenceSortColumns ({ query, fields, scopeName, t
         if (selections.length === 0) this.whereRaw('1 = 0')
         for (const selection of selections) this.orWhereExists(selection)
       })
-    const column = `${joinAlias}.__jra_value`
     query.leftJoin(visibleSource.as(joinAlias), `${tableAlias}.${storageAdapter.getIdColumn()}`, `${joinAlias}.__jra_id`)
-    query.select({ [resultColumn]: databaseIdentityExpression(db, column) })
-    columns.set(field, { column, resultColumn, referenceField: references.get(field).field })
+    columns.set(field, { column: `${joinAlias}.__jra_value`, referenceField })
+  }
+  return columns
+}
+
+export async function prepareReferenceSortColumns ({ query, fields, scopeName, tableAlias, context }, dependencies) {
+  const { scopes, knex, getStorageAdapter } = dependencies
+  const storageAdapter = getStorageAdapter(scopeName)
+  const db = context.db || context.transaction || knex
+  const schemaInfo = scopes[scopeName].vars.schemaInfo
+  const columns = await joinVisibleReferenceValues({ query, fields, scopeName, tableAlias, context, aliasPrefix: '__jra_sort_', operation: 'sort' }, dependencies)
+  if (!columns.size) return columns
+  const resultNames = new Set([
+    ...fields,
+    ...Object.keys(schemaInfo.queryFields || {}),
+    ...Object.keys(schemaInfo.schemaStructure).flatMap(field => [field, storageAdapter.translateColumn(field)])
+  ])
+  let resultIndex = 0
+  for (const entry of columns.values()) {
+    while (resultNames.has(`__jra_sort_value_${resultIndex}`)) resultIndex++
+    const resultColumn = `__jra_sort_value_${resultIndex++}`
+    query.select({ [resultColumn]: databaseIdentityExpression(db, entry.column) })
+    Object.assign(entry, { resultColumn })
   }
   return columns
 }

@@ -287,14 +287,14 @@ export const translateAttributesForStorage = (attributes, schemaInfo = {}, optio
       return translated
     }
 
-    const fieldStorage = storageInfo.fields[fieldName]
-    if (fieldStorage && !fieldStorage.persisted) {
+    const fieldStorage = Object.hasOwn(storageInfo.fields, fieldName) ? storageInfo.fields[fieldName] : undefined
+    // Only the id and declared, persisted fields reach a column, as in AnyAPI: an undeclared key could name any column.
+    const columnName = fieldStorage
+      ? (fieldStorage.persisted ? fieldStorage.column : null)
+      : (fieldName === 'id' ? storageInfo.idColumn : null)
+    if (!columnName) {
       return translated
     }
-
-    const columnName = fieldName === 'id'
-      ? storageInfo.idColumn
-      : fieldStorage?.column || fieldName
     const serializedValue = serializeFieldValueForStorage(value, {
       fieldName, columnName, definition: fieldStorage?.definition, schemaInfo, context, operation, databaseClient
     })

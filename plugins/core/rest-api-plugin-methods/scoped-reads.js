@@ -13,13 +13,20 @@ import { databaseFamily } from '../lib/querying-writing/database-capabilities.js
 import { ANY_OWNER, writeConditions } from '../lib/querying/query-constraint.js'
 import { applyDatabaseReadOptions, normalizeRecordAttributes, normalizeStoredFieldValue } from '../lib/querying-writing/database-value-normalizers.js'
 import { assertBlobReads, columnsWithoutBlobs } from '../lib/querying-writing/blob-fields.js'
-import { filterToOneResponseLinkage, snapshotReadRecord } from './common.js'
+import { askedNamedTypes, checkNamedTypePermissions, filterToOneResponseLinkage, snapshotReadRecord } from './common.js'
 import { refuseDuplicateIds, requireLockTransaction, resolveLockMode, resolveMissing, validateFilters } from './many-row-common.js'
 
 export const SCOPED_QUERY_PURPOSES = new Set(['report', 'bulk-write', 'lock', 'claim'])
 const DEFAULT_QUERY_ALL_PAGE = 1000
 const MAX_CLAIM = 1000
 const MAX_LOCK_WHERE = 1000
+
+// A scoped read asks permission as a query of its resource, with its own flag:
+// at the 'request' stage before it validates its options or reads anything, so
+// a caller who may not query learns no field or option from them, then at the
+// 'record' stage with the validated request.
+const checkQueryPermission = (scope, context, flags, stage) =>
+  scope.checkPermissions({ method: 'query', originalContext: { ...context, method: 'query', ...flags }, stage })
 
 const invalid = (field, message) => new RestApiValidationError(message, { fields: [field], violations: [{ field, rule: 'scoped_read', message }] })
 
@@ -59,6 +66,12 @@ function scopedColumnFields (columns, schemaInfo, scopeName) {
  */
 export async function scopedQueryMethod ({ params, context, vars, helpers, scope, scopes, runHooks, scopeName, api }) {
   const { transaction, alias, purpose = 'report', filters, columns, ...unknown } = params
+  context.method = 'scopedQuery'
+  context.scopeName = scopeName
+  context.schemaInfo = scopes[scopeName].vars.schemaInfo
+  context.transaction = transaction
+  context.db = transaction
+  await checkQueryPermission(scope, context, { scopedQuery: true }, 'request')
   if (Object.keys(unknown).length) throw invalid(Object.keys(unknown)[0], `Unknown scopedQuery options: ${Object.keys(unknown).join(', ')}`)
   if (!SCOPED_QUERY_PURPOSES.has(purpose)) throw invalid('purpose', `purpose must be one of ${[...SCOPED_QUERY_PURPOSES].join(', ')}`)
   if (alias !== undefined && (typeof alias !== 'string' || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(alias))) {
@@ -67,15 +80,10 @@ export async function scopedQueryMethod ({ params, context, vars, helpers, scope
   if (typeof helpers.dataScopedQuery !== 'function') {
     throw new RestApiBulkWriteUnsupportedError({ resourceType: scopeName, operation: 'scopedQuery', reason: 'its storage plugin provides no scoped builder' })
   }
-  context.method = 'scopedQuery'
-  context.scopeName = scopeName
-  context.schemaInfo = scopes[scopeName].vars.schemaInfo
-  context.transaction = transaction
-  context.db = transaction
   const fields = columns === undefined ? undefined : scopedColumnFields(columns, context.schemaInfo, scopeName)
   context.queryParams = { filters: validateFilters({ filters, scopeName, schemaInfo: context.schemaInfo, vars }) || {} }
   // A caller who may not query the resource may not build reports on it either.
-  await scope.checkPermissions({ method: 'query', originalContext: { ...context, method: 'query', scopedQuery: true } })
+  await checkQueryPermission(scope, context, { scopedQuery: true }, 'record')
   const { query, alias: name } = await helpers.dataScopedQuery({ scopeName, context, runHooks, alias, purpose, filters: context.queryParams.filters })
   // A report reads no blob: the derived table carries the named fields, or every column but the blobs.
   const storageAdapter = helpers.getStorageAdapter(scopeName)
@@ -122,6 +130,12 @@ function distinctField (field, schemaInfo, scopeName) {
  */
 export async function distinctValuesMethod ({ params, context, vars, helpers, scope, scopes, runHooks, scopeName, api }) {
   const { field, after, limit = vars.queryDefaultLimit, filters, transaction, ...unknown } = params
+  context.method = 'distinctValues'
+  context.scopeName = scopeName
+  context.schemaInfo = scopes[scopeName].vars.schemaInfo
+  context.transaction = transaction
+  context.db = transaction
+  await checkQueryPermission(scope, context, { distinctValues: true }, 'request')
   if (Object.keys(unknown).length) throw invalid(Object.keys(unknown)[0], `Unknown distinctValues options: ${Object.keys(unknown).join(', ')}`)
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > vars.queryMaxLimit) {
     throw invalid('limit', `limit must be an integer from 1 to ${vars.queryMaxLimit}`)
@@ -132,14 +146,9 @@ export async function distinctValuesMethod ({ params, context, vars, helpers, sc
   if (typeof helpers.dataScopedQuery !== 'function') {
     throw new RestApiBulkWriteUnsupportedError({ resourceType: scopeName, operation: 'distinctValues', reason: 'its storage plugin provides no scoped builder' })
   }
-  context.method = 'distinctValues'
-  context.scopeName = scopeName
-  context.schemaInfo = scopes[scopeName].vars.schemaInfo
-  context.transaction = transaction
-  context.db = transaction
   const definition = distinctField(field, context.schemaInfo, scopeName)
   context.queryParams = { filters: validateFilters({ filters, scopeName, schemaInfo: context.schemaInfo, vars }) || {} }
-  await scope.checkPermissions({ method: 'query', originalContext: { ...context, method: 'query', distinctValues: true } })
+  await checkQueryPermission(scope, context, { distinctValues: true }, 'record')
   const { query, alias } = await helpers.dataScopedQuery({ scopeName, context, runHooks, purpose: 'report', filters: context.queryParams.filters })
 
   const db = transaction || api.knex.instance
@@ -186,10 +195,14 @@ export async function distinctValuesMethod ({ params, context, vars, helpers, sc
  */
 export async function queryAllMethod ({ params, context, vars, scopes, scopeName, api }) {
   const { queryParams = {}, transaction, pageSize = DEFAULT_QUERY_ALL_PAGE, rowLimit, format, ...unknown } = params
+  const requestContext = { ...context, scopeName, schemaInfo: scopes[scopeName].vars.schemaInfo, transaction, db: transaction }
+  await checkQueryPermission(api.resources[scopeName], requestContext, {}, 'request')
   if (Object.keys(unknown).length) throw invalid(Object.keys(unknown)[0], `Unknown queryAll options: ${Object.keys(unknown).join(', ')}`)
   if (!Number.isSafeInteger(pageSize) || pageSize < 1) throw invalid('pageSize', 'pageSize must be a positive integer')
   if (rowLimit !== undefined && (!Number.isSafeInteger(rowLimit) || rowLimit < 1)) throw invalid('rowLimit', 'rowLimit must be a positive integer')
   if (queryParams.page !== undefined) throw invalid('queryParams.page', 'queryAll pages by itself; leave out queryParams.page')
+  // Its pages take these, so each named type is asked once.
+  const asked = await checkNamedTypePermissions({ ...requestContext, queryParams }, scopes)
   // It keeps every page, so it holds no blob.
   assertBlobReads({ context: { ...context, queryParams }, scopes, scopeName, rows: Infinity, operation: 'queryAll' })
   const resolvedFormat = resolveFormat(format, vars.format)
@@ -203,7 +216,8 @@ export async function queryAllMethod ({ params, context, vars, scopes, scopeName
       format: resolvedFormat,
       transaction,
       pageSizeLimit: pageSize,
-      queryParams: { ...queryParams, sort, page: cursor ? { size: pageSize, after: cursor } : { size: pageSize } }
+      queryParams: { ...queryParams, sort, page: cursor ? { size: pageSize, after: cursor } : { size: pageSize } },
+      [askedNamedTypes]: asked
     }, { ...context })
     data.push(...page.data)
     for (const resource of page.included || []) included.set(`${resource.type}:${resource.id}`, resource)
@@ -254,22 +268,24 @@ async function finishLockedRead ({ document, context, scope, scopes, scopeName, 
   if (context.format !== 'plain') return { data: record.data }
   const schemaInfo = scope.vars.schemaInfo
   return transformJsonApiToSimplified({ record }, {
-    context: { schemaStructure: schemaInfo.schemaInstance.structure, schemaRelationships: schemaInfo.schemaRelationships, scopes }
+    context: { schemaStructure: schemaInfo.schemaInstance.structure, schemaRelationships: schemaInfo.schemaRelationships, scopes, include: context.queryParams.include }
   })
 }
 
-// Returns the lock mode, validated with the rest before any statement.
-async function setupLockRead ({ params, context, vars, helpers, scopes, scopeName }, operation, storageHelper) {
-  requireLockTransaction({ transaction: params.transaction, scopeName, operation })
-  const lockMode = resolveLockMode(params.lockMode, operation)
-  if (typeof helpers[storageHelper] !== 'function') {
-    throw new RestApiBulkWriteUnsupportedError({ resourceType: scopeName, operation, reason: 'its storage plugin has no row locks (AnyAPI storage has none)' })
-  }
+// Returns the lock mode, validated with the rest before any statement and after
+// the method-level permission check.
+async function setupLockRead ({ params, context, vars, helpers, scope, scopes, scopeName }, operation, storageHelper) {
   context.method = operation
   context.scopeName = scopeName
   context.schemaInfo = scopes[scopeName].vars.schemaInfo
   context.transaction = params.transaction
   context.db = params.transaction
+  await checkQueryPermission(scope, context, { lock: true }, 'request')
+  requireLockTransaction({ transaction: params.transaction, scopeName, operation })
+  const lockMode = resolveLockMode(params.lockMode, operation)
+  if (typeof helpers[storageHelper] !== 'function') {
+    throw new RestApiBulkWriteUnsupportedError({ resourceType: scopeName, operation, reason: 'its storage plugin has no row locks (AnyAPI storage has none)' })
+  }
   context.format = resolveFormat(params.format, vars.format)
   context.simplified = context.format === 'plain'
   const fields = params.queryParams?.fields
@@ -277,6 +293,7 @@ async function setupLockRead ({ params, context, vars, helpers, scopes, scopeNam
     throw invalid('queryParams', `${operation} takes only queryParams.fields`)
   }
   context.queryParams = { fields: fields ?? {} }
+  await checkNamedTypePermissions(context, scopes)
   await validateRequestedFieldsets(context, scopes)
   return lockMode
 }
@@ -298,7 +315,7 @@ export async function lockByIdsMethod (args) {
   refuseDuplicateIds(ids, storageAdapter, 'ids')
   const missing = resolveMissing(params.missing)
   assertBlobReads({ context, scopes, scopeName, rows: ids.length, operation: 'lockByIds' })
-  await scope.checkPermissions({ method: 'query', originalContext: { ...context, method: 'query', lock: true } })
+  await checkQueryPermission(scope, context, { lock: true }, 'record')
   // Sorted before chunking, so lists longer than a chunk still lock in one
   // order across transactions: a list of integers numerically, any other list
   // by code unit (the database's order for a binary collation).
@@ -363,7 +380,7 @@ export async function lockWhereMethod (args) {
   if (after !== undefined && params.sort !== undefined) throw invalid('after', 'after pages in id order, so it takes no sort')
   const sort = params.sort === undefined ? undefined : lockSort(params.sort, context.schemaInfo.schemaStructure)
   assertBlobReads({ context, scopes, scopeName, rows: MAX_LOCK_WHERE + 1, operation: 'lockWhere' })
-  await scope.checkPermissions({ method: 'query', originalContext: { ...context, method: 'query', lock: true } })
+  await checkQueryPermission(scope, context, { lock: true }, 'record')
   const order = sort ?? (limit === undefined && after === undefined ? undefined : [])
   const document = await helpers.dataLockWhere({ scopeName, context, runHooks, filters, limit: limit ?? MAX_LOCK_WHERE + 1, order, after, lockMode })
   if (limit === undefined && document.data.length > MAX_LOCK_WHERE) {
@@ -385,7 +402,7 @@ export async function claimMethod (args) {
   const filters = validateFilters({ filters: params.filters, scopeName, schemaInfo: context.schemaInfo, vars })
   const sort = lockSort(params.sort ?? ['id'], context.schemaInfo.schemaStructure)
   assertBlobReads({ context, scopes, scopeName, rows: limit, operation: 'claim' })
-  await scope.checkPermissions({ method: 'query', originalContext: { ...context, method: 'query', lock: true } })
+  await checkQueryPermission(scope, context, { lock: true }, 'record')
   const document = await helpers.dataClaim({ scopeName, context, runHooks, filters, sort, limit, lockMode })
   return finishLockedRead({ document, context, scope, scopes, scopeName, runHooks, hasHooks, hookNames })
 }

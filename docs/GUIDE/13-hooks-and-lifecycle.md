@@ -132,6 +132,11 @@ async function loadNotePermissions (userId) {
   return { canEdit: userId === 'editor' }
 }
 
+// Every method that changes or removes an existing note.
+const noteEditMethods = new Set([
+  'put', 'patch', 'delete', 'postRelationship', 'patchRelationship', 'deleteRelationship'
+])
+
 await api.customize({ hooks: {
   checkPermissions: {
     functionName: 'authorize-note-edit',
@@ -139,7 +144,7 @@ await api.customize({ hooks: {
       if (scopeName !== 'notes') return
       const operation = context.originalContext ?? context
       operation.notePermissions ??= await loadNotePermissions(operation.auth?.userId)
-      if (context.method === 'patch' && !operation.notePermissions.canEdit) {
+      if (noteEditMethods.has(context.method) && !operation.notePermissions.canEdit) {
         throw new RestApiResourceError('Editing notes is forbidden', { subtype: 'forbidden' })
       }
     }
@@ -160,8 +165,14 @@ so the fallback handles that boundary too. A nested response GET inherits the
 cached object by reference. Later hooks read `notePermissions` from the relevant
 operation; they do not need another lookup or a global cache.
 
-This recipe permits reads and gates PATCH only. Define the allowed methods for
-your application explicitly; use row policies when authorization must filter
+This recipe permits reads and creation, and refuses a caller without edit
+permission every method that changes or removes a note: PUT, PATCH, DELETE and
+the relationship writes. Gating PATCH alone would leave PUT replacing the note
+and DELETE removing it. Many-row writes (`patchMany`, `patchWhere`,
+`deleteMany`, `deleteWhere` and the others) ask this hook about each row as
+`patch` or `delete`, so the same set covers them. Define the allowed methods for
+your application explicitly, preferably by listing the methods a caller may use
+and refusing every other; use row policies when authorization must filter
 collections or relationship targets. A cached decision is valid only for the
 identity and conditions it was calculated for. Use a fresh context for a new call.
 
@@ -251,7 +262,7 @@ DELETE do not have their own write document; relationship writes accept
 | Boundary | Where to find operation data |
 | --- | --- |
 | Resource processing, validation, data and finish hooks | `context` is the same object supplied as the method's second argument, or a fresh object when omitted. Inspect `method` and `scopeName` before using method-specific properties. |
-| Resource authorization through `checkPermissions` | Ordinary CRUD uses a permission wrapper whose `originalContext` points to the operation. Relationship methods invoke the hook with their operation context directly. Use `context.originalContext ?? context` for information shared with later operation hooks. |
+| Resource authorization through `checkPermissions` | Ordinary CRUD uses a permission wrapper whose `originalContext` points to the operation. Relationship methods invoke the hook with their operation context directly. Use `context.originalContext ?? context` for information shared with later operation hooks. The wrapper's `stage` is `'request'` for the method-level check a method makes before it validates anything or reads stored data (the input is not yet validated and there is no `minimalRecord`), and `'record'` for a later check that sees validated input or the stored record. A rule that needs the record returns early on `'request'`. |
 | Attribute enrichment | Hooks share a per-resource enrichment wrapper. `context.attributes` is its output attribute object; `context.parentContext` is the read operation context. Included resources receive their own enrichment calls. |
 | Full write response | A nested GET has a separate, shallow-copied context. It shares the write's transaction and referenced application objects. |
 
@@ -342,7 +353,7 @@ Built-in nested operations use separate context objects with shallow inheritance
 | --- | --- | --- |
 | Full write-response GET | Application properties and referenced cache/auth objects; the active transaction is passed explicitly. Write input is available for virtual-field response enrichment. | GET sets its own method, ID, schema, query selection and read result. Replacing a child top-level property does not replace the parent's property. |
 | Relationship PATCH and reverse relationship child writes | Application properties and referenced objects; the active transaction is passed explicitly. | Child writes set their own method, input, schema and stored records. The parent retains its own operation identity and finish context. |
-| Many-row writes | One context for the whole call, with `inputRecords` and `ids`. | Each row's permission check gets its own wrapper, with the row's position in `originalContext.bulkIndex`. |
+| Many-row writes | One context for the whole call, with `inputRecords` and `ids`. | The call's own request-stage permission check gets the call's context; each row's record-stage check gets its own wrapper, with the row's position in `originalContext.bulkIndex`. |
 | Ordinary CRUD permission checks and attribute enrichment | A reference to the relevant operation through `originalContext` or `parentContext`. | A fresh wrapper for that permission/enrichment call. Adding a wrapper property does not add it to the originating context. Relationship permission hooks instead receive the relationship operation context directly. |
 | Included-resource and relationship visibility queries | Application context and the active connection/transaction. | The library sets the target resource/schema and query selection; parent filters are not blindly applied as target filters. |
 
@@ -366,24 +377,39 @@ POST, PUT-create, PUT-update and PATCH follow this sequence. The method suffix
 is `Post`, `Put` or `Patch`, for example `beforeDataCallPatch`.
 
 1. Create or borrow a transaction and select response behavior.
-2. `beforeProcessing`, then the method-specific processing hook.
-3. Validate the request contract; check the relationship targets, locking the
-   to-one targets the write stores (see below); and perform the
+2. Decide the method-level permission: `checkPermissions` with `stage:
+   'request'`. Its `originalContext` has the method, scope, transaction and
+   application properties, but no `inputRecord`, no `id` and no
+   `minimalRecord`; the raw, unvalidated request is still in
+   `originalContext.params`, so a rule must not trust it. A caller refused here learns nothing about the resource's fields, its
+   relationships or its stored rows, and nothing is uploaded, locked or read.
+3. `beforeProcessing`, then the method-specific processing hook.
+4. Validate the request contract. A PUT then learns whether it creates; one that
+   creates also needs the create permission (`checkPermissions` with `method:
+   'post'`, `stage: 'request'`). Check the relationship targets, locking the
+   to-one targets the write stores (see below), and perform the
    method-specific existence/replacement checks. Run `beforeSchemaValidate`,
    then its method-specific hook; validate attributes; run the method-specific
    `afterSchemaValidate`, then `afterSchemaValidate`.
-4. Authorize through `checkPermissions`; run `beforeDataCall`, then its
+5. Authorize the record through `checkPermissions` with `stage: 'record'`, which
+   sees the validated input and, for PUT-update and PATCH, `minimalRecord`; a
+   PUT that creates is checked as `post` too. Run `beforeDataCall`, then its
    method-specific hook.
-5. Acquire the remaining relationship locks, apply setters and write to storage.
-6. Run the method-specific `afterDataCall`, then `afterDataCall`.
-7. Apply relationship changes and refresh the minimal stored record when a
+6. Acquire the remaining relationship locks, apply setters and write to storage.
+7. Run the method-specific `afterDataCall`, then `afterDataCall`.
+8. Apply relationship changes and refresh the minimal stored record when a
    `finish`, method-specific finish, `afterCommit`, `afterRollback` or
    `transport:response` hook is registered to see it.
-8. Prepare the response; run `finish`, then its method-specific hook.
-9. Commit an owned transaction and await its `afterCommit` chain.
+9. Prepare the response; run `finish`, then its method-specific hook.
+10. Commit an owned transaction and await its `afterCommit` chain.
 
-DELETE has no processing, schema-validation or setter stage. Lookup and
-permission checks precede `beforeDataCall` and `beforeDataCallDelete`.
+A permission rule that needs the stored record or validated attributes returns
+early when `context.stage` is `'request'`; a rule about who may use the method
+at all refuses on either stage.
+
+DELETE has no processing, schema-validation or setter stage. Its request-stage
+permission check precedes the id's validation; the stored-row lookup and the
+record-stage check precede `beforeDataCall` and `beforeDataCallDelete`.
 Deletion precedes `afterDataCallDelete`, `afterDataCall`, `finish` and
 `finishDelete`. DELETE returns no record.
 
@@ -392,6 +418,26 @@ is a read hook. Registering `beforeDataPost` or `afterDataPost` does not attach
 a handler to these resource write stages.
 
 ## Read order and output enrichment
+
+Every read first asks `checkPermissions` with stage `'request'`, before it
+checks the id, relationship name, filters, sort, page, includes, sparse fields
+or options and before it reads a row: `query`, `get`, `aggregate`,
+`distinctValues`, `scopedQuery`, `queryAll`, `lockByIds`, `lockWhere` and
+`claim` through the wrapper (method `query`, or `get` for GET), and
+`getRelated` and `getRelationship` by running their permission hooks with the
+operation context, whose `id` is then the normalized id, or `undefined` for a
+malformed one. A caller refused there gets the hook's refusal whatever the
+request names, so it learns no field, relationship or row from a validation
+error or a `not_found`. The checks described below follow with stage `'record'`.
+
+A sparse fieldset or include path can name other resource types. Before a
+read looks up a field or relationship name in one, it asks that type's
+`checkPermissions` (method `query`, stage `'request'`, `originalContext.scopeName`
+the named type), once per type per request and without reading anything; a
+many-row write that answers `returning: 'full'` does the same for its read-back.
+A caller refused for `groups` that sends `fields[groups]=…` or
+`include=group.…` gets that refusal, not the names `groups` has. The types an
+include path ends at are asked when the include reads them.
 
 GET authorizes through `checkPermissions`, then runs `beforeData` and
 `beforeDataGet`. These see `context.minimalRecord`, the stored row read before
@@ -461,11 +507,16 @@ deadlock or serialization failures to the outer owner. See
 [relationship migration notes](33-migrating-to-v2.md#review-relationship-writes)
 for the driver behavior and retry boundaries.
 
-PATCH relationship authorizes through `checkPermissions` and
-`checkPermissionsPatchRelationship`, then invokes a source-resource PATCH with
-`returning: 'none'`, followed by `finish` and `finishPatchRelationship`.
-POST/DELETE relationship invoke their own permission, before-data and finish
-hooks. Reverse relationship mutations can run child PATCH lifecycles inside
+Each relationship write authorizes first, through `checkPermissions` and its
+method-specific hook (`checkPermissionsPostRelationship`,
+`checkPermissionsPatchRelationship` or `checkPermissionsDeleteRelationship`),
+before it checks the relationship name, its cardinality or the linkage, and
+before it reads a stored row: a refused caller learns nothing about them. It
+then reads the parent in the caller's visible dataset, so a parent the caller
+cannot see answers not found before any target is read or locked. PATCH
+relationship then invokes a source-resource PATCH with `returning: 'none'`,
+followed by `finish` and `finishPatchRelationship`. POST/DELETE relationship
+invoke their own before-data and finish hooks. Reverse relationship mutations can run child PATCH lifecycles inside
 the parent's operation. Direct pivot/link changes do not synthesize
 pivot-resource hook calls.
 
@@ -505,6 +556,33 @@ the `{ event, name }` of the handlers that would block a resource. See
 [many-row writes](27-many-row-writes.md#hooks-and-refusals).
 
 ## Completion and failure
+
+### Return values
+
+A handler that returns `false` stops the rest of its list for ordinary events;
+throw an error to reject an operation. Security lists never fail open on `false`:
+
+- `knexQueryFiltering` runs every handler whatever an earlier one returns, so
+  the row policy (`apply-row-policy`) and autofilter (`autofilter-scope`)
+  predicates always reach the query. Returning `false` there does not deny
+  rows; add a predicate that matches nothing, or throw.
+- Socket.IO's `subscriptionFilters` runs every handler the same way, so a
+  later handler's filters and context always narrow the subscription.
+  Throw to refuse a subscription.
+- `checkPermissions`, the relationship methods' own permission events
+  (`checkPermissionsGetRelationship`, `checkPermissionsGetRelated`,
+  `checkPermissionsPostRelationship`, `checkPermissionsPatchRelationship`,
+  `checkPermissionsDeleteRelationship`), `checkDataPermissions`,
+  `checkDataPermissionsGet` and `transport:request` treat `false` as a refusal: the operation fails with
+  `RestApiResourceError` (`subtype: 'forbidden'`, HTTP 403) and later handlers
+  of that list do not run. Return nothing to allow.
+- On any other list, a handler registered with `guard: true` still runs after
+  an earlier handler returned `false`; only the ordinary handlers are skipped.
+  The autofilter's write checks are guards: owner stamping and checking on
+  POST, PUT, PATCH and `postMany`, and the refusal to change a shared row, so a
+  handler placed before them cannot let a write cross owners by returning
+  `false`. So are the many-row writes' refusals of file fields and positions.
+  Mark a protection of your own the same way.
 
 Each hook is awaited. A failing ordinary hook stops later stages of its chain.
 For an owned pre-commit failure, the operation attempts rollback;

@@ -3,6 +3,10 @@ import assert from 'node:assert/strict'
 import fastify from 'fastify'
 import { createFastifySchemaApi } from './fixtures/api-configs.js'
 import { getRequestContracts } from '../plugins/core/lib/querying-writing/request-contracts.js'
+import { createTestDatabase } from './helpers/test-database.js'
+import { storageMode } from './helpers/storage-mode.js'
+import { countRecords } from './helpers/test-utils.js'
+import { RestApiResourceError } from '../lib/rest-api-errors.js'
 
 function resolveSchemaNode (rootSchema, schemaNode) {
   if (!schemaNode || !Array.isArray(schemaNode.allOf) || schemaNode.allOf.length !== 1) {
@@ -32,7 +36,7 @@ describe('Fastify Plugin', () => {
   })
   after(async () => { await app?.close() })
 
-  it('registers Fastify write routes with schema-backed JSON:API body validation', () => {
+  it('registers Fastify write routes with the JSON:API body schema', () => {
     const postRoute = findFastifyRoute('POST', '/api/articles')
     const putRoute = findFastifyRoute('PUT', '/api/articles/:id')
     const patchRoute = findFastifyRoute('PATCH', '/api/articles/:id')
@@ -120,5 +124,67 @@ describe('Fastify Plugin', () => {
     const customRoute = findFastifyRoute('POST', '/api/custom-endpoint')
     assert.ok(customRoute)
     assert.equal(customRoute.schema, undefined)
+  })
+})
+
+// The transport schema above leaves these attributes out; the check that refuses them runs in the write itself.
+describe(`Fastify write refusals with storage (${storageMode.mode})`, () => {
+  let database, app
+  before(async () => {
+    database = await createTestDatabase()
+    app = fastify()
+    const api = await createFastifySchemaApi(app, { knex: database.knex })
+    await api.customize({
+      hooks: {
+        // Stands for a permission decision the resource method takes before it validates the document.
+        beforeProcessing: {
+          functionName: 'refuse-marked-writes',
+          handler: ({ context }) => {
+            if (context.request?.headers?.['x-refuse-write'] === 'yes') {
+              throw new RestApiResourceError('Write refused', { subtype: 'forbidden', resourceType: 'articles' })
+            }
+          }
+        }
+      }
+    })
+    await app.ready()
+  })
+  after(async () => {
+    try { await app?.close() } finally {
+      try { await database?.close() } finally { if (database) storageMode.clearRegistry(database.knex) }
+    }
+  })
+
+  it('refuses a foreign key, a computed field and an id sent in attributes, writing nothing', async () => {
+    const answers = []
+    for (const [field, value] of [['author_id', '1'], ['internal_summary', 'x'], ['id', '9']]) {
+      const response = await app.inject({
+        method: 'POST',
+        url: '/api/articles',
+        payload: { data: { type: 'articles', attributes: { title: 't', [field]: value } } },
+        headers: { 'content-type': 'application/vnd.api+json' }
+      })
+      answers.push([field, response.statusCode, response.json().errors?.map(error => error.source?.pointer)])
+    }
+    assert.deepEqual(answers, [
+      ['author_id', 422, ['/data/attributes/author_id']],
+      ['internal_summary', 422, ['/data/attributes/internal_summary']],
+      ['id', 422, ['/data/attributes/id']]
+    ])
+    assert.equal(await countRecords(database.knex, 'fastify_articles'), 0)
+  })
+
+  it('answers the resource method\'s refusal, not field errors, for a write it refuses', async () => {
+    const answers = []
+    for (const [method, url, payload] of [
+      ['POST', '/api/articles', { data: { type: 'articles', attributes: { nope: 1, author_id: '1' } } }],
+      ['PATCH', '/api/articles/1', { data: { type: 'articles', id: '1', attributes: { title: 7 } } }],
+      ['PUT', '/api/articles/1', { data: { type: 'articles' } }]
+    ]) {
+      const response = await app.inject({ method, url, payload, headers: { 'content-type': 'application/vnd.api+json', 'x-refuse-write': 'yes' } })
+      answers.push([method, response.statusCode, response.json().errors.map(error => error.source?.pointer ?? null)])
+    }
+    assert.deepEqual(answers, [['POST', 403, [null]], ['PATCH', 403, [null]], ['PUT', 403, [null]]])
+    assert.equal(await countRecords(database.knex, 'fastify_articles'), 0)
   })
 })

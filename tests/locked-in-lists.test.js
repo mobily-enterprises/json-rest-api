@@ -149,6 +149,45 @@ describe(`A locking read's long IN lists on ${databaseClient}`, { skip: database
     assert.deepEqual(held, { listed: true, past: false, otherWorkspace: false })
   })
 
+  // InnoDB locks each row a locking read examines before it tests the ownership
+  // condition: read through the primary key, another workspace's listed task
+  // would be held until commit although it is not returned.
+  it("lockByIds of the caller's and another workspace's tasks holds the caller's listed tasks alone, through a range on the index of the ownership column", async () => {
+    const ids = [fixture.tasks[3], fixture.otherTasks[3], fixture.tasks[5], fixture.otherTasks[10]]
+    const { answered, plans, held } = await whileLocked('il_tasks', async transaction => (await fixture.api.resources.il_tasks.lockByIds({
+      transaction, ids, missing: 'skip', queryParams: { fields: { il_tasks: 'name' } }
+    }, asCaller)).data, {
+      listed: ['il_tasks', fixture.tasks[3]],
+      unlisted: ['il_tasks', fixture.tasks[4]],
+      otherWorkspace: ['il_tasks', fixture.otherTasks[3]],
+      lastOtherWorkspace: ['il_tasks', fixture.otherTasks[10]]
+    })
+    assert.equal(answered, 2)
+    assert.deepEqual({ held, plans }, {
+      held: { listed: true, unlisted: false, otherWorkspace: false, lastOtherWorkspace: false },
+      plans: [['il_tasks range idx_il_tasks_workspace_id']]
+    })
+  })
+
+  // ws-b has 20 tasks: a list of 1,192 ids, in two statements, is still read as (owner, id) points, not as ws-b's range.
+  it("lockByIds of two of the caller's tasks among 1,190 of another workspace's holds the caller's listed tasks alone", async () => {
+    const asOther = { scopeValues: { workspaceId: 'ws-b' } }
+    const ids = [fixture.otherTasks[2], fixture.otherTasks[5], ...fixture.tasks.slice(0, 1190)]
+    const { answered, plans, held } = await whileLocked('il_tasks', async transaction => (await fixture.api.resources.il_tasks.lockByIds({
+      transaction, ids, missing: 'skip', queryParams: { fields: { il_tasks: 'name' } }
+    }, asOther)).data, {
+      listed: ['il_tasks', fixture.otherTasks[2]],
+      unlisted: ['il_tasks', fixture.otherTasks[3]],
+      otherWorkspace: ['il_tasks', fixture.tasks[4]],
+      lastOtherWorkspace: ['il_tasks', fixture.tasks[1189]]
+    })
+    assert.equal(answered, 2)
+    assert.deepEqual({ held, plans }, {
+      held: { listed: true, unlisted: false, otherWorkspace: false, lastOtherWorkspace: false },
+      plans: [['il_tasks range idx_il_tasks_workspace_id'], ['il_tasks range idx_il_tasks_workspace_id']]
+    })
+  })
+
   it('lockWhere of 1,000 tasks checks their 1,000 stage links through a range on the primary key, holding those stages alone', async () => {
     const otherStage = (await knex('il_stages').where({ workspace_id: 'ws-b' }).first('id')).id
     const { answered, plans, held } = await whileLocked('il_stages', async transaction => (await fixture.api.resources.il_tasks.lockWhere({

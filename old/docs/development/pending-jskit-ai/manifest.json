@@ -1,7 +1,7 @@
 {
   "status": "parked; removed from active jskit-ai checkout",
   "capturedAt": "2026-09-08T23:20:09.814130+00:00",
-  "sourceRepository": "/home/merc/Development/current/jskit-ai",
+  "sourceRepository": "<home>/jskit-ai",
   "sourceBranch": "main",
   "sourceHead": "70163546304ee1fed80cbf1c6ec67517294db855",
   "libraryHead": "51302ce52ed9d8c72d31860de4f5c5ee69dcbfa3",
@@ -100,7 +100,7 @@
   "lastMigratedConsumerVerification": {
     "testsPassed": 353,
     "libraryTarballSha256": "bfc82d9e55f5e619012c262db1a83e02d260c3a7082b2d169cb70949739b6e26",
-    "log": "/tmp/library-bulk-auth-consumer.log"
+    "log": "<tmp>/library-bulk-auth-consumer.log"
   },
   "removedAt": "2026-09-08T23:23:01.076509+00:00",
   "restoredSourceVerification": {
@@ -111,6 +111,6 @@
     "failed": 0,
     "skipped": 0,
     "durationMs": 407.568087,
-    "log": "/tmp/jskit-parked-migration-restored-tests.log"
+    "log": "<tmp>/jskit-parked-migration-restored-tests.log"
   }
 }

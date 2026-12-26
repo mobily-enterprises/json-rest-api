@@ -12,7 +12,7 @@ File fields need somewhere to put uploaded bytes and a URL to store in the recor
 - `new LocalStorage(options)`, used as a file field's `storage`.
 - Options (defaults): `directory` (`./uploads`, resolved to an absolute path), `fileBaseUrl` (`/uploads`), `nameStrategy` (`hash` 32 random hex chars, `timestamp` epoch plus random suffix, `original` sanitised original basename, or `custom`), `nameGenerator(file)` (required for `custom`; must return a non-empty basename without path segments), `preserveExtension` (true), `allowedExtensions` (lower-case whitelist such as `['.jpg']`), `maxFilenameLength` (255).
 - `upload(file)` takes `{ filename, mimetype, data }` or `{ filename, mimetype, filepath }`, creates the directory, writes exclusively (`wx`) and returns `${fileBaseUrl}/${filename}`. A `filepath` source is deleted after copying.
-- Extension: the lower-cased original extension when preserved, else a fixed MIME mapping (jpg, png, gif, webp, pdf, txt, json, mp4, mp3, zip) defaulting to `.bin`; either is rejected if not in `allowedExtensions`. The `original` strategy strips the original extension whatever its case.
+- Extension: the lower-cased original extension when preserved, but only a dot and 1 to 10 ASCII letters or digits (any other original extension is dropped, leaving no extension), else a fixed MIME mapping (jpg, png, gif, webp, pdf, txt, json, mp4, mp3, zip) defaulting to `.bin`; either is rejected if not in `allowedExtensions`. The `original` strategy strips the original extension whatever its case.
 - Collisions get `_1`, `_2`, ... suffixes; a race on exclusive open retries with a new unique name.
 - `delete(url)` removes `basename(url)` from the directory; a missing file is not an error.
 - Failures throw plain `Error`s: no data or filepath, disallowed extension, unknown strategy, invalid custom name, or any name that resolves outside the directory. A failed write removes only its own reserved file; if that cleanup also fails an `AggregateError` is thrown.
@@ -20,5 +20,5 @@ File fields need somewhere to put uploaded bytes and a URL to store in the recor
 ## Implementation map
 
 - `resolveStoragePath` is the single guard: it refuses separators, absolute and drive-letter paths, and anything whose relative path escapes `directory`.
-- `sanitizeFilename` strips `..`, slashes and non-word characters for the `original` strategy, falling back to `unnamed`.
+- `sanitizeFilename` strips `..` and slashes and replaces other characters, line breaks, tabs and every whitespace but the space with `_` for the `original` strategy, falling back to `unnamed`.
 - Truncation to `maxFilenameLength` shortens the basename and keeps the extension.

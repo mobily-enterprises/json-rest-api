@@ -645,7 +645,7 @@ reviews remain open.
 
 ### Full write response allocation
 
-The temporary public probe `/tmp/library-response-allocation-profile.mjs` uses
+The temporary public probe `<tmp>/library-response-allocation-profile.mjs` uses
 the shared ID fixture on Node 24.6.0 and SQLite 3.49.2, with a root group and
 100/1,000/5,000 included items. It performs a warm-up full PATCH, then samples
 heap after forced collection at `finishPatch` and `afterCommit`. At the latter
@@ -672,7 +672,7 @@ All twelve corrected observations pass. The initial canonical run failed a
 probe assertion that incorrectly expected numeric rather than textual ID order;
 the corrected assertion compares names by resource identity, without imposing
 an order irrelevant to this measurement. Corrected logs are
-`/tmp/library-response-allocation-profile-{knex,anyapi}.log`, with initial logs
+`<tmp>/library-response-allocation-profile-{knex,anyapi}.log`, with initial logs
 retained separately. The [allocation reconciliation](#allocation-reconciliation)
 now classifies these required input/result costs. These SQLite samples do not
 claim peak or native-driver memory coverage.
@@ -687,7 +687,7 @@ N=1,000/5,000/10,000 it observes 501,500/12,507,500/50,015,000 reads. This is
 quadratic lookup work despite a linear-size result. The Node 24 instrumented
 times are 168.923/2,757.246/10,716.860ms under concurrent verification; accessor
 instrumentation and scheduling mean these are not ordinary request latencies.
-The probe is `/tmp/library-linkage-memory-plain-scan-probe.json`.
+The probe is `<tmp>/library-linkage-memory-plain-scan-probe.json`.
 
 The converter now builds one nested `Map` by resource type and ID, shared by
 all primary and included records in that conversion. It keeps the first record
@@ -793,7 +793,7 @@ rows (A8-07; corrected).** A public JSON:API GET for one parent with 1,001
 canonical links previously loaded all 1,001 physical link rows at once, despite
 the existing 100-parent batch limit. The original Node 24 SQLite probe records
 seven query bindings and 1,001 returned rows in
-`/tmp/library-pivot-reads-link-prefetch-probe.log`.
+`<tmp>/library-pivot-reads-link-prefetch-probe.log`.
 
 `fetchLinksForParents` now pages each parent batch by physical link ID, selecting
 at most 101 rows at a time. The extra physical ID is used only to advance the
@@ -849,8 +849,8 @@ The public canonical GET with `queryParams: { fields: { items: 'name' } }`
 previously returned only the requested name and an empty relationship object,
 yet performed ten parent-link read pages and materialized all 1,001 links.
 The same probe now performs **zero parent-link reads**, retaining that response.
-`/tmp/library-link-prefetch-sparse-probe.mjs` and its `.log` record the preceding
-behavior; `/tmp/library-sparse-hydration-final-probe.mjs` and its `.log` record
+`<tmp>/library-link-prefetch-sparse-probe.mjs` and its `.log` record the preceding
+behavior; `<tmp>/library-sparse-hydration-final-probe.mjs` and its `.log` record
 the corrected result. A separate regression seeds 1,001 additional reverse
 children and verifies that neither storage mode fetches those omitted children.
 
@@ -886,8 +886,8 @@ and `include=groups` with the default 20-resource limit previously read all
 1,001 preliminary links in ten pages and then loaded complete include mappings.
 It now performs **zero preliminary linkage reads and loads 20 mapping rows**,
 returning the same 20 links and 20 included resources. Before/after probes are
-`/tmp/library-sparse-hydration-limited-include-probe.mjs` and
-`/tmp/library-limited-includes-final-probe.mjs`, with their `.log` files.
+`<tmp>/library-sparse-hydration-limited-include-probe.mjs` and
+`<tmp>/library-limited-includes-final-probe.mjs`, with their `.log` files.
 
 Both backends skip preliminary hydration for relationships handled by the
 explicit include tree. Canonical nested traversal passes the current child tree,
@@ -935,8 +935,8 @@ SQL `bigint` requests `9223372036854775806` and receives resource ID
 linkage. Both the preceding source snapshot and the current implementation
 reproduce the same outputs. The new mapping helper's exact-key regression does
 not establish correctness of the earlier public record-read stage. Evidence:
-`/tmp/library-limited-includes-bigint-before-probe.mjs` and
-`/tmp/library-limited-includes-bigint-probe.mjs`, with their `.log` files.
+`<tmp>/library-limited-includes-bigint-before-probe.mjs` and
+`<tmp>/library-limited-includes-bigint-probe.mjs`, with their `.log` files.
 The subsequent native probe uses matching bigint primary/reference columns:
 SQLite and MySQL reproduce the rounded GET ID and empty included linkage;
 PostgreSQL preserves both exact adjacent IDs. The PostgreSQL snapshot probe
@@ -945,8 +945,8 @@ against bigint primary keys and hit a PostgreSQL type-comparison error; the
 matching-column probe removes that fixture ambiguity. These scripts report
 observations, so their successful process exits are not passing correctness
 assertions. They force ordinary storage in both runner invocations.
-Evidence: `/tmp/library-limited-includes-bigint-matched-native.log` and
-`/tmp/library-limited-includes-bigint-matched-before-pg.log`, with their matching
+Evidence: `<tmp>/library-limited-includes-bigint-matched-native.log` and
+`<tmp>/library-limited-includes-bigint-matched-before-pg.log`, with their matching
 probe scripts.
 
 The correction uses the existing database-value normalizer module for one
@@ -1044,7 +1044,7 @@ pre-existing).** A successful request with an explicit supported include must
 retain an `included` array even when there are no included resources.
 [JSON:API inclusion requirements](https://jsonapi.org/format/#fetching-includes).
 
-The public probe `/tmp/library-empty-included-probe.mjs` reproduced the omission
+The public probe `<tmp>/library-empty-included-probe.mjs` reproduced the omission
 for GET/query with an empty relationship, an empty primary query and an empty
 related collection. Both modes match the preceding snapshot. The response
 builders now retain an empty included array for a supplied include, including
@@ -1133,8 +1133,8 @@ The full gate and 871 passing selected native checks are recorded in the
 including corrections to PostgreSQL observation and MySQL keep-list assertions.
 This entry does not close A8-07's remaining allocation reconciliation.
 
-Probe source: `/tmp/library-reverse-membership-probe.mjs`; logs:
-`/tmp/library-reverse-membership-probe-{before,after}-{knex,anyapi}.log`.
+Probe source: `<tmp>/library-reverse-membership-probe.mjs`; logs:
+`<tmp>/library-reverse-membership-probe-{before,after}-{knex,anyapi}.log`.
 The [migration guide](../GUIDE/MIGRATING_API_V2.md#review-relationship-writes)
 describes database identity equality, bounded reads and child hook ordering.
 
@@ -1198,8 +1198,8 @@ The full Node 24 gate passes, and the selected native matrix passes 1,554/1,554
 checks. All eight reports match their 44 counters and tightened ceilings across
 the three databases. See [exact results and scope](verification-progress.md#2026-09-10-canonical-linkage-visibility).
 
-Probe source: `/tmp/library-link-visibility-probe.mjs`; logs:
-`/tmp/library-link-visibility-probe-{before,after}.log`. The
+Probe source: `<tmp>/library-link-visibility-probe.mjs`; logs:
+`<tmp>/library-link-visibility-probe-{before,after}.log`. The
 [migration guide](../GUIDE/MIGRATING_API_V2.md) describes filter-hook timing.
 
 ### Canonical attachment duplicate rows
@@ -1218,8 +1218,8 @@ query**, in unpaired, forward and inverse directions. All 705 stored edges remai
 unchanged. This confirms avoidable allocation without claiming a failed write
 or changing the duplicate-edge preservation contract.
 
-Probe: `/tmp/library-duplicate-link-write-probe.mjs`; output:
-`/tmp/library-duplicate-link-write-probe.log`. That initial reproduction used the
+Probe: `<tmp>/library-duplicate-link-write-probe.mjs`; output:
+`<tmp>/library-duplicate-link-write-probe.log`. That initial reproduction used the
 verified A8-F23 source.
 
 The existing attachment loop now reads native physical IDs in pages of at most
@@ -1266,8 +1266,8 @@ pages, cross requested-ID batches, preserve payloads/inverse markers and inject 
 page failure after 100 successful inserts: owned rollback restores the original
 edges, while borrowed changes remain pending until caller rollback.
 
-Probe: `/tmp/library-link-attachment-probe.mjs`; logs:
-`/tmp/library-link-attachment-probe-{before,after}.log`. The full Node 24 gate
+Probe: `<tmp>/library-link-attachment-probe.mjs`; logs:
+`<tmp>/library-link-attachment-probe-{before,after}.log`. The full Node 24 gate
 passes, and the selected native jobs total **787/787**, without skips/failures.
 All eight relevant 44-workload reports match the preceding counters and ceilings.
 The final [evidence and source reconciliation](verification-progress.md#2026-09-10-canonical-attachment-allocation)
@@ -1428,10 +1428,10 @@ retain references to existing definitions and have resource/schema lifetime;
 records, request context and authorization results are not retained in them.
 
 The temporary before/after loaders were never shipped. Artifacts:
-`/tmp/library-output-metadata-benchmark.mjs`,
-`/tmp/library-output-metadata-benchmark.log`,
-`/tmp/library-output-metadata-instrumented.log`, and
-`/tmp/library-output-metadata-init-benchmark{.mjs,.log}`.
+`<tmp>/library-output-metadata-benchmark.mjs`,
+`<tmp>/library-output-metadata-benchmark.log`,
+`<tmp>/library-output-metadata-instrumented.log`, and
+`<tmp>/library-output-metadata-init-benchmark{.mjs,.log}`.
 These measurements concern metadata assembly only; SQL budgets, full application
 throughput and whole-response peak memory remain separate evidence.
 
@@ -1451,7 +1451,7 @@ enumerations**. The converter still scans polymorphic relationship definitions;
 this does not eliminate every metadata traversal. These helper measurements do
 not estimate database or public API throughput. No new initialization timing is
 claimed for this follow-up: the compiler returns a set it already computed.
-Artifacts are `/tmp/library-foreign-key-index-benchmark.mjs`, its `-loader.mjs`
+Artifacts are `<tmp>/library-foreign-key-index-benchmark.mjs`, its `-loader.mjs`
 and `.log`; the loader is experimental and is not shipped.
 
 ## Compiled relationship lookup
@@ -1470,7 +1470,7 @@ uninstrumented medians **8.576751ms before / 0.152860ms after**. This was run af
 other test jobs completed; it supersedes the timing samples collected during the
 full gate. These are isolated helper timings, not database or API throughput.
 Initialization creates no additional retained metadata.
-Artifacts: `/tmp/library-relationship-index-benchmark.mjs` and `.log`.
+Artifacts: `<tmp>/library-relationship-index-benchmark.mjs` and `.log`.
 
 ## Sparse computed selection
 
@@ -1479,7 +1479,7 @@ request containing one existing and one missing name against 200 compiled
 definitions. Before direct lookup, the helper enumerates the map once and reads
 200 definitions; after direct lookup, it performs no map enumeration and reads
 one definition. Output is identical. The old-source run fails only the work
-assertion (`/tmp/library-computed-selection-before.log`).
+assertion (`<tmp>/library-computed-selection-before.log`).
 
 This removes an all-definitions scan and intermediate visible-name array from
 sparse selection. Default selection still scans the map. No initialization or
@@ -1549,10 +1549,10 @@ performance optimization or an assertion that these paths cannot improve later.
 Elapsed time and heap deltas are recorded by the script, but competing local
 work, garbage collection, warm caches and fixture size make them descriptive,
 not before/after performance claims. Logs:
-`/tmp/jra-write-lifecycles-knex-20260912.log`,
-`/tmp/jra-write-lifecycles-anyapi-20260912.log`,
-`/tmp/jra-write-lifecycles-pg-20260912.log`, and
-`/tmp/jra-write-lifecycles-mysql-20260912.log`.
+`<tmp>/jra-write-lifecycles-knex-20260912.log`,
+`<tmp>/jra-write-lifecycles-anyapi-20260912.log`,
+`<tmp>/jra-write-lifecycles-pg-20260912.log`, and
+`<tmp>/jra-write-lifecycles-mysql-20260912.log`.
 
 ## Bounded diagnostic formatting cost (2026-09-12)
 
@@ -1582,7 +1582,7 @@ additional level-enablement protocol or implicit no-op detection is not needed
 to close diagnostic correctness. This measurement makes the cost visible and
 provides a repeatable baseline for a future demonstrated logging bottleneck.
 No new caching, global state or formatter bypass is introduced.
-Log: `/tmp/jra-diagnostics-measurement-20260912.log`.
+Log: `<tmp>/jra-diagnostics-measurement-20260912.log`.
 
 ## Final cost comparison against A0 (2026-09-13; C2-03)
 
@@ -1592,9 +1592,9 @@ The strongest findings are lower sparse/related-query counts, a smaller publicat
 
 ### Identity and comparability
 
-- **A0:** `51302ce`, json-rest-api 1.0.29, Node **22.16.0**, SQLite 3.49.2. Source: `old/docs/development/library-improvement-baseline.md:14,218–250`; original pack metadata: `/tmp/library-baseline-package.json`.
-- **Accepted library:** immutable `f97dc859321aee41915f3b0e256a861c382bc1b3`, json-rest-api 2.0.0. Latest completed library query-budget execution: Node **24.6.0**, SQLite, `/tmp/jra-post-deslop-verify-20260912.log:22` (ordinary) and `:557` (canonical). All 103 entries in `/tmp/jra-post-deslop-source-snapshot-20260912.json` were read and checked against f97; all match. Current runtime, declarations, manifest and measurement-script changes relative to f97 are empty.
-- **Actual accounts comparison:** published library **1.0.28**, not A0's 1.0.29, versus f97 v2; both on **Node 26.5.0 / MySQL 8.0.46**, using the corresponding JSKIT package graphs. `/tmp/jskit-v2-rollout-42tSXQ/performance/provenance.json` confirms the candidate's 131 runtime/declaration/manifest files match f97, with no issues. This measures the coordinated consumer migration, not an isolated library swap.
+- **A0:** `51302ce`, json-rest-api 1.0.29, Node **22.16.0**, SQLite 3.49.2. Source: `old/docs/development/library-improvement-baseline.md:14,218–250`; original pack metadata: `<tmp>/library-baseline-package.json`.
+- **Accepted library:** immutable `f97dc859321aee41915f3b0e256a861c382bc1b3`, json-rest-api 2.0.0. Latest completed library query-budget execution: Node **24.6.0**, SQLite, `<tmp>/jra-post-deslop-verify-20260912.log:22` (ordinary) and `:557` (canonical). All 103 entries in `<tmp>/jra-post-deslop-source-snapshot-20260912.json` were read and checked against f97; all match. Current runtime, declarations, manifest and measurement-script changes relative to f97 are empty.
+- **Actual accounts comparison:** published library **1.0.28**, not A0's 1.0.29, versus f97 v2; both on **Node 26.5.0 / MySQL 8.0.46**, using the corresponding JSKIT package graphs. `<tmp>/jskit-v2-rollout-42tSXQ/performance/provenance.json` confirms the candidate's 131 runtime/declaration/manifest files match f97, with no issues. This measures the coordinated consumer migration, not an isolated library swap.
 
 ### SQL work and recorded latency
 
@@ -1634,12 +1634,12 @@ The retained compiler-only experiments quantify specific implementation decision
 
 | Isolated change, 101 fields | Before median | After median | Source |
 | --- | ---: | ---: | --- |
-| Add compiled output-definition indexes | 4.504 ms | 4.507 ms | `/tmp/library-output-metadata-init-benchmark.log:4–5`; `old/docs/development/query-measurements.md:1397` |
-| Copy three enrichment-original maps | 1.324 ms | 1.884 ms | `/tmp/library-enrichment-copy-benchmark.log:4–5`; `old/docs/development/compiled-resources.md:752` |
+| Add compiled output-definition indexes | 4.504 ms | 4.507 ms | `<tmp>/library-output-metadata-init-benchmark.log:4–5`; `old/docs/development/query-measurements.md:1397` |
+| Copy three enrichment-original maps | 1.324 ms | 1.884 ms | `<tmp>/library-enrichment-copy-benchmark.log:4–5`; `old/docs/development/compiled-resources.md:752` |
 
-Each used seven alternating batches of 100 warmed compilations. These are historical local before/after experiments, **not measurements rerun on exact f97** and not mutually comparable baselines. The second explicitly records an approximately 0.560 ms initialization cost for ownership correctness. The matching output-normalization experiment recorded 5,000-record JSON:API normalization **21.630 → 1.412 ms**, plain records **28.036 → 1.834 ms**; it measured normalization only, not an endpoint or SQL workload (`/tmp/library-output-metadata-benchmark.log:4–5`).
+Each used seven alternating batches of 100 warmed compilations. These are historical local before/after experiments, **not measurements rerun on exact f97** and not mutually comparable baselines. The second explicitly records an approximately 0.560 ms initialization cost for ownership correctness. The matching output-normalization experiment recorded 5,000-record JSON:API normalization **21.630 → 1.412 ms**, plain records **28.036 → 1.834 ms**; it measured normalization only, not an endpoint or SQL workload (`<tmp>/library-output-metadata-benchmark.log:4–5`).
 
-The latest actual accounts measurement is more representative of the selected consumer. Source: `/tmp/jskit-v2-rollout-42tSXQ/performance/comparison.json:10,47`, with raw samples in `baseline-result.json` / `candidate-result.json` and the exact script in `account-workload.mjs`.
+The latest actual accounts measurement is more representative of the selected consumer. Source: `<tmp>/jskit-v2-rollout-42tSXQ/performance/comparison.json:10,47`, with raw samples in `baseline-result.json` / `candidate-result.json` and the exact script in `account-workload.mjs`.
 
 | Accounts metric | Published v1.0.28 graph | Candidate v2/f97 graph |
 | --- | ---: | ---: |
@@ -1658,7 +1658,7 @@ Candidate observed startup and median request times are higher, while PATCH p95 
 
 ### Package contents and size
 
-The existing npm cache artifact was read using the installed candidate's recorded SHA-512 integrity, verified, and inspected without extracting or repacking. **All 173 file bytes match f97**, including documentation. Its SHA-1 equals the final pre-commit pack log: `7de97a9f055111af4c797dd3ca2c9becbcce2421`. Read-only artifact results are saved in `/tmp/jskit-v2-rollout-42tSXQ/library-f97-package-size-evidence.json`; original acceptance logs are `/tmp/jra-post-deslop-verify-20260912.log:13` and `/tmp/jra-post-deslop-packaged-guide-20260912.log:9`.
+The existing npm cache artifact was read using the installed candidate's recorded SHA-512 integrity, verified, and inspected without extracting or repacking. **All 173 file bytes match f97**, including documentation. Its SHA-1 equals the final pre-commit pack log: `7de97a9f055111af4c797dd3ca2c9becbcce2421`. Read-only artifact results are saved in `<tmp>/jskit-v2-rollout-42tSXQ/library-f97-package-size-evidence.json`; original acceptance logs are `<tmp>/jra-post-deslop-verify-20260912.log:13` and `<tmp>/jra-post-deslop-packaged-guide-20260912.log:9`.
 
 | Artifact metric | A0 | Exact f97 | Reduction |
 | --- | ---: | ---: | ---: |

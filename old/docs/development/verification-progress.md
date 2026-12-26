@@ -63,7 +63,7 @@ Node 24.6.0 verification:
 **Total for this split: 1,987 focused runtime tests passed, zero failures or
 skips.** Source hashes were unchanged after the final review.
 
-Local temporary evidence uses `/tmp/module-split-*.log`. Initial native attempts
+Local temporary evidence uses `<tmp>/module-split-*.log`. Initial native attempts
 could not start with the default server paths; the existing extracted PostgreSQL
 16/MySQL 8 binaries were then selected explicitly. No system services or consumer
 databases were changed. The complete 12,989-pass gate below predates this module
@@ -81,7 +81,7 @@ Type checking, packed public types/content, both query budgets, repository lint
 and the docs build also passed. The package check reported 155 files, 421,930
 packed bytes, 233 local documentation links, 27 runtime exports and 10 negative
 checks; SHA-1 `fa850b0e8d52fe792161675403a4141ca966375f`.
-Log: `/tmp/json-rest-api-explicit-search-verify.log`. Runtime, test, type, script
+Log: `<tmp>/json-rest-api-explicit-search-verify.log`. Runtime, test, type, script
 and manifest hashes were unchanged during verification. Native database/Redis
 checks and consumer workflows were not rerun by this cleanup gate.
 
@@ -130,7 +130,7 @@ Focused verification on Node 24.6.0: **1,089 tests passed per storage adapter
 lifecycle order, HTTP preconditions, versioned relationships, relationship
 contracts and response formats. Type checking and scoped lint passed. A module
 namespace comparison verified all 27 public export names and values. Local logs:
-`/tmp/json-rest-api-structural-{knex,anyapi,types,lint}.log`.
+`<tmp>/json-rest-api-structural-{knex,anyapi,types,lint}.log`.
 
 ## 2026-09-11: Cleanup and readability passes
 
@@ -142,7 +142,7 @@ replacement, plain include, computed selection, query-field runtime, projection
 diagnostic and linkage projection suites passed **144 tests per storage adapter
 (288 total), with no failures or skips**. Type checking, ESLint on the three changed
 runtime files, and `git diff --check` passed. Local temporary logs are
-`/tmp/json-rest-api-deslop-fourth-{knex,anyapi,types,lint}.log`.
+`<tmp>/json-rest-api-deslop-fourth-{knex,anyapi,types,lint}.log`.
 The comprehensive gate remains deferred; no consumer files were changed.
 
 The first two passes removed unused injected dependencies and internal constants,
@@ -167,10 +167,10 @@ Node 24.6.0 verification of the third pass:
   or skips**.
 - `npm run typecheck`, ESLint on the five files changed in this pass, and
   `git diff --check` passed.
-- Logs: `/tmp/json-rest-api-deslop-third-knex.log`,
-  `/tmp/json-rest-api-deslop-third-anyapi.log`,
-  `/tmp/json-rest-api-deslop-third-types.log`, and
-  `/tmp/json-rest-api-deslop-third-lint.log` (local, temporary evidence).
+- Logs: `<tmp>/json-rest-api-deslop-third-knex.log`,
+  `<tmp>/json-rest-api-deslop-third-anyapi.log`,
+  `<tmp>/json-rest-api-deslop-third-types.log`, and
+  `<tmp>/json-rest-api-deslop-third-lint.log` (local, temporary evidence).
 
 Two comprehensive verification attempts were stopped at the maintainer's request
 for another cleanup pass. Neither is recorded as a completed cleanup gate. The
@@ -187,7 +187,7 @@ item. Dynamic-call and packed migration-example acceptance are recorded in the
 local migration audit. No consumer, seed or upstream dependency was changed.
 
 The accumulated Node 24 `npm run verify` checkpoint completed successfully
-(`/tmp/library-registration-selection-checkpoint.log`, session 33347, exit 0):
+(`<tmp>/library-registration-selection-checkpoint.log`, session 33347, exit 0):
 
 | Invocation | Passed | Failed | Skipped |
 | --- | --- | --- | --- |
@@ -209,7 +209,7 @@ Expected missing-audit-table diagnostics exercise rollback assertions.
 This run covers the accumulated changes through the iterative dependency sort.
 Native SQL and Redis evidence remains separately scoped; no new native/Redis
 matrix or consumer verification is claimed. Final pause-record Markdown changes
-pass the separate documentation build (`/tmp/library-part-b-pause-docs.log`,
+pass the separate documentation build (`<tmp>/library-part-b-pause-docs.log`,
 session 27416, exit 0). Diff whitespace checks and the 214-item recount pass.
 
 Work stops here before the requested broad cleanup and commit/push. Twelve open
@@ -233,11 +233,11 @@ and iterator-next failure tests pass against both the old recursive body
 (loaded by a temporary probe) and the final implementation. Node 24 dependency,
 getter and setter suites pass **91 ordinary + 87 canonical = 178 executions**;
 the final five direct tests pass. Type checking and focused lint pass.
-Logs: `/tmp/library-dependency-depth-before.log`,
-`/tmp/library-dependency-depth-{knex,anyapi}.log`,
-`/tmp/library-dependency-depth-original-semantics.log`,
-`/tmp/library-dependency-depth-final.log`, `/tmp/library-dependency-depth-types.log`,
-`/tmp/library-dependency-depth-lint-final.log`.
+Logs: `<tmp>/library-dependency-depth-before.log`,
+`<tmp>/library-dependency-depth-{knex,anyapi}.log`,
+`<tmp>/library-dependency-depth-original-semantics.log`,
+`<tmp>/library-dependency-depth-final.log`, `<tmp>/library-dependency-depth-types.log`,
+`<tmp>/library-dependency-depth-lint-final.log`.
 
 This is an in-memory graph-depth guarantee, not a database-column limit change.
 The measurement reference records that distinction. A5/A8/A9 remain open.
@@ -258,11 +258,11 @@ The additional direct case checks duplicate roots, shared dependencies and both
 invalid-graph errors. Node 24 dependency/getter/setter suites pass
 **88 ordinary + 87 canonical = 175 executions**. The final two direct tests also pass and
 print the 400-read observation. Type checking and focused lint pass.
-Logs: `/tmp/library-dependency-membership-before.log`,
-`/tmp/library-dependency-membership-{knex,anyapi}.log`,
-`/tmp/library-dependency-membership-final.log`,
-`/tmp/library-dependency-membership-types.log`,
-`/tmp/library-dependency-membership-lint.log`.
+Logs: `<tmp>/library-dependency-membership-before.log`,
+`<tmp>/library-dependency-membership-{knex,anyapi}.log`,
+`<tmp>/library-dependency-membership-final.log`,
+`<tmp>/library-dependency-membership-types.log`,
+`<tmp>/library-dependency-membership-lint.log`.
 
 The measurement reference distinguishes reduced compilation metadata work from
 SQL, timing or throughput claims. Long repetitive sort commentary was replaced
@@ -270,8 +270,8 @@ by the fixed-graph/order contract and generic signature; the schema-helper
 implementation file remains unchecked. A5/A8's broader acceptance remains open.
 No full/native or package gate was repeated, and no consumer files changed.
 Final focused lint, documentation and whitespace checks pass
-(`/tmp/library-dependency-membership-lint-final.log`,
-`/tmp/library-dependency-membership-docs.log`).
+(`<tmp>/library-dependency-membership-lint-final.log`,
+`<tmp>/library-dependency-membership-docs.log`).
 
 ## 2026-09-11: Explicit SQL aliases preserve translated expressions
 
@@ -294,12 +294,12 @@ passes nine tests: raw/mapped alias SQL and binding preservation for SQLite,
 PostgreSQL and MySQL Knex clients, two ambiguous-map rejections, and existing
 wildcard/string-alias behavior. Those dialect checks compile SQL without a
 connection; they are not claimed as native database execution.
-Logs: `/tmp/library-select-alias-before.log`, `/tmp/library-select-alias-types.log`,
-`/tmp/library-select-alias-{knex,anyapi}.log`, `/tmp/library-select-alias-final.log`.
+Logs: `<tmp>/library-select-alias-before.log`, `<tmp>/library-select-alias-types.log`,
+`<tmp>/library-select-alias-{knex,anyapi}.log`, `<tmp>/library-select-alias-final.log`.
 The broad A9/query audit remains open. No comprehensive or native suite was run;
 the last packed checkpoint predates this fix. Consumer repositories are unchanged.
 Focused lint, documentation and whitespace checks pass
-(`/tmp/library-select-alias-lint-final.log`, `/tmp/library-select-alias-docs.log`).
+(`<tmp>/library-select-alias-lint-final.log`, `<tmp>/library-select-alias-docs.log`).
 
 ## 2026-09-11: Query selection implementation under strict checking
 
@@ -314,14 +314,14 @@ Knex test verifies unchanged builder identity, wildcard fallback, string alias
 translation, raw expressions, mapped expressions and bindings, with no SQL
 execution. The adjacent projection/computed checks also pass: **five focused
 runtime tests total**. Node 24 type checking and focused lint pass.
-Logs: `/tmp/library-query-selection-types-final.log`,
-`/tmp/library-query-selection-runtime.log`, `/tmp/library-query-selection-lint.log`.
+Logs: `<tmp>/library-query-selection-types-final.log`,
+`<tmp>/library-query-selection-runtime.log`, `<tmp>/library-query-selection-lint.log`.
 
 This extends the checked field-selection boundary; it does not claim every
 query helper or possible translator/alias combination is verified. A9 remains
 open. No comprehensive/native suite or package rerun was needed for this
 implementation opt-in; the last packed checkpoint predates these annotations.
-Documentation and whitespace checks pass (`/tmp/library-query-selection-docs.log`).
+Documentation and whitespace checks pass (`<tmp>/library-query-selection-docs.log`).
 
 ## 2026-09-11: Field selection bodies under strict checking
 
@@ -349,16 +349,16 @@ unexecuted-query invariants. No SQL execution or transaction ownership changed.
 Node 24 type checking and focused lint pass. Fieldsets, dependencies, linkage
 projections and direct selection tests pass **171 ordinary + 168 canonical =
 339 executions**, including the existing zero-enumeration/one-definition sparse
-selection counter. Logs: `/tmp/library-field-selection-types-final.log`,
-`/tmp/library-field-selection-lint.log`,
-`/tmp/library-field-selection-{knex,anyapi}.log`.
+selection counter. Logs: `<tmp>/library-field-selection-types-final.log`,
+`<tmp>/library-field-selection-lint.log`,
+`<tmp>/library-field-selection-{knex,anyapi}.log`.
 Packed public types/content pass: **155 files, 437,314 packed bytes, 232 local
 documentation links, 27 runtime exports and 10 negative checks**;
 SHA1 `0aaf2a35ca17fa279e61829e35b99f6a3dbd73fc`
-(`/tmp/library-field-selection-package.log`). The wider A9 and A10 items remain
+(`<tmp>/library-field-selection-package.log`). The wider A9 and A10 items remain
 open; no full/native suite or consumer migration was run for this batch.
 The documentation build and whitespace check pass
-(`/tmp/library-field-selection-docs.log`).
+(`<tmp>/library-field-selection-docs.log`).
 
 ## 2026-09-11: Projection helpers under strict checking
 
@@ -386,16 +386,16 @@ for unchecked async callers remains; no async execution guarantee is invented.
 
 Node 24 type checking and focused lint pass. Projection runtime/linkage/diagnostic
 checks pass **12 ordinary + 11 canonical = 23 executions**. Logs:
-`/tmp/library-projection-types-final.log`, `/tmp/library-projection-lint.log`,
-`/tmp/library-projection-runtime-{knex,anyapi}.log`.
+`<tmp>/library-projection-types-final.log`, `<tmp>/library-projection-lint.log`,
+`<tmp>/library-projection-runtime-{knex,anyapi}.log`.
 The packed-package check passes: **154 files, 437,956 packed bytes, 232 local
 documentation links, 27 exports and 10 negative public-type checks**;
 SHA1 `063011613cbc423306e20f7cd0a7179ff0aae9f1`
-(`/tmp/library-projection-package.log`). This artifact includes the accumulated
+(`<tmp>/library-projection-package.log`). This artifact includes the accumulated
 relationship declaration checks. A9's remaining bodies and consumer acceptance
 stay open; no full/native suite or consumer migration was run for this batch.
 Documentation build and whitespace checks pass
-(`/tmp/library-projection-docs.log`).
+(`<tmp>/library-projection-docs.log`).
 
 ## 2026-09-11: Relationship hardening retains the inspection-only hook contract
 
@@ -415,12 +415,12 @@ mapping and forward-pivot checks remain on authored configuration; defensive
 rejection probes remain on both paths. No runtime validator was removed.
 
 The ten changed Node 24 mapping cases pass in each storage mode:
-`/tmp/library-inspection-contract-{knex,anyapi}.log`. This review corrects an
+`<tmp>/library-inspection-contract-{knex,anyapi}.log`. This review corrects an
 unintended API implication rather than enlarging the selected hook contract.
 Consumer reconciliation and the rest of A5-10 remain open.
 Focused lint, documentation build and whitespace checks pass
-(`/tmp/library-inspection-contract-lint.log`,
-`/tmp/library-inspection-contract-docs.log`).
+(`<tmp>/library-inspection-contract-lint.log`,
+`<tmp>/library-inspection-contract-docs.log`).
 
 ## 2026-09-11: Reverse relationship requirements share the enrichment boundary
 
@@ -437,13 +437,13 @@ backing key. All seven failed with missing expected rejection before the fix.
 Node 24 namespace, schema-enrichment and stored-relationship suites pass
 **170 ordinary + 196 canonical = 366 tests**; the many-to-many search suite
 adds four passing tests per mode. Type checking passes. Logs:
-`/tmp/library-reverse-shape-before.log`,
-`/tmp/library-reverse-shape-{knex,anyapi}.log`,
-`/tmp/library-reverse-shape-many-{knex,anyapi}.log`,
-`/tmp/library-reverse-shape-types.log`.
+`<tmp>/library-reverse-shape-before.log`,
+`<tmp>/library-reverse-shape-{knex,anyapi}.log`,
+`<tmp>/library-reverse-shape-many-{knex,anyapi}.log`,
+`<tmp>/library-reverse-shape-types.log`.
 Focused lint passes after removing blank lines left by moving the dispatch;
-documentation and whitespace checks pass (`/tmp/library-reverse-shape-lint.log`,
-`/tmp/library-reverse-shape-docs.log`).
+documentation and whitespace checks pass (`<tmp>/library-reverse-shape-lint.log`,
+`<tmp>/library-reverse-shape-docs.log`).
 
 The audit found legitimate manyToMany declarations without explicit `target`
 in existing fixtures, so no new target requirement was added. The migration
@@ -466,12 +466,12 @@ missing/array discriminator and identifier names. Node 24 namespace,
 schema-enrichment and stored-relationship checks pass **163 ordinary + 189
 canonical = 352 tests**. Existing polymorphic suites additionally pass nine
 tests in each storage invocation. Type checking and focused lint pass.
-Logs: `/tmp/library-poly-shape-before.log`,
-`/tmp/library-poly-shape-{knex,anyapi}.log`,
-`/tmp/library-poly-shape-relationships-{knex,anyapi}.log`,
-`/tmp/library-poly-shape-types.log`, `/tmp/library-poly-shape-lint.log`.
+Logs: `<tmp>/library-poly-shape-before.log`,
+`<tmp>/library-poly-shape-{knex,anyapi}.log`,
+`<tmp>/library-poly-shape-relationships-{knex,anyapi}.log`,
+`<tmp>/library-poly-shape-types.log`, `<tmp>/library-poly-shape-lint.log`.
 The documentation build and whitespace check pass
-(`/tmp/library-poly-shape-docs.log`).
+(`<tmp>/library-poly-shape-docs.log`).
 
 The migration guide distinguishes shape checks from registered-target and
 backing-column validation. A5-10 remains open for the full configuration and
@@ -492,12 +492,12 @@ array belongs-to targets (authored/enriched), plus enriched hasMany/hasOne
 foreign keys and both manyToMany backing keys. Node 24 namespace,
 schema-enrichment and stored-relationship suites now pass **155 ordinary + 181
 canonical = 336 tests**. Type checking passes. Evidence:
-`/tmp/library-backing-names-before.log`,
-`/tmp/library-backing-names-{knex,anyapi}.log`,
-`/tmp/library-backing-names-types.log`.
+`<tmp>/library-backing-names-before.log`,
+`<tmp>/library-backing-names-{knex,anyapi}.log`,
+`<tmp>/library-backing-names-types.log`.
 Focused lint passes after correcting test formatting, and the documentation
-build and whitespace check pass (`/tmp/library-backing-names-lint.log`,
-`/tmp/library-backing-names-docs.log`).
+build and whitespace check pass (`<tmp>/library-backing-names-lint.log`,
+`<tmp>/library-backing-names-docs.log`).
 
 The migration guide gives the string forms. A5-10 remains open for wider
 configuration and actual late-customization acceptance. These name-type checks
@@ -522,12 +522,12 @@ and checks its published mapping, including a not-yet-registered pivot name.
 Node 24 namespace, relationship-metadata and schema-enrichment suites pass
 **149 ordinary + 175 canonical = 324 tests**. After adding positive string
 assertions, the ten changed cases pass again in each mode. Logs:
-`/tmp/library-mapping-names-before.log`,
-`/tmp/library-mapping-names-{knex,anyapi}.log`,
-`/tmp/library-mapping-names-final-{knex,anyapi}.log`.
-Type checking passes (`/tmp/library-mapping-names-types.log`).
+`<tmp>/library-mapping-names-before.log`,
+`<tmp>/library-mapping-names-{knex,anyapi}.log`,
+`<tmp>/library-mapping-names-final-{knex,anyapi}.log`.
+Type checking passes (`<tmp>/library-mapping-names-types.log`).
 Lint, documentation build and whitespace checks pass as well
-(`/tmp/library-mapping-names-lint.log`, `/tmp/library-mapping-names-docs.log`).
+(`<tmp>/library-mapping-names-lint.log`, `<tmp>/library-mapping-names-docs.log`).
 The migration guide records the array-to-string corrections and explicitly
 preserves forward references. A5-10 remains open: this does not establish
 complete relationship shape or target-field validation. No consumer files,
@@ -549,12 +549,12 @@ They now pass in both storage modes. The migration guide gives the concrete
 Node 24 acceptance: namespace and stored-relationship suites pass 100 ordinary
 and 107 canonical tests; schema-enrichment and relationship-helper suites pass
 43 ordinary and 62 canonical tests, **312 passing tests total**. Type checking
-and lint pass. Logs: `/tmp/library-alias-before.log`,
-`/tmp/library-alias-{knex,anyapi}.log`,
-`/tmp/library-alias-enrichment-{knex,anyapi}.log`,
-`/tmp/library-alias-types.log`, `/tmp/library-alias-lint.log`.
+and lint pass. Logs: `<tmp>/library-alias-before.log`,
+`<tmp>/library-alias-{knex,anyapi}.log`,
+`<tmp>/library-alias-enrichment-{knex,anyapi}.log`,
+`<tmp>/library-alias-types.log`, `<tmp>/library-alias-lint.log`.
 The documentation build and whitespace check also pass
-(`/tmp/library-alias-docs.log`).
+(`<tmp>/library-alias-docs.log`).
 
 This is bounded progress under A5-10, not completion of all relationship shape,
 forward-reference or consumer customization validation. No full suite, native
@@ -576,10 +576,10 @@ an input getter trap and prove rejection occurs without examining caller data.
 
 Node 24 verification:
 
-- Strict types: exit 0 (`/tmp/library-default-storage-types.log`).
+- Strict types: exit 0 (`<tmp>/library-default-storage-types.log`).
 - Targeted placeholder tests: **8/8**, zero failures/skips, exit 0
-  (`/tmp/library-default-storage-runtime.log`).
-- Scoped lint: exit 0 (`/tmp/library-default-storage-lint.log`).
+  (`<tmp>/library-default-storage-runtime.log`).
+- Scoped lint: exit 0 (`<tmp>/library-default-storage-lint.log`).
 
 No database matrix is claimed: these are unconditional missing-backend failures,
 not installed storage behavior. Earlier package/full gates predate the parameter
@@ -606,17 +606,17 @@ custom JSON, accessor failures, nested causes, redaction and bounded output.
 
 Node 24 verification:
 
-- Final strict types: exit 0 (`/tmp/library-formatter-types-final.log`).
+- Final strict types: exit 0 (`<tmp>/library-formatter-types-final.log`).
 - Ordinary logger/formatter/write/HTTP diagnostics: **57/57**, zero failures/skips,
-  exit 0 (`/tmp/library-formatter-runtime-knex.log`).
+  exit 0 (`<tmp>/library-formatter-runtime-knex.log`).
 - Canonical selection: **57/57**, zero failures/skips, exit 0
-  (`/tmp/library-formatter-runtime-anyapi.log`).
-- Scoped lint: exit 0 (`/tmp/library-formatter-lint.log`).
+  (`<tmp>/library-formatter-runtime-anyapi.log`).
+- Scoped lint: exit 0 (`<tmp>/library-formatter-lint.log`).
 - Packed public types/content: exit 0; **153 files, 436,148 packed bytes,
   232 local documentation links, 27 exports, 10 negative checks**;
   SHA1 `4483a04ead5c464dce716250a8b00fe38283447a`
-  (`/tmp/library-formatter-package.log`).
-- Documentation build: exit 0 (`/tmp/library-formatter-docs.log`).
+  (`<tmp>/library-formatter-package.log`).
+- Documentation build: exit 0 (`<tmp>/library-formatter-docs.log`).
 - `git diff --check`: passes.
 
 This advances A9 without claiming all changed library modules are checked.
@@ -637,15 +637,15 @@ Existing anchors and example selectors remain valid. No application needs a
 new API change because the guide was reorganized, and no runtime code changed.
 
 Node 24 `npm run test:migration-guide` exits 0 in both storage modes
-(`/tmp/library-migration-order-examples.log`), executing response-option,
+(`<tmp>/library-migration-order-examples.log`), executing response-option,
 payload, linkage and transaction examples against this checkout. This is local
 library example verification, not paired consumer migration acceptance.
 The packed public-type/content check also exits 0: **153 files, 435,816 packed
 bytes, 232 local documentation links, 27 exports and 10 negative checks**;
 SHA1 `c3e127d514153d535c3c274c40038615914e2033`
-(`/tmp/library-migration-order-package.log`). This includes the final guarded
+(`<tmp>/library-migration-order-package.log`). This includes the final guarded
 property-reader annotations from the logger batch. The documentation build
-exits 0 (`/tmp/library-migration-order-docs.log`).
+exits 0 (`<tmp>/library-migration-order-docs.log`).
 `git diff --check` passes. A10's broader consolidation and paused positioning
 example remain open; other repositories are unchanged.
 
@@ -667,19 +667,19 @@ strict assignment failure for non-writable writers, verified by a regression.
 Node 24 verification:
 
 - Ordinary logger/formatter/write/HTTP diagnostics selection: **56/56**, zero
-  failures/skips, exit 0 (`/tmp/library-logger-runtime-accepted-knex.log`).
+  failures/skips, exit 0 (`<tmp>/library-logger-runtime-accepted-knex.log`).
 - Canonical selection: **56/56**, zero failures/skips, exit 0
-  (`/tmp/library-logger-runtime-accepted-anyapi.log`).
-- Scoped lint: exit 0 (`/tmp/library-logger-types-lint-final.log`).
+  (`<tmp>/library-logger-runtime-accepted-anyapi.log`).
+- Scoped lint: exit 0 (`<tmp>/library-logger-types-lint-final.log`).
 - Final strict types, including eight negative fixtures: exit 0
-  (`/tmp/library-logger-types-final-accepted.log`).
+  (`<tmp>/library-logger-types-final-accepted.log`).
 - Packed public types/content checkpoint: exit 0; **153 files, 435,242 packed
   bytes, 232 local documentation links, 27 exports and 10 negative checks**;
   SHA1 `92fa2dde7df5da28eedfec30108461cf5910190f`
-  (`/tmp/library-logger-types-package.log`). Two subsequent JSDoc annotations
+  (`<tmp>/library-logger-types-package.log`). Two subsequent JSDoc annotations
   narrow guarded property reads/envelope errors to unknown; final strict types
   cover those annotations, while this package hash predates them.
-- Documentation build: exit 0 (`/tmp/library-logger-types-docs.log`).
+- Documentation build: exit 0 (`<tmp>/library-logger-types-docs.log`).
 - `git diff --check`: passes.
 
 Subsequent adjustments only refine generic input and in-place return
@@ -709,8 +709,8 @@ all text outside those leading blocks unchanged; the follow-up corrections also
 touch only those blocks. This is documentation cleanup, not a runtime refactor
 or a claim that the method bodies are fully statically checked.
 
-Node 24 strict types pass (`/tmp/library-method-comments-types.log`), scoped
-method-directory lint passes (`/tmp/library-method-comments-lint.log`), and
+Node 24 strict types pass (`<tmp>/library-method-comments-types.log`), scoped
+method-directory lint passes (`<tmp>/library-method-comments-lint.log`), and
 `git diff --check` passes. No runtime suite was repeated for comment-only edits.
 The full A10-03 comment audit remains open; positioning and consumer source were
 not changed.
@@ -757,12 +757,12 @@ Node 24 verification:
 
 - `npm run test:api-reference`: exit 0 in both storage modes. Executed schema,
   hooks, computed output, filtering, pagination, target ID and return modes pass
-  (`/tmp/library-call-inventory-reference.log`). This script does not claim a
+  (`<tmp>/library-call-inventory-reference.log`). This script does not claim a
   test-runner case count.
 - `npm run test:public-types`: exit 0; **152 files, 435,852 packed bytes,
   232 local documentation links, 27 runtime exports and 10 negative checks**.
   Tarball SHA1: `f8e2064e83f0e128426eea6e57f6a9f9de006d0e`
-  (`/tmp/library-call-inventory-package.log`). This artifact includes the latest
+  (`<tmp>/library-call-inventory-package.log`). This artifact includes the latest
   Socket.IO fixes and preceding converter/selection changes.
 
 Existing response-option conformance separately proves the fourteen-operation
@@ -779,27 +779,27 @@ awaiting a join. A late join after disconnect runs the adapter's existing
 to remove the reserved subscription. No extra cache or registry is introduced.
 
 Both real-transport regressions fail before the change
-(`/tmp/library-socket-disconnect-before.log`). An isolated loader probe removes
+(`<tmp>/library-socket-disconnect-before.log`). An isolated loader probe removes
 the first disconnect-check draft and confirms all three residuals: one logical
 subscription, room membership and a tracked adapter socket
-(`/tmp/library-socket-disconnect-probe.mjs` and `.log`). The probe does not edit
+(`<tmp>/library-socket-disconnect-probe.mjs` and `.log`). The probe does not edit
 production files and is not shipped.
 
 The first fix used room departure and still failed the socket-index assertion:
 the installed adapter's `del` retains an empty `sids` entry. The two draft
 contract runs each record **120 pass / 2 fail** in
-`/tmp/library-socket-disconnect-{knex,anyapi}.log`. Final cleanup uses `delAll`,
+`<tmp>/library-socket-disconnect-{knex,anyapi}.log`. Final cleanup uses `delAll`,
 the operation Socket.IO itself uses to remove a disconnected socket completely.
 
 Node 24 final verification:
 
 - Ordinary Socket.IO contracts: **122/122**, zero failures/skips, exit 0
-  (`/tmp/library-socket-disconnect-accepted-knex.log`).
+  (`<tmp>/library-socket-disconnect-accepted-knex.log`).
 - Canonical Socket.IO contracts: **122/122**, zero failures/skips, exit 0
-  (`/tmp/library-socket-disconnect-accepted-anyapi.log`).
+  (`<tmp>/library-socket-disconnect-accepted-anyapi.log`).
 - Focused disconnect cases: **2/2**, zero failures/skips, exit 0
-  (`/tmp/library-socket-disconnect-final.log`).
-- Scoped lint: exit 0 (`/tmp/library-socket-disconnect-lint-final.log`).
+  (`<tmp>/library-socket-disconnect-final.log`).
+- Scoped lint: exit 0 (`<tmp>/library-socket-disconnect-lint-final.log`).
 
 The test controls adapter completion and waits for the actual admission handler
 to settle; it does not assume a timeout means cleanup happened. Both membership
@@ -815,7 +815,7 @@ existing non-match/skip behavior into resource failure or aborts later permitted
 recipients. No authorization rule or successful write result is changed.
 
 Four regressions fail before the change
-(`/tmp/library-socket-warning-before.log`). Final cases include two subscribers:
+(`<tmp>/library-socket-warning-before.log`). Final cases include two subscribers:
 one rejected and one permitted through trusted server-side fixture auth. They
 verify acknowledged commit, persisted record, no forbidden notification and
 delivery to the permitted subscriber over WebSocket and polling.
@@ -823,14 +823,14 @@ delivery to the permitted subscriber over WebSocket and polling.
 Node 24 verification:
 
 - Ordinary Socket.IO contracts: **120/120**, zero failures/skips, exit 0
-  (`/tmp/library-socket-warning-knex.log`).
+  (`<tmp>/library-socket-warning-knex.log`).
 - Canonical Socket.IO contracts: **120/120**, zero failures/skips, exit 0
-  (`/tmp/library-socket-warning-anyapi.log`).
+  (`<tmp>/library-socket-warning-anyapi.log`).
 - Final focused recipient-isolation selection: **4/4 per mode, 8 total**,
-  zero failures/skips, exit 0 (`/tmp/library-socket-warning-final-knex.log`
-  and `/tmp/library-socket-warning-final-anyapi.log`). The recipient assertions
+  zero failures/skips, exit 0 (`<tmp>/library-socket-warning-final-knex.log`
+  and `<tmp>/library-socket-warning-final-anyapi.log`). The recipient assertions
   were added after the two 120-case runs; production source is identical.
-- Scoped lint: exit 0 (`/tmp/library-socket-warning-lint-final.log`).
+- Scoped lint: exit 0 (`<tmp>/library-socket-warning-lint-final.log`).
 
 This covers synchronous diagnostic sink failure, not asynchronous propagation
 through hooked-api. The earlier Redis and comprehensive gates predate the fix.
@@ -845,7 +845,7 @@ Acknowledgements, creation events and restored-subscription results now retain
 success. Admission-error diagnostics are awaited inside their existing guard.
 
 Six regressions fail before the correction
-(`/tmp/library-socket-success-before.log`). Each client response is checked
+(`<tmp>/library-socket-success-before.log`). Each client response is checked
 against the single installed subscription and room. The test fixture now enables
 informational logging, ensuring the original success-log call actually executes.
 Its generic diagnostic-failure selector replaces the earlier auth-specific
@@ -854,10 +854,10 @@ variable name; no runtime logging configuration was changed.
 Node 24 verification:
 
 - Ordinary Socket.IO contracts: **116/116**, zero failures/skips, exit 0
-  (`/tmp/library-socket-success-knex.log`).
+  (`<tmp>/library-socket-success-knex.log`).
 - Canonical Socket.IO contracts: **116/116**, zero failures/skips, exit 0
-  (`/tmp/library-socket-success-anyapi.log`).
-- Scoped lint: exit 0 (`/tmp/library-socket-success-lint.log`).
+  (`<tmp>/library-socket-success-anyapi.log`).
+- Scoped lint: exit 0 (`<tmp>/library-socket-success-lint.log`).
 
 These cover synchronous sink failure. Awaiting the local logger does not prove
 asynchronous propagation through the installed hooked-api dispatcher. The prior
@@ -878,24 +878,24 @@ not prevent the next mutation. No state is added to serialized socket data,
 resource contexts or consumer APIs. Permission hooks remain outside this order.
 
 Four real WebSocket/polling regressions fail on the preceding implementation
-(`/tmp/library-socket-leave-before.log`). They verify delayed acknowledgement,
+(`<tmp>/library-socket-leave-before.log`). They verify delayed acknowledgement,
 concurrent new membership, failed departure/logging, logical removal and retry.
 An isolated loader removes only ordering while retaining awaits; both concurrent
 membership cases then fail because the room is lost
-(`/tmp/library-socket-room-order-probe.mjs` and `.log`). The loader is not shipped
+(`<tmp>/library-socket-room-order-probe.mjs` and `.log`). The loader is not shipped
 and does not edit production source. This evidence justifies ordering beyond
 merely awaiting the adapter.
 
 Node 24 verification:
 
 - Ordinary Socket.IO contracts: **110/110**, zero failures/skips, exit 0
-  (`/tmp/library-socket-leave-knex.log`).
+  (`<tmp>/library-socket-leave-knex.log`).
 - Canonical Socket.IO contracts: **110/110**, zero failures/skips, exit 0
-  (`/tmp/library-socket-leave-anyapi.log`).
+  (`<tmp>/library-socket-leave-anyapi.log`).
 - Focused real Redis/lifecycle harness: **46/46 per storage mode, 92 total**,
-  zero failures/skips, exit 0 (`/tmp/library-socket-room-redis.log`). This runs
+  zero failures/skips, exit 0 (`<tmp>/library-socket-room-redis.log`). This runs
   `node scripts/test-databases.js redis` with the retained local Redis binary.
-- Scoped lint: exit 0 (`/tmp/library-socket-leave-lint.log`).
+- Scoped lint: exit 0 (`<tmp>/library-socket-leave-lint.log`).
 - `git diff --check`: passes.
 
 The public Socket.IO guide now states acknowledgement timing and the distinction
@@ -912,7 +912,7 @@ the no-ack event path. A throwing error-code accessor cannot interrupt the
 response. This introduces no compatibility layer or storage abstraction.
 
 Twelve regressions fail before the change
-(`/tmp/library-socket-join-before.log`): subscribe acknowledgement/event timeouts
+(`<tmp>/library-socket-join-before.log`): subscribe acknowledgement/event timeouts
 and incorrectly aborted restoration batches. The tests inject server-side room
 join failures, verify no subscription/room remains, restore the adapter, and
 successfully retry the same subscription ID. Two additional regressions check
@@ -921,13 +921,13 @@ throwing code accessors. Each scenario uses real WebSocket and polling clients.
 Node 24 verification:
 
 - Ordinary Socket.IO contracts: **104/104**, zero failures/skips, exit 0
-  (`/tmp/library-socket-join-knex.log`).
+  (`<tmp>/library-socket-join-knex.log`).
 - Canonical Socket.IO contracts: **104/104**, zero failures/skips, exit 0
-  (`/tmp/library-socket-join-anyapi.log`).
+  (`<tmp>/library-socket-join-anyapi.log`).
 - Final focused room-join selection, including the two subsequently added
   code-accessor checks: **14/14**, zero failures/skips, exit 0
-  (`/tmp/library-socket-join-final.log`).
-- Scoped lint: exit 0 (`/tmp/library-socket-join-lint-final.log`).
+  (`<tmp>/library-socket-join-final.log`).
+- Scoped lint: exit 0 (`<tmp>/library-socket-join-lint-final.log`).
 
 The production fix is the same in all three runs. Earlier full/package gates
 predate the change. No comprehensive gate, native database or Redis run is
@@ -944,7 +944,7 @@ failure-hook/error-warning logs cannot replace authentication failure with a
 synchronous sink failure or prevent connection rejection.
 
 Eight new real-transport regressions fail on the previous source
-(`/tmp/library-socket-auth-before.log`): null/undefined rejections and failed
+(`<tmp>/library-socket-auth-before.log`): null/undefined rejections and failed
 warning logging time out awaiting `connect_error`; failed failure-hook logging
 returns the sink error instead of the original rejection. All scenarios run
 over WebSocket and polling, and assert no socket was admitted.
@@ -952,13 +952,13 @@ over WebSocket and polling, and assert no socket was admitted.
 Node 24 verification:
 
 - Ordinary Socket.IO contracts: **92/92**, zero failures/skips, exit 0
-  (`/tmp/library-socket-auth-knex.log`).
+  (`<tmp>/library-socket-auth-knex.log`).
 - Canonical Socket.IO contracts: **92/92**, zero failures/skips, exit 0
-  (`/tmp/library-socket-auth-anyapi.log`).
+  (`<tmp>/library-socket-auth-anyapi.log`).
 - Final focused regression rerun using the fixture's injected rejection value:
   **8/8**, zero failures/skips, exit 0
-  (`/tmp/library-socket-auth-final-regressions.log`).
-- Scoped lint: exit 0 (`/tmp/library-socket-auth-lint-final.log`).
+  (`<tmp>/library-socket-auth-final-regressions.log`).
+- Scoped lint: exit 0 (`<tmp>/library-socket-auth-lint-final.log`).
 
 The source fix is identical in both 92-case runs and the final regression run.
 The fixture uses an explicit rejection flag so undefined remains injectable,
@@ -981,17 +981,17 @@ For one existing and one missing requested name against 200 definitions, the
 old helper performs one map enumeration and 200 definition reads; the new helper
 performs zero enumerations and one definition read. The old-source regression
 passes output assertions and fails the work-count assertion
-(`/tmp/library-computed-selection-before.log`). This measures helper work only;
+(`<tmp>/library-computed-selection-before.log`). This measures helper work only;
 no wall-clock, SQL or application throughput gain is claimed.
 
 Node 24 focused verification:
 
 - Ordinary SQLite, five selected files: **196/196**, zero failures/skips,
-  exit 0 (`/tmp/library-computed-selection-knex.log`).
+  exit 0 (`<tmp>/library-computed-selection-knex.log`).
 - Canonical SQLite, same selection: **202/202**, zero failures/skips,
-  exit 0 (`/tmp/library-computed-selection-anyapi.log`).
-- Strict types: exit 0 (`/tmp/library-computed-selection-types.log`).
-- Scoped lint: exit 0 (`/tmp/library-computed-selection-lint.log`).
+  exit 0 (`<tmp>/library-computed-selection-anyapi.log`).
+- Strict types: exit 0 (`<tmp>/library-computed-selection-types.log`).
+- Scoped lint: exit 0 (`<tmp>/library-computed-selection-lint.log`).
 
 The runtime selection covers direct selection semantics and work counts,
 fieldsets, dependency order/visibility, compiled output and computed callbacks.
@@ -1015,11 +1015,11 @@ Correcting the fixtures resolves those failures without a runtime ID fix.
 Node 24 verification:
 
 - Five-file focused runtime selection: **146/146**, zero failures/skips, exit 0
-  (`/tmp/library-record-conversion-runtime-final.log`).
+  (`<tmp>/library-record-conversion-runtime-final.log`).
 - Strict types including seven negative fixtures: exit 0
-  (`/tmp/library-record-conversion-types-final.log`).
-- Scoped lint: exit 0 (`/tmp/library-record-conversion-lint-final.log`).
-- Documentation build: exit 0 (`/tmp/library-record-conversion-docs.log`).
+  (`<tmp>/library-record-conversion-types-final.log`).
+- Scoped lint: exit 0 (`<tmp>/library-record-conversion-lint-final.log`).
+- Documentation build: exit 0 (`<tmp>/library-record-conversion-docs.log`).
 - `git diff --check`: passes.
 
 The earlier comprehensive gate and packed-artifact checks predate this batch;
@@ -1043,7 +1043,7 @@ unchanged. No helper, runtime schema or compatibility layer was added.
 The first read suggested a null-document issue for the literal fieldset resource
 name `undefined`. An isolated prior-path probe disproved that hypothesis: the
 existing map lookup distinguishes missing type from the string key. The result
-is recorded in `/tmp/library-field-utils-null-before.log`; no such bug is
+is recorded in `<tmp>/library-field-utils-null-before.log`; no such bug is
 claimed. The new explicit guard supports static narrowing, and a test preserves
 the existing behavior. Other direct cases cover plain data-name collisions and
 relationship value identity/member-map replacement.
@@ -1051,12 +1051,12 @@ relationship value identity/member-map replacement.
 Node 24 verification:
 
 - Six-file ordinary SQLite selection: **224/224**, zero failures/skips, exit 0
-  (74088), `/tmp/library-field-utils-runtime-knex.log`.
+  (74088), `<tmp>/library-field-utils-runtime-knex.log`.
 - Same AnyAPI-selected files: **229/229**, zero failures/skips, exit 0 (7665),
-  `/tmp/library-field-utils-runtime-anyapi.log`.
+  `<tmp>/library-field-utils-runtime-anyapi.log`.
 - Strict types, including eleven new negative fixtures: exit 0 (94572),
-  `/tmp/library-field-utils-types-accepted.log`.
-- Scoped lint: exit 0 (37131), `/tmp/library-field-utils-lint.log`.
+  `<tmp>/library-field-utils-types-accepted.log`.
+- Scoped lint: exit 0 (37131), `<tmp>/library-field-utils-lint.log`.
 - `git diff --check`: passed.
 
 These focused checks follow the comprehensive gate below. It was not rerun,
@@ -1084,17 +1084,17 @@ string linkage retain their behavior.
 Node 24 focused verification:
 
 - Four-file helper/capability/polymorphic selection: **85/85**, zero failures or
-  skips, exit 0 (60017), `/tmp/library-relationship-contract-runtime.log`.
+  skips, exit 0 (60017), `<tmp>/library-relationship-contract-runtime.log`.
 - AnyAPI-selected helper/polymorphic selection: **13/13**, zero failures or
-  skips, exit 0, `/tmp/library-relationship-contract-anyapi.log`.
+  skips, exit 0, `<tmp>/library-relationship-contract-anyapi.log`.
 - Strict typechecking, including seven new negative contract fixtures: exit 0
-  (13947), `/tmp/library-relationship-contract-types-accepted.log`.
-- Scoped lint: exit 0 (2022), `/tmp/library-relationship-contract-lint-final.log`.
+  (13947), `<tmp>/library-relationship-contract-types-accepted.log`.
+- Scoped lint: exit 0 (2022), `<tmp>/library-relationship-contract-lint-final.log`.
 
 The packed-public check subsequently passed (95447): 152 files, 434,977 packed
 bytes, 232 local documentation links, 27 runtime exports and ten negative type
 checks; SHA-1 `1f034e7c07c08c818e23ffb7ae9c64e76ce1d5fb`,
-`/tmp/library-relationship-contract-package.log`. This package includes the API
+`<tmp>/library-relationship-contract-package.log`. This package includes the API
 reference correction and relationship-helper change; it predates the later
 field-utility typing work.
 
@@ -1105,7 +1105,7 @@ local contract change. Broader A9 typing and consumer acceptance remain open.
 ## 2026-09-11: Accumulated storage and diagnostic gate passed
 
 **137/214 complete; 77 open.** Node 24.6.0 `npm run verify` completed with exit
-0 (9784), `/tmp/library-diagnostic-storage-full-verify.log`. This is the completed
+0 (9784), `<tmp>/library-diagnostic-storage-full-verify.log`. This is the completed
 run previously recorded as pending; no replacement full invocation was started.
 
 | Stage | Pass | Fail | Skip | Duration |
@@ -1150,23 +1150,23 @@ acquisition. Existing runtime validation already satisfies these cases; no
 production response behavior changed.
 
 The initial isolated draft passes 33 cases per SQLite mode (76546/35552),
-`/tmp/library-response-options-audit-{knex,anyapi}.log`. Its first native matrix
+`<tmp>/library-response-options-audit-{knex,anyapi}.log`. Its first native matrix
 passes **198/198**, 33 per SQLite/PostgreSQL/MySQL and storage-mode combination,
-zero failures/skips, exit 0 (89882), `/tmp/library-response-options-native.log`.
+zero failures/skips, exit 0 (89882), `<tmp>/library-response-options-native.log`.
 Review corrected the draft bulk-PATCH input to its actual resource-object
 contract and fixed four lint formatting errors. The final native selection
 includes this corrected file and the existing format/default/override matrix.
 It passes **558/558**, 93 per SQLite/PostgreSQL/MySQL and storage-mode
 combination, zero failures/skips, terminal exit 0 (28644),
-`/tmp/library-response-options-acceptance-native.log`. Final scoped lint passes
-(6527), `/tmp/library-response-options-lint-final.log`.
+`<tmp>/library-response-options-acceptance-native.log`. Final scoped lint passes
+(6527), `<tmp>/library-response-options-lint-final.log`.
 
 The real HTTP test now checks every removed name with true, false and empty
 values, alongside invalid fractional pagination. Express 5/Fastify selections
 pass six cases per mode (88654/74299),
-`/tmp/library-response-options-http-{knex,anyapi}.log`. The Express 4 override
+`<tmp>/library-response-options-http-{knex,anyapi}.log`. The Express 4 override
 invocations pass another six per mode (29174/85214),
-`/tmp/library-response-options-express4-{knex,anyapi}.log`; those invocations also
+`<tmp>/library-response-options-express4-{knex,anyapi}.log`; those invocations also
 repeat the three Fastify cases per mode. All four exit zero with no skips.
 
 The [acceptance map](verification.md#response-option-acceptance-coverage)
@@ -1189,14 +1189,14 @@ No wrapper, compatibility mode or new logging policy was added.
 
 Six regressions cover synchronous results, pending asynchronous completion and
 original rejection identity, with and without validation details. All six fail
-before the fix (12 other cases pass), `/tmp/library-validation-logger-before.log`.
+before the fix (12 other cases pass), `<tmp>/library-validation-logger-before.log`.
 The six-file diagnostic/error selection passes **155/155**, zero failures/skips,
-Node 24, exit 0 (4367), `/tmp/library-validation-logger-after.log`. Scoped lint
-passes (56881), `/tmp/library-validation-logger-lint.log`. Broader A9 and upstream
+Node 24, exit 0 (4367), `<tmp>/library-validation-logger-after.log`. Scoped lint
+passes (56881), `<tmp>/library-validation-logger-lint.log`. Broader A9 and upstream
 dispatcher guarantees remain open; these results establish the helper boundary.
 
 The subsequent accumulated Node 24 `npm run verify` gate completed successfully
-as session 9784, `/tmp/library-diagnostic-storage-full-verify.log`; its exact
+as session 9784, `<tmp>/library-diagnostic-storage-full-verify.log`; its exact
 results and source timing are recorded above. `git diff --check` passes.
 
 ## 2026-09-11: Verification commands and plugin tutorial accepted
@@ -1212,10 +1212,10 @@ availability/propagation, not consumer migration or final verification.
 The real `npm run test:consumer` command used this repository as its consumer,
 packed and installed the artifact, passed the import-resolution probe, then ran
 `node -e 'process.exit(7)'`. It terminated nonzero as expected (99786), with
-`node failed (7)` in `/tmp/library-consumer-exit-probe.log`. The temporary install
+`node failed (7)` in `<tmp>/library-consumer-exit-probe.log`. The temporary install
 path emitted by that invocation was verified absent after failure. No jskit-ai,
 vibe64 or seed checkout was accessed. Invalid database selection also terminates
-nonzero before server startup (`/tmp/library-database-cli-invalid.log`). Earlier
+nonzero before server startup (`<tmp>/library-database-cli-invalid.log`). Earlier
 failed type/package checks and the accumulated test-gate evidence retain their
 own recorded scopes; they are not rerun or presented as new full-suite results.
 
@@ -1228,20 +1228,20 @@ unknown keys fail before fixture creation, and no arguments still run all guides
 Node 24 tutorial results:
 
 - `plugins`: two passing storage-mode scenarios,
-  `/tmp/library-plugin-guide.log`.
+  `<tmp>/library-plugin-guide.log`.
 - `plugins hooks`: four passing scenarios (38220),
-  `/tmp/library-tutorial-selection-named.log`.
+  `<tmp>/library-tutorial-selection-named.log`.
 - Default full tutorial corpus: 27 passing scenarios (6490),
-  `/tmp/library-tutorial-selection-default.log`.
+  `<tmp>/library-tutorial-selection-default.log`.
 - Unknown guide: expected nonzero exit with available keys listed,
-  `/tmp/library-tutorial-selection-invalid.log`.
-- Scoped script lint: exit 0 (62625), `/tmp/library-tutorial-selection-lint.log`.
+  `<tmp>/library-tutorial-selection-invalid.log`.
+- Scoped script lint: exit 0 (62625), `<tmp>/library-tutorial-selection-lint.log`.
 
 The package check also passed: 152 files, 434,759 packed bytes, 232 local
 documentation links, 27 runtime exports and ten negative type checks; SHA-1
 `5bb219fb71813c7e7afbbffef8cd07d052d35e51`,
-`/tmp/library-plugin-guide-package.log`. The documentation build completed in
-12.805 seconds, `/tmp/library-plugin-guide-docs.log`. Both processes were
+`<tmp>/library-plugin-guide-package.log`. The documentation build completed in
+12.805 seconds, `<tmp>/library-plugin-guide-docs.log`. Both processes were
 confirmed no longer running when their successful output was reconciled.
 
 No production API behavior changed in this batch. Native tutorial execution
@@ -1260,12 +1260,12 @@ The documented input behavior remains unchanged: projections are ignored on
 writes and are still calculated from the database on reads.
 
 All three new regression cases fail on the previous implementation
-(`/tmp/library-projection-diagnostics-before.log`). They cover 200 long field
+(`<tmp>/library-projection-diagnostics-before.log`). They cover 200 long field
 names, retained nonprojection input, excluded submitted values, exact metadata,
 a throwing sink and absent configured logging. The selected diagnostic/logger/
 projection suites now pass **23/23**, zero failures/skips, terminal exit 0
-(17459), `/tmp/library-projection-diagnostics-after.log`. Scoped lint passes
-(69736), `/tmp/library-projection-diagnostics-lint.log`.
+(17459), `<tmp>/library-projection-diagnostics-after.log`. Scoped lint passes
+(69736), `<tmp>/library-projection-diagnostics-lint.log`.
 
 A final async-sink review extended the same boundary: the projection hook and
 version observer now await warning results and contain promise rejection as well
@@ -1274,35 +1274,35 @@ observer tests verify warning completion and preserved input/original observatio
 errors. The capability logger return type is now unknown, rather than implying
 synchronous void. The combined four-file selection passes **96/96**, zero
 failures/skips, terminal exit 0 (98934),
-`/tmp/library-advisory-diagnostics-final.log`. Final scoped lint passes (9079),
-`/tmp/library-advisory-diagnostics-lint.log`. These are local advisory-warning
+`<tmp>/library-advisory-diagnostics-final.log`. Final scoped lint passes (9079),
+`<tmp>/library-advisory-diagnostics-lint.log`. These are local advisory-warning
 guarantees, not acceptance of every dependency logging boundary.
 
 A broader `console` search found two aliases missed by the direct-call pattern.
 The has-one include loader discarded a supplied logger unless it exposed
 `child()`. It now uses that logger directly and stays quiet when none is
 provided. Both new regression cases fail before the change
-(`/tmp/library-include-logger-before.log`). The six-file diagnostic/include
+(`<tmp>/library-include-logger-before.log`). The six-file diagnostic/include
 selection passes **173/173**, zero failures/skips, terminal exit 0 (85496),
-`/tmp/library-diagnostic-owners-final.log`; scoped lint passes (62350).
+`<tmp>/library-diagnostic-owners-final.log`; scoped lint passes (62350).
 The remaining registry alias is intentional for standalone construction and
 already passes its rollback diagnostics through the shared bounded formatter;
 installed storage supplies its configured logger. The other two matches are
 JSDoc examples. This is not a claim that every dependency logger or extension
 output path has been audited; broader A9 acceptance remains open.
 
-Type checking passes (84305), `/tmp/library-advisory-diagnostics-types.log`.
+Type checking passes (84305), `<tmp>/library-advisory-diagnostics-types.log`.
 The projection/capability packed artifact passes (75639): 152 files, 434,582
 packed bytes, 231 local links, 27 runtime exports and 10 negative checks; SHA1
 `95bfc720c10e2789e718cd1eba2ae91f814677fc`. That artifact predates the subsequent
 has-one logger fallback change. Documentation builds successfully (81684),
-`/tmp/library-advisory-diagnostics-docs.log`.
+`<tmp>/library-advisory-diagnostics-docs.log`.
 The final canonical include selection also passes **75/75** (45113),
-`/tmp/library-include-logger-anyapi.log`, bringing the final focused verification
+`<tmp>/library-include-logger-anyapi.log`, bringing the final focused verification
 to **248 passing tests**, zero failures/skips. The final package check (16001)
 passes with 152 files, 434,587 packed bytes, 231 local links, 27 runtime exports
 and 10 negative checks; SHA1 `61e160d208bf904cccd9b82b8c7fd2202e55c08c`,
-`/tmp/library-diagnostic-owners-package.log`.
+`<tmp>/library-diagnostic-owners-package.log`.
 No consumer or positioning implementation changed.
 
 ## 2026-09-11: Enrichment reuses compiled output definitions
@@ -1318,7 +1318,7 @@ change, two calls enumerate the stored map four times and the computed/projected
 maps twice each; afterward the totals are two/zero/zero. The remaining stored-map
 scan selects virtual fields. Output assertions already pass on the old source;
 the new test fails specifically for the redundant derivation
-(`/tmp/library-enrichment-index-before.log`). This removes three full-map
+(`<tmp>/library-enrichment-index-before.log`). This removes three full-map
 iterations and one merged dictionary allocation per represented resource, without
 claiming a wall-clock speedup or altered initialization costs. See the
 [metadata note](compiled-resources.md#enrichment-visibility-uses-the-compiled-output-map).
@@ -1327,17 +1327,17 @@ Node 24 results:
 
 - Output-definition/getter/computed/schema-enrichment selection: **198/198**,
   ordinary 87 and canonical 111, zero failures/skips; terminal exits 0
-  (23757/6082), `/tmp/library-enrichment-index-knex.log` and
-  `/tmp/library-enrichment-index-anyapi.log`.
+  (23757/6082), `<tmp>/library-enrichment-index-knex.log` and
+  `<tmp>/library-enrichment-index-anyapi.log`.
 - Output-definition/schema-enrichment native selection: **348/348**, ordinary
   46 and canonical 70 per SQLite/PostgreSQL/MySQL; zero failures/skips, terminal
-  exit 0 (78605), `/tmp/library-enrichment-index-native.log`.
-- Types: exit 0 (97256), `/tmp/library-enrichment-index-types.log`; scoped lint:
-  exit 0 (60163), `/tmp/library-enrichment-index-lint-final.log`.
+  exit 0 (78605), `<tmp>/library-enrichment-index-native.log`.
+- Types: exit 0 (97256), `<tmp>/library-enrichment-index-types.log`; scoped lint:
+  exit 0 (60163), `<tmp>/library-enrichment-index-lint-final.log`.
 - Packed declarations/content: exit 0 (39543), 152 files, 434,446 packed bytes,
   231 local links, 27 runtime exports and 10 negative package checks;
   SHA1 `2ee69751d4bc5dcf5ec87cf54ebc86e88f5088d4`,
-  `/tmp/library-enrichment-index-package.log`.
+  `<tmp>/library-enrichment-index-package.log`.
 
 The broader metadata items retain their remaining acceptance work, including
 paused positioning initialization and consumer requirements. No consumer or
@@ -1367,17 +1367,17 @@ builder still returns the complete requested membership.
 Node 24 verification:
 
 - Required typecheck: exit 0 (15020),
-  `/tmp/library-storage-boundary-types-accepted.log`.
-- Scoped lint: exit 0 (73651), `/tmp/library-storage-boundary-lint-accepted.log`.
+  `<tmp>/library-storage-boundary-types-accepted.log`.
+- Scoped lint: exit 0 (73651), `<tmp>/library-storage-boundary-lint-accepted.log`.
 - Native selection: **720/720**, 119 ordinary and 121 canonical checks on each
   of SQLite/PostgreSQL/MySQL, zero failures/skips; terminal exit 0 (85382),
-  `/tmp/library-storage-boundary-native.log`. The four files cover the new
+  `<tmp>/library-storage-boundary-native.log`. The four files cover the new
   deferred query, direct adapters, canonical link deletions and parent prefetch.
 - Packed public declarations/content: exit 0 (23307), 152 files, 434,472 packed
   bytes, 231 local links, 27 runtime exports and 10 negative package fixtures;
   SHA1 `dbbe388475c03c52a471084ba1c7b335a18d8c96`,
-  `/tmp/library-storage-boundary-package.log`.
-- Documentation build: exit 0 (6550), `/tmp/library-storage-boundary-docs.log`.
+  `<tmp>/library-storage-boundary-package.log`.
+- Documentation build: exit 0 (6550), `<tmp>/library-storage-boundary-docs.log`.
 
 The final additions are declarations, annotations and verification. They do not
 claim every SQL/plugin implementation branch is checked: A9-03/A9-04/A9-05 own
@@ -1398,7 +1398,7 @@ values stay unknown until validated; regex digit conversion uses equivalent
 Seven compiler-negative cases reject invalid database/logger/version arguments,
 assuming transaction-only schema support, unchecked nullable precision, mutation
 of frozen cardinalities and invalid returning expressions. The accepted typecheck
-exits 0 (22735, `/tmp/library-capability-types-local-boundary.log`).
+exits 0 (22735, `<tmp>/library-capability-types-local-boundary.log`).
 
 Checking exposed Knex's missing aliased-RETURNING declaration. The final source
 uses one local signature assertion for the already verified string/raw alias
@@ -1411,7 +1411,7 @@ against standalone shared interfaces, and no consumer compiler-setting change
 is required.
 
 All **69 focused runtime tests pass**
-(`/tmp/library-capability-types-runtime-accepted.log`), including real SQLite
+(`<tmp>/library-capability-types-runtime-accepted.log`), including real SQLite
 installation/CRUD and query-returning receiver/argument assertions. The preceding
 666-case native run remains evidence for the capability failure fix and existing
 native insert forms; it is not presented as a rerun of these annotations. Broader
@@ -1420,8 +1420,8 @@ storage and lifecycle checking remains open under A6-02/A9.
 Scoped lint passes (95622). The packed check passes (45550): 152 files,
 434,050 packed bytes, 231 local links, 27 runtime exports and 10 negative checks;
 SHA1 `e83d0d7d44dd951d0c4bf5e5248248a1cfde10cb`
-(`/tmp/library-capability-types-package-accepted.log`). Documentation builds
-successfully (30038, `/tmp/library-capability-types-docs.log`).
+(`<tmp>/library-capability-types-package-accepted.log`). Documentation builds
+successfully (30038, `<tmp>/library-capability-types-docs.log`).
 
 ## 2026-09-11: Capability observation failure boundary
 
@@ -1441,19 +1441,19 @@ of querying again; dialect-known PostgreSQL window support remains unchanged.
 No new storage abstraction or runtime compatibility path was added.
 
 The first 13 regression cases produce **10 failures / 3 passes** on the previous
-source (`/tmp/library-capability-failure-before.log`). The final expansion adds
+source (`<tmp>/library-capability-failure-before.log`). The final expansion adds
 malformed result and direct-probe checks. Across the three capability/include/
 schema-preflight files, Node 24 native verification passes **666/666**: 108 per
 SQLite mode, 114 per PostgreSQL mode and 111 per MySQL mode; zero failures/skips,
-terminal exit 0 (95604), `/tmp/library-capability-failure-native.log`.
+terminal exit 0 (95604), `<tmp>/library-capability-failure-native.log`.
 Tests retain one version observation, original error text, conservative dynamic
 capabilities, exact diagnostic metadata, bounded nested output and unchanged
 original errors. Existing installed-plugin CRUD/returning and unsupported-schema
 preflight assertions remain active.
 
-Type checking passes (33736, `/tmp/library-capability-failure-types.log`), and
+Type checking passes (33736, `<tmp>/library-capability-failure-types.log`), and
 scoped lint passes after correcting formatting and using a named injected null
-failure (8142, `/tmp/library-capability-failure-lint-final.log`). The source
+failure (8142, `<tmp>/library-capability-failure-lint-final.log`). The source
 change is library-only; consumer repositories remain untouched. A9-07/A9-08 and
 A6-02 stay open for their broader acceptance requirements. No new full-suite run
 was needed for this isolated boundary after the selected native checks.
@@ -1461,8 +1461,8 @@ was needed for this isolated boundary after the selected native checks.
 The packed public check passes (33947): 152 files, 433,321 packed bytes,
 231 local links, 27 runtime exports and 10 negative checks; SHA1
 `e74df50a418ce86bb086b7067af917bbab23b9fd`
-(`/tmp/library-capability-failure-package.log`). Documentation builds successfully
-(34116, `/tmp/library-capability-failure-docs.log`).
+(`<tmp>/library-capability-failure-package.log`). Documentation builds successfully
+(34116, `<tmp>/library-capability-failure-docs.log`).
 
 ## 2026-09-11: Optimization regression acceptance
 
@@ -1486,13 +1486,13 @@ claimed runtime bug fix.
 Node 24 results:
 
 - Ordinary/canonical SQLite focused runs: **47/47 each**, sessions 35908/65557,
-  `/tmp/library-include-callback-knex.log` and
-  `/tmp/library-include-callback-anyapi.log`.
+  `<tmp>/library-include-callback-knex.log` and
+  `<tmp>/library-include-callback-anyapi.log`.
 - Native harness: **282/282**, 47 in each SQLite/PostgreSQL/MySQL and storage-mode
   combination; zero failures/skips, terminal exit 0 (53440),
-  `/tmp/library-include-callback-native.log`.
+  `<tmp>/library-include-callback-native.log`.
 - Scoped lint: exit 0 (28151); documentation build: exit 0 (55644),
-  `/tmp/library-optimization-regression-docs.log`. No runtime/dependency changes
+  `<tmp>/library-optimization-regression-docs.log`. No runtime/dependency changes
   or consumer writes.
 
 A8-04 still owns remaining justified optimization work; A8-12 still requires
@@ -1502,7 +1502,7 @@ later optimizations must extend the corresponding tests before acceptance.
 ## 2026-09-11: Accumulated typing and diagnostic verification
 
 **133/214 complete; 81 open.** The complete Node 24 `npm run verify` passes
-(`/tmp/library-typing-diagnostics-full-verify.log`, terminal session 10909).
+(`<tmp>/library-typing-diagnostics-full-verify.log`, terminal session 10909).
 This milestone includes the accumulated declaration-order search correction,
 Socket.IO admission diagnostics, defensive diagnostic formatting, dead computed
 input handling removal, and ID/response-option checking.
@@ -1542,7 +1542,7 @@ also passes (13926): 152 files, 433,573 packed bytes, 231 local links,
 27 runtime exports and 10 negative checks; SHA1
 `df9edddc0adfab89e624e36512bfd3fea9f94e4b`. The full gate above predates only
 these comment edits. The candidate manifest and AST review inventory are retained
-under `/tmp/library-comment-candidates` and `/tmp/library-long-comment-inventory.json`.
+under `<tmp>/library-comment-candidates` and `<tmp>/library-long-comment-inventory.json`.
 The inventory uses a JavaScript parser, avoiding a false comment match inside a
 MIME string. A10-03 remains open for the rest of the implementation-comment review;
 this batch is not a claim that every comment was audited.
@@ -1560,9 +1560,9 @@ Six negative fixtures reject single-format assumptions, mixing format with
 returning, boolean results, unknown/null option objects and use of a void result.
 The first draft's assertion-based fixture did not prove rejection; TypeScript
 reported an unused directive, and it was replaced with checked assignments.
-The final typecheck passes (`/tmp/library-response-default-types.log`, 85348).
+The final typecheck passes (`<tmp>/library-response-default-types.log`, 85348).
 All **15 focused response-option and connector-query-parser tests pass**
-(`/tmp/library-response-option-runtime.log`, 72417), including actual resource
+(`<tmp>/library-response-option-runtime.log`, 72417), including actual resource
 default/override behavior, invalid values, retired options and no unintended
 writes. Scoped lint passes (84425). No consumer/native/full-suite run was needed
 for annotations and equivalent literal validation; broader A9 checking remains
@@ -1581,9 +1581,9 @@ acceptance. No new runtime interface or resource metadata copy was introduced.
 Eight compile-time negative fixtures reject async/object-returning/narrow-input
 normalizers, non-callable configuration, numeric resource names, unnarrowed
 optional IDs and use of unvalidated relationship results. Full type checking
-passes (`/tmp/library-id-contract-types-final.log`, 50321). The existing focused
+passes (`<tmp>/library-id-contract-types-final.log`, 50321). The existing focused
 ID command passes **102 ordinary + 98 canonical = 200 tests**, zero failures/skips
-(`/tmp/library-id-checked-runtime.log`, 94413), covering configured normalization,
+(`<tmp>/library-id-checked-runtime.log`, 94413), covering configured normalization,
 custom IDs and relationships. Scoped lint (3498) and whitespace checks pass;
 the first lint run required changing a negative fixture's bare property access
 into a method call. A9's broader lifecycle/metadata/type requirements remain
@@ -1608,7 +1608,7 @@ confirms that only three successful groups pass. This verifies local wiring,
 not an observed GitHub Actions run.
 
 `npm run test:clean-package` passes on Node 24.6.0
-(`/tmp/library-release-clean-package.log`, 34087), with tarball SHA1
+(`<tmp>/library-release-clean-package.log`, 34087), with tarball SHA1
 `229fe70019dbd94be6f3292d4787d0c84e2b9dd5`: core imports/missing optional Express,
 then ordinary and canonical CRUD after a fresh SQLite native compilation.
 Resolved dependencies include hooked-api 1.0.24, Knex 3.3.0 and better-sqlite3
@@ -1618,7 +1618,7 @@ consumer dependency was changed. This does not imply pending hooked-api fixes
 are installed or release readiness is achieved.
 
 Release-guide link targets, whitespace checks and documentation build pass
-(`/tmp/library-release-procedure-docs.log`, 59502). Verification docs now include
+(`<tmp>/library-release-procedure-docs.log`, 59502). Verification docs now include
 packed-type/content and clean-install scopes and remove stale Socket.IO coverage
 claims. The full library suite was not repeated for this documentation/CI change.
 A10-08–10, Part M and the final acceptance items retain their separate requirements.
@@ -1638,7 +1638,7 @@ the existing rejection contract.
 Added regressions for all three methods asserting typed validation, the precise
 field/rule, a rolled-back outcome, and unchanged full query results. The complete
 computed-field and schema-enrichment selections pass **66 ordinary + 85 canonical
-= 151 tests**, zero failures/skips (`/tmp/library-computed-input-{knex,anyapi}.log`,
+= 151 tests**, zero failures/skips (`<tmp>/library-computed-input-{knex,anyapi}.log`,
 38364/39603). Scoped lint passes (37100) after correcting test-object formatting.
 The field-transformation guide now explicitly distinguishes rejected computed
 input from writable virtual input. This advances A9's output audit and A10's
@@ -1649,9 +1649,9 @@ either broad item. No consumer, native SQL or full-suite run was performed.
 
 **132/214 complete; 82 open.** A new enhanced-logger regression showed that an
 invalid Date could abort formatting the entire event
-(`/tmp/library-diagnostic-inspection-before.log`, exit 1). Extending the same
+(`<tmp>/library-diagnostic-inspection-before.log`, exit 1). Extending the same
 case exposed revoked-proxy classification escaping before the formatter ran
-(`/tmp/library-diagnostic-proxy-before.log`, exit 1). The shared diagnostic
+(`<tmp>/library-diagnostic-proxy-before.log`, exit 1). The shared diagnostic
 serializer now contains inspection failures per value; array access uses the
 existing guarded property reader. Enhanced argument classification falls back
 to that serializer if inspection itself fails. No caller data is mutated and
@@ -1662,8 +1662,8 @@ getter, an inaccessible proxy, a revoked proxy, the original event text and a
 later public metadata argument. The existing writer-exception test continues
 to require propagation of errors thrown by the sink itself. All **75 formatter,
 enhanced-logger, error-context and HTTP-diagnostic tests pass**
-(`/tmp/library-diagnostic-inspection-final.log`, 41106). Scoped lint (51562),
-type checking (`/tmp/library-diagnostic-inspection-types.log`, 77195), and
+(`<tmp>/library-diagnostic-inspection-final.log`, 41106). Scoped lint (51562),
+type checking (`<tmp>/library-diagnostic-inspection-types.log`, 77195), and
 whitespace checks pass. The first lint attempt rejected a literal non-Error
 throw in the test; the fixture now uses a named null failure, preserving the
 intended non-Error case. No database, consumer, or full-suite run was needed for
@@ -1674,7 +1674,7 @@ this diagnostic serialization change. Broader A9 output-owner work stays open.
 **132/214 complete; 82 open.** New real WebSocket/polling regressions reproduced
 hidden and normally-hidden field values in direct subscription failure logs,
 and absent diagnostics for failures while restoring subscriptions
-(`/tmp/library-socket-admission-before.log`, four failures). The registration
+(`<tmp>/library-socket-admission-before.log`, four failures). The registration
 boundary now logs both paths using the successfully resolved resource's schema,
 with stable operation/admission phase/resource fields. Invalid names cannot
 select inherited scope properties. The outer subscribe handler no longer logs
@@ -1683,11 +1683,11 @@ an unavailable diagnostic sink cannot replace the admission error.
 
 The affected complete socket-contract and authorization suites pass **176 ordinary
 + 176 canonical = 352 tests**, zero failures/skips
-(`/tmp/library-socket-admission-{knex,anyapi}.log`, 54264/95451). Six added tests
+(`<tmp>/library-socket-admission-{knex,anyapi}.log`, 54264/95451). Six added tests
 per mode cover both transports, direct and restored admission, retained visible
 diagnostic content, unchanged original private fields, no accepted subscription
 after rejection, and a throwing log sink. Explicit metadata assertions then pass
-the six focused admission tests (`/tmp/library-socket-admission-metadata.log`).
+the six focused admission tests (`<tmp>/library-socket-admission-metadata.log`).
 Scoped lint passes (61879). This changes plugin-owned admission output; arbitrary
 message text, authentication-specific policy and upstream dispatcher output
 remain separate A9-07/A9-08 work. No Redis, native SQL, consumer or full-library
@@ -1707,8 +1707,8 @@ contracts remain available.
 The existing tutorial checker executes all three literal blocks, verifies exact
 visible titles and count, missing-context denial, and the public policy inspection
 methods. Default SQLite execution passes 27 scenarios
-(`/tmp/library-row-policy-guide.log`, 63124). The native corpus passes all six
-jobs and disposes its database servers (`/tmp/library-row-policy-guide-native.log`,
+(`<tmp>/library-row-policy-guide.log`, 63124). The native corpus passes all six
+jobs and disposes its database servers (`<tmp>/library-row-policy-guide-native.log`,
 91899): **78 SQL tutorial scenarios plus six repeated no-storage checks**, with
 six new policy checks spanning both storage modes and SQLite/PostgreSQL/MySQL.
 Scoped lint passes (36848). This is representative simple-policy execution;
@@ -1720,7 +1720,7 @@ or consumer source changed, and the full library suite was not repeated.
 **132/214 complete; 82 open.** The schema guide's JSON:API POST omitted
 `format: 'jsonapi'` despite the plain-record default. Executing its literal
 declaration and write reproduced validation failures for the nested `data`
-field and missing logical ID/display name (`/tmp/library-schema-guide-before.log`,
+field and missing logical ID/display name (`<tmp>/library-schema-guide-before.log`,
 exit 1). The example now selects its format explicitly. The guide also identifies
 generated `exports.up`/`exports.down` source as CommonJS and explains using `.cjs`
 with the migration loader in an ESM application.
@@ -1729,13 +1729,13 @@ Extended the existing migration-guide checker with that ordinary-table example.
 It executes the generated create/drop migration, checks JSON:API output and raw
 `user_id`/`display_name`/`login_count` columns, inspects the mapped primary key,
 and requires an empty follow-up diff. The default run passes
-(`/tmp/library-schema-guide-after.log`). The native runner passes all six jobs
-(`/tmp/library-schema-guide-native.log`, 36493): the migration After snippets
+(`<tmp>/library-schema-guide-after.log`). The native runner passes all six jobs
+(`<tmp>/library-schema-guide-native.log`, 36493): the migration After snippets
 run in both storage modes on SQLite/PostgreSQL/MySQL, while the added schema
 scenario uses ordinary tables in each job. Repeated ordinary-table checks do
 not establish canonical schema-migration support.
 
-Scoped lint (24471), docs (`/tmp/library-schema-guide-docs.log`, 47398), and
+Scoped lint (24471), docs (`<tmp>/library-schema-guide-docs.log`, 47398), and
 whitespace checks pass. No runtime source or consumer repository changed; the
 full suite was not repeated for this documentation/checker correction.
 
@@ -1752,16 +1752,16 @@ files so that such routing is unnecessary.
 
 The audit parses generated HTML rather than guessing Markdown heading slugs.
 It does not exercise external URLs or a deployed browser session. The initial
-inventory is `/tmp/library-rendered-doc-links.json`. This improves navigation
+inventory is `<tmp>/library-rendered-doc-links.json`. This improves navigation
 verification but does not close the whole reference-consolidation item.
 
-The rebuilt site completed generation (`/tmp/library-rendered-navigation-docs.log`).
+The rebuilt site completed generation (`<tmp>/library-rendered-navigation-docs.log`).
 Repeating the audit after the layout correction finds zero missing local files
 or heading anchors across the same 36 pages and 91 heading links. The repository
 whitespace check also passes.
 
 The preceding projection guide passed scoped lint (79790), docs
-(`/tmp/library-projection-guide-docs.log`, 38317) and whitespace checks.
+(`<tmp>/library-projection-guide-docs.log`, 38317) and whitespace checks.
 
 
 ## 2026-09-11: Projection guide consolidated and verified across drivers
@@ -1774,15 +1774,15 @@ retaining the explicit warning that arbitrary projection SQL is dialect-specific
 Detailed projection dependency, cursor and visibility contracts remain intact.
 
 The default 25-scenario tutorial run passes
-(`/tmp/library-projection-guide.log`, 28088). All six native jobs also pass
-(`/tmp/library-projection-guide-native.log`, 74517): **72 SQL tutorial
+(`<tmp>/library-projection-guide.log`, 28088). All six native jobs also pass
+(`<tmp>/library-projection-guide-native.log`, 74517): **72 SQL tutorial
 scenarios**, plus six repeated no-storage checks, zero failures/skips. The new
 projection scenario verifies exact full names, sparse output, derived ordering
 across two cursor pages and included output on SQLite/PostgreSQL/MySQL and both
 storage modes. No runtime source changed.
 
 The preceding migration status corrections passed docs
-(`/tmp/library-migration-status-docs.log`, 22260) and whitespace checks. The
+(`<tmp>/library-migration-status-docs.log`, 22260) and whitespace checks. The
 broader prose reconciliation remains open; executed examples do not prove every
 surrounding claim or every possible custom projection expression.
 
@@ -1804,7 +1804,7 @@ Reviewed CORS guide options and transport-boundary prose against the current
 configuration/connector contracts; no change was needed in this pass. These
 are prose corrections, not new runtime capabilities or newly completed consumer
 work. The preceding A10-04 acceptance record passed docs
-(`/tmp/library-documentation-execution-docs.log`, 57689) and exact checklist
+(`<tmp>/library-documentation-execution-docs.log`, 57689) and exact checklist
 recount: A97/138, B33/48, M2/14, C0/14.
 
 
@@ -1819,11 +1819,11 @@ relationship add/replace/remove with membership checked after each call, and
 a managed resource write plus raw audit insertion. Repeating that transaction
 snippet with a missing audit table verifies resource rollback on SQL failure.
 
-Both default SQLite modes pass (`/tmp/library-migration-guide-examples.log`),
+Both default SQLite modes pass (`<tmp>/library-migration-guide-examples.log`),
 then all six SQLite/PostgreSQL/MySQL storage jobs pass on Node 24
-(`/tmp/library-migration-guide-native.log`, 40299), with six zero-failure
+(`<tmp>/library-migration-guide-native.log`, 40299), with six zero-failure
 summaries. Scoped lint passes (85082). The packed gate passes
-(`/tmp/library-migration-guide-package.log`, 42019): 152 files, 227 local links,
+(`<tmp>/library-migration-guide-package.log`, 42019): 152 files, 227 local links,
 27 runtime exports, 10 negative declaration checks, and actual packed imports
 for the examples' bulk plugin and local storage class. Artifact SHA1:
 `739782d9c2e2c35dfc68cc6b940bb186bd159aaf`.
@@ -1848,7 +1848,7 @@ all possible snippet/backend combinations. Source imports injected by individual
 runners remain distinguished from packed import checks. No live consumer port,
 external service, browser workflow or real S3 verification is implied. A10-01,
 A10-02, migration tasks and final review remain open. The Socket.IO runner also
-passed lint (48897), docs (`/tmp/library-socket-guide-docs.log`, 36271) and
+passed lint (48897), docs (`<tmp>/library-socket-guide-docs.log`, 36271) and
 whitespace checks before this acceptance pass.
 
 
@@ -1858,8 +1858,8 @@ whitespace checks before this acceptance pass.
 actual public server setup with corresponding local imports and an allocated
 port. Real Socket.IO clients use the documented API-prefixed path and
 subscription protocol. Both installed Express 5 and selected Express 4 pass
-on Node 24 (`/tmp/library-socket-guide.log`,
-`/tmp/library-socket-guide-express4.log`).
+on Node 24 (`<tmp>/library-socket-guide.log`,
+`<tmp>/library-socket-guide-express4.log`).
 
 Assertions cover subscribe acknowledgement, duplicate ID rejection, matching
 creation, nonmatching suppression, leaving/entering the query result, deletion
@@ -1872,7 +1872,7 @@ not evaluation of the browser-style event-handler snippet. Redis/authenticated
 and canonical cases retain their separate existing integration evidence.
 
 The preceding file-guide runner passed scoped lint (71310), docs
-(`/tmp/library-file-guide-docs.log`, 15584) and whitespace checks.
+(`<tmp>/library-file-guide-docs.log`, 15584) and whitespace checks.
 Representative migration-fragment execution remains under A10-04.
 
 
@@ -1882,8 +1882,8 @@ Representative migration-fragment execution remains under A10-04.
 guide's actual complete setup. The checker injects corresponding local imports,
 an allocated port and a temporary upload directory, leaving its other setup
 statements unchanged. Both installed Express 5 and explicitly resolved Express 4
-pass on Node 24 (`/tmp/library-file-guide.log`,
-`/tmp/library-file-guide-express4.log`).
+pass on Node 24 (`<tmp>/library-file-guide.log`,
+`<tmp>/library-file-guide-express4.log`).
 
 Each run verifies multipart creation, JSON:API attributes and file URL, exactly
 served PNG bytes, 422 MIME rejection, 422 required-title rejection after file
@@ -1894,7 +1894,7 @@ storage; it does not add canonical, native, Formidable or real S3 coverage.
 No runtime source changes were needed for this guide.
 
 The preceding native tutorial runner passed scoped lint (51194), docs
-(`/tmp/library-tutorial-native-docs.log`, 92116) and whitespace checks.
+(`<tmp>/library-tutorial-native-docs.log`, 92116) and whitespace checks.
 Socket.IO and representative migration-fragment execution remain under A10-04.
 
 
@@ -1908,8 +1908,8 @@ verification to SQLite. Added `test:tutorial-guides:databases`, reusing the
 existing disposable database harness without a second provisioning layer.
 
 The unchanged result assertions pass the default 23 scenarios
-(`/tmp/library-tutorial-driver-fixture.log`, 55501), then all six native
-jobs (`/tmp/library-tutorial-native.log`, 54763): SQLite/PostgreSQL/MySQL,
+(`<tmp>/library-tutorial-driver-fixture.log`, 55501), then all six native
+jobs (`<tmp>/library-tutorial-native.log`, 54763): SQLite/PostgreSQL/MySQL,
 ordinary/canonical. There are **66 SQL tutorial scenarios** (11 guides in
 six combinations), plus the no-storage service scenario repeated six times:
 72 logged successes, six passing script summaries, zero failures/skips.
@@ -1926,7 +1926,7 @@ This does not execute every migration-guide fragment or the file/Socket.IO
 guides; A10-04 remains open for the remaining representative integration work.
 
 The preceding Fastify guide passed scoped lint (78085), docs
-(`/tmp/library-fastify-guide-docs.log`, 26055) and whitespace checks.
+(`<tmp>/library-fastify-guide-docs.log`, 26055) and whitespace checks.
 
 
 ## 2026-09-11: Fastify guide HTTP execution
@@ -1935,7 +1935,7 @@ The preceding Fastify guide passed scoped lint (78085), docs
 blocks after documented REST/storage setup, including resource declaration,
 real Fastify injection and awaited shutdown. All 23 tutorial scenarios pass on
 Node 24 (22 SQLite guide/mode combinations and one service case),
-`/tmp/library-fastify-guide-examples.log`, 85778.
+`<tmp>/library-fastify-guide-examples.log`, 85778.
 
 The eight new injected requests across both storage modes verify 201 JSON:API
 creation despite plain programmatic defaults, correct response media type,
@@ -1945,7 +1945,7 @@ record. Injection exercises the real Fastify router/parser/handlers without a
 listening socket; it does not claim new native database or browser coverage.
 
 The preceding bulk tutorial passed scoped lint (62504), docs
-(`/tmp/library-bulk-guide-docs.log`, 24424) and whitespace checks. The guide's
+(`<tmp>/library-bulk-guide-docs.log`, 24424) and whitespace checks. The guide's
 retained version-conditions anchor remains valid. No runtime implementation or
 consumer source changed in this step.
 
@@ -1960,7 +1960,7 @@ resource writes, documents compacted successful data versus indexed errors,
 and links outcome rules instead of suggesting unconditional retries.
 
 All 21 tutorial scenarios pass on Node 24 (20 SQLite guide/mode combinations,
-one service case), `/tmp/library-bulk-guide-examples.log`. New assertions cover
+one service case), `<tmp>/library-bulk-guide-examples.log`. New assertions cover
 POST ordering/counts, minimal PATCH identifiers, non-atomic failure index and
 rollback outcome, atomic rollback without undoing earlier calls, outer managed
 rollback, and deletion IDs/final survivors. The plugin uses its existing deep
@@ -1970,7 +1970,7 @@ reviewed against the connector registration; these new examples exercise the
 programmatic API rather than adding HTTP/native coverage.
 
 The preceding navigation changes passed docs
-(`/tmp/library-guide-navigation-docs.log`, 27569) and whitespace checks.
+(`<tmp>/library-guide-navigation-docs.log`, 27569) and whitespace checks.
 Broader documentation and migration acceptance remains open.
 
 
@@ -1987,7 +1987,7 @@ stale current-runtime claim of Node 22.
 
 These are navigation and wording changes; no new runtime behavior is claimed.
 The preceding temporal appendix passed scoped lint (81543), docs
-(`/tmp/library-temporal-guide-docs.log`, 69268) and whitespace checks. Installed
+(`<tmp>/library-temporal-guide-docs.log`, 69268) and whitespace checks. Installed
 mysql2 configuration source confirms `Z` is accepted while `UTC` is not a valid
 timezone configuration spelling.
 
@@ -2003,14 +2003,14 @@ MySQL connection fragment to the driver's `Z` timezone spelling. Existing
 precision and final-normalization limitations remain documented.
 
 All 19 tutorial scenarios pass on Node 24 (18 SQLite guide/mode combinations,
-one no-storage service example), `/tmp/library-temporal-guide-examples.log`,
+one no-storage service example), `<tmp>/library-temporal-guide-examples.log`,
 77719. The temporal assertions check exact normalized values and query results;
 they do not establish new native driver coverage or execute every configuration
 fragment. The broader documentation checklist remains open.
 
 The preceding custom-storage correction passed scoped lint (40434), docs
-(`/tmp/library-service-docs.log`, 59018), and packed types/content/link checks
-(`/tmp/library-service-package.log`, 42411): 152 files, 212 local links,
+(`<tmp>/library-service-docs.log`, 59018), and packed types/content/link checks
+(`<tmp>/library-service-package.log`, 42411): 152 files, 212 local links,
 27 exports and 10 negative checks, SHA1
 `0aeb5ca79d5f26ecb1272a557413346f4ca7a0c2`.
 
@@ -2019,7 +2019,7 @@ The preceding custom-storage correction passed scoped lint (40434), docs
 
 **131/214 complete; 83 open.** Executing the former guide's complete Map
 plugin and its first resource POST fails with `No transaction factory is
-installed` (`/tmp/library-custom-storage-before.log`). Source review additionally
+installed` (`<tmp>/library-custom-storage-before.log`). Source review additionally
 shows direct adapter/Knex relationship and lock dependencies, so implementing
 eight CRUD helpers does not establish the advertised complete backend.
 
@@ -2034,11 +2034,11 @@ Its three literal blocks run without a database plugin. Assertions cover the
 result, denied authorization, invalid input, a second SKU result and absence
 of Knex state. The tutorial runner now supports this explicit no-storage case;
 all 17 scenarios pass (16 SQLite guide/mode combinations plus one service case)
-on Node 24 (`/tmp/library-service-guide.log`, 83367). The broader storage and
+on Node 24 (`<tmp>/library-service-guide.log`, 83367). The broader storage and
 documentation requirements remain open; no generic backend was implemented.
 
 The preceding PUT/PATCH guide changes passed scoped lint (63481), docs
-(`/tmp/library-put-patch-docs.log`, 3919) and whitespace checks.
+(`<tmp>/library-put-patch-docs.log`, 3919) and whitespace checks.
 
 
 ## 2026-09-11: PUT/PATCH guide replacement semantics
@@ -2052,7 +2052,7 @@ has-many membership, surviving detached children and PATCH reattachment.
 The guide also links to the owning relationship, lifecycle and version contracts.
 
 All 16 tutorial/storage combinations pass on Node 24
-(`/tmp/library-put-patch-guide.log`). The new assertions inspect exact linkage,
+(`<tmp>/library-put-patch-guide.log`). The new assertions inspect exact linkage,
 remaining record values and the typed rollback outcome in both SQLite modes.
 An initial draft used `relationship` instead of `relationshipName`; executing
 it exposed that mistake and the final literal example is corrected. General
@@ -2062,7 +2062,7 @@ relationship kind or native driver. Broader guide acceptance remains open.
 
 The preceding example-checker refactor passed lint after removing unnecessary
 property quotes (50651) and docs
-(`/tmp/library-server-examples-docs.log`, 62677).
+(`<tmp>/library-server-examples-docs.log`, 62677).
 
 
 ## 2026-09-11: QuickTest and consolidated example verification
@@ -2074,7 +2074,7 @@ was an unpublished intermediate script and is replaced without an alias.
 QuickTest now uses the supported `logging.level` configuration.
 
 The actual child programs pass 17 HTTP requests on Node 24
-(`/tmp/library-server-examples.log`, 33896): the prior 12 URL requests plus
+(`<tmp>/library-server-examples.log`, 33896): the prior 12 URL requests plus
 QuickTest's publisher seeds, included patched author, cross-table filter,
 empty name filter and belongs-to linkage. All three child processes exit.
 This remains ordinary SQLite/installed Express coverage, not an additional
@@ -2084,10 +2084,10 @@ The tutorial checker now stores filename, returned result names and expected
 executable-block count together for each guide, replacing its long conditional
 expression. Changed block counts require explicit review instead of silently
 reducing executable coverage. All 14 guide/storage combinations still pass
-(`/tmp/library-tutorial-map.log`, 63255).
+(`<tmp>/library-tutorial-map.log`, 63255).
 
 The preceding standalone URL changes passed explicit non-ignored example/script
-lint (84054) and docs (`/tmp/library-url-example-docs.log`, 49714).
+lint (84054) and docs (`<tmp>/library-url-example-docs.log`, 49714).
 Broader documentation/migration acceptance remains open.
 
 
@@ -2104,7 +2104,7 @@ claim of host-derived absolute URLs.
 
 `npm run test:url-example` starts the actual example as a child process with
 an allocated port in ordinary SQLite/Express. Twelve HTTP requests pass across
-production override disabled/enabled (`/tmp/library-url-example.log`, 62728):
+production override disabled/enabled (`<tmp>/library-url-example.log`, 62728):
 default, configured CDN, version header, tenant Host, unconfigured URL fallback,
 and JSON:API POST with the selected response URL. The checker uses Node HTTP
 for Host-header cases because fetch did not send that override. Both children
@@ -2113,9 +2113,9 @@ No browser or consumer repository is involved. Canonical/other connector
 coverage is not claimed for this particular example.
 
 The preceding final packed navigation gate passes 201 local links, 152 files,
-27 exports and 10 negative declaration checks (`/tmp/library-doc-links-final.log`,
+27 exports and 10 negative declaration checks (`<tmp>/library-doc-links-final.log`,
 1773), SHA1 `1d299cabfac9e493e58946a8eed2843297d61dea`.
-Scoped lint (10335), docs (`/tmp/library-doc-links-docs.log`, 63890) and whitespace
+Scoped lint (10335), docs (`<tmp>/library-doc-links-docs.log`, 63890) and whitespace
 checks also passed for that documentation batch.
 
 
@@ -2124,7 +2124,7 @@ checks also passed for that documentation batch.
 **131/214 complete; 83 open.** The packed-package gate now checks local inline
 Markdown link targets in the extracted tarball, outside fenced code. Before
 correction it rejects 23 links to excluded development/tests documents
-(`/tmp/library-doc-links-before.log`, 60539). The version-field migration guide
+(`<tmp>/library-doc-links-before.log`, 60539). The version-field migration guide
 has moved into `docs/GUIDE`, with repository references updated. Lifecycle
 links now use the shipped hook guide. Contributor evidence, the example
 backfill script and parked patches are explicitly identified as source-checkout
@@ -2133,13 +2133,13 @@ tests remain excluded from publication.
 
 The first corrected tarball passes 202 local inline-link checks, packed public
 types, 27 exports and 10 negative declaration checks
-(`/tmp/library-doc-links-after.log`, 71923). This check covers local file
+(`<tmp>/library-doc-links-after.log`, 71923). This check covers local file
 targets, not heading anchors, external URLs, reference-style Markdown or HTML
 links. The broader consolidation and example-execution criteria stay open.
 No runtime implementation or consumer repository changed.
 
 The preceding plugin tutorial passed scoped lint (67895) and docs
-(`/tmp/library-plugin-docs.log`, 56350).
+(`<tmp>/library-plugin-docs.log`, 56350).
 
 
 ## 2026-09-11: Plugin tutorial and extension boundary review
@@ -2148,7 +2148,7 @@ The preceding plugin tutorial passed scoped lint (67895) and docs
 registration/custom-resource-method example. Its three literal blocks pass in
 both SQLite storage modes, asserting distinct enabled/disabled resource state.
 All 14 tutorial/storage combinations pass on Node 24
-(`/tmp/library-plugin-examples.log`). Corrected registration-time options to
+(`<tmp>/library-plugin-examples.log`). Corrected registration-time options to
 use `context.scopeOptions`, separated schema enrichment from other resource
 registration work, and distinguished early request processing from later
 attribute validation. Removed the raw workspace-column filtering example,
@@ -2157,7 +2157,7 @@ autofilter, row-policy and custom-search contracts. Remaining snippets are
 explicit install-function fragments; the runnable checker does not execute them.
 
 The preceding autofilter step also passed scoped lint (86727) and the docs
-build (`/tmp/library-autofilter-docs.log`, 18200). No runtime source changed
+build (`<tmp>/library-autofilter-docs.log`, 18200). No runtime source changed
 in either documentation step. Package navigation and the broader documentation
 acceptance criteria remain open.
 
@@ -2174,7 +2174,7 @@ contract as complete.
 
 Added three runnable autofilter blocks and extended the existing tutorial
 checker. All 12 guide/storage combinations pass on Node 24
-(`/tmp/library-autofilter-examples.log`). Autofilter assertions cover create
+(`<tmp>/library-autofilter-examples.log`). Autofilter assertions cover create
 stamping, scoped count and records, PUT scope retention, the other workspace's
 visibility, typed mismatch rollback with unchanged visible records, and the
 missing-context error code. The example uses SQLite in both storage modes;
@@ -2196,12 +2196,12 @@ The three literal example blocks now run through `test:tutorial-guides` in
 both SQLite storage modes. Assertions verify normalized stored titles, exact
 observed POST validation/write/nested-GET/finish/commit sequences, and minimal
 response shape with no nested GET. All ten guide/mode combinations pass on
-Node 24 (`/tmp/library-hooks-examples.log`). This small example does not replace
+Node 24 (`<tmp>/library-hooks-examples.log`). This small example does not replace
 the existing full lifecycle and native conformance matrices.
 
-Whole lint passes (`/tmp/library-hooks-lint.log`, 33041), the docs build passes
-(`/tmp/library-hooks-docs.log`, 17575), and packed public types/content pass
-(`/tmp/library-hooks-package.log`, 43737): 151 files, 444562 packed bytes,
+Whole lint passes (`<tmp>/library-hooks-lint.log`, 33041), the docs build passes
+(`<tmp>/library-hooks-docs.log`, 17575), and packed public types/content pass
+(`<tmp>/library-hooks-package.log`, 43737): 151 files, 444562 packed bytes,
 27 exports and 10 negative checks, SHA1
 `0970f87125335b7d0e5fbfe1567d1b4589990910`.
 Whitespace validation passes. No runtime source changed in this step; the
@@ -2221,7 +2221,7 @@ non-persistence, minimal PATCH and a typed post-validation hook failure.
 
 The existing tutorial checker now executes all five literal transformation blocks
 in both SQLite modes, plus the other three guides. All eight guide/mode
-combinations pass (`/tmp/library-transformations-examples.log`, 12283). Assertions
+combinations pass (`<tmp>/library-transformations-examples.log`, 12283). Assertions
 also inspect stored name/code to distinguish setters from getter-only output and
 verify the hook's typed cause/rolledBack outcome. The js-labelled dependency
 fragment is explanatory and not executed by this checker; dependency graph
@@ -2231,8 +2231,8 @@ No runtime or consumer code changed in this documentation step. The prior
 callback-context docs build completed successfully (5859).
 
 Scoped lint passes (57723); docs build passes
-(`/tmp/library-transformations-docs.log`, 67913). Packed contents/public types
-pass (`/tmp/library-transformations-package.log`, 67349): **151 files, 453,067
+(`<tmp>/library-transformations-docs.log`, 67913). Packed contents/public types
+pass (`<tmp>/library-transformations-package.log`, 67349): **151 files, 453,067
 packed bytes, 27 exports, 10 negative checks**, SHA1
 `c06d30d7faa381c2620a99ba35847f3c0f0acfe4`. Diff checks pass. The existing inbound
 migration-guide dependency-contract anchor remains present.
@@ -2242,12 +2242,12 @@ migration-guide dependency-contract anchor remains present.
 
 **131/214 complete; 83 open.** A further lookup review reproduced one priority
 regression when manyToMany was declared before an existing hasMany to the same
-target (`/tmp/library-search-path-priority-before.log`, four pass/one fail).
+target (`<tmp>/library-search-path-priority-before.log`, four pass/one fail).
 The search now detects existing hasMany/belongsTo paths before considering the
 new manyToMany fallback, independent of declaration order. The focused join and
 membership tests pass **9/9 in each SQLite mode**
-(`/tmp/library-search-path-priority-knex.log`,
-`/tmp/library-search-path-priority-anyapi.log`); scoped lint passes (95281).
+(`<tmp>/library-search-path-priority-knex.log`,
+`<tmp>/library-search-path-priority-anyapi.log`); scoped lint passes (95281).
 This small runtime follow-up postdates the full gate below. It does not inherit
 that artifact's verification. No full suite was repeated for this follow-up.
 
@@ -2264,7 +2264,7 @@ The prior tutorial evidence docs build completed (84033).
 ## 2026-09-11: Accumulated search and tutorial verification
 
 **131/214 complete; 83 open.** Node 24 npm run verify completed successfully
-(`/tmp/library-many-search-full-verify.log`, 47736). This covers the many-to-many
+(`<tmp>/library-many-search-full-verify.log`, 47736). This covers the many-to-many
 lookup, canonical link-search source, preserved direct-path precedence and
 multilevel alias fixes, together with the previously applied tutorial changes.
 
@@ -2289,21 +2289,21 @@ validation rejected. The corrected example clears them explicitly. Pagination
 now owns its examples and links to the separate projection guide instead of
 copying it. Relationship URLs use actual methods and relationshipData, without
 an invented standalone plugin or implicit reverse relationship creation.
-All six draft/mode combinations passed (`/tmp/library-three-tutorial-drafts.log`,
+All six draft/mode combinations passed (`<tmp>/library-three-tutorial-drafts.log`,
 38382). After the gate ended these three drafts and a repository-relative
 `test:tutorial-guides` checker were applied. They require their own applied-source
 checks and do not inherit the full gate's artifact hash. A10-01/A10-02/A10-04
 remain open for remaining guides, packaged links and broader examples.
 
 Applied-source `test:tutorial-guides` passes all six combinations
-(`/tmp/library-applied-tutorial-guides.log`). Scoped lint and diff checks pass
-(26081). Docs build passes (`/tmp/library-tutorial-batch-docs.log`, 57912).
-Packed contents/public types pass (`/tmp/library-tutorial-batch-package.log`,
+(`<tmp>/library-applied-tutorial-guides.log`). Scoped lint and diff checks pass
+(26081). Docs build passes (`<tmp>/library-tutorial-batch-docs.log`, 57912).
+Packed contents/public types pass (`<tmp>/library-tutorial-batch-package.log`,
 72334): **151 files, 459,564 packed bytes, 27 exports, 10 negative checks**,
 SHA1 `786e3c1903d3b2af534493f85a05b58d2b86c88c`. No runtime changes followed the
 full gate. Source navigation audit found no missing local targets but 23 links
 to repository-only material outside the npm allowlist; this remains A10-02 work
-(`/tmp/library-current-doc-navigation-audit.json`).
+(`<tmp>/library-current-doc-navigation-audit.json`).
 
 
 ## 2026-09-11: Multilevel pivot join and visibility review
@@ -2311,7 +2311,7 @@ to repository-only material outside the npm allowlist; this remains A10-02 work
 **131/214 complete; 83 open.** Four focused join-chain regressions reproduced
 incorrect alias selection after a many-to-many step: the next belongsTo,
 hasMany, polymorphic hasMany or second pivot referenced the first pivot instead
-of its target (`/tmp/library-multilevel-join-before.log`, 0/4). Join construction
+of its target (`<tmp>/library-multilevel-join-before.log`, 0/4). Join construction
 now selects the last emitted join rather than indexing joins by relationship
 path position. This accommodates the two joins emitted for a pivot.
 
@@ -2319,19 +2319,19 @@ The search conformance fixture also now asserts pivot row filtering and query
 permission for ordinary storage, while canonical link membership remains
 independent of pivot resource rows, as already documented. Both selected SQLite
 runs pass 8/8 (four conformance plus four join-builder checks):
-`/tmp/library-many-search-review-knex.log` (4563) and
-`/tmp/library-many-search-review-anyapi.log` (12156). The four conformance cases
+`<tmp>/library-many-search-review-knex.log` (4563) and
+`<tmp>/library-many-search-review-anyapi.log` (12156). The four conformance cases
 pass all six database/storage combinations: **24/24**, no failures/skips
-(`/tmp/library-many-search-review-native.log`, 92561), including the latest
+(`<tmp>/library-many-search-review-native.log`, 92561), including the latest
 relationship precedence and join-builder source. The multilevel assertions are
 join-builder unit checks, not real multilevel SQL execution.
 
-Both query-budget invocations pass (`/tmp/library-many-search-budgets.log`, 8639).
+Both query-budget invocations pass (`<tmp>/library-many-search-budgets.log`, 8639).
 Scoped lint passes (82574), internal types pass (81961), and diff checks pass.
 The preceding relationship-guide run passed all seven declared guide/mode
 combinations (85399), and its docs build passed (34464). Full accumulated
 verification remains due; no consumer repository changed. Packed contents and
-public types pass (`/tmp/library-many-search-package.log`, 27176): **151 files,
+public types pass (`<tmp>/library-many-search-package.log`, 27176): **151 files,
 468,253 packed bytes, 27 exports, 10 negative checks**, artifact SHA1
 `3e4ce3efee3f795b39bcf1c12f7e06de459fe6a0`.
 
@@ -2348,12 +2348,12 @@ storage continues to read/filter actual pivot rows.
 
 The new regression includes inverse-created membership, target row exclusion and
 permission rejection. All three cases passed on all six SQL/storage combinations
-(18 checks, `/tmp/library-many-search-native.log`, 21468). Broader SQLite tests
+(18 checks, `<tmp>/library-many-search-native.log`, 21468). Broader SQLite tests
 then exposed six regressions per mode: newly recognized membership paths took
 precedence over an existing direct belongsTo path to the same target. Restored
 that established direct relationship precedence. Afterward both selections pass
-**195/195** (`/tmp/library-many-search-priority-knex.log`, 16203;
-`/tmp/library-many-search-priority-anyapi.log`, 37892). Internal types (3040),
+**195/195** (`<tmp>/library-many-search-priority-knex.log`, 16203;
+`<tmp>/library-many-search-priority-anyapi.log`, 37892). Internal types (3040),
 scoped lint (36454), and diff checks pass. Native evidence predates the precedence
 correction; no final full gate is claimed.
 
@@ -2371,9 +2371,9 @@ Added conformance-many-to-many-search using the existing query fixture with its
 parallel hasMany path removed. This forces cross-table filtering through an
 aliased manyToMany relationship, with two matching children, distinct count and
 last-membership removal. The draft ordinary lookup fix passes both tests
-(`/tmp/library-many-search-regression-knex.log`). Canonical storage passes removal
+(`<tmp>/library-many-search-regression-knex.log`). Canonical storage passes removal
 but fails the attached-parent test: empty results instead of the matching parent
-(`/tmp/library-many-search-regression-anyapi.log`). No tests were skipped or
+(`<tmp>/library-many-search-regression-anyapi.log`). No tests were skipped or
 weakened to accommodate this defect.
 
 Source tracing found the existing buildRelatedLinkQuery in the canonical plugin,
@@ -2396,19 +2396,19 @@ membership removal and retained pivot metadata. The shared relationship checker
 now includes its five blocks.
 
 The initial execution failed on ordinary storage with "No searchable relationship"
-(`/tmp/library-manytomany-guide.log`). buildJoinChain recognized hasMany-with-through
+(`<tmp>/library-manytomany-guide.log`). buildJoinChain recognized hasMany-with-through
 but never the public manyToMany declaration. A small draft runtime correction
 now recognizes manyToMany using its explicit target or relationship-name fallback,
 reusing the existing pivot-chain construction. With that change the ordinary
 SQLite tutorial passes. Canonical SQLite still fails: booksByNeil has zero
-records instead of two (`/tmp/library-manytomany-guide-fixed.log`). The search
+records instead of two (`<tmp>/library-manytomany-guide-fixed.log`). The search
 join currently reads the pivot resource source, whereas canonical relationship
 membership uses separate link storage. This requires storage-aware pivot search
 and focused regression tests, including authorization/visibility and custom
 mapping, before accepting the runtime patch. Do not count the tutorial or search
 fix complete, and do not attribute previous full-gate results to this draft.
 No consumer repository changed. The previous polymorphic docs build completed
-successfully (`/tmp/library-polymorphic-guide-docs.log`, 45678).
+successfully (`<tmp>/library-polymorphic-guide-docs.log`, 45678).
 
 ## 2026-09-11: Polymorphic tutorial identity and search examples
 
@@ -2423,7 +2423,7 @@ _type versus JSON:API type representations are explained.
 
 The existing relationship-guide checker now covers all fifteen blocks across
 three guides in both SQLite storage modes. All six combinations pass on Node 24
-(`/tmp/library-polymorphic-guide.log`, 24354). Assertions check same-ID separation,
+(`<tmp>/library-polymorphic-guide.log`, 24354). Assertions check same-ID separation,
 included identities, forward/backward filtering and inverse membership after a
 type-only move. Scoped lint passes (51560). HTTP shell examples and native-driver
 execution remain outside this check; broader documentation acceptance stays
@@ -2445,15 +2445,15 @@ Extended and renamed the existing checker to `scripts/check-relationship-guides.
 and `npm run test:relationship-guides`, replacing the narrower belongsTo command.
 All ten literal JavaScript blocks execute in both SQLite storage modes, with
 assertions for each documented result and retained detached authors. Final run
-passes all four guide/mode combinations (`/tmp/library-relationship-guides.log`,
+passes all four guide/mode combinations (`<tmp>/library-relationship-guides.log`,
 77102); scoped lint passes after automatic indentation formatting (89105).
 HTTP shell examples and native-driver guide execution are outside this check.
 No runtime library or consumer source changed; broad docs/example items remain
 open. The previous belongsTo docs build and local-link checks also passed
-(`/tmp/library-belongsto-guide-docs.log`, 12400; lint 20760).
+(`<tmp>/library-belongsto-guide-docs.log`, 12400; lint 20760).
 
-Current docs build passes (`/tmp/library-hasmany-guide-docs.log`, 66447), and
-packed contents/public types pass (`/tmp/library-relationship-guides-package.log`,
+Current docs build passes (`<tmp>/library-hasmany-guide-docs.log`, 66447), and
+packed contents/public types pass (`<tmp>/library-relationship-guides-package.log`,
 8361): **151 files, 473,969 packed bytes, 27 exports, 10 negative checks**,
 SHA1 `86b1dd6de7f942331ee1ed7db420c59da103114f`. This artifact includes both
 relationship guide revisions. Local link targets and diff checks pass.
@@ -2477,7 +2477,7 @@ filtering, used inputRecord instead of relationshipData for patchRelationship,
 and incorrectly expected null properties in plain records. Those draft errors
 were corrected against runtime/source evidence: plain conversion omits null
 to-one linkage; getRelationship returns a linkage document with data:null.
-Final command passes in both modes (`/tmp/library-belongsto-guide-final.log`).
+Final command passes in both modes (`<tmp>/library-belongsto-guide-final.log`).
 No library runtime code changed. The shell HTTP examples are not executed by
 this checker; broader guide/API reconciliation stays open. No consumer source
 changed. Packed verification is deferred to the next documentation batch; the
@@ -2502,13 +2502,13 @@ with storage/table setup inserted at the required points. It checks call-level
 none/minimal overrides and the resource-level full override. The first harness
 run selected the initial block twice and failed on its import syntax; corrected
 the selector to match the alternate plugin configuration. Final command passes
-(`/tmp/library-setup-guide-final.log`). PostgreSQL/MySQL connection snippets and
+(`<tmp>/library-setup-guide-final.log`). PostgreSQL/MySQL connection snippets and
 retained advanced ID examples are not executed by this command. No runtime or
 consumer source changed. A10-01/A10-04/B0-08 remain open for the other guides and
 broader required example coverage.
 
-Docs build passes (`/tmp/library-setup-guide-docs.log`, 1399). Packed contents
-and public types pass (`/tmp/library-setup-guide-package.log`, 34869): **151 files,
+Docs build passes (`<tmp>/library-setup-guide-docs.log`, 1399). Packed contents
+and public types pass (`<tmp>/library-setup-guide-package.log`, 34869): **151 files,
 476,406 packed bytes, 27 exports and 10 negative checks**, SHA1
 `7482272784b90916ef75ec96175c03fcae692b82`. Scoped lint passes after correcting
 one quote-style issue (14250); the example command passes again afterward.
@@ -2532,12 +2532,12 @@ checks six HTTP reads and POST/PATCH/DELETE followed by 404 through real Express
 The HTTP requests mirror the shell examples; the shell commands themselves
 are not executed. SQLite ordinary storage and the installed Express version
 are this example's scope, not a backend/connector matrix or a clean installation.
-The first run passed (`/tmp/library-quickstart-check.log`). Scoped lint initially
+The first run passed (`<tmp>/library-quickstart-check.log`). Scoped lint initially
 reported two property-line formatting issues, corrected before final checks.
-Final `npm run test:quickstart` passes (`/tmp/library-quickstart-final.log`,
+Final `npm run test:quickstart` passes (`<tmp>/library-quickstart-final.log`,
 58403). Scoped lint and diff checks pass. Documentation builds successfully
-(`/tmp/library-quickstart-docs.log`, 22197). Packed contents/public types pass
-(`/tmp/library-quickstart-package.log`, 26203): **151 files, 481,773 packed bytes,
+(`<tmp>/library-quickstart-docs.log`, 22197). Packed contents/public types pass
+(`<tmp>/library-quickstart-package.log`, 26203): **151 files, 481,773 packed bytes,
 27 runtime exports, 10 negative checks**, artifact SHA1
 `34ac759d62ae92817f3b2131ce9cf419c865b5c9`.
 No runtime library code or consumer checkout changed. Broader guide/example
@@ -2558,13 +2558,13 @@ obsolete hooks-guide link points to the existing hook guide. All **184 local
 source targets** in README, API, quickstart and guide Markdown exist. This check
 does not validate anchors, external URLs or self-contained navigation for every
 packaged guide: repository-only evidence links remain and A10-02 stays open.
-The pre-change inventory is `/tmp/library-published-doc-links.json` and the
-contract move's updated-file list is `/tmp/library-transaction-doc-move.json`.
+The pre-change inventory is `<tmp>/library-published-doc-links.json` and the
+contract move's updated-file list is `<tmp>/library-transaction-doc-move.json`.
 
-Node 24 docs build passes (`/tmp/library-transaction-docs-build.log`, 49515).
+Node 24 docs build passes (`<tmp>/library-transaction-docs-build.log`, 49515).
 The actual packed-content/type gate passes with **151 files, 482,900 packed
 bytes, 27 runtime exports and 10 negative checks**
-(`/tmp/library-transaction-docs-package.log`, 93276); artifact SHA1
+(`<tmp>/library-transaction-docs-package.log`, 93276); artifact SHA1
 `822576a453b5c0a365aae0457c750f27692bd283`. Diff checks pass. No runtime tests
 were repeated for these moves/link repairs, and no consumer repository changed.
 
@@ -2584,20 +2584,20 @@ HTTP error examples no longer promise codes the connector does not emit.
 Existing verified temporal, storage mapping, managed transaction, schema-helper
 and write-outcome corrections are retained. Detailed lifecycle/filtering/visibility
 contracts are linked rather than duplicated by fictional broad examples.
-The draft and read-only audit were kept in `/tmp/library-api-reference-*` while
+The draft and read-only audit were kept in `<tmp>/library-api-reference-*` while
 the full gate ran; source was changed only after session 43485 completed.
 
 `npm run test:api-reference` extracts the actual schema and two hook examples
 from docs/API.md and executes them in both SQLite storage modes. Assertions
 cover trimming, computed dependency output, declared filtering, exact
 meta.pagination, PUT/PATCH target IDs, minimal/none returns and typed rollback
-failure. The applied-source command passes (`/tmp/library-api-reference-final.log`),
+failure. The applied-source command passes (`<tmp>/library-api-reference-final.log`),
 as does scoped lint. All local link targets in the reference exist in the source
 tree. These are representative execution checks, not proof that every example
 or external/fragment link is correct.
 
 The updated tarball/type gate passes with **149 files, 473,679 packed bytes,
-27 runtime exports and 10 negative checks** (`/tmp/library-api-reference-package.log`,
+27 runtime exports and 10 negative checks** (`<tmp>/library-api-reference-package.log`,
 10753), SHA1 `569e230ea76431df4ba3ce9cd86563cd810c2a9b`. It has no runtime changes
 relative to the full gate below. A10-01/B0-08 remain open for the broader guide,
 example and consumer reconciliation. Selected user docs still link to development
@@ -2607,7 +2607,7 @@ standalone packaged-document navigation. That consolidation remains A10-02 work.
 ## 2026-09-11: Accumulated diagnostic and package verification
 
 **131/214 complete; 83 open.** Node 24.6.0 `npm run verify` completed with exit 0
-(session **43485**, `/tmp/library-diagnostics-package-verify.log`). This gate
+(session **43485**, `<tmp>/library-diagnostics-package-verify.log`). This gate
 covers the accumulated file/registry/Socket.IO diagnostics, include phases,
 formatter follow-ups, public declarations, package allowlist and backend guide.
 
@@ -2639,10 +2639,10 @@ unqualified no-code-change database-switch claim was corrected. README's three
 root-relative documentation links now point to their actual docs paths.
 
 All eight local targets in the new reference exist. Node 24 documentation build
-passes (`/tmp/library-backend-guide-docs.log`, 20872). After these documentation,
+passes (`<tmp>/library-backend-guide-docs.log`, 20872). After these documentation,
 declaration and publication changes, the packed-content/type gate passes with
 **149 files, 474,447 packed bytes, 27 runtime exports and 10 negative checks**:
-`/tmp/library-backend-guide-package.log`, 31621. Artifact SHA1:
+`<tmp>/library-backend-guide-package.log`, 31621. Artifact SHA1:
 `6cfe0c58347a264b285d97ab72303b389c438603`. Diff checks pass. The previous clean
 installation's artifact hash remains separately recorded; it is not relabeled
 as this documentation-updated tarball. No runtime or consumer changes, and no
@@ -2660,13 +2660,13 @@ checkout dependencies, then checks optional-peer-free root/deep imports and
 the missing Express dependency diagnostic. Those checks passed in the first
 attempt. The subsequent fresh Knex/SQLite install compiled better-sqlite3 from
 source and exceeded the verifier's initial 180-second command timeout before
-CRUD assertions ran (`/tmp/library-clean-package-timeout.log`). The process
+CRUD assertions ran (`<tmp>/library-clean-package-timeout.log`). The process
 terminated; the temporary consumer was removed. No CRUD success is attributed
 to that timed-out attempt.
 
 The command now allows 600 seconds for native installation and prints that
 phase explicitly. Replacement session **29265 completed with exit 0**:
-`/tmp/library-clean-package.log`. Both ordinary and canonical create/get/patch/
+`<tmp>/library-clean-package.log`. Both ordinary and canonical create/get/patch/
 query/delete flows pass against the clean installed artifact. The fresh
 dependency tree resolves Knex **3.3.0**, better-sqlite3 **11.10.0**, hooked-api
 **1.0.24** and json-rest-schema **1.0.17**, under Node **24.6.0**. The full
@@ -2675,7 +2675,7 @@ peers and the checked development-only packages. Artifact SHA1:
 `dcf5bd3bad82c4e66d931e376faced8847bacc16`.
 
 The matching packed-content/type gate also passes with **148 files, 27 runtime
-exports and 10 negative type checks** (`/tmp/library-clean-package-types.log`).
+exports and 10 negative type checks** (`<tmp>/library-clean-package-types.log`).
 Scoped lint, docs and diff checks pass. This smoke check does not establish the
 full native-driver matrix on newly resolved dependency versions. It remains
 outside the routine full gate. A10-09/A10-10 and real-consumer verification remain
@@ -2686,9 +2686,9 @@ open; no checkout dependency lockfile or consumer repository was changed.
 **129/214 complete; 85 open. A10-07 complete.** The baseline local package had
 444 files, 1,516,928 packed bytes and 6,314,399 unpacked bytes, including agent
 instructions, ledgers and parked migration/upstream patches
-(`/tmp/library-package-allowlist-before.json`). An exact file-set assertion in
+(`<tmp>/library-package-allowlist-before.json`). An exact file-set assertion in
 the existing packed public-type gate fails on that source
-(`/tmp/library-package-allowlist-regression.log`).
+(`<tmp>/library-package-allowlist-regression.log`).
 
 The manifest now explicitly includes runtime JS/declarations, root entries,
 license, README and selected API/quickstart/guide Markdown. The check derives
@@ -2699,7 +2699,7 @@ map, forwarding aliases, dependency/version changes or consumer edits were added
 Node 24 `npm run test:public-types` passes with **148 files, 472,199 packed
 bytes, 27 runtime exports and 10 line-matched negative type checks**. Artifact
 SHA1: `1396f7e5f18c1ad6e408b3b5074c02fa52b488f1`;
-`/tmp/library-package-allowlist-after.log`, terminal session 62711. Scoped lint
+`<tmp>/library-package-allowlist-after.log`, terminal session 62711. Scoped lint
 passes. This is actual tarball extraction/import/type checking with shared
 dependencies, not a clean install or consumer migration. A10-08–10 and final
 artifact reconciliation remain open; no full runtime suite was repeated for
@@ -2710,13 +2710,13 @@ the package-only change.
 **128/214 complete; 86 open.** Four real connection regressions reproduced
 structured hidden/normally-hidden values in subscription matching and
 pre-delivery permission errors (both WebSocket and polling):
-`/tmp/library-socket-field-policy-before.log`. Those two existing catches now
+`<tmp>/library-socket-field-policy-before.log`. Those two existing catches now
 pass the trusted notification resource's compiled schema to the enhanced logger.
 The shared scope registry is passed through the existing helper calls; no
 resource is inferred from client-supplied URL or authentication data.
 
 Node 24 complete socket contract suites pass **78 ordinary + 78 canonical tests**,
-zero failures/skips (`/tmp/library-socket-field-policy-{knex,anyapi}.log`). New
+zero failures/skips (`<tmp>/library-socket-field-policy-{knex,anyapi}.log`). New
 checks assert no notification on denial, retained nonsensitive diagnostic text
 and unchanged original hidden values. Coverage includes immediate/deferred
 delivery and all existing contract scenarios. Scoped lint was corrected for a
@@ -2735,19 +2735,19 @@ subscription, permission and Redis events without replacing the upstream sink.
 The basic socket fixture accepts an explicit logging configuration so real
 WebSocket/polling tests can inspect emitted events. Both authentication regressions
 reproduced diagnostics above 100,000 characters before the runtime change
-(`/tmp/library-socket-diagnostics-before.log`); initially the fixture did not
+(`<tmp>/library-socket-diagnostics-before.log`); initially the fixture did not
 forward the requested logging configuration and that setup was corrected.
 
 The applied regressions pass, preserving original authentication-error identity
 at the failure hook, the client rejection message and original binary/text
 payloads. Full affected socket/authorization selections pass **178 + 178 tests**
-in ordinary/canonical modes (`/tmp/library-socket-diagnostics-{knex,anyapi}.log`).
+in ordinary/canonical modes (`<tmp>/library-socket-diagnostics-{knex,anyapi}.log`).
 Real Redis lifecycle/notification checks pass **46 + 46 tests**
-(`/tmp/library-socket-diagnostics-redis.log`, terminal 79797), including failed
+(`<tmp>/library-socket-diagnostics-redis.log`, terminal 79797), including failed
 startup, reconnecting shutdown and cross-server notifications. Zero failures or
 skips. The first Redis invocation stopped before tests because redis-server was
 absent from PATH; the successful run used the existing disposable binary under
-`/tmp/jra-redis-binaries-UPZeIA/root` and its library directory. Scoped lint passes.
+`<tmp>/jra-redis-binaries-UPZeIA/root` and its library directory. Scoped lint passes.
 
 This establishes bounded plugin output, not resource-specific redaction or
 upstream parameter sanitization. A9-07/A9-08 remain open. No full-library gate
@@ -2758,16 +2758,16 @@ rerun, dependency edits or consumer changes.
 **128/214 complete; 86 open.** Registry rollback failures previously logged the
 entire mutable completion context. Three regressions (new registration,
 replacement registration and field allocation) each reproduced output above
-200,000 characters (`/tmp/library-registry-diagnostics-before.log`). The existing
+200,000 characters (`<tmp>/library-registry-diagnostics-before.log`). The existing
 enhanced logger now bounds explicit method/resource, registryRollback phase,
 backend, outcome, tenant and error/cleanup fields. Binary data receives a size
 preview. No transaction objects or additional context fields are passed.
 
 Node 24 registry/descriptor suites pass **138 tests**
-(`/tmp/library-registry-diagnostics-after.log`). The native registry matrix passes
+(`<tmp>/library-registry-diagnostics-after.log`). The native registry matrix passes
 **408 tests**: 67 each SQLite/MySQL invocation and 70 each PostgreSQL invocation,
 across both runner storage environments
-(`/tmp/library-registry-diagnostics-matrix.log`, terminal session 37090). These
+(`<tmp>/library-registry-diagnostics-matrix.log`, terminal session 37090). These
 fixtures explicitly use canonical storage in every environment. All runs have
 zero failures/skips; scoped lint and diff checks pass. Assertions retain original
 write causes, unchanged error payloads and database/cache outcomes, including
@@ -2789,8 +2789,8 @@ chain, including throwing/rejecting secondary loggers.
 
 Final Node 24 checks pass **92 error-boundary tests + 141 ordinary and 141
 canonical-environment include/metadata checks**, zero failures/skips:
-`/tmp/library-include-phase-final.log` and
-`/tmp/library-include-phase-{knex,anyapi}.log`. Scoped lint passes. The initial
+`<tmp>/library-include-phase-final.log` and
+`<tmp>/library-include-phase-{knex,anyapi}.log`. Scoped lint passes. The initial
 outer-wrapper regression failed before its phase was added; a subsequent test
 incorrectly expected the standalone identifier loader to use the metadata
 wrapper. That assertion was corrected after inspecting the distinct boundaries.
@@ -2802,14 +2802,14 @@ and failing phases, including the standalone identifier loader.
 
 **128/214 complete; 86 open.** Custom toJSON output could reintroduce a stack
 omitted by includeStack:false or protected message fields. Two root-output
-regressions fail before the fix (`/tmp/library-custom-stack-before.log`); the
+regressions fail before the fix (`<tmp>/library-custom-stack-before.log`); the
 nested object/array variants also fail before propagation is added
-(`/tmp/library-custom-nested-stack-before.log`). The existing bounded serializer
+(`<tmp>/library-custom-nested-stack-before.log`). The existing bounded serializer
 now carries stack omission through the custom error JSON tree and skips those
 keys before property reads. Other custom metadata remains visible.
 
 Final Node 24 formatter/logger/error-boundary suites pass **89 tests**, zero
-failures/skips (`/tmp/library-custom-stack-final.log`). Counter assertions prove
+failures/skips (`<tmp>/library-custom-stack-final.log`). Counter assertions prove
 zero root/nested stack-getter reads for both policies. Final scoped lint passes
 (15987). No runtime API/transaction change, full/native gate rerun or consumer
 edits. This is another verified formatter boundary; A9-07/A9-08 retain their
@@ -2825,13 +2825,13 @@ configuration. Route resources come from trusted metadata; unavailable fields
 remain null. Existing error causes and cleanup diagnostic objects are retained.
 
 Three baseline checks fail before the change because phase metadata is absent
-(`/tmp/library-operation-diagnostics-before.log`). Final focused SQLite checks
+(`<tmp>/library-operation-diagnostics-before.log`). Final focused SQLite checks
 pass **34 ordinary + 34 canonical tests** (3423/9006,
-`/tmp/library-operation-diagnostics-final-{knex,anyapi}.log`). The native matrix
+`<tmp>/library-operation-diagnostics-final-{knex,anyapi}.log`). The native matrix
 passes **60 tests**, ten per SQLite/PostgreSQL/MySQL and storage-mode combination
-(87286, terminal zero; `/tmp/library-operation-diagnostics-matrix.log`). Express
+(87286, terminal zero; `<tmp>/library-operation-diagnostics-matrix.log`). Express
 4 adds **2 ordinary + 2 canonical passes** (8240/5019,
-`/tmp/library-operation-diagnostics-express4-{knex,anyapi}.log`). All have zero
+`<tmp>/library-operation-diagnostics-express4-{knex,anyapi}.log`). All have zero
 failures/skips. Typecheck (7650) and scoped lint (29453) pass.
 
 Assertions verify no-transaction GET errors, rolled-back write/HTTP errors and
@@ -2849,12 +2849,12 @@ failures still become secondary logging diagnostics. No transaction, storage or
 cleanup-order behavior was changed.
 
 Four regressions fail before the fix because the warning exceeds its size bound
-(`/tmp/library-file-cleanup-diagnostics-before.log`). They now verify bounded
+(`<tmp>/library-file-cleanup-diagnostics-before.log`). They now verify bounded
 warnings, hidden-field redaction, binary size metadata, retained error identity,
 stored-row outcomes and uploaded-file deletion for successful/failed writes in
 both response formats. The complete affected suite passes **105 ordinary + 105
 canonical tests**, zero failures/skips (81878/55009,
-`/tmp/library-file-cleanup-diagnostics-{knex,anyapi}.log`). Final scoped lint passes
+`<tmp>/library-file-cleanup-diagnostics-{knex,anyapi}.log`). Final scoped lint passes
 (42772); only fixture whitespace was corrected after those test runs.
 
 This focused change follows the preceding 12,411-pass full milestone, which is
@@ -2866,7 +2866,7 @@ metadata and broader resource-policy coverage.
 
 **128/214 complete; 86 open.** The accumulated Node 24 `npm run verify` gate
 completed successfully (74273, terminal zero;
-`/tmp/library-types-diagnostics-verify.log`). Runtime and test sources were held
+`<tmp>/library-types-diagnostics-verify.log`). Runtime and test sources were held
 unchanged throughout the run. No failed stage or restart was needed.
 
 | Stage | Result |
@@ -2893,17 +2893,17 @@ claim without having passed it.
 
 **128/214 complete; 86 open.** Diagnostic traversal previously enumerated Buffer
 and typed-array contents and arbitrary attached properties. Six binary-preview
-regressions fail before the change (`/tmp/library-binary-diagnostics-before.log`).
+regressions fail before the change (`<tmp>/library-binary-diagnostics-before.log`).
 The shared formatter now emits type and byte length for buffers/views, including
 binary values thrown directly. The existing error-context module owns the small
 shared binary preview so safe message wrapping and formatter catch diagnostics
 also avoid stringifying thrown bytes; original causes remain intact.
 
 Final Node 24 focused suites pass **87 tests**, zero failures/skips
-(`/tmp/library-binary-diagnostics-final.log`). Checks cover Buffer, typed arrays,
+(`<tmp>/library-binary-diagnostics-final.log`). Checks cover Buffer, typed arrays,
 DataView subranges, ArrayBuffer/SharedArrayBuffer, upload metadata, nested errors,
 unread attached properties and thrown binary values. Typecheck passes (15010,
-`/tmp/library-binary-diagnostics-types.log`); final lint passes (59815). No new
+`<tmp>/library-binary-diagnostics-types.log`); final lint passes (59815). No new
 dependency or consumer changes. Wider field/output-owner redaction remains open.
 An accumulated full verification milestone follows this focused acceptance;
 its results must be recorded separately after terminal completion.
@@ -2913,9 +2913,9 @@ its results must be recorded separately after terminal completion.
 **128/214 complete; 86 open.** Continued the formatter review through top-level
 name/message/stack/code/details getters, summaries, validation convenience
 logging and error-envelope classification. Seven new cases all failed before
-the fixes (`/tmp/library-diagnostic-metadata-before.log`). An enumerable stack
+the fixes (`<tmp>/library-diagnostic-metadata-before.log`). An enumerable stack
 also bypassed message redaction; its regression failed separately
-(`/tmp/library-diagnostic-stack-before.log`).
+(`<tmp>/library-diagnostic-stack-before.log`).
 
 Shared guarded property reads now preserve diagnostic output after accessor
 throws. Redaction precedes protected message/details reads, and stack output is
@@ -2924,9 +2924,9 @@ metadata use the same implementation. Validation classification avoids invoking
 custom JSON conversion an extra time; its regression asserts one conversion.
 
 Final Node 24 focused suites pass **80 tests**, zero failures/skips
-(`/tmp/library-diagnostic-metadata-final.log`). Existing write and real HTTP
+(`<tmp>/library-diagnostic-metadata-final.log`). Existing write and real HTTP
 diagnostic suites pass **6 ordinary + 6 canonical checks** (22276/29149,
-`/tmp/library-diagnostic-metadata-integration-{knex,anyapi}.log`), and targeted
+`<tmp>/library-diagnostic-metadata-integration-{knex,anyapi}.log`), and targeted
 lint passes (48010). The changes affect unchecked formatter/logger bodies;
 checked transaction types and runtime transaction logic are unchanged. No full
 or native gate repeated, and no consumer changes. A9-07/A9-08 remain open for
@@ -2946,12 +2946,12 @@ toJSON lookup/call stay inside their guards, with the original method receiver
 preserved. No new formatter abstraction or dependency was introduced.
 
 The initial four-case selection had three failures and one passing string-throw
-control (`/tmp/library-diagnostic-serialization-before.log`); the added toJSON
+control (`<tmp>/library-diagnostic-serialization-before.log`); the added toJSON
 accessor case also fails before its fix
-(`/tmp/library-diagnostic-accessor-before.log`). Final Node 24 focused suites
+(`<tmp>/library-diagnostic-accessor-before.log`). Final Node 24 focused suites
 pass **72 tests**, zero failures/skips
-(`/tmp/library-diagnostic-serialization-final.log`). Typecheck passes (55707,
-`/tmp/library-diagnostic-serialization-types.log`) and final targeted lint passes
+(`<tmp>/library-diagnostic-serialization-final.log`). Typecheck passes (55707,
+`<tmp>/library-diagnostic-serialization-types.log`) and final targeted lint passes
 (50837). Tests cover null/undefined/string serializer throws, nested/enumerable
 getters, non-enumerable causes and a throwing toJSON accessor, preserving the
 original message and remaining fields. Top-level metadata/summary accessor
@@ -2970,7 +2970,7 @@ permit undoing an acknowledged commit.
 
 The focused Node 24 native matrix passes **150 checks**, 25 each on SQLite,
 PostgreSQL 16.15 and MySQL 8.0.46 in ordinary/canonical modes (40639, terminal
-zero; `/tmp/library-b4-completion-boundaries-matrix.log`). The selected tests
+zero; `<tmp>/library-b4-completion-boundaries-matrix.log`). The selected tests
 assert stored rows/files, rollback attempt counts, original causes, outcomes,
 completion order and secondary diagnostic indexes:
 
@@ -2982,7 +2982,7 @@ completion order and secondary diagnostic indexes:
 Another **16 focused SQLite checks** (8 per storage mode) verify temporary-file
 cleanup and logging failures with successful/failed writes in both response
 formats (59409/78741, terminal zero;
-`/tmp/library-b4-temporary-cleanup-{knex,anyapi}.log`). All selections have zero
+`<tmp>/library-b4-temporary-cleanup-{knex,anyapi}.log`). All selections have zero
 failures/skips. Existing tests already covered these requirements; this audit
 connects that implementation to the still-open checklist item. No full suite,
 runtime edits or consumer changes. B4-02/B4-07 remain open for paused consumer
@@ -3004,10 +3004,10 @@ automatic API inference, the whole A9 typing effort or paused app migrations.
 | Unconditional operations | Focused direct version tests cover unconditional PUT in both response formats; connector tests cover unconditional POST/PATCH/DELETE with validators enabled. |
 
 Node 24 packed check passes (12631,
-`/tmp/library-public-concurrency-types.log`): **27 runtime exports, 10 negative
+`<tmp>/library-public-concurrency-types.log`): **27 runtime exports, 10 negative
 checks**, artifact SHA-1 `c4d8f5f06c65fc6540ff6b4531258ae9406ae4bf`. Focused runtime
 selection passes **10 ordinary + 10 canonical checks**, zero failures/skips
-(20603/34230, `/tmp/library-concurrency-public-acceptance-{knex,anyapi}.log`).
+(20603/34230, `<tmp>/library-concurrency-public-acceptance-{knex,anyapi}.log`).
 New script lint passes (92259). No runtime logic changed, no full/native gate
 was repeated and no consumer repository was touched.
 
@@ -3028,9 +3028,9 @@ Also kept the private managed-transaction marker out of root exports and fixed
 an incorrect constructor call in the consumer fixture.
 
 Final Node 24 packed check passes (39429,
-`/tmp/library-packed-public-types.log`): 27 exports and three intended negative
+`<tmp>/library-packed-public-types.log`): 27 exports and three intended negative
 checks, artifact SHA-1 `66af06bf41724a6e523412115112243c53f4c25a`. Internal typecheck
-passes (46152, `/tmp/library-root-declarations-types.log`) and the new script's
+passes (46152, `<tmp>/library-root-declarations-types.log`) and the new script's
 lint passes (36940). Subsequent changes wire the same gate into verify and
 document its scope. No runtime logic or dependencies changed. Automatic
 hooked-api installation/resource inference, remaining public options/deep import
@@ -3046,7 +3046,7 @@ values and framework services are not widened to any. Both current resolver
 keys and their nullish fallback are represented without runtime changes.
 
 Node 24 typecheck passes (10264,
-`/tmp/library-public-autofilter-types.log`). The compiler-host audit reports
+`<tmp>/library-public-autofilter-types.log`). The compiler-host audit reports
 exactly six intended diagnostics in the fixture (98640, terminal zero).
 Positive fixtures cover async/absent/null values, registered/inline resolvers,
 array/object presets, additive resource filters and nullable inspection results.
@@ -3065,7 +3065,7 @@ typed Knex bindings; the first positive fixture exposed that requirement and
 was corrected without widening the storage contract.
 
 Node 24 final typecheck passes (16682,
-`/tmp/library-public-row-policy-types.log`). The compiler-host audit produces
+`<tmp>/library-public-row-policy-types.log`). The compiler-host audit produces
 exactly five intended diagnostics for missing/query-builder decisions, invalid
 registry/resource options and invalid aliases (98892, terminal zero). Positive
 fixtures cover application context, async denial, registry inspection and null
@@ -3082,7 +3082,7 @@ preserves explicitly supplied instance types without importing the optional
 framework into the declaration graph. It does not replace Fastify's own API.
 
 Node 24 typecheck passes (80344,
-`/tmp/library-public-fastify-options-types.log`). Positive fixtures use real
+`<tmp>/library-public-fastify-options-types.log`). Positive fixtures use real
 Fastify HTTP/1 and HTTP/2 types; five negative fixtures reject missing or invalid
 hosts and options. The compiler-host audit reports exactly those five intended
 diagnostics, and the standalone declaration graph checks successfully without
@@ -3117,8 +3117,8 @@ in the file plugin. No production S3 support is implied or implemented.
 Initial Node 24 typecheck passes (43273); the compiler-host audit produces the
 six intended diagnostics (73576, terminal zero). Final positive refinements
 cover synchronous adapters and iterable contents; their typechecks pass
-(38325/86004, `/tmp/library-public-file-storage-final-types.log` and
-`/tmp/library-public-file-storage-contents-types.log`). Node's general writeFile
+(38325/86004, `<tmp>/library-public-file-storage-final-types.log` and
+`<tmp>/library-public-file-storage-contents-types.log`). Node's general writeFile
 input type is used because the installed FileHandle signature omits iterable
 inputs despite documenting their support. No runtime/consumer/dependency changes
 and no database/full test rerun. Root/plugin integration remains open.
@@ -3131,7 +3131,7 @@ Also declared the existing bulk limit/atomic defaults and label preferences.
 No configuration or dependency was introduced.
 
 Node 24 typecheck passes (89955,
-`/tmp/library-public-storage-options-types.log`). Six negative fixtures reject
+`<tmp>/library-public-storage-options-types.log`). Six negative fixtures reject
 missing/configuration-only database arguments and invalid tenant, bulk and
 label option shapes. The compiler-host audit produces exactly those six
 diagnostics (62971). No runtime or consumer changes; no database/full test
@@ -3148,7 +3148,7 @@ return values remain typed; manual completion and savepoints are unavailable
 through the managed public type.
 
 Node 24 typecheck passes (20767,
-`/tmp/library-public-transactions-types.log`). Positive fixtures compose resource,
+`<tmp>/library-public-transactions-types.log`). Positive fixtures compose resource,
 relationship and bulk writes with SQL, and use raw handles for reads. The
 compiler-host audit produces exactly eight intended negative diagnostics
 (17090, terminal zero), covering unmanaged writes, forbidden completion and
@@ -3170,7 +3170,7 @@ to strings. Positive fixtures cover direct GET/PATCH, linkage reads and bulk
 deletion with BigInt; a negative fixture rejects it in a linkage payload.
 
 Node 24 typecheck passes (98643,
-`/tmp/library-public-plugin-options-types.log`). The compiler-host audit reports
+`<tmp>/library-public-plugin-options-types.log`). The compiler-host audit reports
 exactly seven intended negative diagnostics (89258, terminal zero). No runtime,
 dependency or consumer changes; no database/full test gate was repeated.
 A9-09/B3-11 remain open for the complete declaration surface and integration.
@@ -3187,7 +3187,7 @@ The first typed-map check passed (55468), but the added dynamic-map example
 exposed an inference-guard placement error (58631). Moving NoInfer around the
 resolved query/input types preserved distribution and allowed dynamic collection
 queries and array linkage. Final Node 24 typecheck passes (33504,
-`/tmp/library-public-relationship-final-types.log`). The final compiler-host audit
+`<tmp>/library-public-relationship-final-types.log`). The final compiler-host audit
 produces exactly eight intended negative diagnostics (91187, terminal zero),
 with no fixture source changes. No runtime, consumer or dependency changes;
 no database/full suite rerun. Plugin declarations, root installation and consumer
@@ -3204,7 +3204,7 @@ are omitted because the bulk implementation does not forward them to children.
 Array lengths, token content and resource configuration remain runtime checks.
 
 Initial Node 24 typecheck passes (29425,
-`/tmp/library-public-bulk-types.log`). The compiler-host audit verifies normal
+`<tmp>/library-public-bulk-types.log`). The compiler-host audit verifies normal
 checking and exactly eight intended negative diagnostics (84149, terminal zero).
 The final declaration excludes unforwarded queryParams. This remains a draft
 component of the eventual root declaration, not a new runtime import path.
@@ -3221,7 +3221,7 @@ its filter. This also retains those Express 4 checks in `npm run verify`.
 Only scripts and test-scope documentation changed; dependencies did not change.
 
 Node 24 `npm run test:connectors` passed (session **82235**, terminal zero;
-`/tmp/library-connector-command-coverage.log`). Ordinary storage passed 1,509,
+`<tmp>/library-connector-command-coverage.log`). Ordinary storage passed 1,509,
 canonical storage 1,530, Express 4 ordinary 452 and Express 4 canonical 454:
 **3,945 passed, zero failures/skips**. This is the connector selection, not a
 new full library or native database run.
@@ -3235,7 +3235,7 @@ target IDs, query/selection options, revision arguments and return modes.
 NoInfer prevents an input body from widening the format inferred from options.
 Application context accepts ordinary interfaces without index signatures.
 
-Node 24 typecheck passes (`/tmp/library-public-resource-methods-types.log`,
+Node 24 typecheck passes (`<tmp>/library-public-resource-methods-types.log`,
 15946). After the context refinement, a compiler-host audit confirms the normal
 program has no diagnostics, then produces exactly ten intended negative
 diagnostics when only this fixture's expectation comments are disabled in
@@ -3251,7 +3251,7 @@ JSON:API results, normalized/input identifiers, collection envelopes and
 the shared post-write response helper and simplified response conversion.
 Sparse fieldsets do not statically promise every declared field is present.
 
-Node 24 typecheck passes (`/tmp/library-public-representations-types.log`, 69802).
+Node 24 typecheck passes (`<tmp>/library-public-representations-types.log`, 69802).
 Seven negative fixtures cover output ID normalization, collection envelopes,
 minimal/no-return shapes, optional selected fields, resource types and removed
 format aliases. The compiler-host audit produces exactly their seven intended
@@ -3271,7 +3271,7 @@ inheritance and distinct codes. This is declaration preparation, not a new
 runtime module or a claim that the root package already has public types.
 
 Node 24 `npm run typecheck` passes (32052,
-`/tmp/library-public-errors-types.log`). A compiler-host audit removed the seven
+`<tmp>/library-public-errors-types.log`). A compiler-host audit removed the seven
 expectation comments only in memory; all seven sites produced their intended
 diagnostics with no others (31113, terminal zero). Runtime source is unchanged,
 so no database/full test gate was repeated. A9-09 and B3-11 stay open for the
@@ -3288,13 +3288,13 @@ Otherwise-admissible missing-target PUT creation still fails If-Match with 412.
 The migration guide explicitly describes these distinct HTTP PUT outcomes;
 the direct expectedVersion API's hidden/missing behavior is unchanged.
 
-Four regressions failed before the fix (`/tmp/library-http-put-precedence-before.log`,
+Four regressions failed before the fix (`<tmp>/library-http-put-precedence-before.log`,
 62465). Hidden strong/wildcard responses now match the unconditional error body.
 The normal-error, missing-target, matching-write and deletion-race selection
 passes **240 native checks**, 40 per database/storage combination
-(`/tmp/library-http-put-precedence-matrix.log`, 34575, terminal zero), plus
+(`<tmp>/library-http-put-precedence-matrix.log`, 34575, terminal zero), plus
 **40 Express 4 checks**, 20 per mode
-(`/tmp/library-http-put-precedence-express4-{knex,anyapi}.log`, 77170/14994,
+(`<tmp>/library-http-put-precedence-express4-{knex,anyapi}.log`, 77170/14994,
 terminal zero). Zero failures/skips. Typecheck and scoped lint pass
 (26029/53575). This was a two-line runtime removal; no full suite was repeated.
 
@@ -3325,7 +3325,7 @@ or SQLite busy failure. Final linkage contains only the winning change, the
 parent token rotates, and both child records remain intact.
 
 The complete relationship suite passes **72 native checks**, 12 per
-database/storage combination (`/tmp/library-versioned-relationship-races-matrix.log`,
+database/storage combination (`<tmp>/library-versioned-relationship-races-matrix.log`,
 36917, terminal zero), with zero failures/skips on Node 24. The initial ordinary
 SQLite run also passed 12 checks. ESLint identified a Promise callback naming
 violation; only local callback identifiers were renamed after the native run.
@@ -3336,12 +3336,12 @@ whole item, rather than treating the new race selection as complete coverage:
 
 | Required behavior | Evidence |
 | --- | --- |
-| Direct versions, PUT-create, DELETE and both formats | `conformance-versioned-writes.test.js`: initialization, unconditional replacement, conditional deletion/creation rejection, stale and concurrent PATCH; native execution in `/tmp/library-http-precedence-matrix.log`. |
+| Direct versions, PUT-create, DELETE and both formats | `conformance-versioned-writes.test.js`: initialization, unconditional replacement, conditional deletion/creation rejection, stale and concurrent PATCH; native execution in `<tmp>/library-http-precedence-matrix.log`. |
 | Caller transactions and rollback | Successive revisions and stale reuse inside one borrowed transaction in that suite; bulk caller rollback in `conformance-versioned-bulk.test.js`; relationship/membership rollback and notification suppression in `conformance-versioned-notifications.test.js`. |
 | Supported relationship changes and races | `conformance-versioned-relationships.test.js`, all six method/relationship combinations in the 72-check native run above. Inverse membership and deletion rollback remain covered by `conformance-inverse-versions.test.js`. |
-| Atomic and non-atomic bulk behavior | `conformance-versioned-bulk.test.js`: indexed partial failures, full rollback, repeated IDs, malformed arrays and unversioned targets. Existing `/tmp/library-versioned-bulk-final-matrix.log` records 852 passing checks with the broader bulk suites. |
+| Atomic and non-atomic bulk behavior | `conformance-versioned-bulk.test.js`: indexed partial failures, full rollback, repeated IDs, malformed arrays and unversioned targets. Existing `<tmp>/library-versioned-bulk-final-matrix.log` records 852 passing checks with the broader bulk suites. |
 | Both HTTP connectors and unsupported combinations | The preceding visibility/bulk checkpoint verifies body-level revision conditions with HTTP validators enabled, rejection of unsupported bulk headers before non-atomic work, and Express 4 parity. Resource conditional PUT/PATCH/DELETE and rollback are covered by `conformance-http-validators.test.js`. |
-| Failure side effects | The existing 144-check `/tmp/library-version-transaction-effects-matrix.log` verifies file and notification cleanup, including caller and atomic bulk rollback. |
+| Failure side effects | The existing 144-check `<tmp>/library-version-transaction-effects-matrix.log` verifies file and notification cleanup, including caller and atomic bulk rollback. |
 
 The accumulated full milestone also passed all then-existing tests (12,209
 passes, one existing skip). New selections above extend that evidence without
@@ -3355,16 +3355,16 @@ obtained before the target becomes read-hidden, verify no mutation, then delete
 the same target and compare the full error document. Existing permission tests
 verify forbidden writes precede stale-tag comparison. The selection passes
 **72 native checks**, 12 per database/storage combination
-(`/tmp/library-http-strong-visibility-matrix.log`, 40627, terminal zero).
+(`<tmp>/library-http-strong-visibility-matrix.log`, 40627, terminal zero).
 
 The HTTP bulk fixture now enables validators while retaining its body-level
 revision tests. New non-atomic POST/PATCH/DELETE cases submit wildcard and strong
 If-Match values; all reject with the explicit unsupported-route 422, preserving
 both records and their revision tokens. Existing body-level conditions still
 accept current revisions and roll back stale batches. This selection passes
-**72 native checks** (`/tmp/library-http-bulk-validators-matrix.log`, 26910,
+**72 native checks** (`<tmp>/library-http-bulk-validators-matrix.log`, 26910,
 terminal zero). Express 4 passes **24 combined checks**, 12 per mode
-(`/tmp/library-http-visibility-bulk-express4-{knex,anyapi}.log`, 6156/31621,
+(`<tmp>/library-http-visibility-bulk-express4-{knex,anyapi}.log`, 6156/31621,
 terminal zero). All 168 native/Express 4 checks have zero failures/skips.
 Scoped ESLint passes (37204). No runtime changes or full-suite rerun.
 
@@ -3386,9 +3386,9 @@ contract rather than assuming the framework settings were inactive.
 
 Node 24 passes **18 checks**: six each in ordinary/canonical Express 5/Fastify,
 three each in ordinary/canonical Express 4. Logs are
-`/tmp/library-http-framework-serialization-knex-final.log`,
-`/tmp/library-http-framework-serialization-anyapi.log` and
-`/tmp/library-http-framework-serialization-express4-{knex,anyapi}.log`;
+`<tmp>/library-http-framework-serialization-knex-final.log`,
+`<tmp>/library-http-framework-serialization-anyapi.log` and
+`<tmp>/library-http-framework-serialization-express4-{knex,anyapi}.log`;
 sessions 31647/23991/46837/69120 all exited zero. No failures/skips. Scoped
 ESLint passes (52672). Runtime source did not change; no full/native gate was
 repeated. B3-06's remaining protocol review and B3-11's public types stay open.
@@ -3404,9 +3404,9 @@ The 412 response retains the configured origin/credentials headers. These are
 HTTP contract tests; they do not claim browser-enforced CORS execution.
 
 Node 24 passes four checks per storage mode in Express 5/Fastify
-(`/tmp/library-http-client-example-{knex,anyapi}.log`, anyapi session 14269),
+(`<tmp>/library-http-client-example-{knex,anyapi}.log`, anyapi session 14269),
 plus two per mode in Express 4
-(`/tmp/library-http-client-example-express4-{knex,anyapi}.log`, 3205/87121).
+(`<tmp>/library-http-client-example-express4-{knex,anyapi}.log`, 3205/87121).
 All **12 checks pass, zero failures/skips**, all processes terminal zero.
 Scoped ESLint passes (97205). No runtime code changed and no full suite or native
 database matrix was repeated. Public declarations and remaining acceptance
@@ -3416,7 +3416,7 @@ still keep B3-11 open; consumer repositories remain untouched.
 
 **124/214 complete; 90 open.** The Node 24.6.0 `npm run verify` run completed
 successfully (session 95172, terminal zero;
-`/tmp/library-http-accumulated-verify.log`). Typecheck, both query budgets,
+`<tmp>/library-http-accumulated-verify.log`). Typecheck, both query budgets,
 lint and the documentation build passed. Ordinary storage passed 5,675 tests
 with one existing skip; canonical storage passed 5,742. Express 4 passed 395
 ordinary and 397 canonical checks. Total: **12,209 passed, zero failures,
@@ -3437,17 +3437,17 @@ unchanged, preserves actual request metadata and runs the actual error response
 hook once. Its speculative response headers do not reach the client.
 
 Extending the test to mutate speculative request headers exposed a shared-object
-leak in both connectors (`/tmp/library-http-render-headers-before.log`). The GET
+leak in both connectors (`<tmp>/library-http-render-headers-before.log`). The GET
 view now copies normalized headers, including repeated-value arrays, using the
 existing request-helpers module. This is metadata isolation; raw native objects
 and application callbacks retain their documented ownership responsibilities.
 
 The final failure/race selection passes **24 native checks**, four per
-database/storage combination (`/tmp/library-http-render-headers-matrix.log`,
+database/storage combination (`<tmp>/library-http-render-headers-matrix.log`,
 41101, terminal zero). Express 4 adds **two checks**, one per mode
-(`/tmp/library-http-render-headers-express4-{knex,anyapi}.log`, 95649/74408,
+(`<tmp>/library-http-render-headers-express4-{knex,anyapi}.log`, 95649/74408,
 terminal zero). All **14 helper checks** pass
-(`/tmp/library-http-render-headers-helper.log`). Zero failures/skips. Typecheck
+(`<tmp>/library-http-render-headers-helper.log`). Zero failures/skips. Typecheck
 passes (68169); runtime/scenario lint and helper lint pass (52251/94482).
 No full suite was rerun. Remaining rendering/API acceptance stays open.
 
@@ -3464,9 +3464,9 @@ The first fixture used singular `filter` instead of the direct API's `filters`
 and failed validation; its request shape was corrected. The initial two cases
 then passed 24 native checks. After adding context propagation and visibility
 coverage, the final selection passes **36 native checks**, six per
-database/storage combination (`/tmp/library-http-computed-final-matrix.log`,
+database/storage combination (`<tmp>/library-http-computed-final-matrix.log`,
 96838, terminal zero), plus **six Express 4 checks**, three per mode
-(`/tmp/library-http-computed-final-express4-{knex,anyapi}.log`, 4501/16970,
+(`<tmp>/library-http-computed-final-express4-{knex,anyapi}.log`, 4501/16970,
 terminal zero). All have zero failures/skips. Final scoped lint passes (46468).
 No runtime implementation changed and no full suite was rerun. Broader rendering
 contracts and the remaining B3 scope stay open.
@@ -3481,15 +3481,15 @@ the write. Successful empty GET responses satisfy wildcard existence without
 requiring a serialized body or emitted tag.
 
 Both real replacement cases failed before the fix
-(`/tmp/library-http-replaced-body-before.log`). The replacement/validator/parity
+(`<tmp>/library-http-replaced-body-before.log`). The replacement/validator/parity
 selection then passed **282 checks per storage mode**, 564 total
-(`/tmp/library-http-replaced-body-knex-final.log`, 36665;
-`/tmp/library-http-replaced-body-anyapi.log`, 51942; terminal zero).
+(`<tmp>/library-http-replaced-body-knex-final.log`, 36665;
+`<tmp>/library-http-replaced-body-anyapi.log`, 51942; terminal zero).
 Express 4 adds one replacement case per mode (51827/72013, terminal zero).
 The empty-GET wildcard regression subsequently failed before decoupling existence
-from serialization (`/tmp/library-http-empty-wildcard-before.log`); the final
+from serialization (`<tmp>/library-http-empty-wildcard-before.log`); the final
 helper selection passes **44 checks**
-(`/tmp/library-http-replaced-body-final-helpers.log`). All passing selections
+(`<tmp>/library-http-replaced-body-final-helpers.log`). All passing selections
 have zero failures/skips. Typecheck passes (36572), and final scoped lint passes
 (32982). No full suite or native database matrix was rerun for response-body
 selection; transaction/database acceptance remains recorded in earlier entries.
@@ -3504,9 +3504,9 @@ metadata, and comparison requires explicit representation existence. Read-only
 type views prevent caller mutation without changing runtime object behavior.
 
 Seven compile-time negative fixtures verify those boundaries, including absent
-condition narrowing. Final typecheck passes (`/tmp/library-http-validator-contracts-final-types.log`,
+condition narrowing. Final typecheck passes (`<tmp>/library-http-validator-contracts-final-types.log`,
 30256, terminal zero), all **31 runtime helper/method-exclusion tests** pass
-(`/tmp/library-http-validator-contracts-tests.log`), and scoped lint passes
+(`<tmp>/library-http-validator-contracts-tests.log`), and scoped lint passes
 (90428). The first lint run rejected a bare property-access expression in a
 negative fixture; it now makes a method call while retaining the optional-value
 type error. No database matrix or full suite was needed for these annotations.
@@ -3522,12 +3522,12 @@ custom handler that forwards the transaction but drops the callback causes a
 validation failure and managed rollback, preserving the original resource.
 
 The regression failed in both connectors with 200 instead of 422 before the
-change (`/tmp/library-http-callback-before.log`, 67236, terminal one). The final
+change (`<tmp>/library-http-callback-before.log`, 67236, terminal one). The final
 selection covers that omission, accepted strong PATCH/PUT/DELETE and concurrent
 same-tag PATCH. All **60 native checks** pass, ten per database/storage
-combination (`/tmp/library-http-callback-matrix.log`, 12126, terminal zero).
+combination (`<tmp>/library-http-callback-matrix.log`, 12126, terminal zero).
 Express 4 adds **ten checks**, five per mode
-(`/tmp/library-http-callback-express4-{knex,anyapi}.log`, 3102/49559, terminal zero).
+(`<tmp>/library-http-callback-express4-{knex,anyapi}.log`, 3102/49559, terminal zero).
 Zero failures/skips. Typecheck and scoped lint pass (27482/19894). No full suite
 was rerun. This is rollback protection for a composition error; custom handlers
 must still await the callback before mutation and use the supplied transaction.
@@ -3542,16 +3542,16 @@ conditional routes reject explicitly before mutation, while absent conditions
 leave POST/PATCH/PUT/DELETE unconditional with validators enabled.
 
 The initial regression failed five cases: three shared-method checks and real
-OPTIONS in both connectors (`/tmp/library-http-method-conditions-before.log`,
+OPTIONS in both connectors (`<tmp>/library-http-method-conditions-before.log`,
 1846, terminal one). The shared path now excludes non-representation methods
 before parsing the header. The unsupported-route error no longer describes an
 unfinished implementation; it states the supported contract.
 
 Final Node 24 verification passes **283 focused checks**: 115 ordinary
 connector/helper checks and 84 canonical connector checks
-(`/tmp/library-http-method-conditions-final-{knex,anyapi}.log`, 96429/82036,
+(`<tmp>/library-http-method-conditions-final-{knex,anyapi}.log`, 96429/82036,
 terminal zero), plus 42 Express 4 checks per mode
-(`/tmp/library-http-method-conditions-express4-{knex,anyapi}.log`, 34097/63570,
+(`<tmp>/library-http-method-conditions-express4-{knex,anyapi}.log`, 34097/63570,
 terminal zero). Zero failures/skips. Typecheck and final scoped lint pass
 (48341/39703). No full suite or native database matrix was rerun for this HTTP
 method-dispatch change; the earlier native representation/write acceptance is
@@ -3567,17 +3567,17 @@ write (403) or a mismatched document ID (422). PUT preserves conditional
 hidden/missing-target equivalence through its visibility-failure branch.
 
 The HEAD regression initially failed in both connectors
-(`/tmp/library-http-head-before.log`). Express had bypassed shared validators;
+(`<tmp>/library-http-head-before.log`). Express had bypassed shared validators;
 the fixture also needed its method-dependent representation to treat HEAD like
 GET. HEAD then passed both modes and Express 4. The ordering regression initially
 failed all six cases with 412 instead of 403
-(`/tmp/library-http-precedence-before.log`, session 7237, terminal one).
+(`<tmp>/library-http-precedence-before.log`, session 7237, terminal one).
 
 Final Node 24 acceptance passes **552 native checks** (76 HTTP, 12 direct
 version-write and four registered-route checks per each of six database/storage
-combinations; `/tmp/library-http-precedence-matrix.log`, 98076, terminal zero).
+combinations; `<tmp>/library-http-precedence-matrix.log`, 98076, terminal zero).
 Express 4 adds **76 checks**, 38 per storage mode
-(`/tmp/library-http-precedence-express4-{knex,anyapi}.log`, 14669/94214, terminal
+(`<tmp>/library-http-precedence-express4-{knex,anyapi}.log`, 14669/94214, terminal
 zero). All have zero failures/skips. Final typecheck and scoped lint pass
 (49284/2901). No full suite was rerun.
 
@@ -3595,12 +3595,12 @@ matching writes proceed, and failing write hooks roll back their mutation.
 The speculative GET response hook uses a separate `precondition: true` context.
 
 Node 24 passes **372 native checks**, 62 per database/storage combination
-(`/tmp/library-http-strong-matrix.log`, session 15392, terminal zero). The added
+(`<tmp>/library-http-strong-matrix.log`, session 15392, terminal zero). The added
 simultaneous-client test passes **12 native checks**, two per combination
-(`/tmp/library-http-strong-race-matrix.log`, 66868, terminal zero): one PATCH
+(`<tmp>/library-http-strong-race-matrix.log`, 66868, terminal zero): one PATCH
 commits, the other returns a native transaction failure, and the stored result
 matches the winner. Express 4 passes **64 checks**, 32 per mode
-(`/tmp/library-http-strong-express4-{knex,anyapi}.log`, 5915/57071, terminal zero).
+(`<tmp>/library-http-strong-express4-{knex,anyapi}.log`, 5915/57071, terminal zero).
 All selections have zero failures/skips. Typecheck passes (27891); scoped lint
 passes after layout-only fixes (11746). No full suite was rerun.
 
@@ -3619,15 +3619,15 @@ wired into HTTP strong-tag writes and adds no public transaction overload.
 
 The new two-connection test first reproduced PostgreSQL write skew: both callers
 read the same available records and committed changes to different rows
-(`/tmp/library-serializable-before.log`, session 19448, terminal one). With the
+(`<tmp>/library-serializable-before.log`, session 19448, terminal one). With the
 isolation request, exactly one commits. The other returns the native serialization,
 deadlock or busy code, and the final records agree with the single committed write.
 
 The new test and registered-route selection pass **30 native checks** (five per
-database/storage combination; `/tmp/library-serializable-matrix.log`, 48745,
+database/storage combination; `<tmp>/library-serializable-matrix.log`, 48745,
 terminal zero). After adding exact native failure-code assertions, the new test
 plus existing connection-release and completion-failure suites pass **78 native
-checks** (13 per combination; `/tmp/library-serializable-lease-matrix.log`, 81560,
+checks** (13 per combination; `<tmp>/library-serializable-lease-matrix.log`, 81560,
 terminal zero). Typecheck passes (31954), and final scoped lint passes (18950).
 No full suite was rerun. B3-06/B3-07 remain open for actual strong-tag integration
 and its complete representation, authorization and concurrency acceptance.
@@ -3642,16 +3642,16 @@ None of the three methods recreates the deleted target.
 
 The PostgreSQL regression initially found PUT returning 404 from the lock's
 not-found error instead of the 412 used for an initially missing target (two
-connector failures in `/tmp/library-http-wildcard-race-pg-before.log`). The lock
+connector failures in `<tmp>/library-http-wildcard-race-pg-before.log`). The lock
 now shares the existing PUT precondition-error translation. SQLite rejects its
 stale snapshot's write attempt with a database-lock error (HTTP 500); this is not
 claimed as a normalized 412. Its first assertion was corrected to match the
 driver's emitted message rather than an absent SQL error code.
 
 All **228 native checks** pass (38 per each of six database/storage combinations,
-zero failures/skips; `/tmp/library-http-wildcard-race-matrix.log`, session 64952,
+zero failures/skips; `<tmp>/library-http-wildcard-race-matrix.log`, session 64952,
 terminal zero). Express 4 passes **38 additional checks** (19 per mode;
-`/tmp/library-http-wildcard-race-express4-{knex,anyapi}.log`, 30020/90210, terminal
+`<tmp>/library-http-wildcard-race-express4-{knex,anyapi}.log`, 30020/90210, terminal
 zero). Scoped lint passes (69806). No full suite was rerun. Strong-tag writes,
 representation dependency consistency and remaining B3 acceptance stay open.
 
@@ -3666,9 +3666,9 @@ unsupported conditional routes still reject before mutation.
 
 Node 24 passes **180 native checks** (26 HTTP plus four route checks per each of
 six database/storage combinations) with zero failures/skips
-(`/tmp/library-http-wildcard-matrix.log`, session 39447, terminal zero). Express 4
+(`<tmp>/library-http-wildcard-matrix.log`, session 39447, terminal zero). Express 4
 passes **26 additional checks**, 13 per mode
-(`/tmp/library-http-wildcard-express4-{knex,anyapi}.log`, 10033/95883, terminal zero).
+(`<tmp>/library-http-wildcard-express4-{knex,anyapi}.log`, 10033/95883, terminal zero).
 Scoped lint and typecheck pass (91313/48052). The initial DELETE test failed
 because the fixture response hook assumed a body; that fixture now allows an
 empty response. No full suite was rerun.
@@ -3686,7 +3686,7 @@ caller rollback, and POST completion by its owner.
 
 All **24 native checks** pass on Node 24: four per SQLite/PostgreSQL/MySQL and
 ordinary/canonical combination, no failures or skips
-(`/tmp/library-route-transactions-matrix.log`, session 64747, terminal zero).
+(`<tmp>/library-route-transactions-matrix.log`, session 64747, terminal zero).
 Scoped lint and typecheck pass (66776/52996). Conditional HTTP writes are still
 guarded until representation selection and atomic comparison are integrated;
 this does not close B3-06/B3-07. No full suite was rerun.
@@ -3702,8 +3702,8 @@ conditions still reject before mutation while transaction integration is pending
 
 Node 24 focused checks pass: 14 ordinary connector cases and 42 canonical
 connector/helper cases, plus seven Express 4 cases per storage mode, **70 total**.
-Logs: `/tmp/library-http-get-conditions-{knex,anyapi}.log` and
-`/tmp/library-http-get-conditions-express4-{knex,anyapi}.log`. Scoped lint and
+Logs: `<tmp>/library-http-get-conditions-{knex,anyapi}.log` and
+`<tmp>/library-http-get-conditions-express4-{knex,anyapi}.log`. Scoped lint and
 typecheck passed. These results do not establish conditional-write support or
 close B3-06/B3-07. No full suite was rerun.
 
@@ -3719,7 +3719,7 @@ representation evaluation is integrated; B3-06/B3-07 are not complete.
 
 The new cases plus connector parity pass **190 tests per storage mode, 380
 total**, zero failures/cancellations/skips
-(`/tmp/library-http-validator-emission-{knex,anyapi}.log`, sessions 51529/9639,
+(`<tmp>/library-http-validator-emission-{knex,anyapi}.log`, sessions 51529/9639,
 terminal zero). Express 4 adds **four per mode, eight total** (sessions
 60294/13320, terminal zero). Typecheck and scoped lint pass (98859/55423).
 The initial run found test assumptions about validation status (422, not 400)
@@ -3735,7 +3735,7 @@ implicitly invoking serialization. Tests verify identical UTF-8 bytes match,
 while changed included/computed data, byte layout, format and metadata produce
 different tags even when a resource revision is unchanged.
 
-All **28 focused Node 24 tests** pass (`/tmp/library-http-etag-bytes.log`), and
+All **28 focused Node 24 tests** pass (`<tmp>/library-http-etag-bytes.log`), and
 scoped lint passes (session 87165). The connector review found Express and
 Fastify still serialize response objects independently. No ETag is emitted yet;
 the opted-in path must send the same serialized bytes that were hashed and
@@ -3748,7 +3748,7 @@ No database or full-suite run was needed for this pure helper change.
 input and evaluates strong matches. The focused suite covers missing/empty
 conditions, wildcard existence, repeated fields, lists, weak tags, exact matching,
 opaque commas/backslashes/octet values, malformed syntax and limits.
-All **24 Node 24 tests** pass in `/tmp/library-http-validators.log`; scoped lint
+All **24 Node 24 tests** pass in `<tmp>/library-http-validators.log`; scoped lint
 passes (session 8868). No database matrix is needed for this pure parsing step.
 
 RFC 9110 was checked directly; the implementation review links the relevant
@@ -3769,7 +3769,7 @@ temporary files and preserves the original attachment and revision.
 
 The combined suites pass **144 native checks** (24 per database/storage
 combination), zero failures/cancellations/skips
-(`/tmp/library-version-transaction-effects-matrix.log`, session 73888, terminal
+(`<tmp>/library-version-transaction-effects-matrix.log`, session 73888, terminal
 zero). Scoped lint passes (session 35657). The first notification test attempt
 imported BulkOperationsPlugin from the root, which does not export it; the test
 now uses its existing module export. Production code is unchanged. Previous
@@ -3789,7 +3789,7 @@ barriers establish ordering without sleep-based absence assertions. Clients,
 servers and fixture databases close after each suite.
 
 All **72 native checks** pass (12 per database/storage combination), with no
-failures/cancellations/skips (`/tmp/library-version-notifications-matrix.log`,
+failures/cancellations/skips (`<tmp>/library-version-notifications-matrix.log`,
 session 80537, terminal zero). Scoped lint passes (session 25287). Production
 code is unchanged. B3-08 remains open for conditional failure after earlier
 successful children in a caller-managed or atomic bulk transaction; direct
@@ -3806,7 +3806,7 @@ revision, and does not prevent a later valid-token replacement from succeeding.
 The tracking storage checks live files as well as upload/delete calls.
 
 All **24 native checks** pass (four per database/storage combination), zero
-failures/cancellations/skips (`/tmp/library-version-files-matrix.log`, session
+failures/cancellations/skips (`<tmp>/library-version-files-matrix.log`, session
 41844, terminal zero). Scoped lint passes (session 78881). Only the shared test
 fixture and new test file changed; production code is unchanged. B3-08 remains
 open for actual committed-change notification and broader failure-side-effect
@@ -3822,7 +3822,7 @@ existing stored-state and error-visibility assertions.
 
 The focused suite passes **114 native checks** (19 per database/storage
 combination), zero failures/cancellations/skips
-(`/tmp/library-version-side-effects-matrix.log`, session 2379, terminal zero).
+(`<tmp>/library-version-side-effects-matrix.log`, session 2379, terminal zero).
 Scoped lint passes (session 41171). Production code is unchanged. B3-08 remains
 open for file cleanup, committed-change notification and broader failure-side
 effect acceptance. No full suite was rerun.
@@ -3843,7 +3843,7 @@ tests cover direct PATCH/PUT/DELETE and all three relationship methods. Hidden
 rows reject current and stale tokens identically, preserve stored state, and
 produce the same HTTP-mapped error as missing rows. All **108 native checks**
 pass (18 per combination), no failures/cancellations/skips
-(`/tmp/library-version-sql-policy-matrix.log`, session 37136, terminal zero).
+(`<tmp>/library-version-sql-policy-matrix.log`, session 37136, terminal zero).
 Scoped lint passes (session 9266). The first SQLite attempt failed because the
 new policy callback omitted its required `return true`; the corrected fixture
 passes. No production change was needed for this acceptance step.
@@ -3865,7 +3865,7 @@ check. Tests use the existing storage-adapter seed helper.
 
 The focused atomic revision suite passes **69 native checks** (10 ordinary and
 13 canonical per database), zero failures/cancellations/skips
-(`/tmp/library-version-scope-matrix.log`, session 20636, terminal zero).
+(`<tmp>/library-version-scope-matrix.log`, session 20636, terminal zero).
 Lint initially flagged object-property layout; the whitespace-only correction
 passes scoped lint (session 93624). Production code is unchanged. Existing
 visibility tests use a boolean policy; explicit SQL row-policy conditions and
@@ -3882,7 +3882,7 @@ invalidates its selected surviving parent; deleting the parent preserves the
 member resource. Existing fixture seed helpers provide the overlapping rows.
 
 The focused deletion suite passes **18 native checks** (three per combination)
-with no failures/cancellations/skips (`/tmp/library-delete-scope-matrix.log`,
+with no failures/cancellations/skips (`<tmp>/library-delete-scope-matrix.log`,
 session 64572, terminal zero). Ordinary combinations cover SQL constraints and
 unversioned cleanup; canonical combinations cover both overlap directions and
 unversioned cleanup. Scoped lint passes (session 27403). Production code is
@@ -3903,7 +3903,7 @@ remaining race, tenant, side-effect, HTTP or public-type implementation items.
 
 The expanded direct-write suite passes **12 checks per native database/storage
 combination, 72 total**, no failures/cancellations/skips
-(`/tmp/library-repeated-versions-matrix.log`, session 59236, terminal zero).
+(`<tmp>/library-repeated-versions-matrix.log`, session 59236, terminal zero).
 New cases cover unchanged-value PATCH rotation, successive conditional writes
 inside one caller transaction, stale-token rejection without overwriting that
 transaction's current value, and rollback to the original revision. Both output
@@ -3917,10 +3917,10 @@ acceptance; the preceding accumulated verification is recorded below.
 ## 2026-09-11: Accumulated inverse-write verification
 
 **120/214 complete; 94 open.** The remaining gate finishes with status zero
-(`/tmp/library-inverse-remaining-gate.log`, session 18738): **5,558 canonical
+(`<tmp>/library-inverse-remaining-gate.log`, session 18738): **5,558 canonical
 tests**, **395 ordinary Express 4 tests**, **397 canonical Express 4 tests**,
 whole-project lint and docs all pass. All 313 source hashes match
-`/tmp/library-inverse-remaining-source.json` after completion.
+`<tmp>/library-inverse-remaining-source.json` after completion.
 
 The preceding aggregate command passed types and both query budgets, then
 reported 5,495 ordinary passes, one existing skip and one historical assertion
@@ -3948,7 +3948,7 @@ ordinary pivot foreign-key rule; production code is unchanged in this step.
 Unversioned coverage verifies deletion/recreation at either end removes old
 links and preserves unrelated memberships. The new suite passes **12 checks**:
 three ordinary plus one canonical per database, with no failures/skips or
-cancellations (`/tmp/library-delete-constraints-matrix.log`, session 80046,
+cancellations (`<tmp>/library-delete-constraints-matrix.log`, session 80046,
 terminal zero). Scoped lint also passes (session 88881). Canonical links do not
 use ordinary pivot foreign keys; only ordinary storage runs those SQL rule
 cases. Transitive cascades, tenant-overlap deletion and concurrent deletion
@@ -3959,19 +3959,19 @@ ordinary task deletion now uses six statements rather than five for one atomic
 record, including required pivot cleanup. The per-record bulk-delete allowance
 is updated by exactly one statement in each mode (ordinary 3→4, canonical 2→3);
 transaction overhead and all other budgets are unchanged. The failed gate is
-`/tmp/library-inverse-accumulated-gate.log`, session 95806, terminal one.
+`<tmp>/library-inverse-accumulated-gate.log`, session 95806, terminal one.
 The replacement gate (session 65815) ended with status one after typecheck and
 both budgets passed. Ordinary tests reported 5,495 passes, one failure and one
 existing skip: the custom-ID deletion test explicitly expected dangling pivots.
 This was a deliberate historical behavior, now changed by the documented link
 cleanup contract. Its assertion now requires zero pivots and still verifies
 the related author survives. That complete 18-test file passes in both storage
-modes (`/tmp/library-delete-custom-ids-{knex,anyapi}.log`, canonical session
+modes (`<tmp>/library-delete-custom-ids-{knex,anyapi}.log`, canonical session
 26312, terminal zero). No production changes followed the failed gate.
 
-The failed gate output is `/tmp/library-inverse-accumulated-gate-final.log`.
+The failed gate output is `<tmp>/library-inverse-accumulated-gate-final.log`.
 All 313 source hashes matched while it ran; its checkpoint is
-`/tmp/library-inverse-accumulated-source.json`. The corrected assertion is the
+`<tmp>/library-inverse-accumulated-source.json`. The corrected assertion is the
 only subsequent source change. Remaining canonical/Express 4/lint/docs stages
 must still complete; do not describe the failed aggregate command as passing.
 
@@ -3985,12 +3985,12 @@ This prevents old memberships from reconnecting when the deleted ID is reused.
 The regression also verifies caller rollback restores membership and revisions.
 
 Both storage modes reproduced membership resurrection before cleanup in
-`/tmp/library-delete-recreation-{knex,anyapi}.log`. The final inverse and
+`<tmp>/library-delete-recreation-{knex,anyapi}.log`. The final inverse and
 versioned-relationship selection passes **21 checks in each of six native
 combinations, 126 total**, with no failures/cancellations/skips
-(`/tmp/library-delete-cleanup-matrix.log`, session 42322, terminal zero).
+(`<tmp>/library-delete-cleanup-matrix.log`, session 42322, terminal zero).
 Node 24 typecheck, scoped lint and the migration-guide build also pass in
-`/tmp/library-delete-cleanup-{types,lint-final,docs}.log` (typecheck session
+`<tmp>/library-delete-cleanup-{types,lint-final,docs}.log` (typecheck session
 61752, lint 38062, docs 9578, all terminal zero). An initial attempt used the
 nonexistent `test:types` script; the recorded successful check uses `typecheck`.
 
@@ -4009,13 +4009,13 @@ shared test verifies they leave canonical membership and its revision unchanged.
 The concurrency and migration guides describe that existing storage distinction.
 
 The initial ordinary regression fails because pivot creation changes membership
-without changing the parent revision (`/tmp/library-pivot-versions-before.log`).
+without changing the parent revision (`<tmp>/library-pivot-versions-before.log`).
 The expanded inverse suite passes **14 per native combination, 84 total**, zero
-failures/cancellations/skips (`/tmp/library-pivot-versions-matrix.log`, session
+failures/cancellations/skips (`<tmp>/library-pivot-versions-matrix.log`, session
 57695, terminal zero). A later focused selection adds ordinary pivot-delete
 rollback assertions and passes **6 more checks** across all combinations
-(`/tmp/library-pivot-versions-rollback-matrix.log`, session 19806, terminal zero).
-Types and scoped lint pass in `/tmp/library-pivot-versions-{types,lint}.log`.
+(`<tmp>/library-pivot-versions-rollback-matrix.log`, session 19806, terminal zero).
+Types and scoped lint pass in `<tmp>/library-pivot-versions-{types,lint}.log`.
 The preceding many-to-many documentation build passed (session 9465).
 
 This is a small extension of the existing reference capture/comparison, not a
@@ -4034,7 +4034,7 @@ processor now retains its target resource name, and relationship POST passes its
 complete definition into the existing ordinary pivot helper.
 
 The first selection had **6 failures and 5 passes** before this change, logged
-in `/tmp/library-many-inverse-before.log`. An initial applied ordinary run
+in `<tmp>/library-many-inverse-before.log`. An initial applied ordinary run
 identified the discarded target metadata; canonical cases already passed. After
 that fix, the 18-case native selection passed **108 checks**. The final selection
 adds missing-transaction checks for direct attach/replacement/removal and passes
@@ -4042,18 +4042,18 @@ adds missing-transaction checks for direct attach/replacement/removal and passes
 The 205-member case verifies bounded updates and bindings, unique new tokens,
 rollback, removal and unaffected unrelated resources.
 
-Final native evidence: `/tmp/library-many-inverse-acceptance.log` (session 47508,
-terminal zero). Earlier evidence: `/tmp/library-many-inverse-matrix.log`,
-`/tmp/library-many-inverse-{knex,anyapi}.log` and
-`/tmp/library-many-inverse-knex-fixed.log`. Typecheck passes in
-`/tmp/library-many-inverse-types.log`.
+Final native evidence: `<tmp>/library-many-inverse-acceptance.log` (session 47508,
+terminal zero). Earlier evidence: `<tmp>/library-many-inverse-matrix.log`,
+`<tmp>/library-many-inverse-{knex,anyapi}.log` and
+`<tmp>/library-many-inverse-knex-fixed.log`. Typecheck passes in
+`<tmp>/library-many-inverse-types.log`.
 
 Existing large pivot/attachment/deletion regressions pass **77 tests**, with
 zero failures/cancellations/skips, in session 16817 (terminal zero), logged at
-`/tmp/library-many-inverse-large-regressions.log`. Those suites explicitly select
+`<tmp>/library-many-inverse-large-regressions.log`. Those suites explicitly select
 ordinary or canonical storage, so one outer run covers both. Both query-budget
-modes pass in session 50060 (`/tmp/library-many-inverse-budgets.log`); final scoped
-lint passes in session 4372 (`/tmp/library-many-inverse-complete-lint.log`). The preceding
+modes pass in session 50060 (`<tmp>/library-many-inverse-budgets.log`); final scoped
+lint passes in session 4372 (`<tmp>/library-many-inverse-complete-lint.log`). The preceding
 inverse-reference docs build passed (session 13370). Direct pivot resource writes,
 source deletion/cascades and complete invalidation acceptance remain open.
 No additional checklist item closes in this step.
@@ -4070,18 +4070,18 @@ edits retain parent revisions; caller rollback restores both child and parent.
 
 The native inverse/direct-write/relationship/error selection passes **33 tests
 per combination, 198 total**, no failures/cancellations/skips. Evidence:
-`/tmp/library-inverse-versions-before.log` (3 failures),
-`/tmp/library-inverse-versions-matrix.log` (session 94444, terminal zero).
+`<tmp>/library-inverse-versions-before.log` (3 failures),
+`<tmp>/library-inverse-versions-matrix.log` (session 94444, terminal zero).
 The expanded PUT fixture explicitly supplies persisted default values under the
 existing complete-replacement contract. Relationship setup refreshes the parent
 token after seeding linked children. Types and scoped lint pass in
-`/tmp/library-inverse-versions-types.log` and
-`/tmp/library-inverse-versions-final-lint.log`.
+`<tmp>/library-inverse-versions-types.log` and
+`<tmp>/library-inverse-versions-final-lint.log`.
 
 Lifecycle/write-failure regressions pass **951 per mode, 1,902 total**, zero
 failures/cancellations/skips, in sessions 94646/25382 (terminal zero), with logs
-`/tmp/library-inverse-lifecycle-{knex,anyapi}.log`. Both query-budget modes pass
-in session 28447 (terminal zero), logged at `/tmp/library-inverse-version-budgets.log`. The prior full gate predates
+`<tmp>/library-inverse-lifecycle-{knex,anyapi}.log`. Both query-budget modes pass
+in session 28447 (terminal zero), logged at `<tmp>/library-inverse-version-budgets.log`. The prior full gate predates
 this inverse invalidation change. Many-to-many/pivot writers, cascades, complete
 concurrent reference coverage and the full B3-02 invalidation contract remain
 open; no additional checklist item closes here.
@@ -4098,7 +4098,7 @@ not an exported runtime helper or implicit schema mutation.
 
 Six cases pass in each SQLite/PostgreSQL/MySQL storage combination: **36 total**,
 zero failures/cancellations/skips. The final matrix is
-`/tmp/library-version-migration-acceptance.log` (session 50762, terminal zero).
+`<tmp>/library-version-migration-acceptance.log` (session 50762, terminal zero).
 Tests cover 103 rows, retained tokens, rollback, scoped rows and overlapping
 canonical tenants/resources, explicit field addition, restart, stale updates
 and new record initialization. Existing field-configuration tests separately
@@ -4109,17 +4109,17 @@ creation, explicit canonical maps require every stored field, and an explicit
 PostgreSQL seed ID does not advance its generated-ID sequence. The shared
 fixture now accepts `createTable: false`, defaulting to its prior true behavior;
 the restart test seeds a generated ID. No library runtime fix was needed for
-those setup failures. Logs are `/tmp/library-version-migration-knex.log`,
-`/tmp/library-version-migration-matrix.log` and
-`/tmp/library-version-migration-final-matrix.log`.
+those setup failures. Logs are `<tmp>/library-version-migration-knex.log`,
+`<tmp>/library-version-migration-matrix.log` and
+`<tmp>/library-version-migration-final-matrix.log`.
 
 The Express 4 package scripts now include the new bulk HTTP test selection;
 their expanded run passed **395 ordinary and 397 canonical checks (792 total)**,
 zero failures/cancellations/skips, in session 54273 (terminal zero), logged at
-`/tmp/library-bulk-version-express4-gate.log`. The supplemental six new cases
+`<tmp>/library-bulk-version-express4-gate.log`. The supplemental six new cases
 already passed separately. Scoped lint including the normally ignored example
-passes (`/tmp/library-version-migration-final-lint.log`), as does the docs build
-(`/tmp/library-version-migration-docs.log`, session 63974, terminal zero). The prior accumulated gate remains valid for its
+passes (`<tmp>/library-version-migration-final-lint.log`), as does the docs build
+(`<tmp>/library-version-migration-docs.log`, session 63974, terminal zero). The prior accumulated gate remains valid for its
 309-file checkpoint; these migration files, the fixture option and the script
 selection are subsequent changes, not retroactively covered by that gate.
 
@@ -4130,14 +4130,14 @@ The completed Node 24 `npm run verify` gate passes **11,794 tests**:
 checks. There are zero failures/cancellations and one existing ordinary skip.
 Types, both query-budget modes, lint and documentation generation also pass.
 Session 59952 is terminal zero; output is
-`/tmp/library-versioned-accumulated-gate.log`. All **309 source hashes** in
-`/tmp/library-versioned-bulk-source.json` matched after completion, before the
+`<tmp>/library-versioned-accumulated-gate.log`. All **309 source hashes** in
+`<tmp>/library-versioned-bulk-source.json` matched after completion, before the
 separate migration example/tests and fixture restart option were applied.
 
 This gate covers the accumulated diagnostic policy/pre-copy fixes and direct,
 relationship and bulk revision implementation. The new bulk HTTP conditions
 also pass a supplemental Express 4 selection: **3 per storage mode, 6 total**,
-zero failures, in `/tmp/library-bulk-version-express4-{knex,anyapi}.log`.
+zero failures, in `<tmp>/library-bulk-version-express4-{knex,anyapi}.log`.
 The package's Express 4 gate selection has not yet been expanded to include
 that new file; the supplemental results above cover it explicitly.
 
@@ -4154,13 +4154,13 @@ allocation refreshes its descriptor, and canonical `alterKnexFields` remains
 unsupported. The guide accounts for these existing differences.
 
 A bounded backfill example is prepared at
-`/tmp/library-version-backfill-draft.js`; it has not yet been applied or tested.
+`<tmp>/library-version-backfill-draft.js`; it has not yet been applied or tested.
 It uses the caller's raw Knex transaction, physical unique-ID pagination and
 per-row UUIDs, preserving existing valid tokens and rejecting malformed values.
 The current full verification gate remains session 59952; runtime/test sources
 are held fixed while it runs. Its ordinary-storage suite has passed 5,472 tests
 with one existing skip. Canonical storage and later gate stages are still running.
-Migration tests are drafted at `/tmp/library-version-backfill-tests-draft.js`,
+Migration tests are drafted at `<tmp>/library-version-backfill-tests-draft.js`,
 covering pagination, retry, invalid-value/caller rollback, scoped records and
 allocation followed by restart. These drafts have not been executed. The new
 bulk HTTP cases also need an explicit Express 4 selection after this gate. Next: finish that exact run, compare its source
@@ -4186,15 +4186,15 @@ and authorization suites, **142 tests pass per database/storage combination,
 852 total**, with zero failures/cancellations/skips across SQLite, PostgreSQL
 and MySQL on Node 24. Scoped lint, typecheck and whitespace checks pass.
 
-Evidence: `/tmp/library-versioned-bulk-before.log`,
-`/tmp/library-versioned-bulk-final-matrix.log` (session 6671, terminal zero),
-`/tmp/library-versioned-bulk-lint.log`, `/tmp/library-versioned-bulk-types.log`.
+Evidence: `<tmp>/library-versioned-bulk-before.log`,
+`<tmp>/library-versioned-bulk-final-matrix.log` (session 6671, terminal zero),
+`<tmp>/library-versioned-bulk-lint.log`, `<tmp>/library-versioned-bulk-types.log`.
 The earlier 28-case native selection also passed all six combinations (168
 checks). HTTP validation assertions use the existing 422 contract.
 
 The accumulated `npm run verify` gate is running as session 59952, with output
-in `/tmp/library-versioned-accumulated-gate.log`. Its source checkpoint contains
-309 files in `/tmp/library-versioned-bulk-source.json`. No full-gate success is
+in `<tmp>/library-versioned-accumulated-gate.log`. Its source checkpoint contains
+309 files in `<tmp>/library-versioned-bulk-source.json`. No full-gate success is
 claimed yet. The preceding conflict-error documentation build completed with
 exit zero (session 97498). Consumer repositories remain untouched.
 
@@ -4216,10 +4216,10 @@ suites pass **28 per native driver/storage combination, 168 total**, zero
 failures/cancellations/skips. Existing real HTTP parity/formatter selections pass
 **193 per storage environment, 386 total**. Types, scoped lint and whitespace pass.
 
-Logs: `/tmp/library-version-errors-before.log`,
-`/tmp/library-version-errors-matrix.log` (session 90304, terminal zero),
-`/tmp/library-version-error-http-{knex,anyapi}.log`, and
-`/tmp/library-version-errors-types.log`. The new error mapping is not If-Match
+Logs: `<tmp>/library-version-errors-before.log`,
+`<tmp>/library-version-errors-matrix.log` (session 90304, terminal zero),
+`<tmp>/library-version-error-http-{knex,anyapi}.log`, and
+`<tmp>/library-version-errors-types.log`. The new error mapping is not If-Match
 support. Remaining bulk/HTTP conditions, indirect invalidation and migration
 acceptance are still open. The preceding relationship docs build passed
 (session 48523).
@@ -4239,10 +4239,10 @@ cancellations or skips on SQLite/PostgreSQL/MySQL. Existing related-read,
 relationship-permission and cleanup selections pass **153 per storage mode,
 306 total**, also clean. Scoped lint, types and whitespace pass.
 
-Logs: `/tmp/library-versioned-relationships-before.log`,
-`/tmp/library-versioned-relationships-matrix.log` (terminal session 33957),
-`/tmp/library-versioned-relationship-regression-{knex,anyapi}.log`, and
-`/tmp/library-versioned-relationship-types.log`. The existing query fixture now
+Logs: `<tmp>/library-versioned-relationships-before.log`,
+`<tmp>/library-versioned-relationships-matrix.log` (terminal session 33957),
+`<tmp>/library-versioned-relationship-regression-{knex,anyapi}.log`, and
+`<tmp>/library-versioned-relationship-types.log`. The existing query fixture now
 accepts optional group resource overrides; default callers retain their prior
 configuration. No consumer or dependency changes occurred.
 
@@ -4259,7 +4259,7 @@ separate transactions. Both send the same revision. Exactly one succeeds and
 runs the successful-write hook; the final attributes and revision match that
 winner. Both JSON:API and plain cases execute on all three real drivers in
 both storage modes. The ten-case direct-method suite passes **60 checks**,
-zero failures/cancellations/skips (`/tmp/library-public-version-concurrency.log`,
+zero failures/cancellations/skips (`<tmp>/library-public-version-concurrency.log`,
 terminal session 90311). SQLite allows its native busy rejection; PostgreSQL
 and MySQL require the version-conflict subtype.
 
@@ -4269,8 +4269,8 @@ expected, including both public races observing **two successes instead of one**
 The runner stops on that failed mode; no canonical mutation result is claimed.
 This proves the race assertions depend on the predicate, rather than merely
 passing because a database serializes writes. Logs and loader:
-`/tmp/library-public-version-predicate-mutation.log`,
-`/tmp/library-version-predicate-loader.mjs`. Production source is unchanged by
+`<tmp>/library-public-version-predicate-mutation.log`,
+`<tmp>/library-version-predicate-loader.mjs`. Production source is unchanged by
 that mutation. Scoped lint and whitespace pass. Public fixture pool/concurrency
 settings are explicit; related/bulk/HTTP and permission acceptance remain open.
 The preceding direct-write docs build passed (session 25056).
@@ -4292,9 +4292,9 @@ replacement and rollback after a failing write hook. Existing lifecycle/cleanup
 checks pass **845 per storage environment, 1,690 total**, also without failures,
 cancellations or skips. Scoped lint, types and whitespace pass.
 
-Logs: `/tmp/library-versioned-writes-matrix.log` (session 95808, terminal zero),
-`/tmp/library-versioned-lifecycle-{knex,anyapi}.log`,
-`/tmp/library-versioned-writes-types.log`. The [implementation review](optimistic-concurrency.md)
+Logs: `<tmp>/library-versioned-writes-matrix.log` (session 95808, terminal zero),
+`<tmp>/library-versioned-lifecycle-{knex,anyapi}.log`,
+`<tmp>/library-versioned-writes-types.log`. The [implementation review](optimistic-concurrency.md)
 states the selected API and remaining acceptance: public concurrent clients,
 permissions/non-disclosure, relationship/bulk participation, file/event effects,
 explicit migrations, types and HTTP validators. This is not whole-B3 completion
@@ -4314,9 +4314,9 @@ exactly one succeeds, the other rejects, and the winner's token remains stored.
 The expanded matrix passes **10 per driver/mode, 60 total**, zero failures,
 cancellations or skips. SQLite permits its native busy rejection; PostgreSQL
 and MySQL require the version-conflict error. Scoped lint and whitespace pass.
-Logs: `/tmp/library-version-collation-before.log`,
-`/tmp/library-version-collation-matrix.log`, and
-`/tmp/library-version-concurrency-matrix.log` (terminal session 25562).
+Logs: `<tmp>/library-version-collation-before.log`,
+`<tmp>/library-version-collation-matrix.log`, and
+`<tmp>/library-version-concurrency-matrix.log` (terminal session 25562).
 The previous resource-version docs build also passed (session 88755).
 
 This is storage-primitive evidence. Public-method initialization, conditions,
@@ -4330,7 +4330,7 @@ physical field mapping for one conditional revision update in the caller's
 transaction. It returns a fresh UUID and uses existing validation/resource-error
 classes. Seven shared storage-level cases pass per SQLite mode, **14 total**,
 zero failures/cancellations/skips: matching/stale tokens, unconditional rotation,
-rollback and malformed arguments. Logs: `/tmp/library-resource-version-{knex,anyapi}.log`.
+rollback and malformed arguments. Logs: `<tmp>/library-resource-version-{knex,anyapi}.log`.
 
 This is not public-method integration or genuine simultaneous-client coverage.
 The implementation review explicitly retains collation-sensitive comparison,
@@ -4351,10 +4351,10 @@ configuration groundwork does not provide concurrency protection yet.
 Ten initial regressions fail before the change. The final twelve-case version
 suite plus existing schema-enrichment tests pass **51 ordinary + 70 canonical
 = 121**, zero failures/cancellations/skips. Scoped lint and type checking pass.
-Logs: `/tmp/library-version-configuration-before.log`,
-`/tmp/library-version-configuration-knex.log`,
-`/tmp/library-version-configuration-anyapi-final.log`, and
-`/tmp/library-version-configuration-types.log`. The differing totals come from
+Logs: `<tmp>/library-version-configuration-before.log`,
+`<tmp>/library-version-configuration-knex.log`,
+`<tmp>/library-version-configuration-anyapi-final.log`, and
+`<tmp>/library-version-configuration-types.log`. The differing totals come from
 existing mode-specific schema-enrichment selections. No consumer, dependency or
 application table migration was performed. All B3 items remain open.
 **116/214 complete; 98 open.**
@@ -4373,7 +4373,7 @@ need selection and implementation. All B3 items remain open; no supported API
 was added by the review. **116/214 complete; 98 open.**
 
 The preceding logger metadata documentation build passed (session 30805,
-`/tmp/library-logger-precopy-docs.log`).
+`<tmp>/library-logger-precopy-docs.log`).
 
 ## 2026-09-11: Logger metadata respects redaction before copying
 
@@ -4385,8 +4385,8 @@ storage environment, 146 total**, zero failures/cancellations/skips; scoped lint
 passes. The formatter now processes metadata before object spreading. No
 second serializer or runtime compatibility path was added.
 
-Logs: `/tmp/library-logger-precopy-strengthened-before.log` and
-`/tmp/library-logger-precopy-{knex,anyapi}.log`. This focused selection covers
+Logs: `<tmp>/library-logger-precopy-strengthened-before.log` and
+`<tmp>/library-logger-precopy-{knex,anyapi}.log`. This focused selection covers
 formatter, logger, cleanup, early-write and HTTP diagnostic behavior; it does
 not replace the preceding full gate or establish native database coverage.
 The broader diagnostic acceptance remains open. **116/214 complete; 98 open.**
@@ -4394,8 +4394,8 @@ The broader diagnostic acceptance remains open. **116/214 complete; 98 open.**
 ## 2026-09-11: Accumulated diagnostic gate passed; HTTP fix applied
 
 The Node 24 accumulated gate completed with exit zero (session 99562,
-`/tmp/library-diagnostic-accumulated-gate.log`). All 294 files matched
-`/tmp/library-field-redaction-source.json` before subsequent source edits.
+`<tmp>/library-diagnostic-accumulated-gate.log`). All 294 files matched
+`<tmp>/library-field-redaction-source.json` before subsequent source edits.
 Results: ordinary **5,383 passes / one existing skip**, canonical **5,447 passes**,
 Express 4 ordinary **391** and canonical **393** passes: **11,614 passes total**,
 zero failures/cancellations. Types, both query-budget stages, lint and docs pass.
@@ -4407,13 +4407,13 @@ After that checkpoint, the reviewed four-file HTTP/early-write redaction draft
 was applied. Both maintained regression files now contain the new cases;
 connector cases retain the existing Express 4 selection prefix. Scoped lint
 passes. Applied-source ordinary logger/cleanup/HTTP checks pass **252/252** (session
-89973, `/tmp/library-http-redaction-applied.log`). Canonical Express 4 diagnostic
-checks pass **2/2** (session 43094, `/tmp/library-http-redaction-express4.log`).
+89973, `<tmp>/library-http-redaction-applied.log`). Canonical Express 4 diagnostic
+checks pass **2/2** (session 43094, `<tmp>/library-http-redaction-express4.log`).
 The direct canonical repeat passes **252/252**; the applied checks total
 **506 passes**, zero failures/cancellations/skips. Type checking, scoped lint,
-whitespace and docs all pass. Logs: `/tmp/library-http-redaction-applied-anyapi.log`,
-`/tmp/library-http-redaction-types.log`, `/tmp/library-http-redaction-docs.log`.
-The applied 294-file checkpoint is `/tmp/library-http-redaction-source.json`.
+whitespace and docs all pass. Logs: `<tmp>/library-http-redaction-applied-anyapi.log`,
+`<tmp>/library-http-redaction-types.log`, `<tmp>/library-http-redaction-docs.log`.
+The applied 294-file checkpoint is `<tmp>/library-http-redaction-source.json`.
 The broader pre-route, related-resource and direct/upstream diagnostic gaps
 remain open. Checklist: **116/214 complete; 98 open**.
 
@@ -4423,7 +4423,7 @@ A real Express/Fastify probe throws a nested error carrying a compiled hidden
 field during POST. Both connector events expose the synthetic hidden value on
 the current source, despite the write-method event applying redaction. The two
 regressions fail at the secret-absence assertion, after receiving HTTP 500.
-Baseline: `/tmp/library-http-redaction-before.log`.
+Baseline: `<tmp>/library-http-redaction-before.log`.
 
 An isolated four-file draft moves compiled field selection into the existing
 enhanced logger and supplies current route-resource metadata from both connector
@@ -4432,19 +4432,19 @@ needs its own regression before application. Draft runtime is loaded only into
 the probe process using a temporary Node import hook; installed dependencies and
 the working runtime are unchanged. The HTTP cases pass **2 ordinary + 2 canonical
 = 4**, zero failures/cancellations/skips, including empty persisted storage.
-Files: `/tmp/library-http-redaction-draft.patch`, the corresponding draft directory,
-`/tmp/library-http-redaction-draft.test.mjs`, and
-`/tmp/library-http-redaction-draft{,-anyapi}.log`.
+Files: `<tmp>/library-http-redaction-draft.patch`, the corresponding draft directory,
+`<tmp>/library-http-redaction-draft.test.mjs`, and
+`<tmp>/library-http-redaction-draft{,-anyapi}.log`.
 
 The early-write assignment now has a separate reproducer: an invalid array
 input contains protected fields and fails before transaction setup. Its sentinel
 leaks on the current source, then disappears with the isolated draft. Both the
 existing write case and new malformed-input case pass with original input and
-empty storage asserted. Logs: `/tmp/library-early-redaction-{before,draft}.log`.
+empty storage asserted. Logs: `<tmp>/library-early-redaction-{before,draft}.log`.
 The broader canonical-environment draft selection completed under session 79584:
 **252 passes, zero failures/cancellations/skips**, covering formatter, enhanced
 logger, cleanup, HTTP parity, route metadata and both new regression probes.
-Log: `/tmp/library-http-redaction-selected-draft.log`. Some pure/fixed fixtures
+Log: `<tmp>/library-http-redaction-selected-draft.log`. Some pure/fixed fixtures
 do not select storage; this is not a native database matrix.
 
 Do not treat this as an applied fix or complete diagnostic acceptance. The
@@ -4464,16 +4464,16 @@ root README and repository instructions are updated consistently.
 
 Every local link in the two testing guides resolves, and documented npm script
 names exist in package.json. `git diff --check` passes. `npm run docs` completed
-with exit zero (`/tmp/library-contributor-docs.log`). No runtime, test or package
-source changed: all 294 hashes in `/tmp/library-field-redaction-source.json`
+with exit zero (`<tmp>/library-contributor-docs.log`). No runtime, test or package
+source changed: all 294 hashes in `<tmp>/library-field-redaction-source.json`
 match. Broader API documentation, package artifacts and migration acceptance
 remain open; this does not close A10-01/02/04 or consumer work.
 
 The accumulated Node 24 `npm run verify` is running under session 99562, log
-`/tmp/library-diagnostic-accumulated-gate.log`. Types and both query-budget stages
+`<tmp>/library-diagnostic-accumulated-gate.log`. Types and both query-budget stages
 passed; the complete test invocations must finish before reporting gate results.
 The earlier field-redaction docs build also completed successfully (session
-61321, `/tmp/library-field-redaction-docs.log`).
+61321, `<tmp>/library-field-redaction-docs.log`).
 
 ## 2026-09-11: Write diagnostics use compiled field visibility
 
@@ -4488,7 +4488,7 @@ Applied checks also cover a real shared resource with compiled hidden fields,
 write failure, rollback, original input and captured diagnostics. The full
 selected formatter/logger/write/HTTP group passes **249 per storage environment,
 498 total**, zero failures/cancellations/skips. Types, scoped lint and whitespace
-checks pass. Logs use `/tmp/library-field-redaction-{before,unit,knex,anyapi}.log`.
+checks pass. Logs use `<tmp>/library-field-redaction-{before,unit,knex,anyapi}.log`.
 
 The new conformance fixture accepts optional logging settings through its
 existing configuration factory. No consumer/dependency change occurred.
@@ -4509,7 +4509,7 @@ checks.
 Two new baseline cases failed (three earlier logger cases passed). The applied
 formatter/logger/error/HTTP selection passes **246 per storage environment,
 492 total**, zero failures/cancellations/skips. Types, scoped lint and whitespace
-checks pass. Logs use `/tmp/library-event-bounds-{before,unit,knex,anyapi}.log`.
+checks pass. Logs use `<tmp>/library-event-bounds-{before,unit,knex,anyapi}.log`.
 No new serialization algorithm or dependency was added. Direct/upstream logging
 and sensitive-field redaction remain outside this acceptance; A9-08 stays open.
 
@@ -4524,7 +4524,7 @@ getters are not invoked. The original error and arrays remain unchanged.
 Two baseline regressions failed (nine existing formatter checks passed).
 The applied formatter/logger/error/HTTP selection passes **244 per storage
 environment, 488 total**, zero failures/cancellations/skips. Scoped lint and
-whitespace checks pass. Logs use `/tmp/library-summary-bounds-{before,knex,anyapi}.log`.
+whitespace checks pass. Logs use `<tmp>/library-summary-bounds-{before,knex,anyapi}.log`.
 This covers summaries and summary-only enhanced logging, not extra log arguments
 or direct/upstream output. A9-08 remains open for those paths and redaction.
 
@@ -4542,7 +4542,7 @@ array-tail reads, custom JSON/nonstandard text and shared sibling traversal.
 The applied formatter/logger/error-cleanup/HTTP selection passes **242 per
 storage environment, 484 total**, zero failures/cancellations/skips. Scoped lint
 passes after removing an extra blank line in the fixture. Logs use
-`/tmp/library-error-bounds-{before,unit,knex,anyapi}.log`.
+`<tmp>/library-error-bounds-{before,unit,knex,anyapi}.log`.
 
 This does not claim bounded output for summaries, extra logger arguments or
 upstream/direct calls. A9-08 remains open for those paths and sensitive-field
@@ -4562,7 +4562,7 @@ Express 4's new route case passes once per mode, **370 checks total**, with no
 failures/cancellations/skips. Scoped lint and whitespace checks pass. The new
 suite is retained in connector scripts and in the Express 4 selection. Package
 changes affect those scripts only; dependency declarations and lock are unchanged.
-Logs use `/tmp/library-http-log-route-*`. The earlier full gate predates this
+Logs use `<tmp>/library-http-log-route-*`. The earlier full gate predates this
 change; wider diagnostic context/redaction/bounding remains open.
 
 ## 2026-09-11: Include diagnostics use counts
@@ -4577,8 +4577,8 @@ The applied include-limit/nested-include/adapter selection passes **82 per
 storage environment, 164 total**, zero failures/cancellations/skips. Legacy
 nested/adapter suites use SQLite; this is not native coverage. Scoped lint passes.
 The earlier 11,584-pass full gate predates this log-only follow-up. Evidence uses
-`/tmp/library-include-log-{knex,anyapi}.log` and
-`/tmp/library-include-log-ast-audit.{mjs,log}`. Broader diagnostic items stay open.
+`<tmp>/library-include-log-{knex,anyapi}.log` and
+`<tmp>/library-include-log-ast-audit.{mjs,log}`. Broader diagnostic items stay open.
 
 ## 2026-09-11: Pending upstream automatic-payload fix
 
@@ -4595,9 +4595,9 @@ alone. The first run alongside library tests failed three wall-clock assertions
 (five reported failures including their parents); thresholds and implementation
 were unchanged for the successful isolated rerun. The exact applied copy also
 passes the six payload tests and **12 library integration checks per storage
-mode**. Logs use `/tmp/library-upstream-payload-full{,-isolated}.log`,
-`/tmp/library-upstream-payload-applied.log` and
-`/tmp/library-upstream-payload-library-{knex,anyapi}.log`. Release and dependency
+mode**. Logs use `<tmp>/library-upstream-payload-full{,-isolated}.log`,
+`<tmp>/library-upstream-payload-applied.log` and
+`<tmp>/library-upstream-payload-library-{knex,anyapi}.log`. Release and dependency
 integration remain pending.
 
 The accumulated library full gate passed on the unchanged 292-file
@@ -4615,15 +4615,15 @@ edits; storage, upload tracking and subscription return values are unchanged.
 The applied filter-diagnostic/file-metadata/real Socket.IO selection passes
 **77 ordinary + 80 canonical = 157 tests**, zero failures/cancellations/skips.
 Scoped lint and whitespace checks pass. Logs use
-`/tmp/library-payload-logs-{knex,anyapi}.log`. The inventory records remaining
+`<tmp>/library-payload-logs-{knex,anyapi}.log`. The inventory records remaining
 error payloads, upstream logs and paused positioning work; comprehensive
 redaction and bounding are not claimed.
 
 The full Node 24 verification gate passed: **5,369 ordinary + 5,433 canonical
 + 390/392 Express 4 = 11,584 tests**, zero failures/cancellations and one existing
 skip. Types, both query budgets, lint and docs passed. All 292 hashes match
-`/tmp/library-diagnostics-source.json`; the terminal log is
-`/tmp/library-diagnostics-gate.log`.
+`<tmp>/library-diagnostics-source.json`; the terminal log is
+`<tmp>/library-diagnostics-gate.log`.
 
 A read-only dependency probe also confirms pre-handler parameter logging in both
 pretty and JSON modes, retaining a synthetic sentinel and 100,000-character value.
@@ -4667,8 +4667,8 @@ The applied formatter/logger/error-cleanup/HTTP selection passes **235 checks
 per storage environment, 470 total**, with zero failures/cancellations/skips.
 Utility checks are included in that count and do not represent separate database
 scenarios. Scoped lint and whitespace checks pass. Before application the four
-new cases all failed. Logs use `/tmp/library-error-causes-{before,knex,anyapi}.log`.
-The checkpoint is `/tmp/library-error-causes-source.json` (291 files).
+new cases all failed. Logs use `<tmp>/library-error-causes-{before,knex,anyapi}.log`.
+The checkpoint is `<tmp>/library-error-causes-source.json` (291 files).
 A9-07 still requires consistent diagnostic fields; A9-08 still requires payload
 redaction and size bounds. Depth limiting alone does not satisfy that item.
 
@@ -4686,8 +4686,8 @@ The new three cases pass. The applied selection of enhanced logging, error
 context, write cleanup and real HTTP connector parity passes **231 per storage
 environment, 462 total**, with no failures/cancellations/skips. Several cases are
 pure utilities, so this is not 462 distinct database scenarios. Types and scoped
-lint pass. Logs are `/tmp/library-logger-ownership-before.log` (0 pass/3 fail) and
-`/tmp/library-logger-ownership-{knex,anyapi}.log` (applied). Redaction, bounded
+lint pass. Logs are `<tmp>/library-logger-ownership-before.log` (0 pass/3 fail) and
+`<tmp>/library-logger-ownership-{knex,anyapi}.log` (applied). Redaction, bounded
 payloads and broader diagnostic requirements remain open; this does not close
 A9-07/A9-08 or the separate upstream logging-failure issue.
 
@@ -4704,7 +4704,7 @@ at those sites, none missing and none elsewhere. Initial output included
 incidental implicit-any diagnostics in two invalid `.map` callbacks; those
 callbacks now return constants, isolating the intended result-shape failures.
 Every diagnostic was reviewed. Normal strict types and scoped lint pass.
-Audit artifacts are `/tmp/library-negative-types-audit.mjs`, `.json` and `.log`.
+Audit artifacts are `<tmp>/library-negative-types-audit.mjs`, `.json` and `.log`.
 These are local evidence, not shipped tooling or a replacement type-check command.
 
 The preceding 11,568-pass runtime gate remains the last full gate. This later
@@ -4766,13 +4766,13 @@ PostgreSQL and MySQL each pass **124 ordinary + 144 canonical = 268 checks**,
 configuration, real include/connector behavior and enrichment. Both runners exited
 successfully. Types, scoped lint and whitespace checks pass.
 
-The 286-file checkpoint `/tmp/library-include-config-source.json` changes three
+The 286-file checkpoint `<tmp>/library-include-config-source.json` changes three
 runtime files and adds one conformance file from the prior checkpoint. Logs use
-`/tmp/library-include-config-*`. The accumulated full Node 24 gate completed successfully:
+`<tmp>/library-include-config-*`. The accumulated full Node 24 gate completed successfully:
 **5,361 ordinary + 5,425 canonical + 390/392 Express 4 = 11,568 passes**,
 zero failures/cancellations and one existing skip. Types, both query budgets,
 lint and docs also passed. All 286 checkpoint hashes match. The terminal log is
-`/tmp/library-compiled-plugin-gate.log`. See the
+`<tmp>/library-compiled-plugin-gate.log`. See the
 [migration note](../GUIDE/MIGRATING_API_V2.md#include-configuration-is-validated-before-publication).
 Positioning initialization remains under the metadata audit; no consumer repository
 has been changed.
@@ -4801,9 +4801,9 @@ checks**, and MySQL the same: **286 native checks total**, plus **44 extra SQLit
 checks**. All pass without failures/cancellations/skips. Both runners completed.
 No additional full-library gate is claimed at this checkpoint.
 
-Source checkpoint `/tmp/library-autofilter-owner-source.json` records 285 files;
+Source checkpoint `<tmp>/library-autofilter-owner-source.json` records 285 files;
 only the compiler, autofilter plugin and registry conformance suite changed from
-the prior checkpoint. Logs use `/tmp/library-autofilter-owner-*`. The
+the prior checkpoint. Logs use `<tmp>/library-autofilter-owner-*`. The
 [hook/API migration](../GUIDE/MIGRATING_API_V2.md#new-compiler-hook-schemacompiled)
 is recorded separately from the
 [metadata ownership fix](compiled-resources.md#autofilter-metadata-publishes-with-the-compiled-owner).
@@ -4839,9 +4839,9 @@ PostgreSQL-specific failure cases account for the count difference. Earlier nati
 metadata/lifetime selection passed 56 checks before narrowing backend detection;
 those are separate historical evidence, not included in the final total.
 All native runners exited successfully. Types, scoped lint and whitespace checks
-passed. Logs use `/tmp/library-file-metadata-*`.
+passed. Logs use `<tmp>/library-file-metadata-*`.
 
-The source checkpoint `/tmp/library-file-metadata-source.json` records 285 files:
+The source checkpoint `<tmp>/library-file-metadata-source.json` records 285 files:
 two runtime modules, the shared fixture, one existing lifetime suite and the new
 file-metadata suite changed from the previous checkpoint. The
 [migration guide](../GUIDE/MIGRATING_API_V2.md#file-upload-rules-follow-compiled-resource-configuration)
@@ -4891,9 +4891,9 @@ metadata. Registry-retention cases again force canonical storage, and direct
 contract checks are not themselves database-dependent. Both runners exited
 successfully. Types, scoped lint and whitespace checks passed.
 
-The 284-file checkpoint `/tmp/library-request-index-source.json` changes only
+The 284-file checkpoint `<tmp>/library-request-index-source.json` changes only
 `request-contracts.js` and the metadata-cache conformance suite from the previous
-checkpoint. Logs use `/tmp/library-request-index-*`. The prior 11,519-pass full
+checkpoint. Logs use `<tmp>/library-request-index-*`. The prior 11,519-pass full
 gate remains historical, not a new full verification claim for this follow-up.
 See the [design](compiled-resources.md#request-contracts-consume-the-compiled-indexes)
 and [migration note](../GUIDE/MIGRATING_API_V2.md#request-contracts-reuse-compiled-relationship-metadata).
@@ -4921,9 +4921,9 @@ lint and whitespace checks passed. The prior complete Node 24 gate passed
 Tests check lookup definition identity and absence of source scans, unknown and
 prototype names, valid metadata replacement, and retained schema/descriptor/data
 after failed additions. The 284-file source checkpoint
-`/tmp/library-relationship-index-source.json` differs from the prior full gate in
+`<tmp>/library-relationship-index-source.json` differs from the prior full gate in
 two runtime modules and two conformance files only. Logs use
-`/tmp/library-relationship-index-*`. The isolated applied-source probe records
+`<tmp>/library-relationship-index-*`. The isolated applied-source probe records
 10,000 field-map scans before versus zero after; see
 [measurements](query-measurements.md#compiled-relationship-lookup).
 The [migration note](../GUIDE/MIGRATING_API_V2.md#compiled-relationship-lookup-and-polymorphic-declaration-location)
@@ -4950,13 +4950,13 @@ pass. PostgreSQL and MySQL each pass **59 ordinary + 82 canonical = 141 checks**
 **282 native checks total**, zero failures/cancellations/skips, across enrichment,
 output indexes and the main positioning suite. Both runners exited successfully.
 The corrected full Node 24 gate completed successfully in
-`/tmp/library-derived-relationship-gate.log`: **5,340 ordinary + 5,397 canonical +
+`<tmp>/library-derived-relationship-gate.log`: **5,340 ordinary + 5,397 canonical +
 390/392 Express 4 = 11,519 passing checks**, zero failures/cancellations and one
 existing ordinary skip. Types, both query-budget modes, lint and docs passed.
 This gate verifies the source before the compiled-relationship lookup follow-up.
-Source checkpoint `/tmp/library-derived-relationship-source.json` contains 284
+Source checkpoint `<tmp>/library-derived-relationship-source.json` contains 284
 files, changing only the compiler, two conformance files and the shared fixture
-from the alias checkpoint. Logs use `/tmp/library-derived-relationship-*`.
+from the alias checkpoint. Logs use `<tmp>/library-derived-relationship-*`.
 See the [migration guide](../GUIDE/MIGRATING_API_V2.md#derived-attributes-cannot-declare-relationships).
 Broader A5 work remains open; no consumer repositories changed.
 A subsequent isolated relationship-lookup draft passes **594 SQLite checks** and
@@ -4986,8 +4986,8 @@ across schema enrichment and output indexes. Both native runners exited
 successfully. A canonical addition regression verifies unchanged published owner,
 no new descriptor field and correct existing data/linkage after rejection.
 Scoped lint and whitespace checks pass. Baseline failure evidence is
-`/tmp/library-relationship-alias-before.log`; selected logs use
-`/tmp/library-relationship-alias-*`. The 284-file source checkpoint changes only
+`<tmp>/library-relationship-alias-before.log`; selected logs use
+`<tmp>/library-relationship-alias-*`. The 284-file source checkpoint changes only
 the compiler and two conformance files from the prior conversion checkpoint.
 
 The first full Node 24 gate stopped in the ordinary suite: **5,272 passed,
@@ -5019,7 +5019,7 @@ use fixed SQLite fixtures; the environment labels do not imply that those suites
 exercise canonical storage. Native output-index and relationship-metadata checks
 passed **39 ordinary + 41 canonical per database = 160 PostgreSQL/MySQL checks**,
 zero failures/skips. Both native runners exited successfully. Types, scoped lint
-and diff whitespace checks passed. Logs are `/tmp/library-conversion-membership-*`.
+and diff whitespace checks passed. Logs are `<tmp>/library-conversion-membership-*`.
 
 The 284-file source checkpoint differs from the preceding foreign-key checkpoint
 only in the converter and two tests. The preceding isolated timing remains
@@ -5046,9 +5046,9 @@ Types, scoped lint and both query-budget modes passed. The first PostgreSQL
 invocation used an incorrect binary path and failed before testing; the corrected
 invocation produced the passing counts above.
 
-The source checkpoint `/tmp/library-foreign-key-index-source.json` records 284
+The source checkpoint `<tmp>/library-foreign-key-index-source.json` records 284
 files; compared with the full-gate checkpoint, five runtime files and the output
-index conformance suite changed. Logs use `/tmp/library-foreign-key-index-*`.
+index conformance suite changed. Logs use `<tmp>/library-foreign-key-index-*`.
 The isolated conversion benchmark removed 5,000 field-map enumerations over
 5,000 records, with median time **14.127ms → 6.748ms**. It still scans polymorphic
 relationship metadata; this is not an end-to-end throughput claim. See the
@@ -5080,17 +5080,17 @@ Applied normal-import verification passed:
   database-independent response-metadata cases. Both runners completed and their
   recorded servers/disposable directories were removed.
 - Types and changed-file lint passed. All **284 source hashes** match
-  `/tmp/library-output-definitions-source.json`; changes since the preceding
+  `<tmp>/library-output-definitions-source.json`; changes since the preceding
   lifetime checkpoint are the compiler, response normalizer, new output-index
   conformance file and one synthetic response-metadata fixture.
 
 The full Node 24 gate completed successfully in
-`/tmp/library-output-definitions-gate.log`: **5,326 ordinary + 5,380 canonical +
+`<tmp>/library-output-definitions-gate.log`: **5,326 ordinary + 5,380 canonical +
 390/392 Express 4 = 11,488 passing checks**, zero failures and one existing
 ordinary-suite skip. Types, both query-budget modes, lint and documentation build
 also passed. This gate precedes the foreign-key reuse follow-up recorded above.
-Selected logs are `/tmp/library-output-definitions-{knex,anyapi,types}.log`
-and `/tmp/library-output-definitions-native-{pg,mysql2}.log`.
+Selected logs are `<tmp>/library-output-definitions-{knex,anyapi,types}.log`
+and `<tmp>/library-output-definitions-native-{pg,mysql2}.log`.
 
 Uninstrumented median normalization times for 5,000 sparse records were
 **21.630ms → 1.412ms** for JSON:API and **28.036ms → 1.834ms** for plain helper
@@ -5126,8 +5126,8 @@ and computed working maps are detached before their enrichment hooks.
 The preset baseline passed 20 existing cases and failed its new case, returning
 `mutated` instead of `installed`. The enrichment baseline failed because the
 original field view exposed the replacement serializer. Logs:
-`/tmp/library-preset-lifetime-before.log` and
-`/tmp/library-enrichment-originals-before.log`.
+`<tmp>/library-preset-lifetime-before.log` and
+`<tmp>/library-enrichment-originals-before.log`.
 
 Applied Node 24 verification:
 
@@ -5144,7 +5144,7 @@ Applied Node 24 verification:
 - Types and changed-file lint passed. These initialization/ownership changes do
   not alter SQL generation for unchanged declarations. No new full-gate or query
   budget claim is made; the earlier full checkpoint passed 11,430 tests.
-- All **283 source hashes** match `/tmp/library-lifetime-contract-source.json`.
+- All **283 source hashes** match `<tmp>/library-lifetime-contract-source.json`.
   Only the compiler, autofilter plugin and two conformance files changed since
   the preceding registry checkpoint. Dependency and consumer files are unchanged.
 
@@ -5154,9 +5154,9 @@ baseline already includes input/publication snapshots. This is an initialization
 cost measurement, not a whole-API startup or request-throughput claim; see the
 acceptance document for methodology and limitations.
 
-Logs: `/tmp/library-lifetime-contract-{knex,anyapi,types}.log`,
-`/tmp/library-lifetime-contract-native-{pg,mysql2}.log`, and
-`/tmp/library-enrichment-copy-benchmark.log`.
+Logs: `<tmp>/library-lifetime-contract-{knex,anyapi,types}.log`,
+`<tmp>/library-lifetime-contract-native-{pg,mysql2}.log`, and
+`<tmp>/library-enrichment-copy-benchmark.log`.
 
 ## 2026-09-11: Explicit policy and autofilter registry entries
 
@@ -5171,7 +5171,7 @@ The 20-case baseline produced **17 failures and three passes**: 12 invalid
 configurations registered, four unknown presets returned the wrong error category,
 and one explicit resolver disappeared from introspection. This is not evidence
 that inherited row policies bypassed the existing boolean-result guard.
-`/tmp/library-plugin-registry-before.log` preserves the failures.
+`<tmp>/library-plugin-registry-before.log` preserves the failures.
 
 Applied Node 24 verification:
 
@@ -5187,13 +5187,13 @@ Applied Node 24 verification:
   registrations; query budgets and the full gate were not repeated for these
   lookup guards. The last full gate remains the earlier 11,430-pass compiler
   snapshot checkpoint, with later changes separately verified.
-- All **283 source hashes** match `/tmp/library-plugin-registry-source.json`.
+- All **283 source hashes** match `<tmp>/library-plugin-registry-source.json`.
   Changes since the preceding ownership checkpoint are the two plugin modules,
   shared fixture options and the new registry conformance file. Consumer and
   dependency files remain unchanged.
 
-Logs: `/tmp/library-plugin-registry-{knex,anyapi,types}.log` and
-`/tmp/library-plugin-registry-native-{pg,mysql2}.log`.
+Logs: `<tmp>/library-plugin-registry-{knex,anyapi,types}.log` and
+`<tmp>/library-plugin-registry-native-{pg,mysql2}.log`.
 The valid-name tests change a policy callback's captured application state and
 verify a later query denies rows, retaining per-request policy evaluation.
 Broader cache/customization lifetime and early-configuration validation items
@@ -5214,8 +5214,8 @@ Before these follow-ups, the compiler snapshot passed the complete Node 24 gate:
 **5,298 ordinary SQLite checks + one existing skip; 5,350 canonical SQLite;
 Express 4 ordinary/canonical 390/392 = 11,430 passes**, zero failures. Types,
 both query budgets, lint and docs also passed. The original native selection
-passed **206 checks**. Gate log: `/tmp/library-configuration-snapshot-gate.log`;
-source checkpoint: `/tmp/library-configuration-snapshot-source.json`.
+passed **206 checks**. Gate log: `<tmp>/library-configuration-snapshot-gate.log`;
+source checkpoint: `<tmp>/library-configuration-snapshot-source.json`.
 
 After applying the registration/sort follow-ups through normal imports:
 
@@ -5228,14 +5228,14 @@ After applying the registration/sort follow-ups through normal imports:
   their recorded servers and disposable directories were removed. The selection
   includes two database-independent helper tests per mode.
 - Types, changed-file lint and both query-budget modes passed.
-- All **282 source hashes** match `/tmp/library-configuration-ownership-source.json`.
+- All **282 source hashes** match `<tmp>/library-configuration-ownership-source.json`.
   Only the canonical plugin, scope-variable initializer and expanded configuration
   test changed since the full gate. The full gate was not repeated for this
   follow-up; its scope and the subsequent selected verification are distinct.
 
-Logs: `/tmp/library-configuration-ownership-{knex,anyapi}.log`,
-`/tmp/library-configuration-ownership-native-{pg,mysql2}.log`, and
-`/tmp/library-configuration-ownership-{types,budgets}.log`.
+Logs: `<tmp>/library-configuration-ownership-{knex,anyapi}.log`,
+`<tmp>/library-configuration-ownership-native-{pg,mysql2}.log`, and
+`<tmp>/library-configuration-ownership-{types,budgets}.log`.
 The earlier isolated drafts are now applied. Broader plugin-option and structural
 customization lifetime requirements remain open under A5-08/A5-09. Consumer
 repositories, dependency files and the parked migration patch remain unchanged.
@@ -5265,27 +5265,27 @@ validation result; both test assumptions were corrected before these passing run
 MySQL also passed **41 ordinary + 62 canonical = 103 checks**, zero failures/skips;
 its runner completed successfully and its server/directory were removed. The
 native total is **206 checks**. The full gate
-(`/tmp/library-configuration-snapshot-gate.log`) remains running at this checkpoint;
+(`<tmp>/library-configuration-snapshot-gate.log`) remains running at this checkpoint;
 its ordinary suite passed **5,298 checks with one existing skip**. No final gate
 success is claimed. The PostgreSQL log is
-`/tmp/library-configuration-snapshot-native-pg.log`; SQLite logs use
-`/tmp/library-configuration-snapshot-{knex,anyapi}.log`. All **282 source hashes**
-match `/tmp/library-configuration-snapshot-source.json`. Runtime changes since the
+`<tmp>/library-configuration-snapshot-native-pg.log`; SQLite logs use
+`<tmp>/library-configuration-snapshot-{knex,anyapi}.log`. All **282 source hashes**
+match `<tmp>/library-configuration-snapshot-source.json`. Runtime changes since the
 preceding checkpoint are confined to the compiler and schema helpers, with one
 new conformance test file. No consumers or dependencies were edited.
 
 A follow-up probe proves that canonical `addKnexFields()` still resamples the
 retained authored declaration: the active snapshot keeps the original serializer
 until a later field addition, which adopts the externally changed callback.
-`/tmp/library-configuration-recompile-probe.log` records that observation.
+`<tmp>/library-configuration-recompile-probe.log` records that observation.
 An unapplied canonical registration/input snapshot draft corrects this isolated
-probe (`/tmp/library-configuration-registry-draft.log`). It is staged only in
-`/tmp/library-configuration-registry-draft.js`; expanded regression tests are in
-`/tmp/library-configuration-registry-test-draft.js`. Neither draft is applied
+probe (`<tmp>/library-configuration-registry-draft.log`). It is staged only in
+`<tmp>/library-configuration-registry-draft.js`; expanded regression tests are in
+`<tmp>/library-configuration-registry-test-draft.js`. Neither draft is applied
 while the current gate runs. The isolated draft and expanded tests pass **49
 canonical SQLite checks**, including source and later field-addition input
 mutation, plus existing schema-enrichment cases
-(`/tmp/library-configuration-registry-selection-draft.log`). A5-08/A5-09 remain open.
+(`<tmp>/library-configuration-registry-selection-draft.log`). A5-08/A5-09 remain open.
 
 ## 2026-09-11: Configuration lifetime mutation probe
 
@@ -5318,7 +5318,7 @@ both runs; shared suites use the selected mode. PostgreSQL passes **138 ordinary
 146 canonical = 284 checks**; MySQL passes the same selection for **568 native
 passes total**. Both runners exited zero and removed their servers/directories.
 Types, changed-file lint and both query-budget modes pass.
-Logs use `/tmp/library-compiled-field-read-`; the 281-file source snapshot uses
+Logs use `<tmp>/library-compiled-field-read-`; the 281-file source snapshot uses
 that prefix too. Wider A5 requirements remain open, and consumer repositories
 remain untouched.
 
@@ -5341,8 +5341,8 @@ clarified JSDoc and formatted test calls. The new ten-case input suite also pass
 on both native databases without the loader: **40 applied native checks**. Both
 runners exited zero and removed their servers/directories.
 
-The source checkpoint is `/tmp/library-table-schema-source.json` (281 files).
-Logs use `/tmp/library-table-schema-applied-`. The preceding full 11,402-pass gate
+The source checkpoint is `<tmp>/library-table-schema-source.json` (281 files).
+Logs use `<tmp>/library-table-schema-applied-`. The preceding full 11,402-pass gate
 verifies the corrected foreign-key caller and earlier changes; it predates this
 table-helper contract. No consumer repository changed. Broader A5 metadata and
 configuration-lifetime requirements remain open.
@@ -5364,7 +5364,7 @@ PostgreSQL and MySQL each pass 243 ordinary + 245 canonical = 488 checks
 (**976 native passes total**). Both runners exited zero and removed their
 servers/directories. The full Node 24 gate exited zero: **5,284 ordinary + 5,336 canonical +
 390/392 Express 4 = 11,402 passes**, zero failures and one existing skip. Types,
-query budgets, lint and docs pass against `/tmp/library-structure-caller-source.json`; logs use `/tmp/library-structure-caller-`.
+query budgets, lint and docs pass against `<tmp>/library-structure-caller-source.json`; logs use `<tmp>/library-structure-caller-`.
 The previous full gate's failure is retained rather than presented as successful
 verification. Table-helper ambiguity remains a separate open follow-up.
 
@@ -5381,11 +5381,11 @@ Applied field-name, bigint-ID and callback-dependency suites pass **185 ordinary
 182 canonical = 367 SQLite tests**, zero failures/skips. PostgreSQL passes the
 same 367 checks, and MySQL also passes all 367: **734 native passes total**.
 Both runners exited zero and removed their servers/directories. Full Node 24
-verification against the 280-file `/tmp/library-structure-field-source.json`
+verification against the 280-file `<tmp>/library-structure-field-source.json`
 checkpoint exited 1: 5,268 passes, 15 failures and one existing skip. The failures
 exposed the missed Schema-instance caller and stopped the gate before its
 canonical/Express/lint/docs stages. Logs use
-`/tmp/library-structure-field-`. The two changed checkpoint files are the helper
+`<tmp>/library-structure-field-`. The two changed checkpoint files are the helper
 and its regression suite. No consumer repository changed.
 
 The follow-up source audit also found dual-shape handling in table-schema
@@ -5410,8 +5410,8 @@ defect was established. After removal, five shared suites pass **1,170 ordinary 
 per native database = 480 native tests**, zero failures/skips. Both PostgreSQL and
 MySQL runners exited zero and removed their servers/directories. Types, both query
 budgets and changed-file lint pass; lint fixed only test formatting. Logs use
-`/tmp/library-write-preparation-` and `/tmp/library-relationship-setter-`.
-The 280-file `/tmp/library-write-preparation-source.json` checkpoint replaces the
+`<tmp>/library-write-preparation-` and `<tmp>/library-relationship-setter-`.
+The 280-file `<tmp>/library-write-preparation-source.json` checkpoint replaces the
 deleted module with the new regression suite. The previous full 11,374-pass gate
 is historical; the subsequent cache and write changes have their separately
 recorded applied checks. Consumer repositories remain untouched.
@@ -5430,9 +5430,9 @@ The applied adapter, include-adapter and schema-enrichment selection passes
 **40 ordinary + 71 canonical = 111 SQLite tests**. PostgreSQL and MySQL each
 pass the same selection: **222 native passes**, zero failures/skips. Both native
 runners exited zero and removed their server processes/directories. Both query
-budget modes pass. Logs use `/tmp/library-adapter-lookup-`.
+budget modes pass. Logs use `<tmp>/library-adapter-lookup-`.
 
-The new snapshot `/tmp/library-adapter-lookup-source.json` contains 280 files,
+The new snapshot `<tmp>/library-adapter-lookup-source.json` contains 280 files,
 including both new tests and `storage-types.d.ts`, which the preceding source
 manifest omitted (the compiler checked it, but that manifest did not hash it).
 The previous full gate's 11,374 passes remain the preceding checkpoint; the
@@ -5460,8 +5460,8 @@ and both runners exited zero with their servers and directories removed. The
 metadata inventory/source links were corrected to remove stale proxy references.
 The full Node 24 gate exited zero: **5,270 ordinary + 5,322 canonical +
 390/392 Express 4 = 11,374 passes**, zero failures and one existing skip. Types,
-both query budgets, lint and docs pass. All hashes match the 277-file `/tmp/library-filter-context-source.json` checkpoint; logs
-use `/tmp/library-filter-context-`. No consumer repository changed. A separate,
+both query budgets, lint and docs pass. All hashes match the 277-file `<tmp>/library-filter-context-source.json` checkpoint; logs
+use `<tmp>/library-filter-context-`. No consumer repository changed. A separate,
 unapplied adapter-lookup draft passes four checks with real compiled resources;
 its cache identity and isolation behavior is recorded in the duplication review.
 It does not change the verified runtime snapshot.
@@ -5474,7 +5474,7 @@ source; the compiler configuration and a compiled-only fixture supply the new
 coverage. The type check and changed-file lint pass. Removing four expected-error
 directives produced four intended compiler diagnostics; the temporary probe was
 removed. Selected sort-field logs report **35 ordinary + 35 canonical passes**,
-zero failures or skips, on Node 24. Logs use `/tmp/library-sort-contract-`.
+zero failures or skips, on Node 24. Logs use `<tmp>/library-sort-contract-`.
 The prior full gate and native runs remain the runtime checkpoint; they were
 not repeated for annotations. Broader query and lifecycle typing remains open.
 
@@ -5511,7 +5511,7 @@ The initial normal-import selection passed **311 ordinary + 314 canonical =
 625 tests**. Strict types pass. A later assertion exercises the new alias option
 directly, and the second fixture callback was migrated before starting the full
 Node 24 gate. The full gate and native selections completed against the
-275-file `/tmp/library-direct-query-source.json` snapshot. PostgreSQL has
+275-file `<tmp>/library-direct-query-source.json` snapshot. PostgreSQL has
 completed **311 ordinary + 314 canonical = 625 native passes**; MySQL now
 passes the same selection, for **1,250 native passes total** with zero failures
 or skips. Both runners exited zero and removed their servers/directories. All
@@ -5519,7 +5519,7 @@ or skips. Both runners exited zero and removed their servers/directories. All
 5,315 canonical + 390/392 Express 4 = 11,360 passes**, zero failures and one
 existing skip. Types, both query budgets, lint and documentation pass. The prior applied
 selection is not presented as verification of those later test/fixture edits.
-Logs use `/tmp/library-direct-query-` and `/tmp/library-custom-filter-context-`.
+Logs use `<tmp>/library-direct-query-` and `<tmp>/library-custom-filter-context-`.
 A6-09/A6-10 remain open; external query-hook/consumer migration is still paused.
 
 ## 2026-09-11: Direct canonical query experiment
@@ -5534,8 +5534,8 @@ building more compatibility machinery. The fixture and caller still need an
 explicit field-translation contract and wider verification.
 
 The terminal experiment exited 1 as expected from those failures. Its log is
-`/tmp/library-direct-query-probe.log`; draft/loader paths use the same prefix.
-The existing source snapshot `/tmp/library-scope-audit-source.json` remains the
+`<tmp>/library-direct-query-probe.log`; draft/loader paths use the same prefix.
+The existing source snapshot `<tmp>/library-scope-audit-source.json` remains the
 current runtime/test checkpoint. Consumer repositories remain untouched.
 
 ## 2026-09-11: Tenant/resource overlap audit
@@ -5556,11 +5556,11 @@ The full search file passes **95 ordinary + 97 canonical = 192 SQLite** and
 **384 native** checks; one collation case intentionally uses ordinary storage in
 each runner mode, on the selected database. Changed-file lint passes.
 
-Logs use `/tmp/library-scope-replacement-` and `/tmp/library-scope-search-`.
+Logs use `<tmp>/library-scope-replacement-` and `<tmp>/library-scope-search-`.
 All four runners exited zero and removed their servers and directories. The
 275-file source reconciliation confirms only the two intended test files changed
 from the sort checkpoint; no runtime, package or dependency files changed. The
-new snapshot is `/tmp/library-scope-audit-source.json`. The established hook contract requires clones to preserve
+new snapshot is `<tmp>/library-scope-audit-source.json`. The established hook contract requires clones to preserve
 constraints; arbitrary constraint-removing custom SQL is not a protected query
 path. No consumer repository or runtime API was changed.
 
@@ -5573,7 +5573,7 @@ null-placement choice has a draft helper in the existing sort module; physical
 field resolution, relationship visibility and descriptor assembly remain in the
 plugins. The applied change touches only that helper and its four ordering call sites.
 
-The draft is held in `/tmp/library-sort-order-draft.json` and supplied through a
+The draft is held in `<tmp>/library-sort-order-draft.json` and supplied through a
 Node 24 loader for isolated checks while the preceding full gate's worktree
 source remains fixed. Initial pagination/hidden-sort/reference-sort/projection
 selection passes 112 tests under each mode setting (224 total). Its legacy
@@ -5594,8 +5594,8 @@ selections pass **241 ordinary + 242 canonical = 483 tests**. Types and both
 query budgets pass. All 275 source hashes reconcile and the three modules exactly
 match their native-tested versions. This evidence completes A6-04; broader
 A6 storage typing, proxy migration and constraint audits remain open.
-The applied source snapshot is `/tmp/library-sort-order-source.json`. Logs use `/tmp/library-sort-order-`. The source snapshot for
-the preceding gate remains `/tmp/library-query-constraint-source.json`.
+The applied source snapshot is `<tmp>/library-sort-order-source.json`. Logs use `<tmp>/library-sort-order-`. The source snapshot for
+the preceding gate remains `<tmp>/library-query-constraint-source.json`.
 
 ## 2026-09-11: Checked mandatory query membership
 
@@ -5623,7 +5623,7 @@ and server processes, and all 275 snapshotted files still match. The full Node
 11,349 passes**, zero failures, one existing skip, with types, both query budgets,
 lint and documentation passing. All 275 source hashes matched before applying
 the separate sort-order follow-up. Logs and the source
-snapshot use `/tmp/library-query-constraint-`. This advances A6-02/A9 without
+snapshot use `<tmp>/library-query-constraint-`. This advances A6-02/A9 without
 claiming checked producer lifecycles, the canonical proxy, or the full storage
 contract. Consumer repositories remain untouched.
 
@@ -5636,7 +5636,7 @@ The suite passes 18 SQLite checks and 72 native checks (18 per runner mode per
 database), plus lint. Native runners exited zero and removed their servers and
 directories. This test-only addition was made after the full gate started and
 is recorded separately from that gate’s test counts. Its logs use
-`/tmp/library-slot-capacity-`. No runtime change was needed for this slice.
+`<tmp>/library-slot-capacity-`. No runtime change was needed for this slice.
 
 **107/214 complete; 107 open. A6-13 is complete.** Direct table create/add/alter now share an early
 native-SET check, replacing the late per-column guard. Unsupported alteration
@@ -5655,8 +5655,8 @@ combined full Node 24 gate exited zero: **5,238 ordinary + 5,287 canonical +
 390/392 Express 4 = 11,307 passes**, zero failures and one existing skip. Types,
 both query budgets, lint and docs pass. The full-gate source manifest matches
 all 273 files; the additional capacity test is separately verified above.
-The gate log is `/tmp/library-preflight-complete-gate.log`. Logs use `/tmp/library-set-preflight-` and
-`/tmp/library-preflight-complete-`; the source snapshot has 273 files.
+The gate log is `<tmp>/library-preflight-complete-gate.log`. Logs use `<tmp>/library-set-preflight-` and
+`<tmp>/library-preflight-complete-`; the source snapshot has 273 files.
 
 The [A6-13 acceptance review](storage-boundaries.md#capability-preflight-acceptance-review-a6-13)
 maps all requested capability guards to their tests and limits. It does not
@@ -5684,7 +5684,7 @@ removed their servers/directories. Types and changed-file lint pass.
 Assertions require no emitted SQL for invalid runtime declarations, unchanged
 schema/rows and no created table; native tests include a misleading supplied
 dialect and inspect valid zero-precision columns. Logs and the 273-file source
-snapshot use `/tmp/library-schema-precision-`. No new full gate is claimed for
+snapshot use `<tmp>/library-schema-precision-`. No new full gate is claimed for
 this preflight slice; A6-13's broader audit remains open.
 
 ## 2026-09-11: Include capability preflight finding
@@ -5703,7 +5703,7 @@ isolated draft passed all five cases in each mode. Applied preflight/include-lim
 suites pass **80/80 per SQLite mode (160 total)**. Initial test-formatting lint
 errors were fixed; lint and type checking pass. PostgreSQL and MySQL each pass
 **80/80 per mode (320 native total)**, no skips/failures. Both runners exited
-zero and removed their servers/directories; all 272 source hashes match. Logs and the 272-file snapshot use `/tmp/library-include-capability-`.
+zero and removed their servers/directories; all 272 source hashes match. Logs and the 272-file snapshot use `<tmp>/library-include-capability-`.
 The preceding 11,229-pass full gate verifies the capability description checkpoint;
 it is not a full run of this later dependency-forwarding fix. A6-13 remains open
 for its broader preflight audit.
@@ -5728,8 +5728,8 @@ server/directory. Combined native total: **730 passes**, no skips/failures.
 The full Node 24 gate exited zero: **5,199 ordinary passes + one existing
 skip; 5,248 canonical; Express 4 390/392**, totaling **11,229 passes**. Types,
 both query budgets, lint and docs pass. All 271 source hashes match. The audit
-is retained in `/tmp/library-feature-capabilities-audit.json`. Logs and the 271-file snapshot use
-`/tmp/library-feature-capabilities-`.
+is retained in `<tmp>/library-feature-capabilities-audit.json`. Logs and the 271-file snapshot use
+`<tmp>/library-feature-capabilities-`.
 
 The [A6-12 description review](storage-boundaries.md#capability-description-acceptance-review-a6-12)
 reconciles the capability slices and their limits and closes A6-12. A6-13 and
@@ -5754,7 +5754,7 @@ fixtures. Each database passes **179 ordinary + 181 canonical = 360** checks,
 for **720 native passes**, no skips/failures. Both corrected runners exited zero
 and removed their servers/directories; the initial mixed-scope runners also
 cleaned up. All 271 source hashes match. Logs use
-`/tmp/library-temporal-capabilities-`. Remaining relationship/serialization capability
+`<tmp>/library-temporal-capabilities-`. Remaining relationship/serialization capability
 requirements stay open. See [temporal scope](storage-boundaries.md#temporal-conversion-capabilities).
 
 ## 2026-09-11: Insert result capabilities
@@ -5773,7 +5773,7 @@ SQLite checks**. PostgreSQL passes **201 ordinary + 197 canonical** and MySQL
 **198 + 194**: **790 native passes**, no skips/failures. Both runners exited
 zero, removed their servers/directories and logged no unsupported-returning
 warnings. Types and changed-file lint pass; all 271 source hashes match.
-Logs/source snapshot use `/tmp/library-insert-capabilities-`; the snapshot has
+Logs/source snapshot use `<tmp>/library-insert-capabilities-`; the snapshot has
 271 files. The mutation probe restores the previous unconditional-returning
 policy in an isolated loader; both MySQL query-form cases fail (0/2), confirming
 the regressions detect a restored unsupported request. A6-12/A6-13 stay
@@ -5795,7 +5795,7 @@ schema-conformance checks pass **86/86 per SQLite mode (172 total)**. PostgreSQL
 passes **92/92 per mode**, MySQL **82/82 per mode**: **348 native passes**, no
 skips/failures. Both runners exited zero and removed their servers/directories.
 Types and lint pass; all 271 source hashes match the tested snapshot. The 271-file snapshot
-and logs use `/tmp/library-schema-capabilities-`. Broader A6-12/A6-13 criteria
+and logs use `<tmp>/library-schema-capabilities-`. Broader A6-12/A6-13 criteria
 remain open; no full gate is claimed for this later capability change.
 See [schema capability scope](storage-boundaries.md#field-alteration-capabilities).
 
@@ -5814,7 +5814,7 @@ selection passes **90/90 per SQLite mode (180 total)**. PostgreSQL and MySQL
 also pass **90/90 per mode (360 native total)**, with no skips or failures.
 Both native runners exited zero and removed their servers/directories. Types
 and changed-file lint pass; all 271 source hashes match the tested snapshot.
-Logs and the 271-file source snapshot use `/tmp/library-capability-shared-`.
+Logs and the 271-file source snapshot use `<tmp>/library-capability-shared-`.
 The preceding 11,125-pass full gate is historical evidence for the transaction
 checkpoint, not a full run of this later initialization change. A6-12/A6-13
 remain open for their broader capability requirements.
@@ -5830,7 +5830,7 @@ boolean-contract failures in the existing helper. After the transaction gate pas
 changed to return explicit booleans. The retained eleven-case regression fails
 five cases on the old source and passes all eleven on the fix. Applied capability
 and include-limit tests pass **86/86 per mode (172 total)**, including real HTTP
-include paths; changed-file lint passes. Logs use `/tmp/library-capability-`.
+include paths; changed-file lint passes. Logs use `<tmp>/library-capability-`.
 This small follow-up has targeted verification; the preceding full gate is not
 claimed as a full run of the later boolean change.
 A6-12/A6-13 remain open; this audit does not substitute for their implementation.
@@ -5850,9 +5850,9 @@ changed. Error formatting now reads a message getter once: its new regression
 fails against the prior source (0/1) and passes against the change. The existing
 error-context suite passes **28/28**. Changed-file lint and type checking pass.
 Nine unsuppressed negative calls produce exactly nine compiler errors (exit 2);
-the temporary fixture was removed. Logs use `/tmp/library-context-types-`.
+the temporary fixture was removed. Logs use `<tmp>/library-context-types-`.
 
-The source manifest `/tmp/library-context-types-source.json` records 270 files.
+The source manifest `<tmp>/library-context-types-source.json` records 270 files.
 Selected PostgreSQL completion, release and schema-alteration suites passed
 **35/35 per mode (70 total)** with no skips; the runner exited zero and its
 server/directory were removed. MySQL passed **24/24 per mode (48 total)**,
@@ -5861,7 +5861,7 @@ no skips or failures. The full Node 24 gate exited zero: ordinary **5,147 passes
 plus one existing skip**, canonical **5,196**, and Express 4 **390/392**. Total:
 **11,125 passes**, with types, both query budgets, lint and docs passing. All
 270 source hashes matched the snapshot before the separate capability fix.
-`/tmp/library-context-types-audit.json` retains the reconciliation. A6-02 and A9's broader requirements remain open.
+`<tmp>/library-context-types-audit.json` retains the reconciliation. A6-02 and A9's broader requirements remain open.
 See [checked scope and limitations](typechecking.md#transaction-orchestration).
 
 ## 2026-09-11: Checked transaction lease boundary
@@ -5876,9 +5876,9 @@ Node 24 type checking and changed-file lint pass. Five negative calls reject a
 plain database, unresolved transaction, invalid outcome, malformed diagnostic
 and incomplete transaction. A temporary fixture without suppression directives
 exited 2 with exactly five compiler errors, retained in
-`/tmp/library-lease-types-negative.log`; the temporary source was removed.
+`<tmp>/library-lease-types-negative.log`; the temporary source was removed.
 Both SQLite modes pass **12/12** connection-release/completion cases (24 total),
-with logs `/tmp/library-lease-types-{knex,anyapi}.log`. The preceding full/native
+with logs `<tmp>/library-lease-types-{knex,anyapi}.log`. The preceding full/native
 gate applies to the runtime before these annotations and absent-handle guards;
 no new full/native run is claimed. See [typechecking scope](typechecking.md).
 A6-02 and A9-02 through A9-06 remain open for their broader requirements.
@@ -5889,7 +5889,7 @@ A6-02 and A9-02 through A9-06 remain open for their broader requirements.
 lost in the first connection-owning factory: COMMIT/ROLLBACK was acknowledged,
 but a subsequent pool-release error changed the reported outcome to unknown.
 Two public callback regressions fail on the old source after confirming the
-actual row count. `/tmp/library-release-outcome-before.log` retains the failures.
+actual row count. `<tmp>/library-release-outcome-before.log` retains the failures.
 
 The factory now leaves Knex's SQL-completion promise unchanged. It starts lease
 release from that promise, while retaining the release result separately until
@@ -5918,7 +5918,7 @@ failures, registry failures/reuse, bulk failures and SQLite alterations. Type
 checking passed. Lint initially requested braces around one test assertion; the
 braces were added before the full gate.
 
-`/tmp/library-release-outcome-source.json` records the applied source. The expanded
+`<tmp>/library-release-outcome-source.json` records the applied source. The expanded
 native selection passed **1,476 checks**: PostgreSQL 381 and MySQL 357 per runner
 mode, with no skips or failures. Both runners exited zero and all recorded
 servers/directories were removed. The full Node 24 gate exited zero: ordinary
@@ -5926,7 +5926,7 @@ servers/directories were removed. The full Node 24 gate exited zero: ordinary
 390/392 passes. Total: **11,123 passes, one existing skip**. Types, both query
 budgets, lint and documentation passed. All 265 source hashes still match the
 tested snapshot. Logs use the prefix
-`/tmp/library-release-outcome-`. The preceding unsettled-lease checkpoint passed
+`<tmp>/library-release-outcome-`. The preceding unsettled-lease checkpoint passed
 the full 11,115-test gate and 1,460 native checks; those results are not described
 as verification of this later runtime. The external hooked-api logging failure
 still prevents closing the whole-API post-commit/error-preservation guarantees.
@@ -5983,7 +5983,7 @@ hook/response migration items remain separately open.
 review reproduced an additional lease failure: a rollback method rejected before
 settling Knex's completion promise. The API returned an unknown outcome, but the
 pool retained one used connection, the handle remained incomplete, and a queued
-borrower timed out. The diagnostic `/tmp/library-unsettled-rollback-probe.log`
+borrower timed out. The diagnostic `<tmp>/library-unsettled-rollback-probe.log`
 confirms all four observations; manual test cleanup afterward completed the old
 transaction. Existing mocked rollback-failure tests also performed that cleanup,
 so they did not expose the retained lease.
@@ -6004,7 +6004,7 @@ handle, and completes a fresh write. The selected five-file SQLite run passes
 **240/240**. Its first run exposed the secondary-failure suite's in-memory schema
 being lost on connection disposal; that suite now uses file-backed SQLite, as do
 the existing driver-failure suites. Combined native and full Node 24 checks are
-running against `/tmp/library-unsettled-lease-source.json`; this latest runtime is
+running against `<tmp>/library-unsettled-lease-source.json`; this latest runtime is
 not yet a full checkpoint.
 
 The first full invocation exited one during its ordinary suite: 5,123 passed,
@@ -6017,8 +6017,8 @@ removed. The corrected full gate exited zero: **11,115 passes**, one existing sk
 (5,142 ordinary / 5,191 canonical / 390 and 392 Express 4). Type checking, both
 query budgets, lint and docs passed. The ordinary/canonical durations were
 172.212s / 194.540s; Express 4 took 17.807s / 19.812s. The original
-failure log is retained as `/tmp/library-unsettled-lease-gate.log`; the corrected
-gate uses `/tmp/library-unsettled-lease-complete-gate.log`. Only that fixture file
+failure log is retained as `<tmp>/library-unsettled-lease-gate.log`; the corrected
+gate uses `<tmp>/library-unsettled-lease-complete-gate.log`. Only that fixture file
 differs from the first gate's source manifest; the new complete-source manifest
 records the correction. The preceding seven-file native selection passed
 **1,248 checks** (PostgreSQL 324 and MySQL 300 per mode), with zero skips/failures
@@ -6034,14 +6034,14 @@ while preserving the original rejection; both tests then fail in each mode with
 `1 !== 0` at the rollback-count assertion. The isolated draft passed **678 native
 checks** (PostgreSQL 175 and MySQL 164 per runner mode) before application. These
 test changes add no runtime branch or alternate dispatcher. Logs are retained as
-`/tmp/library-postcommit-rollback-{knex,anyapi}-{correct,mutation}.log` and
-`/tmp/library-postcommit-rollback-{pg,mysql2}.log`.
+`<tmp>/library-postcommit-rollback-{knex,anyapi}-{correct,mutation}.log` and
+`<tmp>/library-postcommit-rollback-{pg,mysql2}.log`.
 
 A separate public-path diagnostic confirms why A7-04 cannot close yet: when an
 after-commit hook fails and the installed hooked-api diagnostic logger also
 throws, the caller receives the logger error **without `transactionOutcome`**.
 The caller's context still says committed and the row is persisted. The evidence
-is `/tmp/library-postcommit-logging-probe.log`; this relates to the existing
+is `<tmp>/library-postcommit-logging-probe.log`; this relates to the existing
 [pending dispatcher patch](pending-hooked-api/README.md), which is still not
 installed/released. The core rollback guard is verified, but the whole API's
 post-commit evidence guarantee remains incomplete. A7-05/A7-06 also remain open.
@@ -6079,7 +6079,7 @@ had actually finished. The final contract instead permits a verified clean
 connection to be reused. Against an isolated copy of the original runtime, the
 final two before-COMMIT assertions fail because `inTransaction` is still true;
 the two after-COMMIT controls pass. Logs
-`/tmp/library-sqlite-ddl-final-before.log` and `-final-after-control.log` distinguish
+`<tmp>/library-sqlite-ddl-final-before.log` and `-final-after-control.log` distinguish
 the actual unfinished-transaction bug from the earlier conservative replacement
 assertion. No runtime dependency or source file is replaced by that temporary
 comparison loader.
@@ -6095,11 +6095,11 @@ combined verification. The helper's old manual rollback cleanup now checks wheth
 a SQLite transaction is still active, so it does not issue a redundant rollback
 after the library has already cleaned the connection.
 
-Evidence: `/tmp/library-ddl-completion-before.log`, `-after.log`, `-expanded.log`,
-`/tmp/library-sqlite-ddl-completion-before.log`, `-after.log`, and
-`/tmp/library-sqlite-ddl-cleanup.log`. Initial lint found two mixed initialized
+Evidence: `<tmp>/library-ddl-completion-before.log`, `-after.log`, `-expanded.log`,
+`<tmp>/library-sqlite-ddl-completion-before.log`, `-after.log`, and
+`<tmp>/library-sqlite-ddl-cleanup.log`. Initial lint found two mixed initialized
 `let` declarations in the tests; they were split before the current gate.
-`/tmp/library-ddl-completion-source.json` records the combined runtime/test source.
+`<tmp>/library-ddl-completion-source.json` records the combined runtime/test source.
 The combined native selection passed **1,244 checks**: PostgreSQL 323 per runner
 mode and MySQL 299 per mode, with no skips/failures. Both runners exited zero and
 all recorded disposable database directories and server processes were removed.
@@ -6108,7 +6108,7 @@ registry failures/reuse, direct field alteration and schema conformance. The ful
 Node 24 gate exited zero: 5,141 ordinary tests (one existing skip), 5,190 canonical,
 390 Express 4 ordinary and 392 Express 4 canonical, for **11,113 passes**.
 Durations were 297.406s / 242.116s / 41.949s / 25.810s. Type checking, both query
-budgets, lint and docs passed. `/tmp/library-ddl-completion-gate-audit.json`
+budgets, lint and docs passed. `<tmp>/library-ddl-completion-gate-audit.json`
 records the totals; the source hash manifest remained unchanged through the gate.
 This checkpoint precedes the unsettled-lease correction below. Consumer
 repositories and dependency versions remain unchanged.
@@ -6137,8 +6137,8 @@ The applied registry runtime is byte-identical to that native-tested draft;
 the applied interception test only adds braces required by lint.
 The new regression's absolute temporary imports were converted to repository
 relative imports, then the actual working-tree tests passed **68/68** on SQLite.
-Logs: `/tmp/library-registry-connection-draft-{pg,mysql2}.log` and
-`/tmp/library-registry-connection-applied.log`. The draft loader is temporary and
+Logs: `<tmp>/library-registry-connection-draft-{pg,mysql2}.log` and
+`<tmp>/library-registry-connection-applied.log`. The draft loader is temporary and
 is not imported or shipped by the library.
 
 Applied-source type checking and lint pass. Lint initially found a misplaced
@@ -6198,7 +6198,7 @@ were removed. The full Node 24 gate also exited zero:
 
 **11,093 passes**, one existing skip. Type checking, both query-budget runs,
 lint and docs passed; rendered outcome/evidence pages contain the new content.
-`/tmp/library-connection-ownership-gate.log`, `-source.json` and `-audit.json`
+`<tmp>/library-connection-ownership-gate.log`, `-source.json` and `-audit.json`
 retain the command results and unchanged-source check. The package files and
 parked consumer patch retain their previous hashes. This full gate precedes the
 registry follow-up below; it does not claim that later runtime was fully gated.
@@ -6206,7 +6206,7 @@ registry follow-up below; it does not claim that later runtime was fully gated.
 The follow-up factory inventory found two remaining direct owners in
 `AnyapiRegistry.registerResource` / `allocateField`, plus the PostgreSQL DDL
 callback transaction in `dbTablesOperations.js`. Registry probes in
-`/tmp/library-registry-connection-probe.test.mjs` reproduce the same waiting-borrower
+`<tmp>/library-registry-connection-probe.test.mjs` reproduce the same waiting-borrower
 failure for registration/allocation before and after COMMIT execution: 0/4 pass
 on SQLite. These paths were not fixed by the storage-plugin change; the verified registry
 follow-up below applies the same factory. The DDL owner still needs completion-failure review;
@@ -6251,10 +6251,10 @@ source manifest; the runtime and installed dependency remain unchanged. The
 previous full runtime gate retains its recorded scope, without claiming another
 full-library run for these added tests.
 
-Logs: `/tmp/library-relationship-stage-focused-{knex,anyapi}.log`,
-`/tmp/library-relationship-stage-complete-{knex,anyapi}.log`,
-`/tmp/library-relationship-stage-{pg,mysql2,lint}.log`.
-Tested source manifest: `/tmp/library-relationship-stage-source.json`.
+Logs: `<tmp>/library-relationship-stage-focused-{knex,anyapi}.log`,
+`<tmp>/library-relationship-stage-complete-{knex,anyapi}.log`,
+`<tmp>/library-relationship-stage-{pg,mysql2,lint}.log`.
+Tested source manifest: `<tmp>/library-relationship-stage-source.json`.
 The lifecycle guide describes the reached-operation and failure-stage contract.
 
 ## 2026-09-10: Bulk child failure-stage traces
@@ -6288,9 +6288,9 @@ remaining relationship work.
 Only `conformance-lifecycle.test.js` changed since the prior tested source
 manifest. The last full runtime gate remains evidence for unchanged runtime;
 no fresh full-library gate is claimed. Logs:
-`/tmp/library-bulk-stage-complete-{knex,anyapi}.log`,
-`/tmp/library-bulk-stage-{pg,mysql2,final-lint}.log`.
-Tested source manifest: `/tmp/library-bulk-stage-source.json`.
+`<tmp>/library-bulk-stage-complete-{knex,anyapi}.log`,
+`<tmp>/library-bulk-stage-{pg,mysql2,final-lint}.log`.
+Tested source manifest: `<tmp>/library-bulk-stage-source.json`.
 
 ## 2026-09-10: Composed relationship lifecycle traces
 
@@ -6334,9 +6334,9 @@ All runs reached terminal exit 0; native servers and temporary directories are
 gone. Changed-file lint passes. Only the lifecycle test changed since the prior
 source manifest. The previous full runtime gate remains valid for unchanged
 implementation; this checkpoint does not claim a fresh full-library gate.
-Logs: `/tmp/library-relationship-trace-complete-{knex,anyapi}.log`,
-`/tmp/library-relationship-trace-{pg,mysql2,final-lint}.log`. Tested source manifest:
-`/tmp/library-relationship-trace-source.json`.
+Logs: `<tmp>/library-relationship-trace-complete-{knex,anyapi}.log`,
+`<tmp>/library-relationship-trace-{pg,mysql2,final-lint}.log`. Tested source manifest:
+`<tmp>/library-relationship-trace-source.json`.
 
 ## 2026-09-10: Composed bulk lifecycle traces
 
@@ -6373,9 +6373,9 @@ Changed-file lint passes; native servers and disposable directories are gone.
 Only this test source changed since the last full runtime gate. That gate's
 10,163 passes and 748 native/Redis checks remain the evidence for unchanged
 runtime; no fresh full gate is claimed for this test/documentation addition.
-Logs: `/tmp/library-bulk-trace-complete-{knex,anyapi}.log`,
-`/tmp/library-bulk-trace-{pg,mysql2,lint}.log`. Tested source manifest:
-`/tmp/library-bulk-trace-source.json`.
+Logs: `<tmp>/library-bulk-trace-complete-{knex,anyapi}.log`,
+`<tmp>/library-bulk-trace-{pg,mysql2,lint}.log`. Tested source manifest:
+`<tmp>/library-bulk-trace-source.json`.
 
 ## 2026-09-10: Deferred broadcast failure isolation
 
@@ -6433,9 +6433,9 @@ Node 24 selected results, terminal exit 0:
 The only runtime edit is the Socket.IO queue-drain loop. Since the full gate
 started, only the separately executed Redis integration assertion changed; that
 file is outside the full gate's default test glob. Tested source manifests:
-`/tmp/library-broadcast-failure-source.json` and
-`/tmp/library-broadcast-failure-complete-source.json`.
-Logs: `/tmp/library-broadcast-failure-{before,focused-knex,focused-anyapi,pg,mysql2,redis,redis-corrected,gate}.log`.
+`<tmp>/library-broadcast-failure-source.json` and
+`<tmp>/library-broadcast-failure-complete-source.json`.
+Logs: `<tmp>/library-broadcast-failure-{before,focused-knex,focused-anyapi,pg,mysql2,redis,redis-corrected,gate}.log`.
 
 ## 2026-09-10: Pending dependency logging failure isolation
 
@@ -6464,8 +6464,8 @@ updated. Plugin installation and success/debug/asynchronous logging remain
 explicitly separate audit work. This is dependency preparation, not a claim that
 the installed library has these guarantees yet.
 
-Logs: `/tmp/library-hooked-logging-{base,before,after,installed}.log` and
-`/tmp/library-hooked-logging-integration-{knex,anyapi}.log`.
+Logs: `<tmp>/library-hooked-logging-{base,before,after,installed}.log` and
+`<tmp>/library-hooked-logging-integration-{knex,anyapi}.log`.
 
 ## 2026-09-10: Pending hook-dispatcher dependency correction
 
@@ -6493,8 +6493,8 @@ repository remain unchanged. No consumer repository or seed was changed.
 Logging failures and plugin-installation wrapping are explicitly outside this
 small patch and remain audit work, not silently accepted behavior.
 
-Logs: `/tmp/library-hooked-api-before.log`, `/tmp/library-hooked-api-after.log`,
-`/tmp/library-hooked-api-installed.log`, `/tmp/library-hooked-api-final-{knex,anyapi}.log`.
+Logs: `<tmp>/library-hooked-api-before.log`, `<tmp>/library-hooked-api-after.log`,
+`<tmp>/library-hooked-api-installed.log`, `<tmp>/library-hooked-api-final-{knex,anyapi}.log`.
 The test-only module-resolution override is not installed in the library.
 
 ## 2026-09-10: Commit uncertainty documentation
@@ -6523,7 +6523,7 @@ made. The broader A7 implementation/extension audit remains open.
 This checkpoint changes documentation only. Node 24.6.0 rechecks of
 `conformance-managed-transactions.test.js` and `error-context.test.js` pass
 **66/66 per storage mode (132 total)**, no failures or skips, in 0.671s/0.730s.
-Logs: `/tmp/library-outcome-docs-{knex,anyapi}.log`. The prior native/full-gate
+Logs: `<tmp>/library-outcome-docs-{knex,anyapi}.log`. The prior native/full-gate
 results retain their recorded scopes; no new native/full-gate run is claimed.
 
 ## 2026-09-10: Concurrent conflicts without replay
@@ -6567,9 +6567,9 @@ unchanged. The preceding full gate remains evidence for unchanged runtime;
 these selected runs are not a fresh full-library gate.
 
 The managed transaction guide now explicitly describes no replay and external
-effects that survive rollback. Logs: `/tmp/library-no-replay-corrected-{knex,anyapi,pg,mysql2}.log`
-and `/tmp/library-no-replay-corrected-lint.log`. Tested source manifest:
-`/tmp/library-no-replay-source.json`. Remaining A7 ownership, cleanup, typed-error
+effects that survive rollback. Logs: `<tmp>/library-no-replay-corrected-{knex,anyapi,pg,mysql2}.log`
+and `<tmp>/library-no-replay-corrected-lint.log`. Tested source manifest:
+`<tmp>/library-no-replay-source.json`. Remaining A7 ownership, cleanup, typed-error
 and side-effect guarantees still require their own reconciliation.
 
 ## 2026-09-10: File lifetime and failure coverage
@@ -6618,10 +6618,10 @@ Node 24.6.0 verification, all terminal exit 0:
   passes, one existing skip, types/query budgets/Express 4/lint/docs passing.
   This checkpoint's selected runs are additional coverage, not a new full gate.
 
-Logs: `/tmp/library-file-lifetime-selection-{knex,anyapi}.log`,
-`/tmp/library-file-lifetime-{pg,mysql2}.log`,
-`/tmp/library-file-lifetime-lint.log`. Tested source manifest:
-`/tmp/library-file-lifetime-source.json`. File ownership, migration and managed
+Logs: `<tmp>/library-file-lifetime-selection-{knex,anyapi}.log`,
+`<tmp>/library-file-lifetime-{pg,mysql2}.log`,
+`<tmp>/library-file-lifetime-lint.log`. Tested source manifest:
+`<tmp>/library-file-lifetime-source.json`. File ownership, migration and managed
 transaction guides describe the selected contract.
 
 ## 2026-09-10: Exclusive local upload allocation
@@ -6693,22 +6693,22 @@ Redis/consumer result. Native server PIDs and disposable directories are removed
 
 Local commands/evidence:
 
-- All Node/npm commands use `/home/merc/.nvm/versions/node/v24.6.0/bin` on `PATH`.
-- `npm run verify` → `/tmp/library-local-allocation-gate.log`.
+- All Node/npm commands use `<nvm>/versions/node/v24.6.0/bin` on `PATH`.
+- `npm run verify` → `<tmp>/library-local-allocation-gate.log`.
 - `JSON_REST_API_STORAGE=<knex|anyapi> node --test tests/local-storage.test.js tests/conformance-file-failures.test.js`
-  → `/tmp/library-local-allocation-{knex,anyapi}.log`.
+  → `<tmp>/library-local-allocation-{knex,anyapi}.log`.
 - `node scripts/test-databases.js <pg|mysql2> tests/conformance-file-failures.test.js`
-  → `/tmp/library-local-allocation-{pg,mysql2}.log`, using the recorded native binaries.
+  → `<tmp>/library-local-allocation-{pg,mysql2}.log`, using the recorded native binaries.
 - Before-fix adapter and managed cases:
-  `/tmp/library-local-allocation-before.log` and
-  `/tmp/library-local-allocation-managed-before.log`.
-- Natural race probes: `/tmp/library-local-storage-concurrent-probe.log`
-  and `/tmp/library-local-allocation-natural.log`.
-- Prior-source backup: `/tmp/library-local-allocation-start-qp6lfbq5`;
+  `<tmp>/library-local-allocation-before.log` and
+  `<tmp>/library-local-allocation-managed-before.log`.
+- Natural race probes: `<tmp>/library-local-storage-concurrent-probe.log`
+  and `<tmp>/library-local-allocation-natural.log`.
+- Prior-source backup: `<tmp>/library-local-allocation-start-qp6lfbq5`;
   its test source was restored after the isolated before-fix replay and all
   273 prior source hashes match again. Current tested source hashes:
-  `/tmp/library-local-allocation-source.json`; final audit:
-  `/tmp/library-local-allocation-audit.json`.
+  `<tmp>/library-local-allocation-source.json`; final audit:
+  `<tmp>/library-local-allocation-audit.json`.
 
 File and migration guides now describe exclusive allocation, temporary-source
 handling and cleanup error evidence. The final docs rebuild and rendered-page
@@ -6717,7 +6717,7 @@ checks pass. Dependency and parked consumer patch hashes are unchanged.
 **Remaining ownership evidence:** a real shared-file probe stores the same URL
 on two documents, deletes one document, and verifies the other row and bytes
 remain valid. This is accepted current API behavior, not a hypothetical use.
-`/tmp/library-shared-file-lifetime-probe.log` records the result and its fixture
+`<tmp>/library-shared-file-lifetime-probe.log` records the result and its fixture
 and directory were closed/removed. Automatically deleting an old URL merely
 because one field changes would violate those shared references. The remaining
 A7-09 decision and tests must address ownership explicitly; this checkpoint
@@ -6799,17 +6799,17 @@ Both disposable database directories and server PIDs are removed.
 
 Commands and local evidence:
 
-- All Node/npm commands use `/home/merc/.nvm/versions/node/v24.6.0/bin` on `PATH`.
-- `npm run verify` → `/tmp/library-completion-order-gate.log`.
+- All Node/npm commands use `<nvm>/versions/node/v24.6.0/bin` on `PATH`.
+- `npm run verify` → `<tmp>/library-completion-order-gate.log`.
 - `node scripts/test-databases.js <pg|mysql2> tests/conformance-managed-transactions.test.js tests/conformance-file-failures.test.js tests/conformance-bulk-failures.test.js tests/conformance-transaction-context.test.js tests/conformance-write-failures.test.js tests/conformance-socketio-authorization.test.js`
-  → `/tmp/library-completion-order-{pg,mysql2}.log`, using the recorded disposable native binaries.
-- Before-fix six-case selection: `/tmp/library-completion-order-before.log`;
-  focused passing selection: `/tmp/library-completion-order-final-focused-{knex,anyapi}.log`.
-- Backup: `/tmp/library-completion-order-start-0qxu92ak`;
-  tested source hashes: `/tmp/library-completion-order-source.json`;
-  final source hashes: `/tmp/library-completion-order-complete-source.json`;
-  AST comparison: `/tmp/library-completion-order-comment-audit.json`;
-  final audit: `/tmp/library-completion-order-audit.json`.
+  → `<tmp>/library-completion-order-{pg,mysql2}.log`, using the recorded disposable native binaries.
+- Before-fix six-case selection: `<tmp>/library-completion-order-before.log`;
+  focused passing selection: `<tmp>/library-completion-order-final-focused-{knex,anyapi}.log`.
+- Backup: `<tmp>/library-completion-order-start-0qxu92ak`;
+  tested source hashes: `<tmp>/library-completion-order-source.json`;
+  final source hashes: `<tmp>/library-completion-order-complete-source.json`;
+  AST comparison: `<tmp>/library-completion-order-comment-audit.json`;
+  final audit: `<tmp>/library-completion-order-audit.json`.
 
 Managed-transaction, outcome, Socket.IO and migration documentation describes
 the observed ordering and diagnostic phases. The final docs rebuild and rendered
@@ -6819,7 +6819,7 @@ page/anchor checks pass. Dependency and parked consumer patch hashes are unchang
 probe using `nameStrategy: 'original'` and two `shared.txt` uploads returned
 `/uploads/shared.txt` twice. The final file contained only the second payload.
 The adapter checks uniqueness before a non-exclusive write, so allocation races
-can overwrite another upload. `/tmp/library-local-storage-concurrent-probe.log`
+can overwrite another upload. `<tmp>/library-local-storage-concurrent-probe.log`
 records the reproduction. Its temporary directory was removed. No adapter fix
 is included in this checkpoint; A7-09 explicitly retains that work.
 
@@ -6878,15 +6878,15 @@ Commands and retained local evidence:
 
 - `JSON_REST_API_STORAGE=<knex|anyapi> node --test tests/conformance-file-failures.test.js tests/conformance-socketio-authorization.test.js tests/conformance-managed-transactions.test.js tests/conformance-transaction-context.test.js tests/socketio-contract.test.js`
 - `node scripts/test-databases.js <pg|mysql2> tests/conformance-file-failures.test.js tests/conformance-socketio-authorization.test.js`
-- All commands use Node 24 via `/home/merc/.nvm/versions/node/v24.6.0/bin`;
+- All commands use Node 24 via `<nvm>/versions/node/v24.6.0/bin`;
   native runners use the disposable database binaries recorded in earlier entries.
-- Logs: `/tmp/library-managed-side-effects-{knex,anyapi,pg,mysql2}.log`;
-  `/tmp/library-managed-side-effects-final-lint.log` and
-  `/tmp/library-managed-side-effects-docs.log`.
-- Backup: `/tmp/library-managed-side-effects-start-vzm8t57c`;
-  source hashes: `/tmp/library-managed-side-effects-source.json`;
-  parsed results: `/tmp/library-managed-side-effects-results.json`;
-  final audit: `/tmp/library-managed-side-effects-audit.json`.
+- Logs: `<tmp>/library-managed-side-effects-{knex,anyapi,pg,mysql2}.log`;
+  `<tmp>/library-managed-side-effects-final-lint.log` and
+  `<tmp>/library-managed-side-effects-docs.log`.
+- Backup: `<tmp>/library-managed-side-effects-start-vzm8t57c`;
+  source hashes: `<tmp>/library-managed-side-effects-source.json`;
+  parsed results: `<tmp>/library-managed-side-effects-results.json`;
+  final audit: `<tmp>/library-managed-side-effects-audit.json`.
 
 The file, Socket.IO and managed-transaction guides now describe these tested
 paths and distinguish obsolete-file retention, per-operation invalidations and
@@ -6998,21 +6998,21 @@ runtime compatibility layer, dependency change or consumer edit was added.
 
 Evidence files:
 
-- `/tmp/library-managed-callers-start-path` and source backup
-  `/tmp/library-managed-callers-start-wkfmnc4_`.
-- `/tmp/library-managed-callers-before.log`,
-  `/tmp/library-managed-callers-gate.log`,
-  `/tmp/library-managed-callers-{pg,mysql}.log` (superseded runs).
-- `/tmp/library-managed-callers-final-{gate,pg,mysql}.log`.
-- `/tmp/library-managed-callers-native-files.txt` (28 selected files).
-- `/tmp/library-managed-callers-plan-before.log` and
-  `/tmp/library-managed-callers-plan-{knex,anyapi,pg,mysql}.log`.
-- `/tmp/library-managed-callers-final-source.json` (gate runtime/tests),
-  `/tmp/library-managed-callers-complete-source.json` (including the separately
-  verified benchmark), `/tmp/library-managed-callers-final-inventory.txt`.
-- `/tmp/library-managed-callers-doc-examples.json`,
-  `/tmp/library-managed-callers-docs.log`,
-  `/tmp/library-managed-callers-audit.json`.
+- `<tmp>/library-managed-callers-start-path` and source backup
+  `<tmp>/library-managed-callers-start-wkfmnc4_`.
+- `<tmp>/library-managed-callers-before.log`,
+  `<tmp>/library-managed-callers-gate.log`,
+  `<tmp>/library-managed-callers-{pg,mysql}.log` (superseded runs).
+- `<tmp>/library-managed-callers-final-{gate,pg,mysql}.log`.
+- `<tmp>/library-managed-callers-native-files.txt` (28 selected files).
+- `<tmp>/library-managed-callers-plan-before.log` and
+  `<tmp>/library-managed-callers-plan-{knex,anyapi,pg,mysql}.log`.
+- `<tmp>/library-managed-callers-final-source.json` (gate runtime/tests),
+  `<tmp>/library-managed-callers-complete-source.json` (including the separately
+  verified benchmark), `<tmp>/library-managed-callers-final-inventory.txt`.
+- `<tmp>/library-managed-callers-doc-examples.json`,
+  `<tmp>/library-managed-callers-docs.log`,
+  `<tmp>/library-managed-callers-audit.json`.
 
 ## 2026-09-10: Managed ownership, registry and concurrency
 
@@ -7095,17 +7095,17 @@ No fresh Redis run or consumer verification is claimed.
 
 Evidence files:
 
-- `/tmp/library-managed-registry-start-path` and its source backup.
-- `/tmp/library-managed-registry-before.log`,
-  `/tmp/library-managed-evolution-before.log`,
-  `/tmp/library-managed-write-failures-before.log` and
-  `/tmp/library-managed-write-failures-{knex,anyapi}.log`.
-- `/tmp/library-managed-ownership-before-{knex,anyapi}.log` and
-  `/tmp/library-managed-ownership-before-processes.txt`.
-- `/tmp/library-managed-owner-{knex,anyapi,pg,mysql}.log`.
-- `/tmp/library-managed-owner-{lint,types,docs}.log`.
-- `/tmp/library-managed-owner-source.json` (273 source hashes) and
-  `/tmp/library-managed-owner-audit.json`.
+- `<tmp>/library-managed-registry-start-path` and its source backup.
+- `<tmp>/library-managed-registry-before.log`,
+  `<tmp>/library-managed-evolution-before.log`,
+  `<tmp>/library-managed-write-failures-before.log` and
+  `<tmp>/library-managed-write-failures-{knex,anyapi}.log`.
+- `<tmp>/library-managed-ownership-before-{knex,anyapi}.log` and
+  `<tmp>/library-managed-ownership-before-processes.txt`.
+- `<tmp>/library-managed-owner-{knex,anyapi,pg,mysql}.log`.
+- `<tmp>/library-managed-owner-{lint,types,docs}.log`.
+- `<tmp>/library-managed-owner-source.json` (273 source hashes) and
+  `<tmp>/library-managed-owner-audit.json`.
 
 ## 2026-09-10: Managed transaction implementation in progress
 
@@ -7169,15 +7169,15 @@ or full native matrix is claimed.
 
 Evidence files:
 
-- `/tmp/library-managed-start-path` and `/tmp/library-managed-start-rghsa96p`.
-- `/tmp/library-managed-file-bulk-diagnostic-{knex,anyapi}.log` and
-  `/tmp/library-managed-file-bulk-second-{knex,anyapi}.log`.
-- `/tmp/library-managed-progress-{knex,anyapi,pg,mysql}.log`.
-- `/tmp/library-managed-progress-final-lint.log`,
-  `/tmp/library-managed-progress-final-types.log`.
-- `/tmp/library-managed-progress-source.json` (273 source hashes).
-- `/tmp/library-managed-progress-docs.log` and
-  `/tmp/library-managed-progress-audit.json`.
+- `<tmp>/library-managed-start-path` and `<tmp>/library-managed-start-rghsa96p`.
+- `<tmp>/library-managed-file-bulk-diagnostic-{knex,anyapi}.log` and
+  `<tmp>/library-managed-file-bulk-second-{knex,anyapi}.log`.
+- `<tmp>/library-managed-progress-{knex,anyapi,pg,mysql}.log`.
+- `<tmp>/library-managed-progress-final-lint.log`,
+  `<tmp>/library-managed-progress-final-types.log`.
+- `<tmp>/library-managed-progress-source.json` (273 source hashes).
+- `<tmp>/library-managed-progress-docs.log` and
+  `<tmp>/library-managed-progress-audit.json`.
 
 
 ## 2026-09-10: Owned savepoints and managed transaction contract
@@ -7273,17 +7273,17 @@ the implemented savepoint guard from the unimplemented managed API.
 
 Evidence files:
 
-- `/tmp/library-nesting-start-path`, `/tmp/library-nesting-baseline-path`.
-- `/tmp/library-nesting-final-before-knex.log`,
-  `/tmp/library-nesting-final-before-anyapi.log`.
-- `/tmp/library-nesting-focused-knex.log`,
-  `/tmp/library-nesting-focused-anyapi.log`,
-  `/tmp/library-nesting-files-focused.log`.
-- `/tmp/library-nesting-final-gate.log`,
-  `/tmp/library-nesting-final-native.log`.
-- `/tmp/library-nesting-final-source.json`,
-  `/tmp/library-nesting-final-audit.json`,
-  `/tmp/library-nesting-final-docs.log`.
+- `<tmp>/library-nesting-start-path`, `<tmp>/library-nesting-baseline-path`.
+- `<tmp>/library-nesting-final-before-knex.log`,
+  `<tmp>/library-nesting-final-before-anyapi.log`.
+- `<tmp>/library-nesting-focused-knex.log`,
+  `<tmp>/library-nesting-focused-anyapi.log`,
+  `<tmp>/library-nesting-files-focused.log`.
+- `<tmp>/library-nesting-final-gate.log`,
+  `<tmp>/library-nesting-final-native.log`.
+- `<tmp>/library-nesting-final-source.json`,
+  `<tmp>/library-nesting-final-audit.json`,
+  `<tmp>/library-nesting-final-docs.log`.
 
 ## 2026-09-10: Write-error outcomes and retry guidance
 
@@ -7390,21 +7390,21 @@ complete by these passing failure cases.
 
 Evidence files:
 
-- `/tmp/library-write-outcome-start-path`, identifying the prior-source backup.
-- `/tmp/library-write-outcome-migration-full.log`,
-  `/tmp/library-write-outcome-migrated-knex.log`,
-  `/tmp/library-write-outcome-migrated-anyapi.log`.
-- `/tmp/library-write-outcome-http-focused.log`,
-  `/tmp/library-write-outcome-http-second.log`,
-  `/tmp/library-write-outcome-http-third.log`.
-- `/tmp/library-write-outcome-candidate-gate.log`,
-  `/tmp/library-write-outcome-final-recovery.log`.
-- `/tmp/library-write-outcome-candidate-native.log`,
-  `/tmp/library-write-outcome-candidate-redis.log`.
-- `/tmp/library-write-outcome-candidate-source.json`,
-  `/tmp/library-write-outcome-final-source.json`,
-  `/tmp/library-write-outcome-final-audit.json`,
-  `/tmp/library-write-outcome-final-docs.log`.
+- `<tmp>/library-write-outcome-start-path`, identifying the prior-source backup.
+- `<tmp>/library-write-outcome-migration-full.log`,
+  `<tmp>/library-write-outcome-migrated-knex.log`,
+  `<tmp>/library-write-outcome-migrated-anyapi.log`.
+- `<tmp>/library-write-outcome-http-focused.log`,
+  `<tmp>/library-write-outcome-http-second.log`,
+  `<tmp>/library-write-outcome-http-third.log`.
+- `<tmp>/library-write-outcome-candidate-gate.log`,
+  `<tmp>/library-write-outcome-final-recovery.log`.
+- `<tmp>/library-write-outcome-candidate-native.log`,
+  `<tmp>/library-write-outcome-candidate-redis.log`.
+- `<tmp>/library-write-outcome-candidate-source.json`,
+  `<tmp>/library-write-outcome-final-source.json`,
+  `<tmp>/library-write-outcome-final-audit.json`,
+  `<tmp>/library-write-outcome-final-docs.log`.
 
 ## 2026-09-10: PostgreSQL rollback acknowledged at commit
 
@@ -7487,17 +7487,17 @@ the correction and its remaining boundaries.
 
 Evidence files:
 
-- `/tmp/library-outcome-start-path`, identifying the saved prior source.
-- `/tmp/library-pg-aborted-commit-probe.log`,
-  `/tmp/library-aborted-commit-final-before.log`.
-- `/tmp/library-aborted-commit-focused.log`,
-  `/tmp/library-aborted-commit-final-native.log`.
-- `/tmp/library-aborted-commit-final-gate.log`,
-  `/tmp/library-aborted-commit-socket-diagnostic.log`,
-  `/tmp/library-aborted-commit-final-recovery.log`.
-- `/tmp/library-aborted-commit-final-source.json`,
-  `/tmp/library-aborted-commit-final-audit.json`,
-  `/tmp/library-aborted-commit-final-docs.log`.
+- `<tmp>/library-outcome-start-path`, identifying the saved prior source.
+- `<tmp>/library-pg-aborted-commit-probe.log`,
+  `<tmp>/library-aborted-commit-final-before.log`.
+- `<tmp>/library-aborted-commit-focused.log`,
+  `<tmp>/library-aborted-commit-final-native.log`.
+- `<tmp>/library-aborted-commit-final-gate.log`,
+  `<tmp>/library-aborted-commit-socket-diagnostic.log`,
+  `<tmp>/library-aborted-commit-final-recovery.log`.
+- `<tmp>/library-aborted-commit-final-source.json`,
+  `<tmp>/library-aborted-commit-final-audit.json`,
+  `<tmp>/library-aborted-commit-final-docs.log`.
 
 ## 2026-09-10: Driver completion evidence and outcome vocabulary
 
@@ -7592,13 +7592,13 @@ Part C review or resume consumer verification.
 
 Evidence files:
 
-- `/tmp/library-completion-start-path`, identifying the saved source snapshot.
-- `/tmp/library-completion-final-before-{knex,anyapi}.log`,
-  `/tmp/library-completion-focused-{knex,anyapi}.log`.
-- `/tmp/library-completion-final-{gate,native,redis}.log`,
-  `/tmp/library-completion-final-source.json`.
-- `/tmp/library-completion-final-audit.json`,
-  `/tmp/library-completion-final-docs.log`.
+- `<tmp>/library-completion-start-path`, identifying the saved source snapshot.
+- `<tmp>/library-completion-final-before-{knex,anyapi}.log`,
+  `<tmp>/library-completion-focused-{knex,anyapi}.log`.
+- `<tmp>/library-completion-final-{gate,native,redis}.log`,
+  `<tmp>/library-completion-final-source.json`.
+- `<tmp>/library-completion-final-audit.json`,
+  `<tmp>/library-completion-final-docs.log`.
 
 ## 2026-09-10: Non-atomic bulk cleanup and delivery
 
@@ -7706,17 +7706,17 @@ this entry.
 
 Evidence files:
 
-- `/tmp/library-bulk-context-final-before-{knex,anyapi}.log`,
-  `/tmp/library-bulk-context-final-focused-{knex,anyapi}.log`.
-- `/tmp/library-bulk-context-final-{gate,native}.log` preserve the first gate and
-  the PostgreSQL failure; `/tmp/library-bulk-context-final-source.json` identifies
+- `<tmp>/library-bulk-context-final-before-{knex,anyapi}.log`,
+  `<tmp>/library-bulk-context-final-focused-{knex,anyapi}.log`.
+- `<tmp>/library-bulk-context-final-{gate,native}.log` preserve the first gate and
+  the PostgreSQL failure; `<tmp>/library-bulk-context-final-source.json` identifies
   that source.
-- `/tmp/library-bulk-file-decoding-before.log`,
-  `/tmp/library-bulk-file-decoding-focused-{knex,anyapi}.log`.
-- `/tmp/library-bulk-file-final-{gate,native,redis}.log`,
-  `/tmp/library-bulk-file-final-source.json`.
-- `/tmp/library-bulk-file-budget-comparison.json`,
-  `/tmp/library-bulk-file-final-audit.json`, `/tmp/library-bulk-file-final-docs.log`.
+- `<tmp>/library-bulk-file-decoding-before.log`,
+  `<tmp>/library-bulk-file-decoding-focused-{knex,anyapi}.log`.
+- `<tmp>/library-bulk-file-final-{gate,native,redis}.log`,
+  `<tmp>/library-bulk-file-final-source.json`.
+- `<tmp>/library-bulk-file-budget-comparison.json`,
+  `<tmp>/library-bulk-file-final-audit.json`, `<tmp>/library-bulk-file-final-docs.log`.
 
 ## 2026-09-10: Borrowed bulk transactions
 
@@ -7776,7 +7776,7 @@ authorization, reused contexts and actual concurrent transactions.
 
 The native concurrency suite supplies the additional non-SQLite case. Independent
 jobs overlap, so durations are execution records rather than performance claims.
-The disposable native directory `/tmp/jra-db-Es02vc` is removed after completion.
+The disposable native directory `<tmp>/jra-db-Es02vc` is removed after completion.
 
 Review rechecks all three bulk creation/commit/rollback branches, their unchanged
 owned/non-atomic behavior, the shared resource completion helper and the two
@@ -7802,13 +7802,13 @@ evidence anchors and checklist counts checked before reporting completion.
 
 Evidence files:
 
-- `/tmp/library-bulk-ownership-before-{knex,anyapi}.log`,
-  `/tmp/library-bulk-ownership-focused-{knex,anyapi}.log`.
-- `/tmp/library-bulk-ownership-final-gate.log`,
-  `/tmp/library-bulk-ownership-final-native.log`.
-- `/tmp/library-bulk-ownership-final-source.json`,
-  `/tmp/library-bulk-ownership-start-path`.
-- `/tmp/library-bulk-ownership-final-docs.log`.
+- `<tmp>/library-bulk-ownership-before-{knex,anyapi}.log`,
+  `<tmp>/library-bulk-ownership-focused-{knex,anyapi}.log`.
+- `<tmp>/library-bulk-ownership-final-gate.log`,
+  `<tmp>/library-bulk-ownership-final-native.log`.
+- `<tmp>/library-bulk-ownership-final-source.json`,
+  `<tmp>/library-bulk-ownership-start-path`.
+- `<tmp>/library-bulk-ownership-final-docs.log`.
 
 ## 2026-09-10: Capability evidence reconciliation
 
@@ -7857,7 +7857,7 @@ The separate actual Redis 7.0.15 lifecycle/notification command also exits zero:
 **34/34 ordinary and 34/34 canonical**, no failures/cancellations/skips
 (6.450s / 8.849s). This is **68/68** with SQLite application storage. Running
 SQL and Redis suites separately does not verify every combined deployment.
-Both disposable directories, `/tmp/jra-db-aZuVMW` and `/tmp/jra-db-vErI08`, are
+Both disposable directories, `<tmp>/jra-db-aZuVMW` and `<tmp>/jra-db-vErI08`, are
 removed after completion.
 
 No runtime, test, script, workflow, package or installed dependency changes in
@@ -7877,11 +7877,11 @@ run is claimed.
 
 Evidence files:
 
-- `/tmp/library-capability-reconciliation-native.log`,
-  `/tmp/library-capability-reconciliation-redis.log`.
-- `/tmp/library-capability-reconciliation-audit.json`,
-  `/tmp/library-link-attachment-final-source.json`.
-- `/tmp/library-capability-reconciliation-docs.log`.
+- `<tmp>/library-capability-reconciliation-native.log`,
+  `<tmp>/library-capability-reconciliation-redis.log`.
+- `<tmp>/library-capability-reconciliation-audit.json`,
+  `<tmp>/library-link-attachment-final-source.json`.
+- `<tmp>/library-capability-reconciliation-docs.log`.
 
 ## 2026-09-10: Canonical attachment allocation
 
@@ -7965,23 +7965,23 @@ and failure ownership. Per-child lifecycle optimization, consumer verification
 and final whole-codebase reviews remain separate open items.
 
 All 271 final source hashes match. Package/lock, dependency and parked-consumer
-patch hashes remain unchanged. Disposable directories `/tmp/jra-db-baBlZX` and
-`/tmp/jra-db-TBSfRq` are removed. Evidence and migration documentation are rebuilt
+patch hashes remain unchanged. Disposable directories `<tmp>/jra-db-baBlZX` and
+`<tmp>/jra-db-TBSfRq` are removed. Evidence and migration documentation are rebuilt
 after this entry and rendered content/anchors checked. No consumer source or
 installed dependency is changed.
 
 Evidence files:
 
-- `/tmp/library-link-attachment-before.log`,
-  `/tmp/library-link-attachment-corrected-before.log`,
-  `/tmp/library-link-attachment-focused-{knex,anyapi}.log`,
-  `/tmp/library-link-attachment-final-focused-{knex,anyapi}.log`.
-- `/tmp/library-link-attachment-final-gate.log`,
-  `/tmp/library-link-attachment-first-native.log`,
-  `/tmp/library-link-attachment-final-mysql.log`.
-- `/tmp/library-link-attachment-{full,final}-source.json`,
-  `/tmp/library-link-attachment-probe.mjs`,
-  `/tmp/library-link-attachment-probe-{before,after}.log`.
+- `<tmp>/library-link-attachment-before.log`,
+  `<tmp>/library-link-attachment-corrected-before.log`,
+  `<tmp>/library-link-attachment-focused-{knex,anyapi}.log`,
+  `<tmp>/library-link-attachment-final-focused-{knex,anyapi}.log`.
+- `<tmp>/library-link-attachment-final-gate.log`,
+  `<tmp>/library-link-attachment-first-native.log`,
+  `<tmp>/library-link-attachment-final-mysql.log`.
+- `<tmp>/library-link-attachment-{full,final}-source.json`,
+  `<tmp>/library-link-attachment-probe.mjs`,
+  `<tmp>/library-link-attachment-probe-{before,after}.log`.
 
 ## 2026-09-10: Canonical linkage visibility
 
@@ -8065,24 +8065,24 @@ for it is included in this source. A8-07 therefore remains unchecked.
 
 All 270 frozen source hashes match throughout the full/native gates. Package,
 lock/dependency and parked-consumer-patch hashes are unchanged. The disposable
-database directory `/tmp/jra-db-5f4n15` is removed. The final evidence and migration
+database directory `<tmp>/jra-db-5f4n15` is removed. The final evidence and migration
 prose are rebuilt and their rendered anchors/content checked separately. No
 consumer checkout is changed or verified.
 
 Evidence files:
 
-- `/tmp/library-link-visibility-before.log`,
-  `/tmp/library-link-visibility-focused.log`,
-  `/tmp/library-link-visibility-final-focused.log`,
-  `/tmp/library-link-visibility-parent-batches.log`.
-- `/tmp/library-link-visibility-budgets.log`,
-  `/tmp/library-link-visibility-final-gate.log`,
-  `/tmp/library-link-visibility-final-native.log`.
-- `/tmp/library-link-visibility-final-source.json`,
-  `/tmp/library-link-visibility-probe.mjs`,
-  `/tmp/library-link-visibility-probe-{before,after}.log`.
-- `/tmp/library-duplicate-link-write-probe.mjs` and
-  `/tmp/library-duplicate-link-write-probe.log`.
+- `<tmp>/library-link-visibility-before.log`,
+  `<tmp>/library-link-visibility-focused.log`,
+  `<tmp>/library-link-visibility-final-focused.log`,
+  `<tmp>/library-link-visibility-parent-batches.log`.
+- `<tmp>/library-link-visibility-budgets.log`,
+  `<tmp>/library-link-visibility-final-gate.log`,
+  `<tmp>/library-link-visibility-final-native.log`.
+- `<tmp>/library-link-visibility-final-source.json`,
+  `<tmp>/library-link-visibility-probe.mjs`,
+  `<tmp>/library-link-visibility-probe-{before,after}.log`.
+- `<tmp>/library-duplicate-link-write-probe.mjs` and
+  `<tmp>/library-duplicate-link-write-probe.log`.
 
 ## 2026-09-10: Reverse membership allocation
 
@@ -8174,7 +8174,7 @@ source hashes match. Full-run, PostgreSQL-run and final manifests differ only
 in the new test's SQL observer and MySQL-specific binding assertion; all runtime
 and other selected test hashes are identical. Package/lock, dependency and
 parked-consumer-patch hashes remain unchanged. Disposable database directories
-`/tmp/jra-db-ywIzvA`, `/tmp/jra-db-mQOVqh` and `/tmp/jra-db-oyYWor` are removed.
+`<tmp>/jra-db-ywIzvA`, `<tmp>/jra-db-mQOVqh` and `<tmp>/jra-db-oyYWor` are removed.
 
 Review covered native-key paging while child rows change, complete keep-list
 semantics, database identity equality, target/parent locks, hasOne ordering,
@@ -8187,17 +8187,17 @@ are neither changed nor verified.
 
 Evidence files:
 
-- `/tmp/library-reverse-membership-corrected-before-{knex,anyapi}.log`;
-  `/tmp/library-reverse-membership-focused-{knex,anyapi}.log`.
-- `/tmp/library-reverse-membership-expanded-{knex,anyapi}.log` (stopped test mock),
-  `/tmp/library-reverse-membership-corrected-expanded-{knex,anyapi}.log`.
-- `/tmp/library-reverse-membership-final-gate.log`,
-  `/tmp/library-reverse-membership-first-native.log`,
-  `/tmp/library-reverse-membership-second-native.log`,
-  `/tmp/library-reverse-membership-final-mysql.log`.
-- `/tmp/library-reverse-membership-{full,postgres,final}-source.json`.
-- `/tmp/library-reverse-membership-probe.mjs` and
-  `/tmp/library-reverse-membership-probe-{before,after}-{knex,anyapi}.log`.
+- `<tmp>/library-reverse-membership-corrected-before-{knex,anyapi}.log`;
+  `<tmp>/library-reverse-membership-focused-{knex,anyapi}.log`.
+- `<tmp>/library-reverse-membership-expanded-{knex,anyapi}.log` (stopped test mock),
+  `<tmp>/library-reverse-membership-corrected-expanded-{knex,anyapi}.log`.
+- `<tmp>/library-reverse-membership-final-gate.log`,
+  `<tmp>/library-reverse-membership-first-native.log`,
+  `<tmp>/library-reverse-membership-second-native.log`,
+  `<tmp>/library-reverse-membership-final-mysql.log`.
+- `<tmp>/library-reverse-membership-{full,postgres,final}-source.json`.
+- `<tmp>/library-reverse-membership-probe.mjs` and
+  `<tmp>/library-reverse-membership-probe-{before,after}-{knex,anyapi}.log`.
 
 
 ## 2026-09-10: Empty include documents
@@ -8266,7 +8266,7 @@ ignoring only elapsed time and heap deltas; no ceiling changes. All 269 final
 source hashes match. The native and final manifests differ only in the old
 depth-test expectation, outside the native selection; all runtime and selected
 test hashes are identical. Package/lock, dependency and parked-consumer-patch
-hashes remain unchanged. Disposable directory `/tmp/jra-db-HerGjt` is removed.
+hashes remain unchanged. Disposable directory `<tmp>/jra-db-HerGjt` is removed.
 The original four-case empty-included probe now passes in both modes.
 
 Review checked request presence, response assembly, null/empty related branches,
@@ -8289,21 +8289,21 @@ by this probe alone, and A8-07 remains open.
 
 Evidence files:
 
-- `/tmp/library-empty-included-tests-before-{knex,anyapi}.log` (pre-fix baseline).
-- `/tmp/library-empty-included-focused-{knex,anyapi}.log` (initial undefined
-  include rejection), `/tmp/library-empty-included-expanded-{knex,anyapi}.log`
+- `<tmp>/library-empty-included-tests-before-{knex,anyapi}.log` (pre-fix baseline).
+- `<tmp>/library-empty-included-focused-{knex,anyapi}.log` (initial undefined
+  include rejection), `<tmp>/library-empty-included-expanded-{knex,anyapi}.log`
   (corrected focused selection), and
-  `/tmp/library-empty-included-express4-{knex,anyapi}.log`.
-- `/tmp/library-empty-included-first-gate.log`,
-  `/tmp/library-empty-included-depth-expectation.log`, and
-  `/tmp/library-empty-included-final-gate.log`.
-- `/tmp/library-empty-included-final-native.log`,
-  `/tmp/library-empty-included-native-source.json`, and
-  `/tmp/library-empty-included-final-source.json`.
-- `/tmp/library-empty-included-final-probe-{knex,anyapi}.log` (original reproducer).
-- `/tmp/library-response-allocation-profile.mjs` and
-  `/tmp/library-response-allocation-profile-{knex,anyapi}.log`; first-attempt
-  logs are preserved as `/tmp/library-response-allocation-profile-initial-{knex,anyapi}.log`.
+  `<tmp>/library-empty-included-express4-{knex,anyapi}.log`.
+- `<tmp>/library-empty-included-first-gate.log`,
+  `<tmp>/library-empty-included-depth-expectation.log`, and
+  `<tmp>/library-empty-included-final-gate.log`.
+- `<tmp>/library-empty-included-final-native.log`,
+  `<tmp>/library-empty-included-native-source.json`, and
+  `<tmp>/library-empty-included-final-source.json`.
+- `<tmp>/library-empty-included-final-probe-{knex,anyapi}.log` (original reproducer).
+- `<tmp>/library-response-allocation-profile.mjs` and
+  `<tmp>/library-response-allocation-profile-{knex,anyapi}.log`; first-attempt
+  logs are preserved as `<tmp>/library-response-allocation-profile-initial-{knex,anyapi}.log`.
 
 
 ## 2026-09-10: Cyclic resource identity
@@ -8383,7 +8383,7 @@ elapsed time and heap deltas. No ceiling is loosened. All 268 final source hashe
 match. Native-run and final manifests differ only in the old nested-include test
 expectation, which is outside the native selection; all runtime and selected
 test hashes are identical. Package/lock, dependency and parked-consumer-patch
-hashes remain unchanged. Disposable directory `/tmp/jra-db-aJcUfd` is removed.
+hashes remain unchanged. Disposable directory `<tmp>/jra-db-aJcUfd` is removed.
 The original GET/query cyclic probes now exit zero in both modes with identities
 `items/1, groups/1` and one computation per resource.
 
@@ -8406,22 +8406,22 @@ Full input/result allocation remains the next A8-07 review boundary.
 
 Evidence files:
 
-- `/tmp/library-cyclic-resources-corrected-before-knex.log` and
-  `/tmp/library-cyclic-resources-corrected-before-anyapi.log` (corrected baseline).
-- `/tmp/library-cyclic-resources-final-focused-knex.log` and
-  `/tmp/library-cyclic-resources-final-focused-anyapi.log` (focused selection).
-- `/tmp/library-cyclic-resources-limits-anyapi.log` (six limit interaction failures
-  in the initial candidate); `/tmp/library-cyclic-resources-express4-{knex,anyapi}.log`.
-- `/tmp/library-cyclic-resources-first-gate.log` (old author duplication assertion),
-  `/tmp/library-cyclic-resources-nested-expectation.log` and
-  `/tmp/library-cyclic-resources-final-gate.log` (final complete gate).
-- `/tmp/library-cyclic-resources-final-native.log`,
-  `/tmp/library-cyclic-resources-native-source.json` and
-  `/tmp/library-cyclic-resources-final-source.json` (native/final source scope).
-- `/tmp/library-cyclic-resources-final-probe-{knex,anyapi}.log`
+- `<tmp>/library-cyclic-resources-corrected-before-knex.log` and
+  `<tmp>/library-cyclic-resources-corrected-before-anyapi.log` (corrected baseline).
+- `<tmp>/library-cyclic-resources-final-focused-knex.log` and
+  `<tmp>/library-cyclic-resources-final-focused-anyapi.log` (focused selection).
+- `<tmp>/library-cyclic-resources-limits-anyapi.log` (six limit interaction failures
+  in the initial candidate); `<tmp>/library-cyclic-resources-express4-{knex,anyapi}.log`.
+- `<tmp>/library-cyclic-resources-first-gate.log` (old author duplication assertion),
+  `<tmp>/library-cyclic-resources-nested-expectation.log` and
+  `<tmp>/library-cyclic-resources-final-gate.log` (final complete gate).
+- `<tmp>/library-cyclic-resources-final-native.log`,
+  `<tmp>/library-cyclic-resources-native-source.json` and
+  `<tmp>/library-cyclic-resources-final-source.json` (native/final source scope).
+- `<tmp>/library-cyclic-resources-final-probe-{knex,anyapi}.log`
   (original reproducer passes).
-- `/tmp/library-empty-included-probe.mjs` and
-  `/tmp/library-empty-included-[before-]{knex,anyapi}.log`
+- `<tmp>/library-empty-included-probe.mjs` and
+  `<tmp>/library-empty-included-[before-]{knex,anyapi}.log`
   (four failing cases for the next finding in both snapshots/modes).
 
 
@@ -8481,7 +8481,7 @@ also run in each job. Existing suites retain their explicit fixture scopes.
 All eight budget reports match the preceding 44 workload counters, with no
 loosened ceiling. All 267 frozen source hashes match; package/lock, dependency
 and parked-consumer-patch hashes are unchanged. Disposable directory
-`/tmp/jra-db-k2EHXg` is removed. Both original public metadata probes now exit
+`<tmp>/jra-db-k2EHXg` is removed. Both original public metadata probes now exit
 zero and show clean included resources.
 
 **Next finding: A8-F20 is open.** A cyclic `groups.items` include returns the
@@ -8495,19 +8495,19 @@ No runtime correction for this separate finding is included in the metadata fix.
 
 Evidence files:
 
-- `/tmp/library-response-metadata-before-knex.log` and
-  `/tmp/library-response-metadata-before-anyapi.log` (corrected failing baseline).
-- `/tmp/library-response-metadata-focused-knex.log` and
-  `/tmp/library-response-metadata-focused-anyapi.log` (dependencies and failures).
-- `/tmp/library-response-metadata-express4-knex.log` and
-  `/tmp/library-response-metadata-express4-anyapi.log` (new Express 4 assertions).
-- `/tmp/library-response-metadata-final-gate.log`,
-  `/tmp/library-response-metadata-final-native.log`,
-  `/tmp/library-response-metadata-final-source.json` (final verification).
-- `/tmp/library-response-metadata-final-probe-knex.log` and
-  `/tmp/library-response-metadata-final-probe-anyapi.log` (original probe now passes).
-- `/tmp/library-cyclic-resource-probe.mjs` and
-  `/tmp/library-cyclic-resource-before-probe.mjs`, with their ordinary/canonical
+- `<tmp>/library-response-metadata-before-knex.log` and
+  `<tmp>/library-response-metadata-before-anyapi.log` (corrected failing baseline).
+- `<tmp>/library-response-metadata-focused-knex.log` and
+  `<tmp>/library-response-metadata-focused-anyapi.log` (dependencies and failures).
+- `<tmp>/library-response-metadata-express4-knex.log` and
+  `<tmp>/library-response-metadata-express4-anyapi.log` (new Express 4 assertions).
+- `<tmp>/library-response-metadata-final-gate.log`,
+  `<tmp>/library-response-metadata-final-native.log`,
+  `<tmp>/library-response-metadata-final-source.json` (final verification).
+- `<tmp>/library-response-metadata-final-probe-knex.log` and
+  `<tmp>/library-response-metadata-final-probe-anyapi.log` (original probe now passes).
+- `<tmp>/library-cyclic-resource-probe.mjs` and
+  `<tmp>/library-cyclic-resource-before-probe.mjs`, with their ordinary/canonical
   logs (failing GET/query uniqueness assertions for the next finding).
 
 Documentation is rebuilt after this entry and rendered verification/migration
@@ -8629,19 +8629,19 @@ or counted complete by the bigint work.
 
 Evidence:
 
-- `/tmp/library-bigint-ids-before.log`, `/tmp/library-bigint-ids-first-knex.log`, `/tmp/library-bigint-ids-first-anyapi.log`,
-  `/tmp/library-bigint-ids-expanded-knex.log`, `/tmp/library-bigint-ids-generated-knex.log` (regressions and fixture correction).
-- `/tmp/library-bigint-ids-first-full-gate.log`, `/tmp/library-bigint-ids-pre-index-gate.log`,
-  `/tmp/library-bigint-ids-index-before.log`, `/tmp/library-bigint-ids-index-after.log` (review follow-ups).
-- `/tmp/library-bigint-ids-final-gate.log`, `/tmp/library-bigint-ids-final-native.log`,
-  `/tmp/library-bigint-ids-final-native-followup.log`, `/tmp/library-bigint-ids-final-native-refinement.log`,
-  `/tmp/library-bigint-ids-budget-comparison.log`, `/tmp/library-bigint-ids-final-source.json` (verification and source bounds).
-- `/tmp/library-bigint-ids-sqlite-plans-knex.log`,
-  `/tmp/library-bigint-ids-sqlite-plans-anyapi.log`,
-  `/tmp/library-bigint-ids-sqlite-plans-final-anyapi.log` (plan refinement).
-- `/tmp/library-bigint-ids-final-probe.log` (exact public large-ID output).
-- `/tmp/library-included-metadata-probe.mjs`, its ordinary/canonical logs and
-  `/tmp/library-included-metadata-before-probe.mjs` with its corresponding logs
+- `<tmp>/library-bigint-ids-before.log`, `<tmp>/library-bigint-ids-first-knex.log`, `<tmp>/library-bigint-ids-first-anyapi.log`,
+  `<tmp>/library-bigint-ids-expanded-knex.log`, `<tmp>/library-bigint-ids-generated-knex.log` (regressions and fixture correction).
+- `<tmp>/library-bigint-ids-first-full-gate.log`, `<tmp>/library-bigint-ids-pre-index-gate.log`,
+  `<tmp>/library-bigint-ids-index-before.log`, `<tmp>/library-bigint-ids-index-after.log` (review follow-ups).
+- `<tmp>/library-bigint-ids-final-gate.log`, `<tmp>/library-bigint-ids-final-native.log`,
+  `<tmp>/library-bigint-ids-final-native-followup.log`, `<tmp>/library-bigint-ids-final-native-refinement.log`,
+  `<tmp>/library-bigint-ids-budget-comparison.log`, `<tmp>/library-bigint-ids-final-source.json` (verification and source bounds).
+- `<tmp>/library-bigint-ids-sqlite-plans-knex.log`,
+  `<tmp>/library-bigint-ids-sqlite-plans-anyapi.log`,
+  `<tmp>/library-bigint-ids-sqlite-plans-final-anyapi.log` (plan refinement).
+- `<tmp>/library-bigint-ids-final-probe.log` (exact public large-ID output).
+- `<tmp>/library-included-metadata-probe.mjs`, its ordinary/canonical logs and
+  `<tmp>/library-included-metadata-before-probe.mjs` with its corresponding logs
   (failing regressions for the separate metadata finding).
 
 Documentation is rebuilt after this entry; rendered evidence and migration
@@ -8730,7 +8730,7 @@ All eight budget reports match: nested includes improve **8/11 to 7/9** and
 nested full PATCH improves **15/17 to 14/15** (ordinary/canonical). Their ceilings
 are tightened; the other 42 workload counters remain unchanged. All 265 frozen
 source hashes, protected package/lock/dependency-graph hashes and the parked
-consumer patch match. Temporary directory `/tmp/jra-db-0iRiDV` is removed.
+consumer patch match. Temporary directory `<tmp>/jra-db-0iRiDV` is removed.
 
 The audit finds **A8-F18**, a separate pre-existing ordinary public-read defect:
 SQLite and MySQL can round SQL bigint IDs beyond the JavaScript safe-integer
@@ -8745,20 +8745,20 @@ Full input/output allocation review remains open under A8-07.
 
 Evidence files:
 
-- `/tmp/library-limited-includes-before-knex.log`,
-  `/tmp/library-limited-includes-before-anyapi.log` (initial regressions).
-- `/tmp/library-limited-includes-key-format-knex.log`,
-  `/tmp/library-limited-includes-key-format-anyapi.log` (final focused checks).
-- `/tmp/library-limited-includes-final-probe.mjs` and its `.log`
+- `<tmp>/library-limited-includes-before-knex.log`,
+  `<tmp>/library-limited-includes-before-anyapi.log` (initial regressions).
+- `<tmp>/library-limited-includes-key-format-knex.log`,
+  `<tmp>/library-limited-includes-key-format-anyapi.log` (final focused checks).
+- `<tmp>/library-limited-includes-final-probe.mjs` and its `.log`
   (limited public include allocation).
-- `/tmp/library-limited-includes-updated-budgets.log`,
-  `/tmp/library-limited-includes-final-gate.log`,
-  `/tmp/library-limited-includes-final-native.log`,
-  `/tmp/library-limited-includes-final-source.json` (budgets, gates and hashes).
-- `/tmp/library-limited-includes-bigint-before-probe.mjs`,
-  `/tmp/library-limited-includes-bigint-probe.mjs`, with their `.log` files,
-  `/tmp/library-limited-includes-bigint-matched-native.log`,
-  `/tmp/library-limited-includes-bigint-matched-before-pg.log`
+- `<tmp>/library-limited-includes-updated-budgets.log`,
+  `<tmp>/library-limited-includes-final-gate.log`,
+  `<tmp>/library-limited-includes-final-native.log`,
+  `<tmp>/library-limited-includes-final-source.json` (budgets, gates and hashes).
+- `<tmp>/library-limited-includes-bigint-before-probe.mjs`,
+  `<tmp>/library-limited-includes-bigint-probe.mjs`, with their `.log` files,
+  `<tmp>/library-limited-includes-bigint-matched-native.log`,
+  `<tmp>/library-limited-includes-bigint-matched-before-pg.log`
   (the separate public-ID finding and matching-column native observations).
 
 Documentation is rebuilt after this entry and rendered evidence, measurement
@@ -8836,7 +8836,7 @@ budgets. The 27 new cases follow each invocation's actual storage mode; their
 cases remain explicitly canonical in both invocations. All eight 44-workload
 reports match the updated sparse ceilings and otherwise unchanged counters.
 Frozen source, package/lock, non-root dependency graph and parked consumer patch
-hashes match. Temporary database directory `/tmp/jra-db-bMqhet` is removed.
+hashes match. Temporary database directory `<tmp>/jra-db-bMqhet` is removed.
 
 The follow-up canonical probe confirms **A8-F17**: an explicit include with its
 default limit returns 20 links and 20 resources but first prefetches all 1,001
@@ -8848,17 +8848,17 @@ ordinary equivalent still needs measurement. A8-07 remains open.
 
 Evidence files:
 
-- `/tmp/library-sparse-hydration-clean-before-knex.log`,
-  `/tmp/library-sparse-hydration-clean-before-anyapi.log` (preceding source).
-- `/tmp/library-sparse-hydration-focused-knex.log`,
-  `/tmp/library-sparse-hydration-focused-anyapi.log` (focused passing runs).
-- `/tmp/library-sparse-hydration-final-probe.mjs` and its `.log`,
-  `/tmp/library-sparse-hydration-limited-include-probe.mjs` and its `.log`
+- `<tmp>/library-sparse-hydration-clean-before-knex.log`,
+  `<tmp>/library-sparse-hydration-clean-before-anyapi.log` (preceding source).
+- `<tmp>/library-sparse-hydration-focused-knex.log`,
+  `<tmp>/library-sparse-hydration-focused-anyapi.log` (focused passing runs).
+- `<tmp>/library-sparse-hydration-final-probe.mjs` and its `.log`,
+  `<tmp>/library-sparse-hydration-limited-include-probe.mjs` and its `.log`
   (corrected sparse reads and the next allocation finding).
-- `/tmp/library-sparse-hydration-updated-budgets.log`,
-  `/tmp/library-sparse-hydration-final-gate.log`,
-  `/tmp/library-sparse-hydration-final-native.log`,
-  `/tmp/library-sparse-hydration-final-source.json` (budgets, gates and hashes).
+- `<tmp>/library-sparse-hydration-updated-budgets.log`,
+  `<tmp>/library-sparse-hydration-final-gate.log`,
+  `<tmp>/library-sparse-hydration-final-native.log`,
+  `<tmp>/library-sparse-hydration-final-source.json` (budgets, gates and hashes).
 
 Documentation is rebuilt after this entry and rendered evidence, measurement
 and migration sections are checked. Consumer checkouts are neither changed nor
@@ -8931,7 +8931,7 @@ total, not claimed as ordinary-storage coverage. All eight 44-workload budget
 reports retain the counters established after the preceding pivot-read change.
 All 263 frozen source hashes, package/lock hashes, the non-root dependency graph
 and parked consumer patch match after the gates. Temporary database directory
-`/tmp/jra-db-Tm9CGT` is removed.
+`<tmp>/jra-db-Tm9CGT` is removed.
 
 The next probe confirms **A8-F16**: requesting only `items.name` returns an empty
 relationships object yet still performs all ten link-prefetch pages and reads
@@ -8943,19 +8943,19 @@ visibility and hooks. Full input/output allocation remains part of the open
 
 Evidence files:
 
-- `/tmp/library-link-prefetch-before.log`,
-  `/tmp/library-link-prefetch-scope-before.log` (initial regressions).
-- `/tmp/library-link-prefetch-initial.log`,
-  `/tmp/library-link-prefetch-fixture-fixed.log`,
-  `/tmp/library-link-prefetch-expanded.log` (implementation and fixture checks).
-- `/tmp/library-link-prefetch-final-focused.log`,
-  `/tmp/library-link-prefetch-parent-batches.log` (focused passing runs).
-- `/tmp/library-link-prefetch-final-probe.mjs` and its `.log`,
-  `/tmp/library-link-prefetch-sparse-probe.mjs` and its `.log` (row-buffer
+- `<tmp>/library-link-prefetch-before.log`,
+  `<tmp>/library-link-prefetch-scope-before.log` (initial regressions).
+- `<tmp>/library-link-prefetch-initial.log`,
+  `<tmp>/library-link-prefetch-fixture-fixed.log`,
+  `<tmp>/library-link-prefetch-expanded.log` (implementation and fixture checks).
+- `<tmp>/library-link-prefetch-final-focused.log`,
+  `<tmp>/library-link-prefetch-parent-batches.log` (focused passing runs).
+- `<tmp>/library-link-prefetch-final-probe.mjs` and its `.log`,
+  `<tmp>/library-link-prefetch-sparse-probe.mjs` and its `.log` (row-buffer
   improvement and the remaining sparse-response finding).
-- `/tmp/library-link-prefetch-final-gate.log`,
-  `/tmp/library-link-prefetch-final-native.log`,
-  `/tmp/library-link-prefetch-final-source.json` (final gates and frozen hashes).
+- `<tmp>/library-link-prefetch-final-gate.log`,
+  `<tmp>/library-link-prefetch-final-native.log`,
+  `<tmp>/library-link-prefetch-final-source.json` (final gates and frozen hashes).
 
 Documentation is rebuilt after this entry and rendered evidence, measurement
 and migration sections are checked. Consumer checkouts are neither changed nor
@@ -9057,7 +9057,7 @@ link-batch/target-validation/resource-write cases execute alongside them.
 All eight 44-workload budget reports match the updated independent counters.
 All 262 source hashes, package/lock hashes, the non-root dependency graph and
 the parked consumer patch remain unchanged after the gate. Temporary database
-directory `/tmp/jra-db-NdbNfX` is removed.
+directory `<tmp>/jra-db-NdbNfX` is removed.
 
 The next probe confirms **A8-F14**: one canonical parent with 1,001 links still
 loads all 1,001 physical link rows in one `fetchLinksForParents` query (seven
@@ -9067,20 +9067,20 @@ No canonical parent-prefetch source is changed in this batch.
 
 Evidence files:
 
-- `/tmp/library-pivot-reads-before.log`, `/tmp/library-pivot-reads-initial.log`,
-  `/tmp/library-pivot-reads-collation.log` (initial regressions and fixture correction).
-- `/tmp/library-pivot-reads-identity.log`, `/tmp/library-pivot-reads-final-focused.log`
+- `<tmp>/library-pivot-reads-before.log`, `<tmp>/library-pivot-reads-initial.log`,
+  `<tmp>/library-pivot-reads-collation.log` (initial regressions and fixture correction).
+- `<tmp>/library-pivot-reads-identity.log`, `<tmp>/library-pivot-reads-final-focused.log`
   (focused passing runs).
-- `/tmp/library-pivot-reads-alias-probe.mjs` and its `.log`
+- `<tmp>/library-pivot-reads-alias-probe.mjs` and its `.log`
   (prior writer versus the initial bounded-read alias defect).
-- `/tmp/library-pivot-reads-initial-budgets.log`,
-  `/tmp/library-pivot-reads-updated-budgets.log` (measured budget adjustment).
-- `/tmp/library-pivot-reads-final-probe.mjs` and its `.log`
+- `<tmp>/library-pivot-reads-initial-budgets.log`,
+  `<tmp>/library-pivot-reads-updated-budgets.log` (measured budget adjustment).
+- `<tmp>/library-pivot-reads-final-probe.mjs` and its `.log`
   (one-target allocation after correction).
-- `/tmp/library-pivot-reads-final-gate.log`,
-  `/tmp/library-pivot-reads-final-native.log`,
-  `/tmp/library-pivot-reads-final-source.json` (final gates and source hashes).
-- `/tmp/library-pivot-reads-link-prefetch-probe.mjs` and its `.log`
+- `<tmp>/library-pivot-reads-final-gate.log`,
+  `<tmp>/library-pivot-reads-final-native.log`,
+  `<tmp>/library-pivot-reads-final-source.json` (final gates and source hashes).
+- `<tmp>/library-pivot-reads-link-prefetch-probe.mjs` and its `.log`
   (next canonical allocation finding).
 
 Documentation is rebuilt after this entry and rendered evidence, measurement
@@ -9154,7 +9154,7 @@ job; those 78 executions are part of the total above, not additional database
 coverage. All eight 44-workload reports match the retained statement, result
 and configuration counters. All 261 frozen source hashes match after the gates.
 Package/lock hashes, the non-root dependency graph and the parked consumer patch
-remain unchanged. Native temporary directory `/tmp/jra-db-QaK7nF` is removed.
+remain unchanged. Native temporary directory `<tmp>/jra-db-QaK7nF` is removed.
 
 The next allocation probe confirms **A8-F12**: ordinary relationship addition
 and replacement read all 1,001 existing pivot IDs when supplied just one linked
@@ -9166,17 +9166,17 @@ records the evidence and required semantics.
 
 Evidence files:
 
-- `/tmp/library-plain-lookup-before-tests.log`,
-  `/tmp/library-plain-lookup-focused-knex.log`,
-  `/tmp/library-plain-lookup-focused-anyapi.log` (initial regression/fixture failures).
-- `/tmp/library-plain-lookup-cycle-knex.log`,
-  `/tmp/library-plain-lookup-cycle-anyapi.log` (corrected focused runs).
-- `/tmp/library-plain-lookup-before-benchmark.json`,
-  `/tmp/library-plain-lookup-final-benchmark.json` (ordinary-object timing).
-- `/tmp/library-plain-lookup-final-gate.log`,
-  `/tmp/library-plain-lookup-final-native.log`,
-  `/tmp/library-plain-lookup-final-source.json` (final gates and frozen source).
-- `/tmp/library-plain-lookup-pivot-read-probe.mjs` and its `.log`
+- `<tmp>/library-plain-lookup-before-tests.log`,
+  `<tmp>/library-plain-lookup-focused-knex.log`,
+  `<tmp>/library-plain-lookup-focused-anyapi.log` (initial regression/fixture failures).
+- `<tmp>/library-plain-lookup-cycle-knex.log`,
+  `<tmp>/library-plain-lookup-cycle-anyapi.log` (corrected focused runs).
+- `<tmp>/library-plain-lookup-before-benchmark.json`,
+  `<tmp>/library-plain-lookup-final-benchmark.json` (ordinary-object timing).
+- `<tmp>/library-plain-lookup-final-gate.log`,
+  `<tmp>/library-plain-lookup-final-native.log`,
+  `<tmp>/library-plain-lookup-final-source.json` (final gates and frozen source).
+- `<tmp>/library-plain-lookup-pivot-read-probe.mjs` and its `.log`
   (next allocation finding).
 
 Documentation is rebuilt after this entry and the rendered evidence,
@@ -9240,7 +9240,7 @@ allowed to finish; it was not restarted. All eight 44-workload budget reports
 match the retained statement/result/configuration counters. All 259 frozen
 source hashes match after the gates. Package/lock hashes, the non-root dependency
 graph and the parked consumer patch remain unchanged. Native temporary directory
-`/tmp/jra-db-zOZf4Y` is removed. Documentation is rebuilt after this entry and
+`<tmp>/jra-db-zOZf4Y` is removed. Documentation is rebuilt after this entry and
 the rendered evidence/allocation/migration anchors are checked.
 
 The independent allocation inspection reproduces **A8-F11**, still open:
@@ -9257,12 +9257,12 @@ explains the narrower identifier query selections; no payload/data migration
 or caller option is added. Full linkage still grows with visible edges. This
 correction does not establish a constant memory bound for complete responses.
 
-Evidence uses `/tmp/library-linkage-memory-`: `before-{knex,anyapi}.log`,
+Evidence uses `<tmp>/library-linkage-memory-`: `before-{knex,anyapi}.log`,
 `measured-before.log`, `focused-{knex,anyapi}.log`,
 `final-focused-{knex,anyapi}.log`, `final-lint.log`, `final-gate.log`,
 `final-native.log`, `final-docs.log` and `plain-scan-probe.json`.
 The formatted manifest is `final-source.json` (259 files); starting copies
-are `/tmp/library-linkage-memory-start-54f87byd`.
+are `<tmp>/library-linkage-memory-start-54f87byd`.
 
 ## 2026-09-10: Query plans and SQLite ordering
 
@@ -9344,17 +9344,17 @@ under their separate open items.
 
 All 258 frozen source hashes match after both gates. Package/lock hashes, the
 non-root dependency graph and the parked consumer patch are unchanged. Native
-temporary directory `/tmp/jra-db-lTviiP` is removed. The migration guide explains
+temporary directory `<tmp>/jra-db-lTviiP` is removed. The migration guide explains
 the SQLite engine requirement and unchanged payload/cursor contract. Documentation
 is rebuilt after this entry, and the rendered review/evidence/migration anchors
 are checked. No consumer checkout is modified or verified.
 
-Evidence uses `/tmp/library-query-plans-`: `first-{knex,anyapi}.log`,
+Evidence uses `<tmp>/library-query-plans-`: `first-{knex,anyapi}.log`,
 `second-{knex,anyapi}.log`, `first-native.log`, `before-native.log`,
 `sort-before-{knex,anyapi}.log`, `sort-after-{knex,anyapi}.log`,
 `final-lint.log`, `final-gate.log`, `final-native.log` and `final-docs.log`.
 The formatted manifest is `final-source.json` (258 files); starting copies
-are `/tmp/library-query-plans-start-6eqdm622`.
+are `<tmp>/library-query-plans-start-6eqdm622`.
 
 ## 2026-09-10: Metadata cache retention and correctness
 
@@ -9425,7 +9425,7 @@ the finite cache-key predicate, not inspection of private cache memory.
 
 All 256 frozen source hashes match after the gates. Package/lock hashes, the
 non-root dependency graph and the parked consumer patch are unchanged. Both
-verification processes finish and `/tmp/jra-db-TUZEU4` is removed. The
+verification processes finish and `<tmp>/jra-db-TUZEU4` is removed. The
 [cache inventory](compiled-resources.md#cache-ownership-and-invalidation),
 [measurement review](query-measurements.md#metadata-cache-retention) and
 [migration guide](../GUIDE/MIGRATING_API_V2.md#schema-migration-helpers) explain
@@ -9434,12 +9434,12 @@ rendered anchors are checked. Whole-response memory, mutable configuration and
 query plans remain separate open criteria; registry eviction may increase
 explicit lookup traffic and does not limit registered resource count.
 
-Evidence uses `/tmp/library-metadata-cache-`: `before-{knex,anyapi}.log`,
+Evidence uses `<tmp>/library-metadata-cache-`: `before-{knex,anyapi}.log`,
 `refresh-before.log`, `focused-{knex,anyapi}.log`, `final-focused.log`,
 `final-lint.log`, `final-gate.log`, `final-native.log`,
 `cursor-benchmark.json` and `final-docs.log`. The formatted manifest is
 `final-source.json` (256 files); starting copies are
-`/tmp/library-metadata-cache-start-w44btqry`.
+`<tmp>/library-metadata-cache-start-w44btqry`.
 
 ## 2026-09-10: Collection filtering and authorization review
 
@@ -9480,7 +9480,7 @@ reuse IDs across tenant APIs, and exercise delimiter-containing cache keys.
 
 Registry implementation/schema/helper hashes and both registry-failure and
 descriptor-transaction test hashes still match
-`/tmp/library-published-descriptor-final-source.json`. Their prior 1,780-case
+`<tmp>/library-published-descriptor-final-source.json`. Their prior 1,780-case
 native evidence remains linked under
 [published descriptor verification](#2026-09-10-published-descriptors-and-query-measurements).
 The current full suites also execute those tests. The selected native run for
@@ -9506,7 +9506,7 @@ failures or skips. All six budget reports retain the baseline counters.
 
 All 255 frozen source hashes match after both gates. Package/lock hashes, the
 non-root dependency graph and the parked consumer patch are unchanged. The
-native runner removes `/tmp/jra-db-2F9Z0M`. Documentation is rebuilt after this
+native runner removes `<tmp>/jra-db-2F9Z0M`. Documentation is rebuilt after this
 entry and the rendered evidence/review/migration anchors are checked.
 
 The [migration guide](../GUIDE/MIGRATING_API_V2.md#collection-filtering-hooks)
@@ -9517,11 +9517,11 @@ migration and preserves that existing callback contract. The native claims use
 the [documented drivers/collations](real-databases.md), not arbitrary database
 configuration or permissions implemented only in response callbacks.
 
-Evidence uses `/tmp/library-query-visibility-`: `before-{knex,anyapi}.log`,
+Evidence uses `<tmp>/library-query-visibility-`: `before-{knex,anyapi}.log`,
 `after-{knex,anyapi}.log`, `focused-{knex,anyapi}.log`,
 `final-focused-{knex,anyapi}.log`, `final-lint.log`, `final-gate.log` and
 `final-native.log` and `final-docs.log`. The formatted source manifest is `final-source.json`
-(255 files); starting copies are `/tmp/library-query-visibility-start-c4g4ax8t`.
+(255 files); starting copies are `<tmp>/library-query-visibility-start-c4g4ax8t`.
 
 ## 2026-09-10: Canonical relationship deletion and replacement
 
@@ -9595,7 +9595,7 @@ All six native 44-workload runs retain the same counters as the baseline.
 
 All 254 formatted source hashes match after verification. Package/lock hashes,
 the non-root dependency graph and parked consumer patch are unchanged. The
-native runner removes `/tmp/jra-db-IyWblv`. Documentation is rebuilt after this
+native runner removes `<tmp>/jra-db-IyWblv`. Documentation is rebuilt after this
 entry and its rendered anchors are checked.
 
 The [query notes](query-measurements.md#canonical-relationship-deletion-and-replacement)
@@ -9604,11 +9604,11 @@ explain the measured changes and remaining work. The
 documents SQL instrumentation/lock changes and preservation of existing link
 rows; this change needs no call-site or schema migration.
 
-Evidence files use `/tmp/library-canonical-deletes-`: `before.log`,
+Evidence files use `<tmp>/library-canonical-deletes-`: `before.log`,
 `list-before.log`, `orientation-before.log`, `preflight.log`,
 `fixed-focused.log`, `final-gate.log` and `final-native.log`. The formatted
 source manifest is `final-source.json` (254 files); starting copies are
-`/tmp/library-canonical-deletes-start-44i81dmx`. Changes remain in the existing
+`<tmp>/library-canonical-deletes-start-44i81dmx`. Changes remain in the existing
 working tree.
 
 ## 2026-09-10: Batched relationship target validation
@@ -9703,14 +9703,14 @@ to the verified pre-formatting source, with this explicit formatting-only delta.
 
 Package/lock hashes, the non-root dependency graph and parked consumer patch are
 unchanged. Both native runners remove their disposable directories
-(`/tmp/jra-db-0ZGx0A` and `/tmp/jra-db-WaUsEy`). Changes remain in the existing
-working tree. Evidence: `/tmp/library-target-validation-before-knex.log`,
-`/tmp/library-target-validation-initial-{gate,native}.log`,
-`/tmp/library-target-validation-final-{gate,native,docs}.log`,
-`/tmp/library-target-validation-formatted-{knex,anyapi,checks}.log` and
-`/tmp/library-target-validation-format.{mjs,json,log}`. Manifests are
-`/tmp/library-target-validation-{final,formatted}-source.json`; starting copies
-are `/tmp/library-target-validation-start-o_rkqle_`. See
+(`<tmp>/jra-db-0ZGx0A` and `<tmp>/jra-db-WaUsEy`). Changes remain in the existing
+working tree. Evidence: `<tmp>/library-target-validation-before-knex.log`,
+`<tmp>/library-target-validation-initial-{gate,native}.log`,
+`<tmp>/library-target-validation-final-{gate,native,docs}.log`,
+`<tmp>/library-target-validation-formatted-{knex,anyapi,checks}.log` and
+`<tmp>/library-target-validation-format.{mjs,json,log}`. Manifests are
+`<tmp>/library-target-validation-{final,formatted}-source.json`; starting copies
+are `<tmp>/library-target-validation-start-o_rkqle_`. See
 [target validation and remaining work](query-measurements.md#relationship-target-validation).
 
 ## 2026-09-10: Single-query collection identifier lists
@@ -9782,13 +9782,13 @@ this batch's native runs/probes were removed by their runners.
 
 HEAD remains `51302ce52ed9d8c72d31860de4f5c5ee69dcbfa3` on `main`; this batch is
 in the existing working tree. Documentation is rebuilt after recording results.
-Evidence: `/tmp/library-collection-id-lists-before-{knex,anyapi}.log`,
-`/tmp/library-collection-id-lists-native-preflight.log`,
-`/tmp/library-collection-id-lists-final-{gate,docs}.log`,
-`/tmp/library-{id-list,mysql-id-list,id-bigint}-probe.{mjs,log}` and
-`/tmp/library-sqlite-id-affinity-probe.{mjs,log}`. The frozen manifest is
-`/tmp/library-collection-id-lists-final-source.json`; starting copies are in
-`/tmp/library-collection-id-lists-start-pvp_9pz3`. See
+Evidence: `<tmp>/library-collection-id-lists-before-{knex,anyapi}.log`,
+`<tmp>/library-collection-id-lists-native-preflight.log`,
+`<tmp>/library-collection-id-lists-final-{gate,docs}.log`,
+`<tmp>/library-{id-list,mysql-id-list,id-bigint}-probe.{mjs,log}` and
+`<tmp>/library-sqlite-id-affinity-probe.{mjs,log}`. The frozen manifest is
+`<tmp>/library-collection-id-lists-final-source.json`; starting copies are in
+`<tmp>/library-collection-id-lists-start-pvp_9pz3`. See
 [collection identifier lists and remaining work](query-measurements.md#collection-identifier-lists).
 
 ## 2026-09-10: Bounded belongs-to include queries
@@ -9856,7 +9856,7 @@ The Node 24.6.0 full gate exits zero: **3860/3861 ordinary** (one existing skip,
 (21.709s) and **357/357 canonical** (20.483s), type checking, query budgets,
 lint and docs. All 44 workload statement/result counters per mode match the
 prior budget gate; timing and heap deltas are diagnostic, not equality checks.
-The native runner also exits zero and removes `/tmp/jra-db-sR6BfP`.
+The native runner also exits zero and removes `<tmp>/jra-db-sR6BfP`.
 
 All 250 frozen source entries match after verification. Package/lock hashes,
 the non-root dependency graph and parked consumer patch are unchanged. HEAD is
@@ -9872,13 +9872,13 @@ correction must preserve global/per-parent ordering and limits. Complete input
 and response memory also remains proportional to collection size; this batch
 does not establish a total request-memory cap.
 
-Evidence: `/tmp/library-include-batches-before-{knex,anyapi}.log`,
-`/tmp/library-include-batches-preflight-{knex,anyapi}.log`,
-`/tmp/library-include-batches-links-preflight.log`,
-`/tmp/library-include-batches-final-{gate,native,docs}.log`, and
-`/tmp/library-nested-collection-limit-probe.{mjs,log}`. The final manifest is
-`/tmp/library-include-batches-final-source.json`; starting copies are
-`/tmp/library-include-batches-start-mtwymjd7`. See
+Evidence: `<tmp>/library-include-batches-before-{knex,anyapi}.log`,
+`<tmp>/library-include-batches-preflight-{knex,anyapi}.log`,
+`<tmp>/library-include-batches-links-preflight.log`,
+`<tmp>/library-include-batches-final-{gate,native,docs}.log`, and
+`<tmp>/library-nested-collection-limit-probe.{mjs,log}`. The final manifest is
+`<tmp>/library-include-batches-final-source.json`; starting copies are
+`<tmp>/library-include-batches-start-mtwymjd7`. See
 [include batching and remaining work](query-measurements.md#belongs-to-include-batches).
 
 ## 2026-09-10: Bounded relationship visibility reads
@@ -9947,8 +9947,8 @@ projections, hidden references, target/pivot predicates and real HTTP reads:
 | MySQL 8.0.46 | 370/370 | 368/368 | 41.124s / 39.218s |
 
 **2214 additional passes; 2277 combined, zero failures, cancellations or skips.**
-Both native runners exit zero and remove `/tmp/jra-db-GE7YMX` and
-`/tmp/jra-db-McJBBx`.
+Both native runners exit zero and remove `<tmp>/jra-db-GE7YMX` and
+`<tmp>/jra-db-McJBBx`.
 
 The frozen Node 24.6.0 full gate exits zero: **3842/3843 ordinary** (one existing
 skip, 86.231s), **3889/3889 canonical** (102.916s), Express 4 **355/355 ordinary**
@@ -9968,12 +9968,12 @@ chunks, asserts the original SQLite cause through the public API, and closes
 both databases. Next work must address those loaders, including nested
 completeness and the distinct global/per-parent ordering/limit contracts.
 
-Evidence: `/tmp/library-visibility-batches-{before,after}-{knex,anyapi}.log`,
-`/tmp/library-visibility-batches-native-preflight.log`,
-`/tmp/library-visibility-batches-final-{gate,native}.log`, and
-`/tmp/library-nested-include-limit-probe.{mjs,log}`. The frozen manifest is
-`/tmp/library-visibility-batches-final-source.json`; starting copies are
-`/tmp/library-visibility-batches-start-g8irt9iu`. See
+Evidence: `<tmp>/library-visibility-batches-{before,after}-{knex,anyapi}.log`,
+`<tmp>/library-visibility-batches-native-preflight.log`,
+`<tmp>/library-visibility-batches-final-{gate,native}.log`, and
+`<tmp>/library-nested-include-limit-probe.{mjs,log}`. The frozen manifest is
+`<tmp>/library-visibility-batches-final-source.json`; starting copies are
+`<tmp>/library-visibility-batches-start-g8irt9iu`. See
 [visibility bounds and remaining work](query-measurements.md#visibility-identifier-batches).
 
 ## 2026-09-10: Bounded ordinary pivot writes
@@ -10029,8 +10029,8 @@ concurrent transactions, relationship writes, IDs and bulk failures:
 | MySQL 8.0.46 | 170/170 | 175/175 | 51.457s / 62.970s |
 
 **1033 additional passes; 1093 combined, zero failures, cancellations or skips.**
-Both native runners exit zero and remove `/tmp/jra-db-R3ozRy` and
-`/tmp/jra-db-9ghSYf`. Durations are observations from concurrent verification
+Both native runners exit zero and remove `<tmp>/jra-db-R3ozRy` and
+`<tmp>/jra-db-9ghSYf`. Durations are observations from concurrent verification
 jobs, not throughput measurements.
 
 The Node 24.6.0 full gate exits zero: **3832/3833 ordinary** (one existing skip,
@@ -10051,12 +10051,12 @@ regression. Next work must bound these reads while retaining complete results,
 authorization and customization behavior, duplicate handling, global include
 ordering/limits and per-parent limits. Broader memory bounds remain open too.
 
-Evidence: `/tmp/library-pivot-batches-{before,after}.log`,
-`/tmp/library-pivot-batches-native-preflight.log`,
-`/tmp/library-pivot-batches-final-{gate,native}.log`, and
-`/tmp/library-include-binding-limit-probe.log`. The frozen source manifest is
-`/tmp/library-pivot-batches-final-source.json`; starting copies are
-`/tmp/library-pivot-batches-start-0q1vq2iw`. See
+Evidence: `<tmp>/library-pivot-batches-{before,after}.log`,
+`<tmp>/library-pivot-batches-native-preflight.log`,
+`<tmp>/library-pivot-batches-final-{gate,native}.log`, and
+`<tmp>/library-include-binding-limit-probe.log`. The frozen source manifest is
+`<tmp>/library-pivot-batches-final-source.json`; starting copies are
+`<tmp>/library-pivot-batches-start-0q1vq2iw`. See
 [pivot behavior and remaining work](query-measurements.md#ordinary-pivot-write-batches).
 
 ## 2026-09-10: Enforced query-count budgets
@@ -10109,7 +10109,7 @@ The native runner selects `scripts/measure-query-baseline.js` explicitly:
 **264 measurements pass, with identical statement/result counters across all
 three databases and the independent SQLite run.** This is six successful Node
 script-file test executions, not 264 additional Node test cases. The native
-runner exits zero and removes `/tmp/jra-db-tX0d1q`. This batch does not repeat the
+runner exits zero and removes `<tmp>/jra-db-tX0d1q`. This batch does not repeat the
 unchanged full native conformance matrix from the preceding runtime change.
 
 All 247 frozen source entries match after verification. Relative to the preceding
@@ -10118,12 +10118,12 @@ runtime gate, only the two verification scripts, `package.json` commands and
 graph and parked consumer patch remain unchanged; no dependencies or non-script
 package fields changed. Documentation is rebuilt after recording completion.
 
-Evidence: `/tmp/library-query-budgets-first.log`,
-`/tmp/library-query-budgets-injected-gate.log`,
-`/tmp/library-query-budgets-final-{gate,native}.log`, and extracted
-`/tmp/library-query-budgets-{better-sqlite3,pg,mysql2}-{knex,anyapi}.json`.
-The source manifest is `/tmp/library-query-budgets-final-source.json`; starting
-copies are `/tmp/library-query-budgets-start-lsi6btw0`. The new command-only
+Evidence: `<tmp>/library-query-budgets-first.log`,
+`<tmp>/library-query-budgets-injected-gate.log`,
+`<tmp>/library-query-budgets-final-{gate,native}.log`, and extracted
+`<tmp>/library-query-budgets-{better-sqlite3,pg,mysql2}-{knex,anyapi}.json`.
+The source manifest is `<tmp>/library-query-budgets-final-source.json`; starting
+copies are `<tmp>/library-query-budgets-start-lsi6btw0`. The new command-only
 `package.json` SHA-256 is
 `93b6c7efc70754e7007345d4319df09afb6e30b46b471f18d34164c72694e14d`.
 Broader relationship/include batching, parameter/memory bounds, query plans
@@ -10201,19 +10201,19 @@ ID/query conformance and the workload script:
 **2188 additional passes; 2365 combined, zero failures, cancellations or skips.**
 The additional run includes six workload-script executions, each checking 42
 measurements; these are not 252 extra Node test cases. Both native runners exit
-zero, and `/tmp/jra-db-3b1Fh9` / `/tmp/jra-db-f36DT3` are removed. All 247 frozen
+zero, and `<tmp>/jra-db-3b1Fh9` / `<tmp>/jra-db-f36DT3` are removed. All 247 frozen
 source entries match after verification. Package/lock hashes, the non-root
 dependency graph and the parked consumer patch are unchanged. Documentation is
 rebuilt after recording these results.
 
-Evidence: `/tmp/library-relationship-batching-before-{knex,anyapi}.log`,
-`/tmp/library-bulk-configuration-before.log`,
-`/tmp/library-relationship-batching-native-preflight.log`,
-`/tmp/library-relationship-batching-final-{gate,native}.log`,
-`/tmp/library-relationship-batching-measure-{knex,anyapi}.log` and extracted
-`/tmp/library-relationship-batching-{better-sqlite3,pg,mysql2}-{knex,anyapi}.json`.
-The manifest is `/tmp/library-relationship-batching-final-source.json` and the
-starting copies are `/tmp/library-relationship-batching-start-l12ctynh`.
+Evidence: `<tmp>/library-relationship-batching-before-{knex,anyapi}.log`,
+`<tmp>/library-bulk-configuration-before.log`,
+`<tmp>/library-relationship-batching-native-preflight.log`,
+`<tmp>/library-relationship-batching-final-{gate,native}.log`,
+`<tmp>/library-relationship-batching-measure-{knex,anyapi}.log` and extracted
+`<tmp>/library-relationship-batching-{better-sqlite3,pg,mysql2}-{knex,anyapi}.json`.
+The manifest is `<tmp>/library-relationship-batching-final-source.json` and the
+starting copies are `<tmp>/library-relationship-batching-start-l12ctynh`.
 
 ## 2026-09-10: Workload baselines and related endpoint review
 
@@ -10269,19 +10269,19 @@ permissions, authorization and the measurement script:
 **1746 passed, zero failures, cancellations or skips.** This test count includes
 six successful script-file executions, each checking 42 measurements; the 252
 measurements are not 252 extra Node test cases. The native runner exits zero and
-its `/tmp/jra-db-boatQg` directory is removed. All 245 frozen source entries match.
+its `<tmp>/jra-db-boatQg` directory is removed. All 245 frozen source entries match.
 Only the measurement script, shared fixture and query tests changed since the
 previous runtime verification. Package/lock hashes, the non-root dependency
 graph and the parked consumer patch are unchanged. Documentation is rebuilt
 after recording these results.
 
-Evidence: `/tmp/library-workload-baseline-second-{knex,anyapi}.log`,
-`/tmp/library-workload-scaling-first-{knex,anyapi}.log`,
-`/tmp/library-workload-baselines-final-gate.log`,
-`/tmp/library-workload-baselines-final-native.log` and extracted
-`/tmp/library-workload-baseline-{better-sqlite3,pg,mysql2}-{knex,anyapi}.json`.
-The frozen source manifest is `/tmp/library-workload-baselines-final-source.json`;
-the starting copies are `/tmp/library-workload-baselines-start-m0sacdc4`.
+Evidence: `<tmp>/library-workload-baseline-second-{knex,anyapi}.log`,
+`<tmp>/library-workload-scaling-first-{knex,anyapi}.log`,
+`<tmp>/library-workload-baselines-final-gate.log`,
+`<tmp>/library-workload-baselines-final-native.log` and extracted
+`<tmp>/library-workload-baseline-{better-sqlite3,pg,mysql2}-{knex,anyapi}.json`.
+The frozen source manifest is `<tmp>/library-workload-baselines-final-source.json`;
+the starting copies are `<tmp>/library-workload-baselines-start-m0sacdc4`.
 
 ## 2026-09-10: Published descriptors and query measurements
 
@@ -10346,19 +10346,19 @@ concurrency and declaration namespaces:
 | MySQL 8.0.46 | 284/284 | 310/310 | 51.892s / 62.794s |
 
 **1780 passed, zero failures, cancellations or skips.** The runner exits zero
-and `/tmp/jra-db-DiOIAl` has been removed. All 245 frozen source entries match
+and `<tmp>/jra-db-DiOIAl` has been removed. All 245 frozen source entries match
 after both gates; package/lock hashes, the non-root dependency graph and the
 parked consumer patch are unchanged. The guide now links its common migration
 steps before the specialized reference sections. Documentation is rebuilt after
 recording these results.
 
-Evidence: `/tmp/library-published-descriptor-before-tests.log`,
-`/tmp/library-published-descriptor-{before,after,repeat}-{knex,anyapi}.log`,
-`/tmp/library-published-descriptor-preflight-{knex,anyapi}.log`,
-`/tmp/library-published-descriptor-fault-complete.log`,
-`/tmp/library-published-descriptor-final-gate.log` and
-`/tmp/library-published-descriptor-final-native.log`. The source manifest is
-`/tmp/library-published-descriptor-final-source.json`.
+Evidence: `<tmp>/library-published-descriptor-before-tests.log`,
+`<tmp>/library-published-descriptor-{before,after,repeat}-{knex,anyapi}.log`,
+`<tmp>/library-published-descriptor-preflight-{knex,anyapi}.log`,
+`<tmp>/library-published-descriptor-fault-complete.log`,
+`<tmp>/library-published-descriptor-final-gate.log` and
+`<tmp>/library-published-descriptor-final-native.log`. The source manifest is
+`<tmp>/library-published-descriptor-final-source.json`.
 
 ## 2026-09-10: Cold descriptor transactions and shared include parsing
 
@@ -10418,7 +10418,7 @@ and declaration namespaces:
 | MySQL 8.0.46 | 267/267 | 274/274 | 45.626s / 75.978s |
 
 **1621 passed, zero failures, cancellations or skips.** The runner exits zero
-and `/tmp/jra-db-IcIekg` has been removed. All 245 source-manifest entries remain
+and `<tmp>/jra-db-IcIekg` has been removed. All 245 source-manifest entries remain
 unchanged after both gates. Package/lock hashes, the non-root dependency graph
 and the parked consumer patch are unchanged. Documentation is rebuilt after
 recording these results.
@@ -10432,15 +10432,15 @@ metadata/configuration work. They do not justify sharing uncommitted descriptors
 between transactions, and no latency/throughput claim is made from this probe.
 See [A5-F15 and its acceptance criteria](compiled-resources.md).
 
-Evidence: `/tmp/library-descriptor-transactions-before.log`,
-`/tmp/library-descriptor-transactions-preflight-{knex,anyapi}.log`,
-`/tmp/library-canonical-nested-include-probe.log`,
-`/tmp/library-canonical-nested-include-before.log`,
-`/tmp/library-descriptor-cold-count-probe.log`,
-`/tmp/library-descriptor-transactions-query-cost.log`,
-`/tmp/library-descriptor-transactions-final-gate.log` and
-`/tmp/library-descriptor-transactions-final-native.log`. The frozen 245-file
-manifest is `/tmp/library-descriptor-transactions-final-source.json`.
+Evidence: `<tmp>/library-descriptor-transactions-before.log`,
+`<tmp>/library-descriptor-transactions-preflight-{knex,anyapi}.log`,
+`<tmp>/library-canonical-nested-include-probe.log`,
+`<tmp>/library-canonical-nested-include-before.log`,
+`<tmp>/library-descriptor-cold-count-probe.log`,
+`<tmp>/library-descriptor-transactions-query-cost.log`,
+`<tmp>/library-descriptor-transactions-final-gate.log` and
+`<tmp>/library-descriptor-transactions-final-native.log`. The frozen 245-file
+manifest is `<tmp>/library-descriptor-transactions-final-source.json`.
 
 ## 2026-09-10: Declaration namespaces and relationship dictionaries
 
@@ -10495,7 +10495,7 @@ failures:
 | MySQL 8.0.46 | 335/335 | 361/361 | 31.932s / 67.504s |
 
 **2088 passed, zero failures, cancellations or skips.** Both database run
-directories (`/tmp/jra-db-vTvqwT` and `/tmp/jra-db-hEWrAZ`) have been removed.
+directories (`<tmp>/jra-db-vTvqwT` and `<tmp>/jra-db-hEWrAZ`) have been removed.
 All 244 frozen source files match after the gates; package/lock hashes, the
 non-root dependency graph and the parked consumer patch remain unchanged.
 
@@ -10508,13 +10508,13 @@ tampered metadata is fixture cleanup, not a fix for that defect. The
 [inventory and acceptance criteria](compiled-resources.md)
 keep cold-cache transaction handling open as the next correction.
 
-Evidence: `/tmp/library-field-namespace-before-{knex,anyapi}.log`,
-`/tmp/library-field-namespace-all-{knex,anyapi}.log`,
-`/tmp/library-field-namespace-final-gate.log`,
-`/tmp/library-field-namespace-final-gate-rerun.log`,
-`/tmp/library-field-namespace-final-native-rerun.log` and
-`/tmp/library-cold-descriptor-write-probe.log`. The source manifest is
-`/tmp/library-field-namespace-rerun-source.json`.
+Evidence: `<tmp>/library-field-namespace-before-{knex,anyapi}.log`,
+`<tmp>/library-field-namespace-all-{knex,anyapi}.log`,
+`<tmp>/library-field-namespace-final-gate.log`,
+`<tmp>/library-field-namespace-final-gate-rerun.log`,
+`<tmp>/library-field-namespace-final-native-rerun.log` and
+`<tmp>/library-cold-descriptor-write-probe.log`. The source manifest is
+`<tmp>/library-field-namespace-rerun-source.json`.
 
 ## 2026-09-10: Prototype-named fields and single column translation
 
@@ -10564,19 +10564,19 @@ sorts, storage boundaries and advanced table operations:
 | MySQL 8.0.46 | 195/195 | 198/198 | 11.876s / 63.389s |
 
 **1179 passed, zero failures, cancellations or skips.** The runner exited zero
-and `/tmp/jra-db-Ctck2P` was removed. The ordinary full suite passes
+and `<tmp>/jra-db-Ctck2P` was removed. The ordinary full suite passes
 **3728/3729**, with one existing skip (88.794s); canonical passes
 **3762/3762** (98.801s). Express 4 passes **364/364 ordinary** (10.569s) and
 **366/366 canonical** (11.911s). Type checking, lint and docs pass; the complete
 `npm run verify` process exited zero. All 243 frozen source files still match
 after both gates closed. Documentation was rebuilt after recording these results.
 
-Evidence: `/tmp/library-field-names-before-{knex,anyapi}.log`,
-`/tmp/library-field-names-knex-dependency.log`,
-`/tmp/library-field-names-preflight-{knex,anyapi}.log`,
-`/tmp/library-field-names-final-gate.log` and
-`/tmp/library-field-names-final-native.log`. The 243-file source manifest is
-`/tmp/library-field-names-final-source.json`. The prior package/lock hashes,
+Evidence: `<tmp>/library-field-names-before-{knex,anyapi}.log`,
+`<tmp>/library-field-names-knex-dependency.log`,
+`<tmp>/library-field-names-preflight-{knex,anyapi}.log`,
+`<tmp>/library-field-names-final-gate.log` and
+`<tmp>/library-field-names-final-native.log`. The 243-file source manifest is
+`<tmp>/library-field-names-final-source.json`. The prior package/lock hashes,
 non-root dependency graph and parked consumer patch remain unchanged.
 
 ## 2026-09-10: Incremental storage type checking
@@ -10589,7 +10589,7 @@ declarations. Consumer, seed and positioning implementation remain paused.
 
 The first strict pass produced **163 diagnostics** in the adapter, ordinary and
 canonical mapping helpers and hook adapter utilities
-(`/tmp/library-types-before.log`). Most were absent annotations or imprecise
+(`<tmp>/library-types-before.log`). Most were absent annotations or imprecise
 inference; this is not a claim of 163 runtime bugs. Checked JSDoc now describes
 the existing boundaries, with `unknown` values and absent dictionary entries
 explicit. `storage-types.d.ts` is an internal declaration, not a second runtime
@@ -10605,7 +10605,7 @@ The checked contract fixture has positive calls and **12 negative cases** for
 adapter methods, arguments, row/selection shapes, database handles, ownership
 and unknown output values. A compiler-host probe removed the expectation
 directives in memory: all **12 intended errors** appeared in that fixture, with
-no implementation diagnostics (`/tmp/library-types-negative-proof.log`). It did
+no implementation diagnostics (`<tmp>/library-types-negative-proof.log`). It did
 not edit the runtime or test source. The normal check and lint pass.
 
 Runtime regressions accompanying the types resolve two findings:
@@ -10613,17 +10613,17 @@ Runtime regressions accompanying the types resolve two findings:
 - **A5-F10:** the direct naming normalizer accepted inherited alias-table
   properties. The initial public registration tests passed three cases because
   later revalidation rejected them, but failed to reject a coercible object
-  (`/tmp/library-storage-naming-before-{knex,anyapi}.log`). The boundary now
+  (`<tmp>/library-storage-naming-before-{knex,anyapi}.log`). The boundary now
   accepts only own string keys. Nine final cases cover direct/registration
   rejection and every supported spelling.
 - **A5-F11:** a missing reverse mapping in a partial canonical descriptor
   deleted an unrelated attribute literally named `undefined`. The regression
   failed with missing output before the guard
-  (`/tmp/library-reverse-mapping-before.log`), then passed with linkage intact.
+  (`<tmp>/library-reverse-mapping-before.log`), then passed with linkage intact.
 
 Review of a draft thenable narrowing check found that a Proxy can expose
 `then` without reporting the property through `has`. That draft failed the
-new proxy regression (`/tmp/library-types-thenable-guard-probe.log`). The final
+new proxy regression (`<tmp>/library-types-thenable-guard-probe.log`). The final
 code retains the original direct property probe with an optional unknown
 property type, preserving synchronous-serializer enforcement. Resolved/rejected
 promises, callable thenables and proxy thenables all reject before writes and
@@ -10632,8 +10632,8 @@ canonical map variants, capture the selected descriptor once and make the
 already-matched select alias pair explicit.
 
 The two-file focused SQLite selection passes **51 ordinary / 54 canonical**
-(`/tmp/library-types-focused-{knex,anyapi}.log`). Final frozen Node 24.6.0
-`npm run verify` exits **0** (`/tmp/library-types-final-gate.log`):
+(`<tmp>/library-types-focused-{knex,anyapi}.log`). Final frozen Node 24.6.0
+`npm run verify` exits **0** (`<tmp>/library-types-final-gate.log`):
 
 | Gate | Passed | Skipped | Duration |
 | --- | ---: | ---: | ---: |
@@ -10648,7 +10648,7 @@ The two-file focused SQLite selection passes **51 ordinary / 54 canonical**
 The five-file native selection covers storage boundaries, serializers, include
 adapters, logical sorting and transitive dependencies. It exits **0** with
 **996 passed**, no failures, cancellations or skips
-(`/tmp/library-types-final-native.log`):
+(`<tmp>/library-types-final-native.log`):
 
 | Database | Ordinary | Canonical | Durations |
 | --- | ---: | ---: | --- |
@@ -10658,7 +10658,7 @@ adapters, logical sorting and transitive dependencies. It exits **0** with
 
 These counts include direct mapping and compilation checks as well as SQL
 execution. The native environment was removed. All **242 files** in
-`/tmp/library-types-final-source.sha256` still match after both gates. The
+`<tmp>/library-types-final-source.sha256` still match after both gates. The
 archived consumer patch is unchanged; the migration guide documents the naming
 validation and partial-descriptor output correction.
 
@@ -10678,12 +10678,12 @@ A5-03/A5-10; it does not finish their broader metadata/configuration or consumer
 acceptance requirements. Consumer and positioning work remain paused.
 
 The initial 24-case regression suite passed **8** and failed **16** in each
-storage mode (`/tmp/library-hidden-sorts-before-{knex,anyapi}.log`). Hidden stored
+storage mode (`<tmp>/library-hidden-sorts-before-{knex,anyapi}.log`). Hidden stored
 fields and their aliases could enter explicit sorting and produce incomplete
 cursors. Hidden projections could disclose their selected SQL values in cursor
 metadata and generated links. Contradictory local declarations and include
 ordering were accepted. The original read-only probe is
-`/tmp/library-hidden-sort-probe.log`.
+`<tmp>/library-hidden-sort-probe.log`.
 
 The existing `getEffectiveSortableFields` excludes hidden resolved definitions,
 including explicit allowlists and sortable projection flags. The existing
@@ -10696,7 +10696,7 @@ copy, new utility module, compatibility flag or dependency was added.
 
 The corrected first 24 cases pass in both modes. Four additional cases cover
 aliases targeting hidden projections, for **28/28 per mode**
-(`/tmp/library-hidden-sorts-expanded-{knex,anyapi}.log`). The suite verifies
+(`<tmp>/library-hidden-sorts-expanded-{knex,anyapi}.log`). The suite verifies
 compilation rejection, late allowlist/flag changes, post-validation query-hook
 overrides before SQL, standard/window include ordering, hidden computed inputs
 and normally-hidden stored/alias/projection cursors. Positive cases traverse
@@ -10705,7 +10705,7 @@ dependency values remain absent from responses.
 
 The initial full Node 24 gate stopped after the ordinary suite: **3624 passed,
 0 failed, 4 cancelled, 1 existing skip**
-(`/tmp/library-hidden-sorts-final-gate.log`). Two label fixtures replaced their
+(`<tmp>/library-hidden-sorts-final-gate.log`). Two label fixtures replaced their
 schema with a hidden `name` while inheriting the factory's sortable `name`.
 Compilation correctly rejected these contradictory configurations before their
 four tests could run. The label scenarios now explicitly use
@@ -10714,7 +10714,7 @@ four tests could run. The label scenarios now explicitly use
 The five-file native selection covers hidden sorts, logical sort fields,
 transitive field dependencies, reference sorting and include limits. It exits
 **0** with **1527 passed**, no failures, skips or cancellations
-(`/tmp/library-hidden-sorts-final-native.log`):
+(`<tmp>/library-hidden-sorts-final-native.log`):
 
 | Database | Ordinary | Canonical | Durations |
 | --- | ---: | ---: | --- |
@@ -10727,10 +10727,10 @@ suites also exercise real HTTP. The disposable database directory was removed.
 The initial 239-file source manifest matched when the native matrix finished.
 Only the label test fixture changed afterward; every runtime file and every
 test in the native selection remains identical. The initial/final manifests
-are `/tmp/library-hidden-sorts-{initial,final}-source.sha256`.
+are `<tmp>/library-hidden-sorts-{initial,final}-source.sha256`.
 
 The final Node 24.6.0 `npm run verify` exits **0**
-(`/tmp/library-hidden-sorts-final-gate-rerun.log`):
+(`<tmp>/library-hidden-sorts-final-gate-rerun.log`):
 
 | Gate | Passed | Skipped | Duration |
 | --- | ---: | ---: | ---: |
@@ -10760,7 +10760,7 @@ review. Consumer, seed and positioning implementations remain paused.
 The new `conformance-pagination.test.js` reproduced ordinary storage executing
 and discarding a count for the first size-only cursor page. Before correction,
 **19/20 ordinary** and **20/20 canonical** cases passed
-(`/tmp/library-pagination-before-{knex,anyapi}.log`). The failed assertion records
+(`<tmp>/library-pagination-before-{knex,anyapi}.log`). The failed assertion records
 one count where zero is required; public cursor metadata never used that total.
 
 Both plugins now call `applyPaginationToQuery` in the existing pagination helper.
@@ -10770,18 +10770,18 @@ existing scalar validation/predicate chain, then returns
 response branches. Count SQL, physical row extraction, storage conversion and
 authorization remain in their responsible modules. The change removes **211
 net runtime lines** across the two plugins and helper, measured against
-`/tmp/library-pagination-before-4glvwxe9`. No page DSL, adapter framework or
+`<tmp>/library-pagination-before-4glvwxe9`. No page DSL, adapter framework or
 compatibility handling was added.
 
 The 20 shared cases cover default/capped limits, offset/cursor mode selection,
 counts on/off, default-size forward/backward boundaries, empty pages, retained
 links, invalid numeric/conflicting inputs and typed malformed-cursor rejection
 before SQL. The focused SQLite selection passes **387 ordinary / 383 canonical**
-(`/tmp/library-pagination-focused-{knex,anyapi}.log`). The final test also fixes
+(`<tmp>/library-pagination-focused-{knex,anyapi}.log`). The final test also fixes
 the expected malformed-cursor message across both modes.
 
 Frozen Node 24.6.0 `npm run verify` exits **0**
-(`/tmp/library-pagination-final-gate.log`):
+(`<tmp>/library-pagination-final-gate.log`):
 
 | Gate | Passed | Skipped | Duration |
 | --- | ---: | ---: | ---: |
@@ -10795,7 +10795,7 @@ Frozen Node 24.6.0 `npm run verify` exits **0**
 The nine-file native selection covers pagination, sort fields, queries, temporal
 values, serializers, reference sorting, transitive field dependencies, include
 limits and structured queries. It exits **0** with **3359 passed**, no failures,
-skips or cancellations (`/tmp/library-pagination-final-native.log`):
+skips or cancellations (`<tmp>/library-pagination-final-native.log`):
 
 | Database | Ordinary | Canonical | Durations |
 | --- | ---: | ---: | --- |
@@ -10805,7 +10805,7 @@ skips or cancellations (`/tmp/library-pagination-final-native.log`):
 
 Compilation/non-SQL cases contribute to these counts; existing reference/include
 suites supply actual HTTP coverage. The frozen 238-file manifest is
-`/tmp/library-pagination-final-source.sha256` and still matches after the gates.
+`<tmp>/library-pagination-final-source.sha256` and still matches after the gates.
 The migration guide records page modes, count behavior and the unified cursor
 syntax error. No dependency or parked consumer-patch changes were made.
 
@@ -10818,7 +10818,7 @@ syntax error. No dependency or parked consumer-patch changes were made.
 | Public links and metadata | Both plugins use the existing pagination link/meta helpers with the shared effective page information. |
 
 The review also reproduced an **open A5-03/A5-10 configuration/visibility defect**
-with read-only fixture probes (`/tmp/library-hidden-sort-probe.log`). A hidden
+with read-only fixture probes (`<tmp>/library-hidden-sort-probe.log`). A hidden
 projection with `sortable: true` exposes its selected scalar in cursor metadata
 on both backends. An explicitly allowed hidden stored field instead produces
 a cursor missing that field. The shared selection correctly withholds the
@@ -10836,13 +10836,13 @@ page-size and cursor setup still repeats in the Knex plugins and is the next
 bounded consolidation. No consumer or positioning implementation changed.
 
 The new `conformance-sort-fields.test.js` initially passed **6/23** and failed
-**17/23** on each storage mode (`/tmp/library-sort-fields-before-knex.log`,
-`/tmp/library-sort-fields-before-anyapi.log`). Explicit search aliases redirected
+**17/23** on each storage mode (`<tmp>/library-sort-fields-before-knex.log`,
+`<tmp>/library-sort-fields-before-anyapi.log`). Explicit search aliases redirected
 sorting of `id` and real attributes; distinct sortable scalar aliases also
 failed sparse cursor traversal. Object-shaped/other invalid default sorts
 passed compilation despite the public query contract rejecting them. An earlier
 read-only probe recorded the default-sort public failure separately in
-`/tmp/library-default-sort-probe.log`.
+`<tmp>/library-default-sort-probe.log`.
 
 `resolveSortField` now gives logical IDs, stored attributes and projections
 precedence over filter aliases. Distinct aliases resolve once to their target.
@@ -10865,7 +10865,7 @@ serializer/getter calls. The eight-file intermediate SQLite selection passed
 **487 ordinary / 488 canonical** before this final direct assertion.
 
 Frozen Node 24.6.0 `npm run verify` exits **0**
-(`/tmp/library-sort-fields-final-gate.log`):
+(`<tmp>/library-sort-fields-final-gate.log`):
 
 | Gate | Passed | Skipped | Duration |
 | --- | ---: | ---: | ---: |
@@ -10879,7 +10879,7 @@ Frozen Node 24.6.0 `npm run verify` exits **0**
 The eight-file native selection covers sort fields, serializers, temporal
 values, reference sorting, include limits, queries, direct storage boundaries
 and structured queries. It exits **0** with **2933 passed**, no failures,
-skips or cancellations (`/tmp/library-sort-fields-final-native.log`):
+skips or cancellations (`<tmp>/library-sort-fields-final-native.log`):
 
 | Database | Ordinary | Canonical | Durations |
 | --- | ---: | ---: | --- |
@@ -10890,7 +10890,7 @@ skips or cancellations (`/tmp/library-sort-fields-final-native.log`):
 Compilation and adapter checks are included in those counts; not every case
 executes a public HTTP request. Existing reference/include suites supply actual
 HTTP coverage on the selected databases. The 237-file runtime/test/config
-manifest is `/tmp/library-sort-fields-final-source.sha256`. Migration and storage
+manifest is `<tmp>/library-sort-fields-final-source.sha256`. Migration and storage
 guides describe the contract and existing cursors must restart after an affected
 sort collision is corrected. No dependency changes or compatibility layer were
 introduced. This is a verified incremental repair, not a final whole-patch audit.
@@ -10918,7 +10918,7 @@ Express/Fastify JSON round trips and pre-SQL 422 sort errors.
 
 A separate regression reproduced PostgreSQL `DISTINCT` failing to select JSON
 attributes and JSON projections after a one-to-many filter joined duplicate
-parents. `/tmp/library-structured-distinct-pg-before.log` passes **44/48** cases
+parents. `<tmp>/library-structured-distinct-pg-before.log` passes **44/48** cases
 and fails all four valid distinct-parent JSON cases with PostgreSQL's missing
 JSON equality operator. Stored-field and projection selections now share
 `normalizeStructuredSelect`, using `to_jsonb` on PostgreSQL. The public values
@@ -10934,7 +10934,7 @@ index, a resource path written as a relationship alias, and a custom raw filter
 using an unavailable SQL alias). These failures are not counted as production
 regressions. The corrected three-file native selection passes **402 checks**:
 66 ordinary / 68 canonical per database, with no failures, skips or cancellations.
-Log: `/tmp/library-structured-queries-native2.log`. It includes real HTTP on both
+Log: `<tmp>/library-structured-queries-native2.log`. It includes real HTTP on both
 connectors. The final matrix below expands this selection and uses quoted JSON
 column mappings added during review.
 
@@ -10949,12 +10949,12 @@ Frozen Node 24.6.0 `npm run verify` exits **0**:
 | ESLint | Passed | — | — |
 | Documentation build | Passed | — | 7.382 s |
 
-Log: `/tmp/library-structured-queries-final-gate.log`. The existing ordinary skip
+Log: `<tmp>/library-structured-queries-final-gate.log`. The existing ordinary skip
 is the canonical cursor-fixture cleanup case, which passes in canonical mode.
 The new structured HTTP cases separately pass on Express 4: **2/2 per storage
 mode**, zero failures/skips/cancellations, using `--import
 ./tests/helpers/select-express4.js` and the `Structured JSON HTTP express` name
-pattern. Logs: `/tmp/library-structured-queries-express4-{knex,anyapi}.log`.
+pattern. Logs: `<tmp>/library-structured-queries-express4-{knex,anyapi}.log`.
 
 The nine-file native matrix exits **0**, with **2660 passed checks** and no
 failures, skips or cancellations:
@@ -10972,9 +10972,9 @@ Command: Node 24 `scripts/test-databases.js all` with
 `conformance-include-adapters`, and `conformance-temporal`.
 Every database fixture uses the selected driver. Counts include compilation
 checks that do not themselves execute SQL. Log:
-`/tmp/library-structured-queries-final-native.log`.
+`<tmp>/library-structured-queries-final-native.log`.
 
-The **236-file** `/tmp/library-structured-queries-final-source.sha256` manifest
+The **236-file** `<tmp>/library-structured-queries-final-source.sha256` manifest
 matches after all gates. The saved consumer patch and non-root lockfile package
 hashes are unchanged. All disposable directories for the failed, focused and
 final native invocations are removed. `git diff --check` passes. Final prose is
@@ -10987,7 +10987,7 @@ items. Consumers, seeds and positioning remain untouched.
 
 A read-only A6-05 follow-up found that public `defaultSort` accepts strings and
 arrays, but a legacy object form accepted by the lower-level sort helper fails
-the public request contract in both modes. `/tmp/library-default-sort-probe.log`
+the public request contract in both modes. `<tmp>/library-default-sort-probe.log`
 records the six SQLite observations. The next change should choose one contract
 and remove the mismatch; this probe does not complete A6-05.
 
@@ -10997,7 +10997,7 @@ A6-07 remains in progress. Native probes reproduced built-in array write
 failures on ordinary SQLite, PostgreSQL and MySQL; canonical registration
 rejected array types. Objects depended on incidental driver conversion, and
 SQLite/canonical JSON text reached computed callbacks without decoding.
-The probe log is `/tmp/library-structured-native-probe.log`; its four tests per
+The probe log is `<tmp>/library-structured-native-probe.log`; its four tests per
 invocation deliberately captured operation errors, so its zero exit status is
 not a passing conformance result.
 
@@ -11040,8 +11040,8 @@ Command: Node 24 `scripts/test-databases.js all` with
 `conformance-field-dependencies`, and `conformance-include-adapters`.
 Each database fixture uses the selected driver. Counts include compilation
 checks that do not themselves execute SQL. Log:
-`/tmp/library-structured-native.log`. Both disposable native directories,
-`/tmp/jra-db-xIfYlB` (probe) and `/tmp/jra-db-c4iWLv` (matrix), are removed.
+`<tmp>/library-structured-native.log`. Both disposable native directories,
+`<tmp>/jra-db-xIfYlB` (probe) and `<tmp>/jra-db-c4iWLv` (matrix), are removed.
 
 Node 24.6.0 `npm run verify` exits **0**:
 
@@ -11054,23 +11054,23 @@ Node 24.6.0 `npm run verify` exits **0**:
 | ESLint | Passed | — | — |
 | Documentation build | Passed | — | 3.368 s |
 
-Log: `/tmp/library-structured-gate.log`. The ordinary skip is the existing
+Log: `<tmp>/library-structured-gate.log`. The ordinary skip is the existing
 canonical-only cursor cleanup case, which passes in canonical mode.
-The 234-file `/tmp/library-structured-source.sha256` manifest matched all
+The 234-file `<tmp>/library-structured-source.sha256` manifest matched all
 runtime/test/script/configuration files after this full gate and native matrix.
 
 A review then strengthened one test assertion: the supplied input is cloned
 independently of its expected value, making the mutation check meaningful.
 No runtime, fixture or configuration code changed. The reviewed source manifest
-is `/tmp/library-structured-reviewed-source.sha256`. The structured-only native
+is `<tmp>/library-structured-reviewed-source.sha256`. The structured-only native
 matrix exits **0**: **12 ordinary / 14 canonical on each database, 78 checks**,
 with no failures, skips or cancellations. Log:
-`/tmp/library-structured-reviewed-native.log`. Focused ESLint also passes. This
+`<tmp>/library-structured-reviewed-native.log`. Focused ESLint also passes. This
 test-only follow-up is separate from the full gate above; the only manifest
 change is the independent input copy in `conformance-structured-values.test.js`.
 The reviewed 234-file manifest matches. The saved consumer patch and non-root
 lockfile package hashes remain unchanged. The follow-up's disposable directory
-`/tmp/jra-db-06wSUZ` is removed. Final prose is rebuilt after recording results.
+`<tmp>/jra-db-06wSUZ` is removed. Final prose is rebuilt after recording results.
 
 **70/214 complete (32.7%); 144 open.** A6-07 remains unchecked. The native probe
 also reproduced whole-document equality/order/cursor differences: PostgreSQL
@@ -11116,17 +11116,17 @@ the same boundary. A null array-filter expectation was also corrected: SQL
 
 Evidence before the corrected final gates:
 
-- `/tmp/library-relationship-serializer-probe.log` and
-  `/tmp/library-scalar-serializer-cursor-probe.log`: original reproductions.
-- `/tmp/library-serializers-before-{knex,anyapi}.log`: **2/24 passed** each.
-- `/tmp/library-serializers-async-before-{knex,anyapi}.log`: Promise values reach
+- `<tmp>/library-relationship-serializer-probe.log` and
+  `<tmp>/library-scalar-serializer-cursor-probe.log`: original reproductions.
+- `<tmp>/library-serializers-before-{knex,anyapi}.log`: **2/24 passed** each.
+- `<tmp>/library-serializers-async-before-{knex,anyapi}.log`: Promise values reach
   SQLite bindings, and explicitly selected projection getters remain ignored.
-- `/tmp/library-serializers-final-gate.log`: ordinary **3468/3475 passed**,
+- `<tmp>/library-serializers-final-gate.log`: ordinary **3468/3475 passed**,
   **6 failed**, one existing skip; later stages did not execute.
-- `/tmp/library-serializers-final-native.log`: the earlier selected native files
+- `<tmp>/library-serializers-final-native.log`: the earlier selected native files
   pass **1721 checks**, but omit the arithmetic cases found by the full gate.
   This is superseded by the corrected, expanded matrix below.
-- `/tmp/library-serializers-numeric-focused-{knex,anyapi}.log`: **378/378** and
+- `<tmp>/library-serializers-numeric-focused-{knex,anyapi}.log`: **378/378** and
   **410/410** passed, no failures/skips/cancellations. These focused invocations
   include direct cursor unit tests and SQLite-only historical projection tests.
 
@@ -11141,7 +11141,7 @@ Corrected Node 24.6.0 `npm run verify` exits **0**:
 | ESLint | Passed | — | — |
 | Documentation build | Passed | — | 7.597 s |
 
-Log: `/tmp/library-serializers-final2-gate.log`. The existing ordinary skip is
+Log: `<tmp>/library-serializers-final2-gate.log`. The existing ordinary skip is
 the canonical-only cursor fixture cleanup case, which passes in canonical mode.
 The expanded native matrix exits **0**, with **2309 passed checks** and no
 failures, skips or cancellations:
@@ -11160,17 +11160,17 @@ Each file's database fixtures use the selected driver. Counts also include
 compilation/normalization assertions that do not themselves issue SQL.
 The runner uses PostgreSQL 16 and MySQL binaries through the documented
 `JSON_REST_API_POSTGRES_BIN`, `JSON_REST_API_MYSQL_BIN`, and `LD_LIBRARY_PATH`
-overrides. Log: `/tmp/library-serializers-final2-native.log`.
+overrides. Log: `<tmp>/library-serializers-final2-native.log`.
 
 Runtime/test/script sources remain identical to the 225-file manifest
-`/tmp/library-serializers-final2-source.sha256`. The saved consumer patch and
+`<tmp>/library-serializers-final2-source.sha256`. The saved consumer patch and
 non-root lockfile package hashes remain unchanged. No consumer verification was
 run. Final prose is rebuilt separately after recording these results.
 
 A6-07 remains open for structured-value serialization and explicit capability
-boundaries. `/tmp/library-structured-serializer-probe.log` reproduces a generated
+boundaries. `<tmp>/library-structured-serializer-probe.log` reproduces a generated
 object cursor that the next request rejects in both storage modes. The expanded
-`/tmp/library-structured-serializer-details.log` confirms SQLite object write/
+`<tmp>/library-structured-serializer-details.log` confirms SQLite object write/
 filter round trips, then cursor validation failure in both modes. An ordinary
 array round trip succeeds, but equality-filter translation invokes its serializer
 on each element, and following its cursor sends an array to SQLite bindings.
@@ -11211,19 +11211,19 @@ and schema guides explain the supported declaration and snapshot change.
 
 Evidence before final gates:
 
-- `/tmp/library-storage-boundaries-primary-before.log`: **4 failed DDL cases**,
+- `<tmp>/library-storage-boundaries-primary-before.log`: **4 failed DDL cases**,
   with **7 adapter cases cancelled** because fixture creation fails with a
   duplicate physical ID column. Both integer/string and direct/generated creation
   paths reproduce it.
-- `/tmp/library-storage-boundaries-focused-{regular,canonical}.log`: after the
+- `<tmp>/library-storage-boundaries-focused-{regular,canonical}.log`: after the
   table-ID detection fix, four snapshot assertions fail because the old snapshot
   contract requires generated integer IDs. Adapter cases pass.
 - Final focused files pass **96/96 ordinary invocation** and **108/108 canonical
   invocation**, with no skips or cancellations. These include the SQLite-only
   legacy introspection/table-helper suites and ordinary DDL cases in both
   invocations, rather than representing exclusively one storage backend.
-  Logs: `/tmp/library-storage-boundaries-final-focused-{regular,canonical}.log`.
-- Focused ESLint passes: `/tmp/library-storage-boundaries-final-lint.log`.
+  Logs: `<tmp>/library-storage-boundaries-final-focused-{regular,canonical}.log`.
+- Focused ESLint passes: `<tmp>/library-storage-boundaries-final-lint.log`.
 
 Final Node 24.6.0 `npm run verify` exits **0**:
 
@@ -11236,7 +11236,7 @@ Final Node 24.6.0 `npm run verify` exits **0**:
 | ESLint | Passed | — | — |
 | Documentation build | Passed | — | 2.129 s |
 
-Log: `/tmp/library-storage-boundaries-final-gate.log`. The ordinary skip is the
+Log: `<tmp>/library-storage-boundaries-final-gate.log`. The ordinary skip is the
 existing canonical-only cursor fixture cleanup test, which passes in the
 canonical invocation.
 
@@ -11253,7 +11253,7 @@ All selected files use the requested database. The DDL/snapshot/field-alteration
 suites deliberately exercise ordinary storage in both invocations; adapter, ID
 and include conformance use the selected storage mode. Database-specific schema
 capabilities account for the different test totals. Log:
-`/tmp/library-storage-boundaries-final-native.log`. Reproduce with Node 24 and
+`<tmp>/library-storage-boundaries-final-native.log`. Reproduce with Node 24 and
 the native binary environment recorded in this verification log:
 
 ```sh
@@ -11264,9 +11264,9 @@ node scripts/test-databases.js all \
 ```
 
 All **224** runtime/test/script/package hashes in
-`/tmp/library-storage-boundaries-final-source.sha256` match after both gates.
+`<tmp>/library-storage-boundaries-final-source.sha256` match after both gates.
 Runtime and test source stayed frozen during the gates; the disposable
-`/tmp/jra-db-9DdtbJ` directory was removed. `git diff --check` passes. The parked
+`<tmp>/jra-db-9DdtbJ` directory was removed. `git diff --check` passes. The parked
 jskit-ai patch and non-root dependency entries retain their prior hashes. This
 batch changed no consumer, seed, positioning or dependency files.
 
@@ -11315,16 +11315,16 @@ Evidence before final gates:
 
 - Corrected before-fix regression: ordinary **6 pass / 6 fail**; canonical
   **12/12 pass**. The ordinary failures identify the three to-one paths in both
-  query orders. Logs: `/tmp/library-include-adapters-before-corrected-{regular,canonical}.log`.
+  query orders. Logs: `<tmp>/library-include-adapters-before-corrected-{regular,canonical}.log`.
 - Initial focused include/dependency/permission/failure/limit/projection/nested
   checks: **344/344 ordinary**, **345/345 canonical**, no skips or cancellations.
   These runs preceded the extra policy and canonical refresh assertions.
-  Logs: `/tmp/library-include-adapters-focused-{regular,canonical}.log`.
+  Logs: `<tmp>/library-include-adapters-focused-{regular,canonical}.log`.
 - Final adapter/failure tests: **112/112 ordinary**, **124/124 canonical**, no
   skips or cancellations. Logs:
-  `/tmp/library-include-adapters-failures-{regular,canonical}.log`.
+  `<tmp>/library-include-adapters-failures-{regular,canonical}.log`.
 - Final focused lint passes after correcting test/fixture object layout.
-  Log: `/tmp/library-include-adapters-final-lint.log`.
+  Log: `<tmp>/library-include-adapters-final-lint.log`.
 
 Final Node 24.6.0 `npm run verify` exits **0**:
 
@@ -11339,7 +11339,7 @@ Final Node 24.6.0 `npm run verify` exits **0**:
 
 The ordinary skip is `cleans cursor fixture records from AnyAPI canonical
 storage`; it runs and passes in the canonical suite. Log:
-`/tmp/library-include-adapters-final-gate.log`.
+`<tmp>/library-include-adapters-final-gate.log`.
 
 The targeted database runner exits **0**, with **2097 checks passed**, no
 failures, skips or cancellations:
@@ -11359,7 +11359,7 @@ pivot-policy cases; canonical link storage has no declared ordinary pivot
 resource. The new adapter/refresh tests and the updated full-include failure
 tests run against each selected database and storage mode.
 
-Log: `/tmp/library-include-adapters-final-native.log`. Reproduce with Node 24
+Log: `<tmp>/library-include-adapters-final-native.log`. Reproduce with Node 24
 and the native binary environment recorded in this log:
 
 ```sh
@@ -11374,9 +11374,9 @@ node scripts/test-databases.js all \
 ```
 
 All **223** runtime/test/script/package hashes in
-`/tmp/library-include-adapters-final-source.sha256` match after the gates; no
+`<tmp>/library-include-adapters-final-source.sha256` match after the gates; no
 runtime or test file changed during them. The runner removed
-`/tmp/jra-db-sG59gT`. The parked jskit-ai patch and non-root dependency entries
+`<tmp>/jra-db-sG59gT`. The parked jskit-ai patch and non-root dependency entries
 retain their previously recorded hashes. This batch changed no consumer,
 seed, positioning or dependency file.
 
@@ -11406,15 +11406,15 @@ owning-schema argument for direct internal helper callers.
 
 Evidence before final gates:
 
-- `/tmp/library-cursor-contracts-before.log`: **5 pass, 2 fail**. The failures
+- `<tmp>/library-cursor-contracts-before.log`: **5 pass, 2 fail**. The failures
   reproduce cursor validation switching to handlers registered after its owner
   was compiled.
 - The first focused query/temporal/pagination/projection runs pass **259/260
   ordinary** (one existing skip) and **259/259 canonical**. These runs contained
   the first seven contract tests; three additional ownership/key/reentrancy
   cases were added afterward. Logs:
-  `/tmp/library-cursor-contracts-focused-{regular,canonical}.log`.
-- `/tmp/library-cursor-contracts-unit.log`: all **10/10** final contract tests
+  `<tmp>/library-cursor-contracts-focused-{regular,canonical}.log`.
+- `<tmp>/library-cursor-contracts-unit.log`: all **10/10** final contract tests
   pass. They cover result/input isolation, error recovery, nullable and opaque
   IDs, whitespace, field types/precision, absent/inherited values, type and
   validator snapshots, reentrant validation, invalid precision keys and output
@@ -11425,7 +11425,7 @@ Evidence before final gates:
   faster for this isolated operation). Before rounds were 1529.783, 1414.433,
   1241.358, 1153.357 and 1090.203 ms; after rounds were 88.415, 86.851, 85.768,
   85.453 and 75.909 ms. Logs:
-  `/tmp/library-cursor-contracts-benchmark-{before,after}.json`.
+  `<tmp>/library-cursor-contracts-benchmark-{before,after}.json`.
   These measurements exclude database work and do not establish query throughput.
 
 Final Node 24.6.0 `npm run verify` exits **0**:
@@ -11439,7 +11439,7 @@ Final Node 24.6.0 `npm run verify` exits **0**:
 | ESLint | Passed | — | — |
 | Documentation build | Passed | — | 4.263 s |
 
-Log: `/tmp/library-cursor-contracts-final-gate.log`. Focused lint also passes;
+Log: `<tmp>/library-cursor-contracts-final-gate.log`. Focused lint also passes;
 its first run requested a `const` declaration in the nested-validation test,
 which was corrected before the final source freeze.
 
@@ -11456,7 +11456,7 @@ Each ordinary skip is the canonical-only cursor fixture cleanup check in
 `pagination-cursor-multifield.test.js`; it runs in the canonical invocations.
 The field-evolution suite deliberately exercises canonical storage regardless
 of invocation, so these totals are not exclusively ordinary-backend cases.
-Log: `/tmp/library-cursor-contracts-final-native.log`. Reproduce the targeted
+Log: `<tmp>/library-cursor-contracts-final-native.log`. Reproduce the targeted
 selection with Node 24 and the native binary environment recorded below:
 
 ```sh
@@ -11468,9 +11468,9 @@ node scripts/test-databases.js all \
 ```
 
 All **221** runtime/test/script/package hashes in
-`/tmp/library-cursor-contracts-final-source.sha256` match after both gates.
+`<tmp>/library-cursor-contracts-final-source.sha256` match after both gates.
 No runtime or test file changed during these gates. The runner removed
-`/tmp/jra-db-s7yDVX`; `git diff --check` passes. The parked jskit-ai patch and
+`<tmp>/jra-db-s7yDVX`; `git diff --check` passes. The parked jskit-ai patch and
 non-root dependency entries retain the hashes recorded in the preceding batch.
 No consumer, seed, positioning or dependency file was changed by this batch.
 
@@ -11543,18 +11543,18 @@ field/projection/plugin/label guides document the resulting contract.
 Reproduction and focused checks:
 
 - The earlier computed-chain probe is
-  `/tmp/library-computed-dependencies-probe.log`; both full and sparse output
+  `<tmp>/library-computed-dependencies-probe.log`; both full and sparse output
   observed undefined intermediate input before the correction.
-- `/tmp/library-virtual-owner-clean-before.log` passes one existing case and
+- `<tmp>/library-virtual-owner-clean-before.log` passes one existing case and
   fails seven ownership assertions before the fix. The initial draft used
   JSON:API input with plain format in three cases; those payloads were corrected
-  before the clean reproduction. `/tmp/library-virtual-selection-before.log`
+  before the clean reproduction. `<tmp>/library-virtual-selection-before.log`
   passes eight cases and fails the unused-virtual-getter regression before its
   selection fix.
 - Final focused suites pass **193/193 ordinary** and **213/213 canonical** on
   Node 24.6.0: dependency conformance, labels, computed fields, getters, setters,
   virtual fields, projections and schema enrichment. Logs:
-  `/tmp/library-field-dependencies-reviewed-focused-{regular,canonical}.log`.
+  `<tmp>/library-field-dependencies-reviewed-focused-{regular,canonical}.log`.
 
 The final Node 24.6.0 `npm run verify` exits **0**:
 
@@ -11567,7 +11567,7 @@ The final Node 24.6.0 `npm run verify` exits **0**:
 | ESLint | Passed | — | — |
 | Documentation build | Passed | — | 3.417 s |
 
-Log: `/tmp/library-field-dependencies-final-gate.log`. This gate includes the
+Log: `<tmp>/library-field-dependencies-final-gate.log`. This gate includes the
 ordinary/canonical integration tests and their actual Express/Fastify coverage;
 Express 4 is additionally selected by the dedicated compatibility command.
 
@@ -11585,8 +11585,8 @@ setters, virtual fields, projections, schema enrichment, field evolution,
 fieldsets, include permissions, reference sorting and post-write read failures.
 The field-evolution suite deliberately exercises canonical storage in both
 invocations; the invocation totals are not claims that every case selects the
-ordinary backend. Log: `/tmp/library-field-dependencies-final-native.log`.
-The runner removed its disposable root `/tmp/jra-db-Iqpala`.
+ordinary backend. Log: `<tmp>/library-field-dependencies-final-native.log`.
+The runner removed its disposable root `<tmp>/jra-db-Iqpala`.
 
 Reproduce with Node 24 selected using `npm run verify`, and run
 `node scripts/test-databases.js all` with the thirteen test paths from the
@@ -11594,7 +11594,7 @@ matrix command. The native binary environment is the same as the previous
 schema-enrichment gate recorded below. No consumer check was run.
 
 The frozen runtime/test/script/package manifest is
-`/tmp/library-field-dependencies-final-source.sha256` (219 files). All hashes
+`<tmp>/library-field-dependencies-final-source.sha256` (219 files). All hashes
 match after both final gates; no runtime or test file changed while they ran.
 `git diff --check` passes. The parked jskit-ai patch retains SHA-256
 `81c454022208ba2c1bc8d2a893a4e3eb9d7d5c8b09d8e86a4bf435ea9b6e2d3e`;
@@ -11624,11 +11624,11 @@ No consumer repository or positioning implementation changed.
 
 Final focused Node 24.6.0 checks pass **125/125 ordinary** and **144/144 canonical**,
 covering schema enrichment, labels, computed fields, getters and setters:
-`/tmp/library-computed-enrichment-final-focused-{regular,canonical}.log`.
+`<tmp>/library-computed-enrichment-final-focused-{regular,canonical}.log`.
 The final `npm run verify` exits **0**: ordinary **3342/3343** (one existing
 skip), canonical **3358/3358**, Express 4 **364/364 ordinary** and
 **366/366 canonical**, lint and documentation. Raw output is
-`/tmp/library-computed-enrichment-final-gate.log`.
+`<tmp>/library-computed-enrichment-final-gate.log`.
 
 The targeted SQLite/PostgreSQL/MySQL matrix exits **0** with **585 passes**,
 no failures, skips or cancellations: **88 ordinary-invocation / 107
@@ -11637,8 +11637,8 @@ and canonical field-evolution suites. The field-evolution suite deliberately
 uses canonical storage in both invocations; the invocation counts are not
 claims that those cases use ordinary storage. Versions remain SQLite 3.49.2,
 PostgreSQL 16.15 and MySQL 8.0.46. The final log is
-`/tmp/library-computed-enrichment-final-native.log`; its disposable root was
-`/tmp/jra-db-R71VUc`.
+`<tmp>/library-computed-enrichment-final-native.log`; its disposable root was
+`<tmp>/jra-db-R71VUc`.
 
 Earlier drafts corrected a test helper that inspected query options after the
 operation had populated them, and a misspelled slot-map variable. The first
@@ -11646,21 +11646,21 @@ negative callback tests needed cleanup when an expected registration rejection
 did not occur; their SQLite child was stopped and the helper now closes even
 unexpectedly successful fixtures. The clean pre-fix callback run exits with
 **4 passes / 8 expected failures** in
-`/tmp/library-computed-callback-clean-before.log`. The first native run picked
+`<tmp>/library-computed-callback-clean-before.log`. The first native run picked
 up these additional cases during its final MySQL invocation and failed those
 same eight cases. It is not final-source verification. Both final gates use
 the corrected tests and validation; the source manifest is
-`/tmp/library-computed-enrichment-final-source.sha256`.
+`<tmp>/library-computed-enrichment-final-source.sha256`.
 
 All 218 recorded source hashes still match. `git diff --check` passes; parked
 migration-patch and non-root dependency-entry hashes remain unchanged. A final
 documentation rebuild after recording these results is logged in
-`/tmp/library-computed-enrichment-final-docs.log`.
+`<tmp>/library-computed-enrichment-final-docs.log`.
 
 The next A5-04 probe shows computed-to-computed dependencies returning
 `'undefined!'` in full and sparse reads on both storage modes, despite the
 dependency's full response value being present. See
-`/tmp/library-computed-dependencies-probe.log` and the metadata inventory.
+`<tmp>/library-computed-dependencies-probe.log` and the metadata inventory.
 Execution order, dependency closure and passing computed results to later
 callbacks require a coordinated fix; this probe does not complete that work.
 
@@ -11675,19 +11675,19 @@ LabelPlugin losing its computed label after an unrelated canonical
 `addKnexFields` call. GET returns the label before addition and omits it after;
 `schemaInfo.computed` no longer contains it. This is now A5-F5 in the
 [metadata inventory](compiled-resources.md), with regression acceptance and raw
-output `/tmp/library-label-recompile-probe.log`. It was subsequently fixed in
+output `<tmp>/library-label-recompile-probe.log`. It was subsequently fixed in
 the computed-enrichment batch above.
 
 A separate registration probe showed getter/setter ordering dependencies on an
 existing field without the corresponding callback failing in the sorter. The
 allowed dependency contract and sparse-selection behavior need a deliberate
-decision under A5-04; `/tmp/library-field-dependency-probe.log` records both
+decision under A5-04; `<tmp>/library-field-dependency-probe.log` records both
 rejections. No production source changed during these probes.
 
 The local parked-migration README was corrected to distinguish the resumed
 library goal from still-paused consumer work. Its patch/manifest and all
 consumer repositories remain unchanged. Documentation is rebuilt in
-`/tmp/library-dependency-probes-docs.log`. No checklist item is completed by
+`<tmp>/library-dependency-probes-docs.log`. No checklist item is completed by
 these findings: **65/214 (30.4%) complete; 149 remain**.
 
 ## 2026-09-09: Schema enrichment, canonical metadata and connector contracts
@@ -11737,26 +11737,26 @@ Draft test corrections are explicit: the first assertions incorrectly expected
 `queryParams.filter` instead of `filters`, and omitted an existing defaulted
 attribute from a full PUT. Corrected tests use the typed error class, repeat
 creation only for canonical storage and follow the actual query/PUT contracts.
-The initial `/tmp/library-schema-enrichment-before-{regular,canonical}.log`
+The initial `<tmp>/library-schema-enrichment-before-{regular,canonical}.log`
 and `baseline` logs therefore are not a clean count of public regressions.
 The metadata initialization probes remain valid independent evidence for F1/F2.
 The corrected alias probe is **12/13 pass** with the Fastify rejection in
-`/tmp/library-schema-enrichment-http-evolution-before.log`. The layout guard
+`<tmp>/library-schema-enrichment-http-evolution-before.log`. The layout guard
 probe is **13/16 pass**, with three missing rejections in
-`/tmp/library-schema-enrichment-layout-before.log`.
+`<tmp>/library-schema-enrichment-layout-before.log`.
 
 Focused checks pass **198/198 regular-mode invocation** and **204/204 canonical**
 before four additional empty-layout/explicit-slot controls. These include the
 registry/descriptor failure suites, field evolution, search behavior, custom IDs,
 labels and storage mappings. Logs are
-`/tmp/library-schema-enrichment-guarded-{regular,canonical}.log`. Final focused
+`<tmp>/library-schema-enrichment-guarded-{regular,canonical}.log`. Final focused
 schema/search/transport checks pass **106/106 regular** and **118/118 canonical**
-(`/tmp/library-schema-enrichment-final-focused-{regular,canonical}.log`).
-Targeted lint passes (`/tmp/library-schema-enrichment-lint.log`).
+(`<tmp>/library-schema-enrichment-final-focused-{regular,canonical}.log`).
+Targeted lint passes (`<tmp>/library-schema-enrichment-lint.log`).
 
 The first full gate passed **3325/3326 regular** (one existing skip), then found
 two canonical assertions expecting the obsolete synthetic numeric ID slot
-(`/tmp/library-schema-enrichment-full-gate.log`: **3332/3334 canonical**).
+(`<tmp>/library-schema-enrichment-full-gate.log`: **3332/3334 canonical**).
 `conformance-search-authorization.test.js` now expects no undeclared ID
 allocation; it retains the exact real-field slot positions, stored values and
 reload checks. This is the only source change after the first gate/matrix.
@@ -11764,33 +11764,33 @@ reload checks. This is the only source change after the first gate/matrix.
 The first native matrix terminates successfully with **290 checks in each
 ordinary-mode invocation and 302 in each canonical-mode invocation**, across
 SQLite/PostgreSQL/MySQL: **1,776 passes**, no failures/cancellations/skips
-(`/tmp/library-schema-enrichment-native.log`). Canonical-specific registry and
+(`<tmp>/library-schema-enrichment-native.log`). Canonical-specific registry and
 field-evolution suites deliberately use canonical storage in both invocations.
 The selected command was:
 
 ```sh
-env PATH=/home/merc/.nvm/versions/node/v24.6.0/bin:$PATH LD_LIBRARY_PATH=/tmp/jra-database-binaries-dHBjur/root/usr/lib/x86_64-linux-gnu JSON_REST_API_POSTGRES_BIN=/tmp/jra-database-binaries-dHBjur/root/usr/lib/postgresql/16/bin JSON_REST_API_MYSQL_BIN=/tmp/jra-database-binaries-dHBjur/root/usr/sbin/mysqld node scripts/test-databases.js all tests/conformance-schema-enrichment.test.js tests/anyapi-field-evolution.test.js tests/anyapi-registry-failures.test.js tests/conformance-ids.test.js tests/conformance-fieldsets.test.js tests/conformance-labels.test.js
+env PATH=<nvm>/versions/node/v24.6.0/bin:$PATH LD_LIBRARY_PATH=<tmp>/jra-database-binaries-dHBjur/root/usr/lib/x86_64-linux-gnu JSON_REST_API_POSTGRES_BIN=<tmp>/jra-database-binaries-dHBjur/root/usr/lib/postgresql/16/bin JSON_REST_API_MYSQL_BIN=<tmp>/jra-database-binaries-dHBjur/root/usr/sbin/mysqld node scripts/test-databases.js all tests/conformance-schema-enrichment.test.js tests/anyapi-field-evolution.test.js tests/anyapi-registry-failures.test.js tests/conformance-ids.test.js tests/conformance-fieldsets.test.js tests/conformance-labels.test.js
 ```
 
 The final Node 24.6.0 `npm run verify` terminates successfully:
 **3325/3326 regular** (one existing skip), **3334/3334 canonical**,
 **364/364 Express 4 regular**, **366/366 Express 4 canonical**, lint and docs
-(`/tmp/library-schema-enrichment-final-gate.log`).
+(`<tmp>/library-schema-enrichment-final-gate.log`).
 
 The updated search-authorization suite also terminates successfully on all
 six SQL/storage combinations: **95 each, 570 total**, with no failures,
-cancellations or skips (`/tmp/library-schema-enrichment-search-native.log`).
+cancellations or skips (`<tmp>/library-schema-enrichment-search-native.log`).
 It uses the native command above with only
 `tests/conformance-search-authorization.test.js` as its test-file argument.
 Together the targeted native matrices pass **2,346 checks**. Production source
 is unchanged between the matrices. The runner removes both owned directories,
-`/tmp/jra-db-vAzftM` and `/tmp/jra-db-t6yoGI`.
+`<tmp>/jra-db-vAzftM` and `<tmp>/jra-db-t6yoGI`.
 
 All **226 source hashes** in
-`/tmp/library-schema-enrichment-tested-source.sha256` match after the jobs end.
+`<tmp>/library-schema-enrichment-tested-source.sha256` match after the jobs end.
 The parked jskit-ai patch and non-root dependency entries remain unchanged.
 Final evidence prose is rebuilt separately in
-`/tmp/library-schema-enrichment-final-docs.log`.
+`<tmp>/library-schema-enrichment-final-docs.log`.
 
 This completes **A5-05**: request and connector schemas share authored validation
 contracts, including after supported field additions; authorization/existence
@@ -11823,16 +11823,16 @@ reproduction; they are not reported as verified public failures.
 The shared `createSearchSchemaMergeApi` fixture now accepts pre-registration
 hooks. Node 24.6.0 `tests/searchschema-merge.test.js` passes **5/5 in each storage
 mode**, and lint of the fixture passes. Logs are
-`/tmp/library-schema-inventory-fixture-{regular,canonical}.log` and
-`/tmp/library-schema-inventory-lint.log`. The inventory documentation build
-passes (`/tmp/library-schema-inventory-docs.log`).
+`<tmp>/library-schema-inventory-fixture-{regular,canonical}.log` and
+`<tmp>/library-schema-inventory-lint.log`. The inventory documentation build
+passes (`<tmp>/library-schema-inventory-docs.log`).
 
 Comparison with all 225 entries in the previous full-gate source snapshot shows
 only the fixture changed; production source is unchanged. The parked migration
 patch and non-root dependency entries retain their recorded hashes. The full
 and native results below remain the latest production validation; they were not
 rerun for this inventory. Final evidence prose is rebuilt separately in
-`/tmp/library-schema-inventory-final-docs.log`.
+`<tmp>/library-schema-inventory-final-docs.log`.
 
 **64/214 (29.9%) are complete; 150 remain.** A5-02–A5-12 remain open. Consumer
 repositories, seeds and positioning remain paused; no Node 22/26 or consumer
@@ -11883,11 +11883,11 @@ excludes it. Canonical reverse-metadata tests alter actual stored configuration
 JSON and invalidate the affected descriptor; modifying a returned clone cannot
 inject a failure. Tests verify the stored mutation and restore it for recovery.
 
-The initial logs `/tmp/library-relationship-metadata-before-regular.log` and
-`/tmp/library-relationship-metadata-before-canonical.log` each record 3/24
+The initial logs `<tmp>/library-relationship-metadata-before-regular.log` and
+`<tmp>/library-relationship-metadata-before-canonical.log` each record 3/24
 passes, but include those draft issues; they are not a clean 21-defect count.
 Sixteen read/HTTP cases reproduce missing rejections. The schema-trace logs
-`/tmp/library-relationship-schema-before-{regular,canonical}.log` reproduce
+`<tmp>/library-relationship-schema-before-{regular,canonical}.log` reproduce
 swallowed relationship-read errors; the initial canonical reverse tests in
 those logs still modified descriptor clones and do not prove injection.
 Final verification below uses the corrected tests.
@@ -11895,30 +11895,30 @@ Final verification below uses the corrected tests.
 After targeted lint, focused Node 24.6.0 checks pass **283/283 per mode**:
 
 ```sh
-env PATH=/home/merc/.nvm/versions/node/v24.6.0/bin:$PATH node --test tests/conformance-relationship-metadata.test.js tests/include-error-handling.test.js tests/include-traversal.test.js tests/storage-mapping.test.js tests/conformance-ids.test.js tests/conformance-fieldsets.test.js
-env PATH=/home/merc/.nvm/versions/node/v24.6.0/bin:$PATH JSON_REST_API_STORAGE=anyapi node --test tests/conformance-relationship-metadata.test.js tests/include-error-handling.test.js tests/include-traversal.test.js tests/storage-mapping.test.js tests/conformance-ids.test.js tests/conformance-fieldsets.test.js
+env PATH=<nvm>/versions/node/v24.6.0/bin:$PATH node --test tests/conformance-relationship-metadata.test.js tests/include-error-handling.test.js tests/include-traversal.test.js tests/storage-mapping.test.js tests/conformance-ids.test.js tests/conformance-fieldsets.test.js
+env PATH=<nvm>/versions/node/v24.6.0/bin:$PATH JSON_REST_API_STORAGE=anyapi node --test tests/conformance-relationship-metadata.test.js tests/include-error-handling.test.js tests/include-traversal.test.js tests/storage-mapping.test.js tests/conformance-ids.test.js tests/conformance-fieldsets.test.js
 ```
 
-Logs are `/tmp/library-relationship-metadata-final-focused-regular.log` and
-`/tmp/library-relationship-metadata-final-focused-canonical.log`; lint is
-`/tmp/library-relationship-metadata-lint.log`.
+Logs are `<tmp>/library-relationship-metadata-final-focused-regular.log` and
+`<tmp>/library-relationship-metadata-final-focused-canonical.log`; lint is
+`<tmp>/library-relationship-metadata-lint.log`.
 
 `npm run verify` terminates successfully on Node 24.6.0: **3317/3318 regular
 SQLite** (one existing skip), **3314/3314 canonical SQLite**, **363/363 Express 4
 per mode**, lint and docs
-(`/tmp/library-relationship-metadata-full-gate.log`). The native command is:
+(`<tmp>/library-relationship-metadata-full-gate.log`). The native command is:
 
 ```sh
-env PATH=/home/merc/.nvm/versions/node/v24.6.0/bin:$PATH LD_LIBRARY_PATH=/tmp/jra-database-binaries-dHBjur/root/usr/lib/x86_64-linux-gnu JSON_REST_API_POSTGRES_BIN=/tmp/jra-database-binaries-dHBjur/root/usr/lib/postgresql/16/bin JSON_REST_API_MYSQL_BIN=/tmp/jra-database-binaries-dHBjur/root/usr/sbin/mysqld node scripts/test-databases.js all tests/conformance-relationship-metadata.test.js tests/conformance-fieldsets.test.js tests/conformance-ids.test.js tests/conformance-include-failures.test.js tests/conformance-relationship-writes.test.js
+env PATH=<nvm>/versions/node/v24.6.0/bin:$PATH LD_LIBRARY_PATH=<tmp>/jra-database-binaries-dHBjur/root/usr/lib/x86_64-linux-gnu JSON_REST_API_POSTGRES_BIN=<tmp>/jra-database-binaries-dHBjur/root/usr/lib/postgresql/16/bin JSON_REST_API_MYSQL_BIN=<tmp>/jra-database-binaries-dHBjur/root/usr/sbin/mysqld node scripts/test-databases.js all tests/conformance-relationship-metadata.test.js tests/conformance-fieldsets.test.js tests/conformance-ids.test.js tests/conformance-include-failures.test.js tests/conformance-relationship-writes.test.js
 ```
 
 It terminates successfully with **346 per SQL/storage combination, 2,076 total**,
-no failures/cancellations/skips (`/tmp/library-relationship-metadata-native.log`).
-The runner removes `/tmp/jra-db-qKnNQP`. All **225 hashes** in
-`/tmp/library-relationship-metadata-tested-source.sha256` match after both jobs
+no failures/cancellations/skips (`<tmp>/library-relationship-metadata-native.log`).
+The runner removes `<tmp>/jra-db-qKnNQP`. All **225 hashes** in
+`<tmp>/library-relationship-metadata-tested-source.sha256` match after both jobs
 end. The parked jskit-ai patch and non-root lockfile dependency entries are
 unchanged. Final evidence/migration docs are rebuilt in
-`/tmp/library-relationship-metadata-final-docs.log`.
+`<tmp>/library-relationship-metadata-final-docs.log`.
 
 This completes **B4-03**. Arbitrary hook dispatch, wider transaction/cleanup
 semantics, consumer migration and all final-review items remain open.
@@ -11939,7 +11939,7 @@ and cause as canonical storage already does.
 
 The new shared suite `tests/conformance-field-callback-failures.test.js`
 initially passed **76/220**, failing **144**
-(`/tmp/library-field-callbacks-before.log`). Earlier test drafts were corrected
+(`<tmp>/library-field-callbacks-before.log`). Earlier test drafts were corrected
 before that baseline: database snapshots must run before borrowing the sole
 SQLite connection, and PUT replacements must include populated belongsTo and
 polymorphic relationships. The stalled draft's owned processes were stopped;
@@ -11964,32 +11964,32 @@ JSON getter returning an empty object, still work.
 After targeted lint, focused verification passes **270/270 per mode**:
 
 ```sh
-env PATH=/home/merc/.nvm/versions/node/v24.6.0/bin:$PATH node --test tests/conformance-field-callback-failures.test.js tests/field-getters.test.js tests/field-setters.test.js tests/computed-fields.test.js
-env PATH=/home/merc/.nvm/versions/node/v24.6.0/bin:$PATH JSON_REST_API_STORAGE=anyapi node --test tests/conformance-field-callback-failures.test.js tests/field-getters.test.js tests/field-setters.test.js tests/computed-fields.test.js
+env PATH=<nvm>/versions/node/v24.6.0/bin:$PATH node --test tests/conformance-field-callback-failures.test.js tests/field-getters.test.js tests/field-setters.test.js tests/computed-fields.test.js
+env PATH=<nvm>/versions/node/v24.6.0/bin:$PATH JSON_REST_API_STORAGE=anyapi node --test tests/conformance-field-callback-failures.test.js tests/field-getters.test.js tests/field-setters.test.js tests/computed-fields.test.js
 ```
 
-Logs are `/tmp/library-field-callbacks-focused-regular.log` and
-`/tmp/library-field-callbacks-focused-canonical.log`; targeted lint is
-`/tmp/library-field-callbacks-lint.log`.
+Logs are `<tmp>/library-field-callbacks-focused-regular.log` and
+`<tmp>/library-field-callbacks-focused-canonical.log`; targeted lint is
+`<tmp>/library-field-callbacks-lint.log`.
 
 `npm run verify` on **Node 24.6.0** terminates successfully with **3273/3274
 regular SQLite** (one existing skip), **3270/3270 canonical SQLite**, **361/361
 Express 4 per mode**, lint and docs
-(`/tmp/library-field-callbacks-full-gate.log`). Native verification uses:
+(`<tmp>/library-field-callbacks-full-gate.log`). Native verification uses:
 
 ```sh
-env PATH=/home/merc/.nvm/versions/node/v24.6.0/bin:$PATH LD_LIBRARY_PATH=/tmp/jra-database-binaries-dHBjur/root/usr/lib/x86_64-linux-gnu JSON_REST_API_POSTGRES_BIN=/tmp/jra-database-binaries-dHBjur/root/usr/lib/postgresql/16/bin JSON_REST_API_MYSQL_BIN=/tmp/jra-database-binaries-dHBjur/root/usr/sbin/mysqld node scripts/test-databases.js all tests/conformance-field-callback-failures.test.js tests/conformance-include-failures.test.js tests/conformance-relationship-writes.test.js tests/conformance-write-failures.test.js
+env PATH=<nvm>/versions/node/v24.6.0/bin:$PATH LD_LIBRARY_PATH=<tmp>/jra-database-binaries-dHBjur/root/usr/lib/x86_64-linux-gnu JSON_REST_API_POSTGRES_BIN=<tmp>/jra-database-binaries-dHBjur/root/usr/lib/postgresql/16/bin JSON_REST_API_MYSQL_BIN=<tmp>/jra-database-binaries-dHBjur/root/usr/sbin/mysqld node scripts/test-databases.js all tests/conformance-field-callback-failures.test.js tests/conformance-include-failures.test.js tests/conformance-relationship-writes.test.js tests/conformance-write-failures.test.js
 ```
 
 It terminates successfully with **418 checks per SQL/storage combination,
 2,508 total**, no failures/cancellations/skips
-(`/tmp/library-field-callbacks-native.log`). Databases are SQLite 3.49.2,
-PostgreSQL 16.15 and MySQL 8.0.46. The runner removed `/tmp/jra-db-eiQrOT`.
+(`<tmp>/library-field-callbacks-native.log`). Databases are SQLite 3.49.2,
+PostgreSQL 16.15 and MySQL 8.0.46. The runner removed `<tmp>/jra-db-eiQrOT`.
 All **224 source hashes** in
-`/tmp/library-field-callbacks-tested-source.sha256` match after both jobs end.
+`<tmp>/library-field-callbacks-tested-source.sha256` match after both jobs end.
 The parked jskit-ai patch hash and non-root lockfile dependency entries remain
 unchanged. Final documentation rebuild is recorded separately in
-`/tmp/library-field-callbacks-final-docs.log`.
+`<tmp>/library-field-callbacks-final-docs.log`.
 
 The [B4 inventory](write-lifecycle.md#b4-callbackinclude-policy-inventory)
 records remaining metadata guards and the installed hook dispatcher defect.
@@ -12001,7 +12001,7 @@ remain paused. No Node 22/26 or consumer verification was run.
 ## 2026-09-09: Descriptor failures and post-write record refresh
 
 The canonical descriptor regression suite initially passed **1/40**, failing
-**39** (`/tmp/library-descriptor-failures-before.log`). A first in-memory fixture
+**39** (`<tmp>/library-descriptor-failures-before.log`). A first in-memory fixture
 attempt was stopped because bypassing the descriptor cache during a transaction
 needed another connection; the recorded baseline uses the existing isolated
 SQLite file/WAL fixture. No runtime connection policy was changed for that
@@ -12016,9 +12016,9 @@ null; a required missing relationship descriptor rejects. Recovery after a
 real metadata removal/restoration is tested.
 
 The first combined run after those changes passed **177/189**, with 12 failing
-write cases (`/tmp/library-descriptor-failures-focused.log`). A diagnostic trace
+write cases (`<tmp>/library-descriptor-failures-focused.log`). A diagnostic trace
 proved the failure was injected but swallowed by `handleRecordReturnAfterWrite`
-(`/tmp/library-descriptor-failures-write-probe.log`). Its generic post-write
+(`<tmp>/library-descriptor-failures-write-probe.log`). Its generic post-write
 minimal-record refresh error was logged and ignored. That shared catch now
 wraps the failure with its cause, resource and `postWriteRead` phase and rejects
 before finish/owned commit; it no longer continues with stale state.
@@ -12042,18 +12042,18 @@ Final new coverage consists of:
   before recording the passing shared results.
 
 Final focused verification passes **162/162**
-(`/tmp/library-descriptor-refresh-final-focused.log`). The shared refresh suite
+(`<tmp>/library-descriptor-refresh-final-focused.log`). The shared refresh suite
 also passes **48/48** independently in each storage mode
-(`/tmp/library-post-write-read-failures-regular.log` and
-`/tmp/library-post-write-read-failures-canonical.log`). Lint passes before the
-full matrix (`/tmp/library-descriptor-refresh-lint.log`).
+(`<tmp>/library-post-write-read-failures-regular.log` and
+`<tmp>/library-post-write-read-failures-canonical.log`). Lint passes before the
+full matrix (`<tmp>/library-descriptor-refresh-lint.log`).
 
 On **Node 24.6.0**, `npm run verify` completes successfully:
 **3053/3054 regular SQLite** (one existing skip), **3050/3050 canonical SQLite**,
 **349/349 Express 4 per mode**, lint and docs
-(`/tmp/library-descriptor-refresh-full-gate.log`). The native matrix passes
+(`<tmp>/library-descriptor-refresh-full-gate.log`). The native matrix passes
 **672 per SQL/storage combination, 4,032 total**, with no failures, cancellations
-or skips (`/tmp/library-descriptor-refresh-native.log`). Its selected files were
+or skips (`<tmp>/library-descriptor-refresh-native.log`). Its selected files were
 `anyapi-descriptor-failures`, `conformance-post-write-read-failures`,
 `anyapi-registry-failures`, `conformance-include-failures`,
 `conformance-lifecycle` and `conformance-relationship-writes`, all in `tests/`
@@ -12061,9 +12061,9 @@ with `.test.js` suffixes. Registry/descriptor-specific suites always use
 canonical storage; their regular invocation is repeated canonical coverage.
 
 The 223 source hashes in
-`/tmp/library-descriptor-refresh-tested-source.sha256` match after both jobs
-terminated. The native runner removed `/tmp/jra-db-UAlpsL`. Final evidence and
-migration docs are rebuilt in `/tmp/library-descriptor-refresh-final-docs.log`.
+`<tmp>/library-descriptor-refresh-tested-source.sha256` match after both jobs
+terminated. The native runner removed `<tmp>/jra-db-UAlpsL`. Final evidence and
+migration docs are rebuilt in `<tmp>/library-descriptor-refresh-final-docs.log`.
 No Node 22/26 or consumer verification was run.
 
 The [boundary inventory](write-lifecycle.md#remaining-error-boundaries) retains
@@ -12077,7 +12077,7 @@ the parked jskit-ai patch is unchanged.
 ## 2026-09-09: Registry rollback failures and descriptor cache isolation
 
 The initial real-metadata registry matrix passed **21/48** and failed **27**
-(`/tmp/library-registry-failures-before.log`). Both new/existing registration
+(`<tmp>/library-registry-failures-before.log`). Both new/existing registration
 and field allocation could replace the original error when rollback rejected.
 Completed transactions were rolled back again; when the commit call rejected
 after actual commit, existing cached descriptors could remain stale.
@@ -12093,7 +12093,7 @@ descriptors into the global cache.
 An additional real-registry probe reproduced a collision between
 `["field_evolution::extra", "items"]` and
 `["field_evolution", "extra::items"]`: a cached read returned the other tenant's
-descriptor (`/tmp/library-registry-cache-key-before.log`, **0/1**). The existing
+descriptor (`<tmp>/library-registry-cache-key-before.log`, **0/1**). The existing
 key helper now encodes the pair unambiguously. Its regression verifies isolated
 reads, updates and invalidation. This changes only an in-memory cache key and
 requires no stored-data migration.
@@ -12112,33 +12112,33 @@ All verification used **Node 24.6.0**:
 - Full test stages passed **2940/2941 regular SQLite** (one existing skip),
   **2937/2937 canonical SQLite**, and **337/337 Express 4 per mode**. The
   `npm run verify` command then stopped at six formatting lint errors in the
-  new test file (`/tmp/library-registry-failures-full-gate.log`).
+  new test file (`<tmp>/library-registry-failures-full-gate.log`).
 - The native matrix passed **1,384 checks**: 230 in each SQLite run and 231
   in each PostgreSQL/MySQL run, with no failures, cancellations or skips
-  (`/tmp/library-registry-failures-native.log`). The selected files were
+  (`<tmp>/library-registry-failures-native.log`). The selected files were
   `anyapi-registry-failures`, `anyapi-field-evolution`,
   `anyapi-temporal-migration`, `conformance-transactions`,
   `conformance-write-failures`, `conformance-file-failures` and
   `conformance-bulk-failures`, all under `tests/` with `.test.js` suffixes.
 - After the jobs terminated, only whitespace in the new test file changed to
   satisfy lint. Final lint passes
-  (`/tmp/library-registry-failures-final-lint.log`), and the focused registry,
+  (`<tmp>/library-registry-failures-final-lint.log`), and the focused registry,
   field-evolution, error-context, write-cleanup and runner checks pass
-  **98/98** (`/tmp/library-registry-failures-final-focused.log`). Runtime code
+  **98/98** (`<tmp>/library-registry-failures-final-focused.log`). Runtime code
   did not change after the full/native tests, so those matrices were not
   repeated for formatting. The 221 source hashes are recorded before/after in
-  `/tmp/library-registry-failures-tested-source.sha256` and
-  `/tmp/library-registry-failures-final-source.sha256`.
+  `<tmp>/library-registry-failures-tested-source.sha256` and
+  `<tmp>/library-registry-failures-final-source.sha256`.
 
-The native runner removed its owned directory `/tmp/jra-db-7hwGi7`. Final
+The native runner removed its owned directory `<tmp>/jra-db-7hwGi7`. Final
 documentation is rebuilt separately in
-`/tmp/library-registry-failures-final-docs.log`; the migration guide explains
+`<tmp>/library-registry-failures-final-docs.log`; the migration guide explains
 diagnostics, cache invalidation, borrowed ownership and uncertain outcomes.
 
 Review of descriptor consumers found four broader catches in the canonical
 plugin. A one-shot target-descriptor failure during public GET resolves
 successfully and can omit relationship linkage; a polymorphic GET also
-swallowed the error (`/tmp/library-registry-include-read-probe.log`). These
+swallowed the error (`<tmp>/library-registry-include-read-probe.log`). These
 read/inverse-link catches remain unfixed and are the next A7/B4 boundary.
 The registry tests replace the logger method with an awaitable implementation;
 they do not fix the installed hook dispatcher's failure to forward arbitrary
@@ -12153,7 +12153,7 @@ unchanged; the parked migration patch retains its recorded checksum.
 The query-copy probe now has **24 shared cases** covering collection/related
 reads, both representations, borrowed/no transactions, recovery and successful/
 throwing/rejecting error logging. The baseline passed **16/24** with eight
-failures plus unhandled logging rejections (`/tmp/library-query-copy-before.log`).
+failures plus unhandled logging rejections (`<tmp>/library-query-copy-before.log`).
 The query method now propagates its existing copy error directly; its redundant
 catch/log was removed.
 
@@ -12162,7 +12162,7 @@ warning failures stopping later cleanup, lost failed-deletion entries and
 unexpected storage errors mislabeled as validation errors without their causes.
 Context reuse could also delete files belonging to an earlier committed write.
 The corrected initial file matrix passed **2/26** before the changes
-(`/tmp/library-file-cleanup-before.log`). Tests create, copy, inspect and remove
+(`<tmp>/library-file-cleanup-before.log`). Tests create, copy, inspect and remove
 actual files in suite-owned temporary directories.
 
 File cleanup now retains `{ phase, field, error }` diagnostics, continues with
@@ -12179,13 +12179,13 @@ failure retains 422.
 
 An intermediate full gate and native matrix passed: **2881/2882 regular**
 (one existing skip), **2878/2878 canonical**, **337/337 Express 4 per mode**,
-lint/docs and **3,084 native checks** (`/tmp/library-query-file-failures-full-gate.log`,
-`/tmp/library-query-file-failures-native.log`). A subsequent independent probe
+lint/docs and **3,084 native checks** (`<tmp>/library-query-file-failures-full-gate.log`,
+`<tmp>/library-query-file-failures-native.log`). A subsequent independent probe
 found that a commit wrapper rejecting after database completion could run
 rollback hooks and delete the committed upload while retaining its database row
-(`/tmp/library-completed-write-cleanup-probe.log`). All ten added resource,
+(`<tmp>/library-completed-write-cleanup-probe.log`). All ten added resource,
 relationship and file regressions failed before the completion guard
-(`/tmp/library-completed-write-cleanup-before.log`).
+(`<tmp>/library-completed-write-cleanup-before.log`).
 
 The shared rollback helper now checks driver completion before rollback. Bulk's
 existing completion guard moved into the same helper. Completed transactions
@@ -12193,24 +12193,24 @@ do not run rollback hooks. Completion alone does not identify every committed,
 rolled-back or uncertain outcome; no outcome API is claimed. Final coverage has
 **56 shared resource/relationship failure cases**, **40 shared file/HTTP cases**
 and 24 query-copy cases. The focused combined run passes **165/165**
-(`/tmp/library-query-file-failures-completed-focused.log`).
+(`<tmp>/library-query-file-failures-completed-focused.log`).
 
 Final **Node 24.6.0** `npm run verify` passes **2891/2892 regular SQLite**
 (one existing skip), **2888/2888 canonical SQLite**, **337/337 Express 4 per
-mode**, lint and docs (`/tmp/library-query-file-failures-completed-full-gate.log`).
+mode**, lint and docs (`<tmp>/library-query-file-failures-completed-full-gate.log`).
 The native command `node scripts/test-databases.js all` with
 `tests/conformance-query-failures.test.js`, `tests/conformance-file-failures.test.js`,
 `tests/conformance-write-failures.test.js`, `tests/conformance-bulk-failures.test.js`,
 `tests/conformance-transaction-context.test.js` and `tests/conformance-lifecycle.test.js`
 passes **524 per SQL/storage combination: 3,144 total**, zero failures,
-cancellations or skips (`/tmp/library-query-file-failures-completed-native.log`).
+cancellations or skips (`<tmp>/library-query-file-failures-completed-native.log`).
 The 220 selected source hashes in
-`/tmp/library-query-file-failures-completed-source.sha256` match after both jobs
+`<tmp>/library-query-file-failures-completed-source.sha256` match after both jobs
 completed. Only Node 24 was tested; no remote CI or consumer run is claimed.
 
 The review found two remaining direct rollback catches in AnyAPI's registry.
 A separate real-registry allocation probe confirms that rejected rollback
-replaces the existing-field error (`/tmp/library-registry-rollback-probe.log`).
+replaces the existing-field error (`<tmp>/library-registry-rollback-probe.log`).
 That remains unfixed, as does the reproduced hook-dispatcher null rejection.
 The [boundary inventory](write-lifecycle.md#remaining-error-boundaries) retains
 managed/borrowed/atomic-bulk side effects, previous-file replacement/deletion,
@@ -12219,7 +12219,7 @@ getter/computed behavior and outcome metadata as unfinished work.
 The migration/file guides document these changes. **A7-05/A7-06/A7-09 remain
 open; 58/214 (27.1%) are complete and 156 remain.** Positioning and consumer work
 remain paused. Final evidence docs are rebuilt in
-`/tmp/library-query-file-failures-final-docs.log`; the parked migration patch is
+`<tmp>/library-query-file-failures-final-docs.log`; the parked migration patch is
 unchanged.
 
 ## 2026-09-09: Include/projection causes and redundant error logging
@@ -12230,14 +12230,14 @@ many-to-many, polymorphic and reverse-polymorphic includes through GET/query
 and full PATCH responses in both representations. An initial test supplied
 array fieldsets, which the API rejects; this was corrected to the documented
 comma-separated string before recording the regression baseline. The corrected
-run passed **38/106** and failed **68** (`/tmp/library-include-errors-before.log`):
+run passed **38/106** and failed **68** (`<tmp>/library-include-errors-before.log`):
 null/undefined projection rejections lost their causes, and generic wrapper
 messages mishandled non-Error values.
 
 A separate 54-case lower-level include matrix injects database-boundary
 failures and successful, throwing or rejecting error loggers. The baseline
 passed **30/54** with **24 assertion failures**, plus unhandled logging promise
-rejections (`/tmp/library-include-logging-before.log`). These cases deliberately
+rejections (`<tmp>/library-include-logging-before.log`). These cases deliberately
 test the loader boundary with a failing database function; they are not claimed
 as real database queries. The public fixture cases use the actual SQL drivers.
 
@@ -12254,7 +12254,7 @@ no new error framework, compatibility mode or logger abstraction was added.
 Four additional nested cases allow the primary projection to succeed before
 the same field fails deeper in the include graph. Final focused coverage passes
 **164/164**: ten wrapper cases, 54 helper/logging cases and **100 shared public
-cases** (`/tmp/library-include-errors-final-focused.log`). Public cases verify
+cases** (`<tmp>/library-include-errors-final-focused.log`). Public cases verify
 typed identity, original causes, successful recovery reads, nested paths and
 pre-commit write rejection. Owned PATCH changes roll back; borrowed PATCH
 changes remain visible within the owner's transaction until its explicit
@@ -12262,23 +12262,23 @@ rollback. The fixture's optional projection callback reuses existing resources.
 
 Final **Node 24.6.0** `npm run verify` passes **2819/2820 regular SQLite**
 (one existing skip), **2816/2816 canonical SQLite**, **337/337 Express 4 per
-mode**, lint and docs (`/tmp/library-include-errors-full-gate.log`). The native
+mode**, lint and docs (`<tmp>/library-include-errors-full-gate.log`). The native
 command `node scripts/test-databases.js all` with
 `tests/conformance-include-failures.test.js`, `tests/conformance-include-permissions.test.js`,
 `tests/conformance-fieldsets.test.js`, `tests/conformance-queries.test.js` and
 `tests/conformance-write-failures.test.js` passes **2,556 checks**: 427 regular
 and 425 canonical on each of SQLite, PostgreSQL and MySQL, no failures,
-cancellations or skips (`/tmp/library-include-errors-native.log`). The existing
+cancellations or skips (`<tmp>/library-include-errors-native.log`). The existing
 query suite has two additional regular-storage cases. All 218 selected source
-hashes in `/tmp/library-include-errors-tested-source.sha256` match after both
+hashes in `<tmp>/library-include-errors-tested-source.sha256` match after both
 jobs completed. Only Node 24 was tested; no remote CI or consumer run is claimed.
 
 Two independent public-path probes establish the next work without modifying
 the tested runtime. A query helper delegates to real storage, then supplies an
 uncopyable attribute: the ordinary `DataCloneError` is replaced if its error
-logger throws (`/tmp/library-query-clone-logging-probe.log`). A GET hook throwing
+logger throws (`<tmp>/library-query-clone-logging-probe.log`). A GET hook throwing
 null produces a property-access `TypeError` without cause in installed
-`hooked-api` 1.0.24 (`/tmp/library-hook-null-probe.log`). Both remain unfixed.
+`hooked-api` 1.0.24 (`<tmp>/library-hook-null-probe.log`). Both remain unfixed.
 The [failure-boundary review](write-lifecycle.md#remaining-error-boundaries)
 records those results separately from source-only file-cleanup candidates and
 the selected B4 getter/computed work.
@@ -12286,7 +12286,7 @@ the selected B4 getter/computed work.
 The projection and migration guides document causes and operation failure
 behavior. **A7-05/A7-06 remain open; the checklist stays 58/214 (27.1%), with
 156 remaining.** Positioning and consumer work stay paused. Final evidence docs
-are rebuilt in `/tmp/library-include-errors-final-docs.log`; the parked migration
+are rebuilt in `<tmp>/library-include-errors-final-docs.log`; the parked migration
 patch remains unchanged.
 
 ## 2026-09-09: Atomic bulk rollback preserves the original error
@@ -12297,7 +12297,7 @@ rolled back unfinished transactions. If rollback rejected, POST/PATCH/DELETE
 each attempted it twice and returned the cleanup error instead of the original
 child error. Failed cleanup also replaced commit errors and PATCH's malformed
 operation error. The 20 new shared cases all failed before the fix, including
-new context-diagnostic assertions (`/tmp/library-bulk-cleanup-before.log`). An
+new context-diagnostic assertions (`<tmp>/library-bulk-cleanup-before.log`). An
 initial test read validation fields from the wrong property; it was corrected
 to `error.details.fields` before that recorded baseline.
 
@@ -12320,25 +12320,25 @@ rollback rejects, the test explicitly cleans up the still-active transaction;
 it does not claim that the library's rejected rollback restored the data.
 
 The bulk cases and prior resource/relationship/helper regressions pass **86/86**
-on SQLite (`/tmp/library-bulk-cleanup-fixed.log`). Final Node 24.6.0
+on SQLite (`<tmp>/library-bulk-cleanup-fixed.log`). Final Node 24.6.0
 `npm run verify` passes **2655/2656 regular SQLite** (one existing skip),
 **2652/2652 canonical SQLite**, **337/337 Express 4 per mode**, lint and docs
-(`/tmp/library-bulk-cleanup-full-gate.log`).
+(`<tmp>/library-bulk-cleanup-full-gate.log`).
 
 The native command `node scripts/test-databases.js all` with
 `tests/conformance-bulk-failures.test.js`, `tests/conformance-bulk-authorization.test.js`,
 `tests/conformance-write-failures.test.js`, `tests/conformance-lifecycle.test.js`
 and `tests/conformance-transaction-context.test.js` passes **508 in each of six
 SQL/storage combinations: 3,048 total**, with no failures, cancellations or
-skips (`/tmp/library-bulk-cleanup-native.log`). The 215 selected runtime/test/
-script/package/CI source hashes in `/tmp/library-bulk-cleanup-tested-source.sha256`
+skips (`<tmp>/library-bulk-cleanup-native.log`). The 215 selected runtime/test/
+script/package/CI source hashes in `<tmp>/library-bulk-cleanup-tested-source.sha256`
 match after both jobs completed. Only Node 24 was tested; no remote CI or
 consumer run is claimed.
 
 A separate direct probe of the existing `wrapUnexpectedError` found that null
 and undefined throws become new property-access errors, losing their original
 causes; a thrown string produces an unhelpful `undefined` message
-(`/tmp/library-error-context-probe.log`). This remains unfixed. The
+(`<tmp>/library-error-context-probe.log`). This remains unfixed. The
 [failure-boundary review](write-lifecycle.md#remaining-error-boundaries)
 distinguishes that reproduced defect from source-level candidates in includes,
 query logging, file cleanup and the installed hook dispatcher. Getter/computed
@@ -12347,7 +12347,7 @@ fallback behavior remains the separately selected B4 work.
 **A7-05/A7-06 remain open; 58/214 (27.1%) are complete and 156 remain.**
 The migration and bulk guides document the scoped diagnostic change. Positioning
 and consumer work remain paused. The parked migration patch is unchanged.
-Final evidence docs are rebuilt in `/tmp/library-bulk-cleanup-final-docs.log`.
+Final evidence docs are rebuilt in `<tmp>/library-bulk-cleanup-final-docs.log`.
 
 ## 2026-09-09: Node 24 test policy and original write errors
 
@@ -12359,14 +12359,14 @@ PostgreSQL, MySQL and Redis jobs and both storage modes. Runtime/setup guides
 and the API migration guide reflect this policy. Earlier Node 22/26 results
 below remain historical evidence; neither runtime was tested in this batch.
 The root installation was rebuilt with Node 24 using `npm ci`
-(`/tmp/library-node24-policy-install.log`). All non-root locked dependency
+(`<tmp>/library-node24-policy-install.log`). All non-root locked dependency
 entries retain their recorded SHA-256; actionlint passes the revised workflow.
 
 The shared write error handler previously allowed rollback, rollback-hook and
 logging failures to replace the original rejection. It also discarded an async
 logger's return value, allowing rejected logging promises to escape. All 18 new
-helper regressions failed before the fix (`/tmp/library-write-error-before.log`)
-and now pass (`/tmp/library-write-error-unit.log`).
+helper regressions failed before the fix (`<tmp>/library-write-error-before.log`)
+and now pass (`<tmp>/library-write-error-unit.log`).
 
 The existing handler retains the original rejection and records secondary
 failures in `context.cleanupErrors`, an ordered array of `{ phase, error }`
@@ -12386,7 +12386,7 @@ frozen errors, non-Error rejections and rejected async logging. Those helper
 results do not establish non-Error preservation through every outer extension.
 
 Final **Node 24.6.0** `npm run verify` completed successfully
-(`/tmp/library-node24-write-cleanup-full-gate.log`):
+(`<tmp>/library-node24-write-cleanup-full-gate.log`):
 
 | Job | Result |
 | --- | --- |
@@ -12400,17 +12400,17 @@ The native command `node scripts/test-databases.js all` with
 `tests/conformance-transaction-context.test.js` and
 `tests/conformance-relationship-writes.test.js` passes **474 in each of six
 SQLite/PostgreSQL/MySQL and regular/canonical combinations: 2,844 total**,
-zero failures, cancellations or skips (`/tmp/library-write-cleanup-native.log`).
+zero failures, cancellations or skips (`<tmp>/library-write-cleanup-native.log`).
 The 214 selected source hashes in
-`/tmp/library-write-cleanup-tested-source.sha256` still match after verification;
-the runner directory `/tmp/jra-db-Fl8j6o` was removed. No remote CI run is claimed.
+`<tmp>/library-write-cleanup-tested-source.sha256` still match after verification;
+the runner directory `<tmp>/jra-db-Fl8j6o` was removed. No remote CI run is claimed.
 
 **A7-05 remains open** for bulk cleanup and the other failure boundaries.
 Transaction outcome metadata and full typed/non-Error propagation also remain
 unfinished. The verified checklist remains **58/214 (27.1%)**, A51/138, B5/48,
 M2/14, C0/14; **156 remain**. Positioning and consumer work stay paused, and the
 parked migration patch checksum is unchanged. Final evidence documentation is
-rebuilt in `/tmp/library-write-cleanup-final-docs.log`.
+rebuilt in `<tmp>/library-write-cleanup-final-docs.log`.
 
 ## 2026-09-09: Write response completion and reused-context IDs
 
@@ -12424,7 +12424,7 @@ Three defects were reproduced and fixed through existing helpers:
   now handles one plain resource, while the existing normalizer walks related
   plain records. No second traversal helper was added. The first expanded
   fieldset/lifecycle matrix passed 359 in all six SQL/storage combinations,
-  **2,154 total** (`/tmp/library-write-response-native.log`).
+  **2,154 total** (`<tmp>/library-write-response-native.log`).
 - **After-commit response aliases:** 12 fieldset and 12 temporal regressions
   failed because `afterCommit` could rewrite the returned object after final
   normalization. The existing response helper now returns a `structuredClone`
@@ -12437,10 +12437,10 @@ Three defects were reproduced and fixed through existing helpers:
   reset now lives in `setupCommonRequest`, alongside its existing state resets.
   Validated/generated IDs are assigned at their original method boundaries.
 
-Reproduction logs are `/tmp/library-write-fieldsets-before.log`,
-`/tmp/library-response-completion-before.log` (68 passing selected lifecycle
-cases and 24 response failures), `/tmp/library-generated-reuse-before.log`
-(0/4), and `/tmp/library-write-id-reuse-before.log` (8/20). The initial invalid
+Reproduction logs are `<tmp>/library-write-fieldsets-before.log`,
+`<tmp>/library-response-completion-before.log` (68 passing selected lifecycle
+cases and 24 response failures), `<tmp>/library-generated-reuse-before.log`
+(0/4), and `<tmp>/library-write-id-reuse-before.log` (8/20). The initial invalid
 Date assertion exposed a Node 22 TAP reporter failure; the test now checks the
 value's type first so the complete regression run reports ordinary assertions.
 
@@ -12453,9 +12453,9 @@ Fieldsets grow from 64 to 100 cases; the temporal suite gains 36 write-boundary
 cases. Native temporal capability cases still vary by driver/storage mode.
 
 An intermediate five-file native matrix passed **3,995 checks** before the
-shared PUT/PATCH ID reset (`/tmp/library-response-completion-native.log`).
+shared PUT/PATCH ID reset (`<tmp>/library-response-completion-native.log`).
 The final runtime source is frozen in
-`/tmp/library-response-completion-tested-source.sha256`; all 211 selected
+`<tmp>/library-response-completion-tested-source.sha256`; all 211 selected
 runtime/test/script/package/CI files matched the clean Node 24 installation.
 Final full gates pass on **Node 22.16.0 and 24.6.0**: **2569/2570 regular SQLite**
 (one existing canonical-fixture-only skip), **2566/2566 canonical SQLite**,
@@ -12464,8 +12464,8 @@ runtime** with zero failures, cancellations or skips:
 
 | Runtime | Full gate | Native checks |
 | --- | --- | --- |
-| Node 22.16.0 | `/tmp/library-response-completion-full-gate.log` | `/tmp/library-response-completion-final-native.log` (4,091) plus `/tmp/library-response-completion-related-native.log` (336) |
-| Node 24.6.0 | `/tmp/library-node24-response-completion-full-gate.log` | `/tmp/library-node24-response-completion-final-native.log` (4,427) |
+| Node 22.16.0 | `<tmp>/library-response-completion-full-gate.log` | `<tmp>/library-response-completion-final-native.log` (4,091) plus `<tmp>/library-response-completion-related-native.log` (336) |
+| Node 24.6.0 | `<tmp>/library-node24-response-completion-full-gate.log` | `<tmp>/library-node24-response-completion-final-native.log` (4,427) |
 
 Commands are `npm run verify` and `node scripts/test-databases.js all` with
 `tests/conformance-fieldsets.test.js`, `conformance-lifecycle.test.js`,
@@ -12500,7 +12500,7 @@ five disposable runner directories from this response batch were confirmed
 absent. The parked migration SHA-256 remains
 `81c454022208ba2c1bc8d2a893a4e3eb9d7d5c8b09d8e86a4bf435ea9b6e2d3e`.
 Final documentation is rebuilt separately in
-`/tmp/library-response-completion-final-docs.log`; `git diff --check` passes.
+`<tmp>/library-response-completion-final-docs.log`; `git diff --check` passes.
 
 ## 2026-09-09: core resource lifecycle traces and setter orchestration
 
@@ -12530,9 +12530,9 @@ after-commit hook fails.
 
 Before changing the runtime, the suite passed **271/271 in each SQL/storage
 combination, 1,626 total**, with no failures or skips
-(`/tmp/library-lifecycle-trace-before-native.log`). The standalone initial
+(`<tmp>/library-lifecycle-trace-before-native.log`). The standalone initial
 regular SQLite probe also passed all 271
-(`/tmp/library-lifecycle-trace-initial.log`).
+(`<tmp>/library-lifecycle-trace-initial.log`).
 
 POST, PATCH and PUT now call the existing `applyFieldSetters(context, api, helpers)`
 once at their original setter boundary. The helper owns the attributes-presence
@@ -12552,8 +12552,8 @@ removed; only POST/PATCH/PUT call this helper. `none` still returns undefined,
 while full output still invokes the same nested GET. Method-specific storage and
 relationship decisions remain in their methods. Across the three methods and
 `common.js`, the two changes remove **105 lines** (1,505 to 1,400), with no new
-runtime helper. First-stage logs are `/tmp/library-lifecycle-setters-full-gate.log`
-and `/tmp/library-lifecycle-setters-native.log`; final verification includes the
+runtime helper. First-stage logs are `<tmp>/library-lifecycle-setters-full-gate.log`
+and `<tmp>/library-lifecycle-setters-native.log`; final verification includes the
 fieldset suite as well.
 
 Final gates pass on Node 22.16.0 and 24.6.0: **2400/2401 regular SQLite**
@@ -12565,8 +12565,8 @@ The four native files are `conformance-lifecycle`, `conformance-formats`,
 
 | Runtime | Full gate | Final native matrix |
 | --- | --- | --- |
-| Node 22.16.0 | `/tmp/library-lifecycle-final-full-gate.log` | `/tmp/library-lifecycle-final-native.log` |
-| Node 24.6.0 | `/tmp/library-node24-lifecycle-final-full-gate.log` | `/tmp/library-node24-lifecycle-final-native.log` |
+| Node 22.16.0 | `<tmp>/library-lifecycle-final-full-gate.log` | `<tmp>/library-lifecycle-final-native.log` |
+| Node 24.6.0 | `<tmp>/library-node24-lifecycle-final-full-gate.log` | `<tmp>/library-node24-lifecycle-final-native.log` |
 
 Commands are `npm run verify` and `node scripts/test-databases.js all` followed
 by the four `tests/conformance-*.test.js` paths above. SQLite 3.49.2, PostgreSQL
@@ -12579,11 +12579,11 @@ MySQL 64.947/66.156 seconds on Node 22; SQLite 36.116/32.190, PostgreSQL
 records unsuitable as performance comparisons. No remote CI run is claimed.
 
 All 213 selected runtime/test/script/package/CI files matched across the two
-tested copies and the saved hashes in `/tmp/library-lifecycle-tested-source.sha256`.
+tested copies and the saved hashes in `<tmp>/library-lifecycle-tested-source.sha256`.
 After every job finished, the Node 24 copy and its path record were removed.
 All six runner directories for this lifecycle batch and the paused positioning
 probes are absent. actionlint and `git diff --check` pass; final documentation
-is rebuilt separately in `/tmp/library-lifecycle-final-docs.log`. The parked
+is rebuilt separately in `<tmp>/library-lifecycle-final-docs.log`. The parked
 migration SHA-256 remains
 `81c454022208ba2c1bc8d2a893a4e3eb9d7d5c8b09d8e86a4bf435ea9b6e2d3e`.
 
@@ -12600,7 +12600,7 @@ This continues A2-16; verified completion remains **51/214 (23.8%)**, with
 
 The initial lifecycle probes reproduced failed Redis startup publishing a
 partially initialized Socket.IO server and shutdown leaving both Redis clients
-open (`/tmp/library-socket-lifecycle-before.log`, 0/3 passing). Expanded probes
+open (`<tmp>/library-socket-lifecycle-before.log`, 0/3 passing). Expanded probes
 also showed that failed-start authentication overrides survived into a retry
 and overlapping starts could replace active server state. The intermediate
 retry-count expectation was corrected: cleaning up the second client may prevent
@@ -12636,14 +12636,14 @@ Both full gates pass: **2129/2130 regular** (one existing skip),
 **2126/2126 canonical**, **337/337 Express 4 per mode**, lint and docs.
 The native Socket.IO authorization suite passes **360/360** on Node 22,
 60 in each SQL/storage combination
-(`/tmp/library-socket-lifecycle-native-matrix.log`). Both runtimes pass **68/68
+(`<tmp>/library-socket-lifecycle-native-matrix.log`). Both runtimes pass **68/68
 Redis cases** and the runner's **eight failure/interruption cases**, with zero
 failures, cancellations or skips in those focused runs.
 
 | Runtime | Full gate | Redis integration | Runner failures |
 | --- | --- | --- | --- |
-| Node 22.16.0 | `/tmp/library-socket-lifecycle-full-gate.log` | `/tmp/library-socket-lifecycle-final-redis.log` | `/tmp/library-socket-lifecycle-redis-runner.log` |
-| Node 24.6.0 | `/tmp/library-node24-socket-lifecycle-full-gate.log` | `/tmp/library-node24-socket-lifecycle-redis.log` | `/tmp/library-node24-socket-lifecycle-redis-runner.log` |
+| Node 22.16.0 | `<tmp>/library-socket-lifecycle-full-gate.log` | `<tmp>/library-socket-lifecycle-final-redis.log` | `<tmp>/library-socket-lifecycle-redis-runner.log` |
+| Node 24.6.0 | `<tmp>/library-node24-socket-lifecycle-full-gate.log` | `<tmp>/library-node24-socket-lifecycle-redis.log` | `<tmp>/library-node24-socket-lifecycle-redis-runner.log` |
 
 Regular/canonical/Express-4-regular/Express-4-canonical test durations were
 66.197/68.195/13.830/12.815 seconds on Node 22 and
@@ -12662,13 +12662,13 @@ actionlint and `git diff --check` pass locally; no remote CI run is claimed.
 
 The 212 selected runtime/test/script/package/CI files match between the root
 checkout and the Node 24 test copy. Their hashes are recorded in
-`/tmp/library-socket-lifecycle-tested-source.sha256`. All three successful native
+`<tmp>/library-socket-lifecycle-tested-source.sha256`. All three successful native
 runner directories are absent; the sixteen runner-failure cases assert their own
 cleanup. The parked migration patch SHA-256 remains
 `81c454022208ba2c1bc8d2a893a4e3eb9d7d5c8b09d8e86a4bf435ea9b6e2d3e`.
 After all jobs finished, the temporary Node 24 copy and its path record were
 removed. No owned native test server remained. Final prose is rebuilt with
-`npm run docs`; its log is `/tmp/library-socket-lifecycle-final-docs.log`.
+`npm run docs`; its log is `<tmp>/library-socket-lifecycle-final-docs.log`.
 
 The Socket.IO, Redis and API migration guides describe ownership and retry
 behavior. Cluster/Sentinel failover, durable delivery, an unresponsive open
@@ -12687,7 +12687,7 @@ Consumer repositories and seeds remain on hold.
 Label regressions reproduced private-field disclosure, deleted authored labels,
 ignored global-search aliases, missing null fallbacks and empty logical-ID
 fallbacks. The corrected pre-fix tests passed 14/32 with 18 real failures
-(`/tmp/library-label-conformance-corrected-before.log`). Later visibility probes
+(`<tmp>/library-label-conformance-corrected-before.log`). Later visibility probes
 failed 0/4 when hidden/normally hidden computed values were returned. A virtual
 dependency probe also reproduced a nonexistent SQL-column selection caused by
 the old fallback that fetched every normally hidden field.
@@ -12704,7 +12704,7 @@ label storage migration check.
 The final label suite has 50 cases per storage mode. Labels/values/temporal
 passed **995 native checks** on Node 22: SQLite 165/166, PostgreSQL 165/167,
 MySQL 165/167, all zero failures/skips
-(`/tmp/library-label-visibility-fixed-matrix.log`). Subsequent full gates on
+(`<tmp>/library-label-visibility-fixed-matrix.log`). Subsequent full gates on
 Node 22 and 24 passed their tests (2047/2048 regular with one existing skip,
 2044 AnyAPI, 328 Express 4 per mode), then failed on one padded-block lint error.
 That formatting error was corrected before the fieldset batch below; those
@@ -12724,8 +12724,8 @@ and eight runner-failure/interruption cases on each runtime**, without skips:
 
 | Runtime | Notifications | Runner failures |
 | --- | --- | --- |
-| Node 22.16.0 | `/tmp/library-redis-notifications-relationships.log` | `/tmp/library-redis-runner-failures.log` |
-| Node 24.6.0 | `/tmp/library-node24-redis-notifications.log` | `/tmp/library-node24-redis-runner.log` |
+| Node 22.16.0 | `<tmp>/library-redis-notifications-relationships.log` | `<tmp>/library-redis-runner-failures.log` |
+| Node 24.6.0 | `<tmp>/library-node24-redis-notifications.log` | `<tmp>/library-node24-redis-runner.log` |
 
 The workflow adds two required Redis jobs, one per maintained Node version.
 It now has two library jobs and six native jobs. actionlint passes; these are
@@ -12737,10 +12737,10 @@ unverified; the [Redis guide](real-redis.md) makes those limits explicit.
 Sparse fieldset probes found valid relationship aliases rejected and empty
 fieldsets treated as unrestricted reads. The final **64-case** regression file
 failed all 64 cases against the pre-fix Node 24 runtime
-(`/tmp/library-node24-fieldsets-before.log`). With the fix, all 64 pass in both
-storage modes on SQLite (`/tmp/library-fieldsets-kinds-sqlite.log`) and in all
+(`<tmp>/library-node24-fieldsets-before.log`). With the fix, all 64 pass in both
+storage modes on SQLite (`<tmp>/library-fieldsets-kinds-sqlite.log`) and in all
 six SQL/storage combinations on Node 24 (**384 checks**,
-`/tmp/library-node24-fieldsets-native-matrix.log`).
+`<tmp>/library-node24-fieldsets-native-matrix.log`).
 
 The fieldset parser and response projection live in the existing `field-utils`
 module. The existing relationship resolver moved from method `common.js` into
@@ -12765,8 +12765,8 @@ Those test errors were corrected to the already selected API and explicit
 fixture IDs. The first expanded full run exposed 23 old expectations for
 unrequested relationships. Two remaining pagination checks then needed their
 request/link field names synchronized. These failures are retained in
-`/tmp/library-fieldsets-suite-first.log`, `/tmp/library-fieldsets-full-gate.log`
-and `/tmp/library-fieldsets-native-matrix.log`; they are not successful gates.
+`<tmp>/library-fieldsets-suite-first.log`, `<tmp>/library-fieldsets-full-gate.log`
+and `<tmp>/library-fieldsets-native-matrix.log`; they are not successful gates.
 
 Final `npm run verify` passed on both runtimes:
 
@@ -12780,22 +12780,22 @@ Final `npm run verify` passed on both runtimes:
 | Docs | Passed, 4.164 s | Passed, 4.208 s |
 
 There were no failures or cancellations. Logs:
-`/tmp/library-fieldsets-final-full-gate.log` and
-`/tmp/library-node24-fieldsets-full-gate.log`. Both jobs ran alongside native
+`<tmp>/library-fieldsets-final-full-gate.log` and
+`<tmp>/library-node24-fieldsets-full-gate.log`. Both jobs ran alongside native
 verification; these durations are verification evidence, not benchmarks.
 
 The Node 22 five-suite native matrix (fieldsets, labels, authorization, related
 reads and queries) passed **1,728 checks**: 289 regular and 287 canonical per
 database, with zero failures/cancellations/skips
-(`/tmp/library-fieldsets-final-native-matrix.log`). The Node 24 **384-check**
+(`<tmp>/library-fieldsets-final-native-matrix.log`). The Node 24 **384-check**
 native run selected fieldsets only; it is not a repeat of the entire expanded
 five-suite matrix. Both full gates do include the other suites on SQLite.
 
 Real Redis notifications were rerun after the fieldset changes: **36/36** on
-each runtime, no failures/skips (`/tmp/library-fieldsets-redis-final.log`,
-`/tmp/library-node24-fieldsets-redis-final.log`). actionlint and `git diff --check`
+each runtime, no failures/skips (`<tmp>/library-fieldsets-redis-final.log`,
+`<tmp>/library-node24-fieldsets-redis-final.log`). actionlint and `git diff --check`
 pass. Runtime/tests/scripts/package/CI sources match the private Node 24 copy
-across 209 files; `/tmp/library-fieldsets-tested-source.sha256` records the
+across 209 files; `<tmp>/library-fieldsets-tested-source.sha256` records the
 tested snapshot and was checked again after all test jobs ended. The idle
 private Node 24 copy and its path record were removed. The final evidence-only
 prose update is followed by a separate documentation build.
@@ -12970,17 +12970,17 @@ does not mean a failed native transaction is still usable; the database may have
 aborted it, and the caller still performs rollback/retry.
 
 Together with sixteen reused-context cases, the focused matrix passes **292
-checks**, without failures/skips (`/tmp/library-relationship-races-complete-matrix.log`,
+checks**, without failures/skips (`<tmp>/library-relationship-races-complete-matrix.log`,
 exit 0): **48/48 per SQLite mode**, **49/49 per PostgreSQL/MySQL mode**. Durations:
 **1.834/3.151 s SQLite**, **9.305/12.429 s PostgreSQL**, **20.652/23.132 s MySQL**.
 
 Full `npm run verify` passes on Node 22.16.0
-(`/tmp/library-relationship-races-full-gate.log`, exit 0): **1989/1990 regular**
+(`<tmp>/library-relationship-races-full-gate.log`, exit 0): **1989/1990 regular**
 (one existing skip), **1986/1986 AnyAPI**, **328/328 Express 4 per storage mode**,
 lint and docs. Durations: **31.843/52.308/7.839/8.692 s**; docs **1.554 s**.
 
 Full `npm run test:databases` passes **2,859 checks** in eleven suites without
-failures or skips (`/tmp/library-relationship-races-full-matrix.log`, exit 0):
+failures or skips (`<tmp>/library-relationship-races-full-matrix.log`, exit 0):
 
 | Database | Regular invocation | AnyAPI invocation | Duration, regular / AnyAPI |
 | --- | --- | --- | --- |
@@ -13008,7 +13008,7 @@ and the final reviews remain open. Verified total is **48/214 (22.4%)**,
 A41/138, B5/48, M2/14, C0/14; **166 remain**.
 
 All runner-owned directories recorded in this batch's logs were removed,
-including `/tmp/jra-db-HD3koP`; its observed MySQL process was stopped. Final
+including `<tmp>/jra-db-HD3koP`; its observed MySQL process was stopped. Final
 documentation rebuild and `git diff --check` pass.
 
 The migration guide documents database UPDATE-trigger effects, native conflict
@@ -13046,19 +13046,19 @@ were also corrected before the full gate.
 
 The focused two-suite matrix passes **28/28 per storage invocation on each of
 SQLite, PostgreSQL 16.15 and MySQL 8.0.46: 168 checks**, no failures or skips
-(`/tmp/library-concurrent-transactions-generated-before.log`, exit 0). Durations
+(`<tmp>/library-concurrent-transactions-generated-before.log`, exit 0). Durations
 are **0.594/0.669 s SQLite**, **0.961/1.344 s PostgreSQL**, **1.153/2.510 s MySQL**.
-Its disposable server directory `/tmp/jra-db-69STkf` was removed on completion.
+Its disposable server directory `<tmp>/jra-db-69STkf` was removed on completion.
 Both suites are now included in the default eleven-suite database matrix.
 
 Full `npm run verify` passes on Node 22.16.0
-(`/tmp/library-concurrent-transactions-full-gate.log`, exit 0): **1969/1970
+(`<tmp>/library-concurrent-transactions-full-gate.log`, exit 0): **1969/1970
 regular** (one existing skip), **1966/1966 AnyAPI**, **328/328 Express 4 per
 storage mode**, lint and docs. Test-stage durations are **44.224/56.611/11.133/
 12.201 s**; docs **2.847 s**.
 
 The expanded eleven-suite `npm run test:databases` matrix passes **2,735 checks**
-without failures/skips (`/tmp/library-concurrent-transactions-full-matrix.log`,
+without failures/skips (`<tmp>/library-concurrent-transactions-full-matrix.log`,
 exit 0):
 
 | Database | Regular invocation | AnyAPI invocation | Duration, regular / AnyAPI |
@@ -13070,7 +13070,7 @@ exit 0):
 The four fixed-storage schema/evolution suites retain their earlier scope limits;
 repeated invocations do not claim coverage of the other storage backend. The
 new transaction suites exercise the selected storage and actual requested driver
-in every invocation. The runner removed `/tmp/jra-db-LPM3B2` and stopped its
+in every invocation. The runner removed `<tmp>/jra-db-LPM3B2` and stopped its
 servers. Final documentation rebuild and `git diff --check` pass.
 
 **A3-06 remains open.** Competing relationship replacements, lock/deadlock
@@ -13121,7 +13121,7 @@ Review also corrected schema-literal and constraint handling:
 The first implementation unnecessarily wrapped SQLite's own transactional
 rebuild. A parent/child regression caught that this prevented its foreign-key
 toggle and cascaded a child deletion: **10/11 passed**
-(`/tmp/library-direct-alterations-sqlite-parent-before.log`, 0.891 s). That wrapper
+(`<tmp>/library-direct-alterations-sqlite-parent-before.log`, 0.891 s). That wrapper
 was removed. Standalone calls use Knex's existing rebuild transaction and
 enforcement restoration; borrowed SQLite rebuilds reject enabled foreign keys
 before any DDL. Owners opting into a borrowed rebuild must disable enforcement
@@ -13146,18 +13146,18 @@ Reproduction and review evidence includes:
 | Further literal/name review | PostgreSQL 45/48: two question-mark enum failures and an unquoted constraint name (`library-direct-alterations-literal-review-before`) |
 | JSON/default review | Detected invalid object-default SQL and then false MySQL diffs for generated JSON defaults; corrected SQLite 78/78 and MySQL 46/46 per invocation before the final table-name/SET additions (`library-direct-alterations-final-*-checked`) |
 
-These log names are under `/tmp/` with `.log` extensions. Syntax/formatting issues
+These log names are under `<tmp>/` with `.log` extensions. Syntax/formatting issues
 in intermediate edits were corrected before the final gate. The older temporary
 probe expecting SQLite enum replacement success is superseded by permanent tests
 of the documented rebuild requirement, not counted as a successful migration.
 
 Final `npm run verify` passes on Node 22.16.0
-(`/tmp/library-direct-alterations-full-gate.log`, exit 0): **1957/1958 regular**
+(`<tmp>/library-direct-alterations-full-gate.log`, exit 0): **1957/1958 regular**
 (one existing skip), **1954/1954 AnyAPI**, **328/328 Express 4 per mode**, lint and
 docs. Test-stage durations: **39.197 / 58.490 / 12.116 / 13.020 s**; docs **3.060 s**.
 
 Final `npm run test:databases` passes **2,567 checks** in nine suites, without
-failures/skips (`/tmp/library-direct-alterations-full-matrix.log`, exit 0):
+failures/skips (`<tmp>/library-direct-alterations-full-matrix.log`, exit 0):
 
 | Database | Regular invocation | AnyAPI invocation | Duration, regular / AnyAPI |
 | --- | --- | --- | --- |
@@ -13169,7 +13169,7 @@ The last two SET cases were added before the matrix started MySQL; they are
 MySQL-only and do not change the completed SQLite full-gate assertions. The
 matrix contains them in both native MySQL invocations. All completed focused-run
 directories/servers were checked as cleaned up, as were final directory
-`/tmp/jra-db-0vLaKV` and server PIDs 4139195/4141777.
+`<tmp>/jra-db-0vLaKV` and server PIDs 4139195/4141777.
 
 A3-05 acceptance is now established by actual driver execution:
 
@@ -13205,20 +13205,20 @@ explicit field mappings, direct/generated creation, runtime versus SQL defaults,
 computed/virtual fields absent from storage, empty migration diffs, additions and
 default alterations. The initial test used `getter` for a computed field; fixing
 that fixture to use the existing `compute` contract left **21/23 passing** before
-the runtime fix (`/tmp/library-schema-public-before-corrected.log`, 0.414 s).
+the runtime fix (`<tmp>/library-schema-public-before-corrected.log`, 0.414 s).
 The two remaining failures reproduced the naming bugs. Computed-field table
 exclusion was already correct and was not changed.
 
 Composite dependency execution found a separate MySQL failure: replacing a
 foreign-key-supporting index raised `ER_DROP_INDEX_FK`. The initial native run
 passed **27/28**, with that one failure
-(`/tmp/library-schema-public-mysql2-before.log`, 6.691 s). The diff now adds an
+(`<tmp>/library-schema-public-mysql2-before.log`, 6.691 s). The diff now adds an
 unchanged dependent key to its existing drop/recreate steps when a supporting
 index is dropped. Already-changing keys are not duplicated. The corrected
 MySQL run passed **28/28 in each invocation**, 3.506/3.490 s
-(`/tmp/library-schema-public-mysql2-fixed.log`). PostgreSQL's initial execution
+(`<tmp>/library-schema-public-mysql2-fixed.log`). PostgreSQL's initial execution
 passed **29/29 per invocation**, 1.408/1.988 s
-(`/tmp/library-schema-public-pg-before.log`).
+(`<tmp>/library-schema-public-pg-before.log`).
 
 Review expanded composite coverage to five cases: index replacement, changed
 referential actions, both together, removal of unwanted uniqueness, and explicit
@@ -13228,7 +13228,7 @@ Together with the eight public cases, this adds **13 permanent tests** to the
 existing real-table suite: **28 SQLite / 31 PostgreSQL / 30 MySQL**. The suite
 always uses regular storage; its repetition in the AnyAPI invocation does not
 verify canonical DDL. SQLite's three schema-related files pass **60/60**, no
-skips, 0.569 s (`/tmp/library-schema-public-review-sqlite.log`).
+skips, 0.569 s (`<tmp>/library-schema-public-review-sqlite.log`).
 
 The guide describes regular helpers as DDL operations, explains the naming fix
 and existing-data inspection, and makes MySQL's multi-statement foreign-key
@@ -13238,14 +13238,14 @@ The full `npm run verify` test stages pass on Node 22.16.0:
 **1938/1939 regular** (one existing skip), **1935/1935 AnyAPI**, and **328/328
 Express 4 per mode**, without failures; durations 45.275/59.543/12.361/12.173 s.
 The command then stopped on two formatting errors in the new test
-(`/tmp/library-schema-public-full-gate.log`, exit 1). Those braces were reformatted
+(`<tmp>/library-schema-public-full-gate.log`, exit 1). Those braces were reformatted
 without changing test behavior; lint and documentation are verified separately
 below rather than describing that initial command as successful.
 
-A separate public-helper probe, `/tmp/jra-direct-enum-review.mjs`, confirms the
+A separate public-helper probe, `<tmp>/jra-direct-enum-review.mjs`, confirms the
 remaining direct-alteration defect. Of three assertions (change default, replace
 allowed values, remove enum), SQLite passes **1/3**, PostgreSQL **0/3**, and MySQL
-**3/3 per invocation** (`/tmp/library-direct-enum-review-{sqlite,pg,mysql2}.log`).
+**3/3 per invocation** (`<tmp>/library-direct-enum-review-{sqlite,pg,mysql2}.log`).
 PostgreSQL emits invalid `ALTER COLUMN TYPE text check ...` syntax for enum
 definitions; PostgreSQL and SQLite retain the old check when converting to a
 plain string, and SQLite retains the old allowed values when replacing an enum.
@@ -13259,7 +13259,7 @@ C0/14. A3-05 remains open. Consumer repositories and seeds remain untouched, and
 the parked migration patch hash is unchanged.
 
 The complete eight-suite `npm run test:databases` command passes **2,445 checks**,
-without failures/skips (`/tmp/library-schema-public-full-matrix.log`, exit 0):
+without failures/skips (`<tmp>/library-schema-public-full-matrix.log`, exit 0):
 
 | Database | Regular invocation | AnyAPI invocation | Duration, regular / AnyAPI |
 | --- | --- | --- | --- |
@@ -13268,10 +13268,10 @@ without failures/skips (`/tmp/library-schema-public-full-matrix.log`, exit 0):
 | MySQL 8.0.46 | 408/408 | 408/408 | 30.724 / 44.615 s |
 
 The fixed-storage suites retain their stated scope limits. Directory
-`/tmp/jra-db-fvGXwW` and server PIDs 4113756/4115988 were confirmed removed/stopped.
-Corrected full lint passes (`/tmp/library-schema-public-final-lint.log`, exit 0).
+`<tmp>/jra-db-fvGXwW` and server PIDs 4113756/4115988 were confirmed removed/stopped.
+Corrected full lint passes (`<tmp>/library-schema-public-final-lint.log`, exit 0).
 Only documentation and test whitespace changed after the passing runtime checks.
-The documentation build passes (`/tmp/library-schema-public-final-docs.log`,
+The documentation build passes (`<tmp>/library-schema-public-final-docs.log`,
 exit 0, 1.222 s). `git diff --check` passes, and the final checklist recount
 remains 46/214.
 
@@ -13279,7 +13279,7 @@ remains 46/214.
 
 The previously recorded `AnyAPI.addKnexFields` failure is corrected. Initial
 permanent coverage failed **0/9 passed** on SQLite
-(`/tmp/library-field-evolution-before.log`, 60.647 s). Public additions failed
+(`<tmp>/library-field-evolution-before.log`, 60.647 s). Public additions failed
 at the invalid `scope.scopeOptions.schema` access, initial explicit maps were
 ignored until `createKnexTable`, invalid slot numbers were accepted, and a
 borrowed allocation read its descriptor outside the transaction, exhausting the
@@ -13308,16 +13308,16 @@ The changes use existing owners and remove obsolete work:
 
 The first corrected SQLite run passed the nine new cases and all twenty temporal
 migration cases: **29/29**, no skips, 1.274 s
-(`/tmp/library-field-evolution-first-fixed.log`). Selected PostgreSQL/MySQL runs
+(`<tmp>/library-field-evolution-first-fixed.log`). Selected PostgreSQL/MySQL runs
 also passed with the temporal conformance file: **130 regular / 132 AnyAPI** per
-database (`/tmp/library-field-evolution-first-{pg,mysql2}.log`).
+database (`<tmp>/library-field-evolution-first-{pg,mysql2}.log`).
 
 Review added computed/virtual definitions, new serializer callbacks and borrowed
 re-registration. The 12-case review passed 11/12: `string_01` was still accepted
-even though no such column exists (`/tmp/library-field-evolution-review-before.log`).
+even though no such column exists (`<tmp>/library-field-evolution-review-before.log`).
 Checking membership in the actual slot pool, and exact relationship column names,
 corrected that defect. The 12 cases then passed
-(`/tmp/library-field-evolution-review-fixed.log`). Final coverage also verifies
+(`<tmp>/library-field-evolution-review-fixed.log`). Final coverage also verifies
 redeclared callback defaults after restart and rejects non-stored slot overrides,
 for **13 permanent field-evolution cases**. Initial edit syntax/indentation was
 corrected before passing focused runs; final focused lint exits 0.
@@ -13331,8 +13331,8 @@ temporal conformance, with no failures/skips:
 | PostgreSQL 16.15 | 134/134 | 136/136 | 13.884 / 14.396 s |
 | MySQL 8.0.46 | 134/134 | 136/136 | 19.622 / 24.414 s |
 
-Logs: `/tmp/library-field-evolution-final-{better-sqlite3,pg,mysql2}.log` and
-`/tmp/library-field-evolution-final-lint.log`. All selected-run temporary database
+Logs: `<tmp>/library-field-evolution-final-{better-sqlite3,pg,mysql2}.log` and
+`<tmp>/library-field-evolution-final-lint.log`. All selected-run temporary database
 directories were confirmed removed. The [coverage map](conformance.md#canonical-field-evolution)
 states the fixed canonical suite's limits; repeating it in the regular invocation
 does not establish regular-table DDL coverage. The default matrix now has eight
@@ -13344,13 +13344,13 @@ remain untouched. Verified total is still **46/214 (21.5%)**,
 A39/138, B5/48, M2/14, C0/14.
 
 Final `npm run verify` passes on Node 22.16.0
-(`/tmp/library-field-evolution-full-gate.log`, exit 0): **1925/1926 regular**
+(`<tmp>/library-field-evolution-full-gate.log`, exit 0): **1925/1926 regular**
 (49.296 s, one existing skip), **1922/1922 AnyAPI** (63.772 s),
 **328/328 Express 4 per mode** (15.610/15.698 s), lint and docs (2.567 s).
 There are no failures.
 
 Final `npm run test:databases` passes **2,367 checks** in the eight-suite matrix,
-with no failures or skips (`/tmp/library-field-evolution-full-matrix.log`, exit 0):
+with no failures or skips (`<tmp>/library-field-evolution-full-matrix.log`, exit 0):
 
 | Database | Regular invocation | AnyAPI invocation | Duration, regular / AnyAPI |
 | --- | --- | --- | --- |
@@ -13359,7 +13359,7 @@ with no failures or skips (`/tmp/library-field-evolution-full-matrix.log`, exit 
 | MySQL 8.0.46 | 395/395 | 395/395 | 42.840 / 46.034 s |
 
 The fixed-backend suites retain the coverage limitations stated above. Temporary
-directory `/tmp/jra-db-Pm3mmB` and server PIDs 4095809/4099259 were cleaned up.
+directory `<tmp>/jra-db-Pm3mmB` and server PIDs 4095809/4099259 were cleaned up.
 Only documentation changed after the final runtime checks. The parked consumer
 patch checksum remains
 `81c454022208ba2c1bc8d2a893a4e3eb9d7d5c8b09d8e86a4bf435ea9b6e2d3e`.
@@ -13379,11 +13379,11 @@ invocations). MySQL passed 14/16: two raw-snapshot expectations overlooked that
 precision 3-to-6 DDL pads driver timestamp strings with three more zeros. Fixed
 the expected padding without weakening checks of other column values. Initial
 lint reported eight formatting/naming errors, subsequently corrected. Logs:
-`/tmp/library-anyapi-migration-first-{sqlite,pg,mysql2,lint}.log`.
+`<tmp>/library-anyapi-migration-first-{sqlite,pg,mysql2,lint}.log`.
 
 Review added empty-resource migration and existing-microsecond preservation.
 The 18-case suite passed in both invocations on all three databases
-(`/tmp/library-anyapi-migration-reviewed-{better-sqlite3,pg,mysql2}.log`). The
+(`<tmp>/library-anyapi-migration-reviewed-{better-sqlite3,pg,mysql2}.log`). The
 [coverage map](conformance.md#existing-anyapi-temporal-data-migration) details
 five-table snapshot preservation, overlapping tenant IDs, relationships, fresh
 API startup, both formats, filters, forward/backward cursors, nulls, multiple
@@ -13393,10 +13393,10 @@ A separate fresh-start probe then found a real gap in the migration guard:
 `AnyapiRegistry.registerResource` deleted/replaced old field metadata before its
 descriptor loader could reject incompatible temporal slots. Starting the new
 API could silently bind those fields to empty string slots. The isolated probe
-`/tmp/jra-anyapi-startup-review.mjs` failed with a missing expected rejection
-(`/tmp/library-anyapi-migration-startup-review.log`). Two permanent regression
+`<tmp>/jra-anyapi-startup-review.mjs` failed with a missing expected rejection
+(`<tmp>/library-anyapi-migration-startup-review.log`). Two permanent regression
 cases also failed before correction: direct registration and fresh API startup
-(`/tmp/library-anyapi-migration-startup-before.log`, 0/2 passed).
+(`<tmp>/library-anyapi-migration-startup-before.log`, 0/2 passed).
 
 Registration now calls its existing descriptor loader inside the registration
 transaction before changing an existing resource's metadata. Both owned and
@@ -13414,18 +13414,18 @@ SQLite, PostgreSQL 16.15 and MySQL 8.0.46, without failures or skips:
 | PostgreSQL 16.15 | 20/20 | 20/20 | 3.349 / 3.557 s |
 | MySQL 8.0.46 | 20/20 | 20/20 | 5.907 / 5.445 s |
 
-Logs: `/tmp/library-anyapi-migration-startup-fixed-{better-sqlite3,pg,mysql2}.log`.
+Logs: `<tmp>/library-anyapi-migration-startup-fixed-{better-sqlite3,pg,mysql2}.log`.
 All three temporary server directories were removed. Focused lint also passes
-(`/tmp/library-anyapi-migration-startup-lint.log`). This suite always uses
+(`<tmp>/library-anyapi-migration-startup-lint.log`). This suite always uses
 canonical storage; its repeated regular invocation is not regular-table evidence.
 
-The earlier full runs named `/tmp/library-anyapi-migration-final-{gate,matrix}.log`
+The earlier full runs named `<tmp>/library-anyapi-migration-final-{gate,matrix}.log`
 were deliberately interrupted after the startup probe exposed the defect and
 before editing the runtime fix. The gate ended 143 and the database runner ended
 1 after handling SIGTERM. These are incomplete pre-fix runs, not final passing
-verification. The runner stopped PostgreSQL and removed `/tmp/jra-db-wBsDsD`.
+verification. The runner stopped PostgreSQL and removed `<tmp>/jra-db-wBsDsD`.
 Final `npm run verify` passes on Node 22.16.0
-(`/tmp/library-anyapi-migration-guard-final-gate.log`, exit 0):
+(`<tmp>/library-anyapi-migration-guard-final-gate.log`, exit 0):
 
 | Job | Result | Duration |
 | --- | --- | --- |
@@ -13438,7 +13438,7 @@ Final `npm run verify` passes on Node 22.16.0
 
 Final `npm run test:databases` passes **2,289 checks** across its seven suites,
 with no failures or skips
-(`/tmp/library-anyapi-migration-guard-final-matrix.log`, exit 0):
+(`<tmp>/library-anyapi-migration-guard-final-matrix.log`, exit 0):
 
 | Database | Regular invocation | AnyAPI invocation | Duration, regular / AnyAPI |
 | --- | --- | --- | --- |
@@ -13447,21 +13447,21 @@ with no failures or skips
 | MySQL 8.0.46 | 382/382 | 382/382 | 25.728 / 39.448 s |
 
 The suite-specific regular/canonical limitations described above still apply.
-The runner exited successfully, its `/tmp/jra-db-bXP4dM` directory was removed,
+The runner exited successfully, its `<tmp>/jra-db-bXP4dM` directory was removed,
 and no server process remained for that directory. Only prose changed after the
 final runtime checks.
 
 `npm pack --dry-run --json --ignore-scripts` also succeeds. The manifest includes
 the migration example and both deep helper modules used by its documented
-imports (`/tmp/library-anyapi-migration-pack.json`). This is a packaging inclusion
+imports (`<tmp>/library-anyapi-migration-pack.json`). This is a packaging inclusion
 check, not a consumer artifact migration or a claim of final package review.
 
 The next public-helper review has a concrete unresolved reproduction:
-`/tmp/jra-anyapi-add-field-review.mjs` calls `events.addKnexFields` with one string
+`<tmp>/jra-anyapi-add-field-review.mjs` calls `events.addKnexFields` with one string
 field and a free explicit canonical slot. It fails before allocation with
 `Cannot read properties of undefined (reading 'schema')` at the scope-options
 mutation in `rest-api-anyapi-knex-plugin.js`
-(`/tmp/library-anyapi-add-field-review.log`, exit 1). This is the next A3-05 fix;
+(`<tmp>/library-anyapi-add-field-review.log`, exit 1). This is the next A3-05 fix;
 the passing migration suite does not cover or resolve it. Further checks must
 exercise field/default persistence after cache reload, regular public schema
 helpers and direct alterations, and composite foreign-key/index dependencies.
@@ -13486,7 +13486,7 @@ runner. The table helpers explicitly operate on ordinary SQL tables, including
 when invoked during the AnyAPI job. Repeated execution there does not prove
 canonical schema-evolution coverage. Consumer repositories and seeds are untouched.
 
-Initial `/tmp/library-schema-{better-sqlite3,pg,mysql2}-before.log` runs failed:
+Initial `<tmp>/library-schema-{better-sqlite3,pg,mysql2}-before.log` runs failed:
 SQLite passed 1/7, PostgreSQL 1/8 and MySQL 1/8. PostgreSQL introspection was
 entirely unsupported. SQLite exposed spurious alterations and missing foreign-key
 replacement drops; two initial SQLite assertions incorrectly expected native
@@ -13531,16 +13531,16 @@ required identifier quoting; that was a fixture SQL correction. After fixes,
 `library-schema-*-defaults-review-fixed.log` passed 12 SQLite / 14 PostgreSQL /
 13 MySQL checks per invocation.
 
-The first full gate `/tmp/library-schema-first-batch-gate.log` exits 0:
+The first full gate `<tmp>/library-schema-first-batch-gate.log` exits 0:
 1889/1890 regular (one existing skip, 68.792 s), 1886/1886 AnyAPI (89.632 s),
 328/328 Express 4 per mode (18.291/22.262 s), lint and docs (2.861 s). The first
-expanded matrix `/tmp/library-schema-first-batch-matrix.log` exits 0 with 2,147
+expanded matrix `<tmp>/library-schema-first-batch-matrix.log` exits 0 with 2,147
 checks and no skips: SQLite 357/356 (35.827/37.537 s), PostgreSQL 359/359
 (78.129/58.285 s), MySQL 358/358 (23.976/51.965 s). Its directory
-`/tmp/jra-db-m7sYQj` was removed and server PIDs 4026938/4031057 stopped.
+`<tmp>/jra-db-m7sYQj` was removed and server PIDs 4026938/4031057 stopped.
 
 Review continued after that green gate. The isolated
-`/tmp/jra-schema-review-next.mjs` probe, logged in `library-schema-*-adjacent-review.log`,
+`<tmp>/jra-schema-review-next.mjs` probe, logged in `library-schema-*-adjacent-review.log`,
 passed its object-default case on all databases. Its enum-change case failed on
 SQLite (the old check still rejected the new `Admin` value) and PostgreSQL
 (invalid `ALTER ... TYPE text check (...)` SQL). MySQL passed both cases in
@@ -13558,7 +13558,7 @@ transaction to roll back the attempted check replacement. These cases do not
 establish general MySQL transactional DDL semantics.
 
 The permanent suite now has 15 SQLite / 18 PostgreSQL / 17 MySQL cases per
-invocation. `/tmp/library-schema-*-enum-review-fixed.log` passes all of them,
+invocation. `<tmp>/library-schema-*-enum-review-fixed.log` passes all of them,
 without skips. Regular/AnyAPI invocation durations: SQLite 0.304/0.278 s,
 PostgreSQL 0.996/1.006 s, MySQL 1.675/1.617 s. The suite includes direct and
 generated creation, stored defaults and mappings, additive/precision migrations,
@@ -13566,7 +13566,7 @@ enum/check behavior, failed narrowing, foreign-key replacement, and empty second
 diffs.
 
 Final `npm run verify` passes on Node 22.16.0
-(`/tmp/library-schema-enum-final-gate.log`, exit 0):
+(`<tmp>/library-schema-enum-final-gate.log`, exit 0):
 
 | Job | Result | Duration |
 | --- | --- | --- |
@@ -13578,7 +13578,7 @@ Final `npm run verify` passes on Node 22.16.0
 | Documentation build | Passed | 1.932 s |
 
 Final `npm run test:databases` passes all **2,169 checks**, with no failures or
-skips (`/tmp/library-schema-enum-final-matrix.log`, exit 0):
+skips (`<tmp>/library-schema-enum-final-matrix.log`, exit 0):
 
 | Database | Regular | AnyAPI invocation | Duration, regular / AnyAPI |
 | --- | --- | --- | --- |
@@ -13588,7 +13588,7 @@ skips (`/tmp/library-schema-enum-final-matrix.log`, exit 0):
 
 The six-suite matrix includes the ordinary-table helper cases described above;
 their repetition in the AnyAPI invocation is not canonical migration coverage.
-Temporary directory `/tmp/jra-db-rkGRNH` was removed and server PIDs
+Temporary directory `<tmp>/jra-db-rkGRNH` was removed and server PIDs
 4043921/4047007 were confirmed stopped. Only documentation changed after these
 final runtime checks.
 
@@ -13685,7 +13685,7 @@ PostgreSQL fixture timestamps and serializers now include their intended UTC
 offset. The existing array-filter schema selection already worked; no speculative
 priority change was made to it.
 
-Final `npm run verify`, `/tmp/library-temporal-final-gate.log`, exits **0**:
+Final `npm run verify`, `<tmp>/library-temporal-final-gate.log`, exits **0**:
 
 | Stage | Passed / total | Skips | Duration |
 | --- | ---: | ---: | ---: |
@@ -13695,7 +13695,7 @@ Final `npm run verify`, `/tmp/library-temporal-final-gate.log`, exits **0**:
 | Express 4, AnyAPI | 328/328 | 0 | 12.765 s |
 | Lint and documentation | Both passed | — | Docs 2.257 s |
 
-Final `npm run test:databases`, `/tmp/library-temporal-final-matrix.log`, exits
+Final `npm run test:databases`, `<tmp>/library-temporal-final-matrix.log`, exits
 **0**. The default selection now includes environment, IDs, queries, include
 limits and temporal conformance; explicit file selection still replaces it.
 
@@ -13706,7 +13706,7 @@ limits and temporal conformance; explicit file selection still replaces it.
 | MySQL 8.0.46 | 345/345 | 345/345 | 42.511 / 48.227 s |
 
 All **2,069 checks pass without skips**. The runner removed
-`/tmp/jra-db-LkiD8P`; server PIDs 3989428/3991849 were confirmed stopped. The
+`<tmp>/jra-db-LkiD8P`; server PIDs 3989428/3991849 were confirmed stopped. The
 first green matrix's directory and both server processes were also cleaned up.
 
 The migration and projection guides document the public shapes, limits and
@@ -13757,13 +13757,13 @@ token to `createCursor`, which takes field names; fixing that test removed two
 failures in each initial 165-case job. No production change was made for that
 test-helper mistake.
 
-Focused ID/query logs `/tmp/library-database-query-id-{sqlite,pg,mysql}-fixed.log`
+Focused ID/query logs `<tmp>/library-database-query-id-{sqlite,pg,mysql}-fixed.log`
 all exit 0 with **165/165 regular** and **163/163 AnyAPI**, no failures/skips.
 Regular/AnyAPI durations: SQLite 14.924/19.441 s, PostgreSQL 26.885/22.503 s,
 MySQL 27.884/19.831 s.
 
 `npm run test:databases` now defaults to the environment, ID, query and
-include-limit suites. `/tmp/library-database-query-id-full-matrix.log` exits 0:
+include-limit suites. `<tmp>/library-database-query-id-full-matrix.log` exits 0:
 
 | Actual database | Regular | AnyAPI | Durations, regular / AnyAPI |
 | --- | ---: | ---: | --- |
@@ -13775,18 +13775,18 @@ All **1,458 checks** pass without skips. Each fixture uses the requested driver;
 the two extra regular tests exercise pivot-resource hooks absent from canonical
 storage. The matrix also executes mapped/limited includes, qualified relationship
 joins, parameter bindings and counted pagination. Its directory
-`/tmp/jra-db-vbT4uR` was removed and server PIDs 3935529/3939603 were confirmed
+`<tmp>/jra-db-vbT4uR` was removed and server PIDs 3935529/3939603 were confirmed
 stopped after the command completed.
 
-`/tmp/library-database-query-id-full-gate.log` records the full test stages:
+`<tmp>/library-database-query-id-full-gate.log` records the full test stages:
 **1840/1841 regular** (one existing skip, 77.480 s), **1836/1836 AnyAPI**
 (104.750 s), and **328/328 Express 4** per mode (18.646/18.433 s). They all
 passed. The enclosing verify command exited 1 at two formatting lint errors in
 the expanded runner's default-file ternary. After the formatting-only correction,
-`npm run lint` exited 0 (`/tmp/library-database-query-id-lint-closeout.log`).
+`npm run lint` exited 0 (`<tmp>/library-database-query-id-lint-closeout.log`).
 The test stages were not repeated for that whitespace-only change. The separate
 `npm run docs` closeout also exited 0 (initial build 1.828 s;
-`/tmp/library-database-query-id-docs-closeout.log`). `git diff --check` passes.
+`<tmp>/library-database-query-id-docs-closeout.log`). `git diff --check` passes.
 
 The temporal driver baseline still fails; schema/introspection, concurrency,
 remaining capability coverage and CI are unfinished. A3-02, A3-03, A3-05,
@@ -13809,7 +13809,7 @@ Explicit `knexConfig` overrides remain available for driver-specific fixtures.
 
 Initial executed failures were distinguished from harness mistakes:
 
-- `/tmp/library-database-pg-environment-before.log`: regular 3/3; AnyAPI 1/3.
+- `<tmp>/library-database-pg-environment-before.log`: regular 3/3; AnyAPI 1/3.
   Registry registration destructured a PostgreSQL INSERT result without requesting
   returned IDs. The existing registry insert now requests `id` and handles the
   object/scalar results used by the three drivers.
@@ -13818,15 +13818,15 @@ Initial executed failures were distinguished from harness mistakes:
   `hasKnexTableIndex` extends the existing introspection module with bound catalog
   lookups. Repeated setup inside a borrowed PostgreSQL transaction now succeeds
   without a duplicate-index error aborting that transaction.
-- `/tmp/library-database-mysql-environment-before.log`: server setup initially
+- `<tmp>/library-database-mysql-environment-before.log`: server setup initially
   required overriding Ubuntu's unavailable default `secure-file-priv` directory;
   the isolated runner disables file import/export. The next run exposed a test
   metadata query using Knex `whereLike` with the wrong MySQL collation. The
   metadata-only test uses ordinary SQL LIKE; no public filter assertion changed.
-- `/tmp/library-database-mysql-environment-fixture-fixed.log`: canonical schema
+- `<tmp>/library-database-mysql-environment-fixture-fixed.log`: canonical schema
   creation failed on signed foreign keys referencing unsigned metadata IDs.
   Those two columns now match the existing generated ID type. The subsequent
-  `/tmp/library-database-environments-final.log` exposed an overlong generated
+  `<tmp>/library-database-environments-final.log` exposed an overlong generated
   relationship index name; its explicit replacement fits both server limits.
 - Initial cleanup tests inherited `NODE_TEST_CONTEXT`, causing Node to skip their
   child suites. The runner now removes that variable. The tests require an
@@ -13836,17 +13836,17 @@ Final environment evidence, all exit 0:
 
 | Command/log | Actual checks | Results |
 | --- | --- | --- |
-| `npm run test:databases`; `/tmp/library-database-environments-complete.log` | Identity, two-fixture isolation/reset/teardown, failed API setup cleanup, canonical unique-index restoration/enforcement and borrowed schema setup | 4/4 per mode on all three databases, 24 total; 0 failures/skips |
-| `node --test tests/database-runner.test.js`; `/tmp/library-database-runner-sqlite-fixed.log` | Injected failure, SIGINT, SIGTERM and absent binary | 4/4, 3.866 s |
-| Same file with `JSON_REST_API_RUNNER_DATABASE=pg`; `/tmp/library-database-runner-pg-fixed.log` | Same checks with actual PostgreSQL, including stopped server PID | 4/4, 8.873 s |
-| Same file with `JSON_REST_API_RUNNER_DATABASE=mysql2`; `/tmp/library-database-runner-mysql-fixed.log` | Same checks with actual MySQL, including stopped server PID | 4/4, 43.173 s |
+| `npm run test:databases`; `<tmp>/library-database-environments-complete.log` | Identity, two-fixture isolation/reset/teardown, failed API setup cleanup, canonical unique-index restoration/enforcement and borrowed schema setup | 4/4 per mode on all three databases, 24 total; 0 failures/skips |
+| `node --test tests/database-runner.test.js`; `<tmp>/library-database-runner-sqlite-fixed.log` | Injected failure, SIGINT, SIGTERM and absent binary | 4/4, 3.866 s |
+| Same file with `JSON_REST_API_RUNNER_DATABASE=pg`; `<tmp>/library-database-runner-pg-fixed.log` | Same checks with actual PostgreSQL, including stopped server PID | 4/4, 8.873 s |
+| Same file with `JSON_REST_API_RUNNER_DATABASE=mysql2`; `<tmp>/library-database-runner-mysql-fixed.log` | Same checks with actual MySQL, including stopped server PID | 4/4, 43.173 s |
 
 Per-mode environment durations were SQLite 0.987/1.151 s, PostgreSQL
 2.205/2.616 s, MySQL 2.680/5.930 s (excluding server initialization). The successful
 matrix's directory removal and both terminated server PIDs were also inspected.
 
 The full Node 22.16.0 gate passes, exit 0:
-`/tmp/library-database-environment-full-gate.log` has **1830/1831 regular** (one
+`<tmp>/library-database-environment-full-gate.log` has **1830/1831 regular** (one
 existing skip, 36.853 s), **1826/1826 AnyAPI** (57.132 s), **328/328 Express 4**
 in each mode (12.811/19.407 s), lint and docs (5.788 s).
 
@@ -13854,7 +13854,7 @@ The next driver work has actual failing baselines. Running `conformance-ids`,
 `conformance-include-limits`, `conformance-queries` and `conformance-temporal`
 through the runner produced PostgreSQL regular **256/294**, 38 failures
 (35.117 s), and MySQL regular **257/294**, 37 failures (40.258 s). Logs:
-`/tmp/library-database-{pg,mysql}-conformance-first.log`. Both exit 1 without
+`<tmp>/library-database-{pg,mysql}-conformance-first.log`. Both exit 1 without
 skips; their fail-fast behavior means AnyAPI was not executed by those commands.
 Observed categories, still requiring fixes/reconciliation under A3-02–A3-06:
 
@@ -13872,8 +13872,8 @@ Observed categories, still requiring fixes/reconciliation under A3-02–A3-06:
 The focused include-limit follow-up reached both storage modes and passed all
 **75/75** cases in every real-server combination (300 cases total). PostgreSQL
 regular/AnyAPI took 19.635/28.080 s, MySQL 23.797/33.119 s, with no failures/skips.
-Logs: `/tmp/library-database-pg-include-limits.log` and
-`/tmp/library-database-mysql-include-limits.log`, both exit 0. These execute the
+Logs: `<tmp>/library-database-pg-include-limits.log` and
+`<tmp>/library-database-mysql-include-limits.log`, both exit 0. These execute the
 actual mapped/projected/reference ordering, global/per-parent limits, duplicate
 memberships, borrowed transactions and HTTP assertions introduced in the previous
 batch. No public assertion was changed to obtain these real-driver results.
@@ -13889,7 +13889,7 @@ Library-only work continues. The initial shared include-limit suite failed all
 24 cases on both backends. Regular window SQL used unmapped field names, reverse
 polymorphic includes used the global path, and sparse projections disabled the
 per-parent path. AnyAPI ignored limits/order and retained full linkage despite
-the requested subset. Logs: `/tmp/library-include-limits-{knex,anyapi}-before.log`.
+the requested subset. Logs: `<tmp>/library-include-limits-{knex,anyapi}-before.log`.
 
 The existing window-query module now contains one `applyIncludeQueryConfig`
 helper. It orders already-filtered target selections, binds mapped identifiers
@@ -13903,19 +13903,19 @@ loop or compatibility wrapper was introduced.
 The first fix passed all 24 cases per mode (2.118/3.710 s). Adding global-limit
 cases exposed a review defect: joining shared targets before a global limit counted
 associations instead of unique targets. The 24-case global subset passed 20/24
-per mode (`/tmp/library-include-global-*-before.log`). Global many-to-many
+per mode (`<tmp>/library-include-global-*-before.log`). Global many-to-many
 selection now limits unique visible targets and then retains each selected
 parent's membership; window selection ranks distinct memberships per parent.
 The initial 48-case matrix plus eight existing suites passed **319/319 per
-invocation** (14.383/16.135 s), logs `/tmp/library-include-limits-*-focused.log`.
+invocation** (14.383/16.135 s), logs `<tmp>/library-include-limits-*-focused.log`.
 Some historical suites in that command still hardwire regular storage; the new
 shared suite uses the requested backend throughout.
 
 Further review executes projected ordering expressions, duplicate physical links,
 borrowed transaction visibility, zero/null limits beyond the default, real HTTP
 selection and hidden-reference ordering. All **75/75 shared cases pass per backend**:
-`/tmp/library-include-limits-knex-expanded.log` (6.629 s),
-`/tmp/library-include-limits-anyapi-expanded.log` (9.306 s). Six cases use real
+`<tmp>/library-include-limits-knex-expanded.log` (6.629 s),
+`<tmp>/library-include-limits-anyapi-expanded.log` (9.306 s). Six cases use real
 Express/Fastify; Express 4 selects three. Target default sort fields are included
 in selection preparation as well as ordering. The full gate below includes that
 final adjustment and the expanded focused commands.
@@ -13924,7 +13924,7 @@ The [coverage reconciliation](conformance.md#a2-10-authorization-coverage-reconc
 maps A2-10's primary/include/linkage/count/pagination/bulk/representation criteria
 to the shared and real-connector suites, including prior filter, cursor and
 notification regressions. The final Node 22.16.0 `npm run verify` gate passed,
-exit 0, log `/tmp/library-include-limits-full-gate.log`:
+exit 0, log `<tmp>/library-include-limits-full-gate.log`:
 
 | Job | Result | Duration |
 | --- | --- | --- |
@@ -13952,8 +13952,8 @@ reported by the preceding reference-filter audit; broader A2-10 work stays open.
 
 The initial 26-case sort suite passed only 2/26 on each backend, reproducing
 hidden keys in sorting/cursors, incorrect hidden/null ordering and missing target
-permission checks. Logs: `/tmp/library-reference-sorting-knex-before.log`
-(3.246 s), `/tmp/library-reference-sorting-anyapi-before.log` (3.950 s).
+permission checks. Logs: `<tmp>/library-reference-sorting-knex-before.log`
+(3.246 s), `<tmp>/library-reference-sorting-anyapi-before.log` (3.950 s).
 The shared query helper now reuses reference visibility and target filtering to
 LEFT JOIN a filtered source-row lookup. That lookup exposes the original column
 only when the target is visible; otherwise its joined value is NULL. Keeping a
@@ -13971,23 +13971,23 @@ on the wire. Those assertions now check the existing 403/detail contract.
 
 A stronger collision case then reproduced public attributes/query projections
 being overwritten or removed when their names matched temporary sort values:
-0/2 passed per backend in `/tmp/library-reference-sort-alias-*-before.log`.
+0/2 passed per backend in `<tmp>/library-reference-sort-alias-*-before.log`.
 Temporary result names now avoid schema fields, translated storage columns,
 query projections and sort-field names. The expanded fixed suite passes 54/54
-per invocation: `/tmp/library-reference-sorting-knex-expanded-fixed.log`
-(6.254 s), `/tmp/library-reference-sorting-anyapi-expanded-fixed.log` (8.024 s).
+per invocation: `<tmp>/library-reference-sorting-knex-expanded-fixed.log`
+(6.254 s), `<tmp>/library-reference-sorting-anyapi-expanded-fixed.log` (8.024 s).
 
 Two further cases exercise conflicting source/target IDs across resources and,
 on AnyAPI, inserted canonical rows in another tenant/resource. The 38-case
 programmatic subset passes on both modes (4.668/5.865 s), logs
-`/tmp/library-reference-sort-isolation-{knex,anyapi}.log`. The final file contains
+`<tmp>/library-reference-sort-isolation-{knex,anyapi}.log`. The final file contains
 54 selected-backend cases plus two fixed regular collation cases. Focused query,
 authorization and connector commands include it; Express 4 selects seven cases.
 
 The migration/row-policy guides describe visible reference sorts, null ties,
 `defaultSort`, cursor restarts and the existing `search-join` policy boundary.
 The complete `npm run verify` gate passed on Node 22.16.0, exit 0, log
-`/tmp/library-reference-sorting-full-gate.log`:
+`<tmp>/library-reference-sorting-full-gate.log`:
 
 | Job | Result | Duration |
 | --- | --- | --- |
@@ -14015,8 +14015,8 @@ are unchanged. A2-10 is still open for the cursor issue described below.
 Twenty new cases per backend reproduced direct-reference inference: matching a
 foreign key, relationship alias, polymorphic ID/type, or reference on a joined
 target disclosed rows despite null response linkage. The first runs passed 44/64
-(`/tmp/library-reference-filters-knex-before.log`,
-`/tmp/library-reference-filters-anyapi-before.log`). Existing filter hooks now
+(`<tmp>/library-reference-filters-knex-before.log`,
+`<tmp>/library-reference-filters-anyapi-before.log`). Existing filter hooks now
 resolve declared reference columns through the target query/filter boundary.
 The existing operator helper evaluates the original column when its reference is
 visible and SQL NULL otherwise, preserving OR grouping and SQL null behavior.
@@ -14045,22 +14045,22 @@ storage-fixture pattern, and backward cursor traversal uses the documented
 `before` boundary. The null-filter link loss was a runtime defect, separately
 fixed. The focused final run passes **99/99 per invocation**: 90 selected-backend
 search cases, one explicit regular collation case and eight shared parser cases.
-Logs: `/tmp/library-reference-filters-knex-final.log` (8.185 s) and
-`/tmp/library-reference-filters-anyapi-final.log` (10.033 s). Twenty-eight search
+Logs: `<tmp>/library-reference-filters-knex-final.log` (8.185 s) and
+`<tmp>/library-reference-filters-anyapi-final.log` (10.033 s). Twenty-eight search
 cases use real HTTP; Express 4 selects fourteen of them.
 
 The first full gate passed on Node 22.16.0, exit 0
-(`/tmp/library-reference-filters-full-gate.log`): regular 1695/1696 with one
+(`<tmp>/library-reference-filters-full-gate.log`): regular 1695/1696 with one
 existing skip, AnyAPI 1691/1691, Express 4 318/318 per mode, lint and docs.
 Subsequent error-source review found malformed typed queries used a document
 pointer for a URL parameter. Two HTTP cases per backend reproduced that defect
-(`/tmp/library-reference-query-source-*-before.log`). The existing payload error
+(`<tmp>/library-reference-query-source-*-before.log`). The existing payload error
 and shared HTTP mapper now support `source.parameter`; the parser supplies the
 actual query key. Both focused HTTP cases pass per backend. The reviewed full
 gate below validates that final change too.
 
 The final reviewed `npm run verify` passed on Node 22.16.0, exit 0
-(`/tmp/library-reference-filters-reviewed-gate.log`):
+(`<tmp>/library-reference-filters-reviewed-gate.log`):
 
 | Job | Result | Duration |
 | --- | --- | --- |
@@ -14078,7 +14078,7 @@ Only evidence prose changed after the final gate; no consumer checks were run.
 The follow-up audit reproduces hidden reference IDs in cursor values when an
 application explicitly makes the backing key sortable. Both modes return null
 linkage but a cursor such as `group_id:1,id:2`, including the hidden group ID
-(`/tmp/library-reference-sort-inspection.log`). A2-10 cannot close until sort
+(`<tmp>/library-reference-sort-inspection.log`). A2-10 cannot close until sort
 values, cursor comparison and serialization enforce a consistent visibility
 contract. Real drivers, include-limit parity, transaction/notification outcomes,
 consumer migration and Part C also remain open.
@@ -14090,7 +14090,7 @@ A35/138, B5/48, M2/14, C0/14. Consumer repositories/seeds and the parked migrati
 remain unchanged. This batch strengthens A2-10; it does not close Part C.
 
 The first permanent search suite failed 20/22 regular cases
-(`/tmp/library-search-authorization-before.log`): hidden related fields matched
+(`<tmp>/library-search-authorization-before.log`): hidden related fields matched
 primary rows/counts, and mapped polymorphic targets used the wrong table. The
 existing query helpers now build joined selections through each target's storage
 adapter and `applyQueryFilters`, using target query permission and
@@ -14107,10 +14107,10 @@ these IDs as strings. ID fields are appended after previously allocated ordinary
 fields; the regression checks unchanged ordinary/primary slots, descriptor reload,
 re-registration and stored values. This is not a general schema-evolution solution.
 The first allocation-only run passed 18/22; string binding made all 22 pass.
-Logs: `/tmp/library-search-authorization-anyapi.log`,
-`/tmp/library-search-authorization-anyapi-id-fix.log`,
-`/tmp/library-poly-search-inspection.log`,
-`/tmp/library-search-authorization-anyapi-binding.log`.
+Logs: `<tmp>/library-search-authorization-anyapi.log`,
+`<tmp>/library-search-authorization-anyapi-id-fix.log`,
+`<tmp>/library-poly-search-inspection.log`,
+`<tmp>/library-search-authorization-anyapi-binding.log`.
 
 Review added response and combined-filter assertions. They reproduced AnyAPI
 returning foreign-key/type attributes after hidden linkage was nulled, and both
@@ -14125,13 +14125,13 @@ corrected to the existing contract, not treated as runtime regressions.
 
 The expanded suite passes **44/44 per backend**, including 12 real HTTP requests,
 borrowed transaction rollback, distinct reverse-join counts and canonical slot
-persistence. Logs: `/tmp/library-search-expanded-knex-final.log` (4.718 s) and
-`/tmp/library-search-anyapi-slot-final.log` (6.027 s). The focused command groups
+persistence. Logs: `<tmp>/library-search-expanded-knex-final.log` (4.718 s) and
+`<tmp>/library-search-anyapi-slot-final.log` (6.027 s). The focused command groups
 now include this suite, with six Express cases selected for Express 4. The API
 migration and row-policy guides explain the behavior and the new query purpose.
 
 The complete `npm run verify` gate passed on Node 22.16.0, exit 0
-(`/tmp/library-search-visibility-full-gate.log`):
+(`<tmp>/library-search-visibility-full-gate.log`):
 
 | Job | Result | Duration |
 | --- | --- | --- |
@@ -14148,7 +14148,7 @@ Only evidence prose changed after this gate; no consumer check was run.
 
 A further inspection confirms that an explicitly enabled filter on a polymorphic
 backing ID can still match the stored reference despite null response linkage
-(`/tmp/library-direct-reference-search-inspection.log`, both modes). The next
+(`<tmp>/library-direct-reference-search-inspection.log`, both modes). The next
 A2-10 batch must resolve this remaining inference path, with permanent assertions
 and consistent behavior for ordinary and polymorphic reference filters. Passing
 joined-attribute tests do not establish that separate path. Real drivers, full
@@ -14165,7 +14165,7 @@ are untouched.
 
 Included targets and relationship identifiers applied row filters but bypassed
 target `query` permission. The first 40-case regression run failed 37 cases with
-missing expected rejections (`/tmp/library-include-permissions-before.log`). The
+missing expected rejections (`<tmp>/library-include-permissions-before.log`). The
 three passing cases were the already-protected to-many related query path.
 `apply-query-filters.js` now checks query permission for include/identifier reads,
 using target method/scope/schema, caller auth/transaction, no parent ID, and no
@@ -14175,7 +14175,7 @@ No per-record GET lifecycle or permission cache was introduced.
 
 Regular many-to-many includes also read pivot rows without applying pivot policies
 or permissions. Twelve cases first failed in
-`/tmp/library-pivot-include-before.log`. The existing scoped filtering helper now
+`<tmp>/library-pivot-include-before.log`. The existing scoped filtering helper now
 covers pivot discovery, the pivot side of the window query, and default linkage.
 Predicates precede limits and use mapped columns/aliases. The full-linkage and
 count tests initially needed an explicit page request to produce pagination meta;
@@ -14186,9 +14186,9 @@ pivot resource's policy.
 Nested include assertions then reproduced a plain-conversion defect on both
 backends: the included array was discarded after one level, and nested schema
 lookup used a nonexistent property. JSON:API carried the publisher/country while
-plain output lost them (`/tmp/library-nested-plain-inspection.log`). The first
+plain output lost them (`<tmp>/library-nested-plain-inspection.log`). The first
 combined gate failed those two new plain assertions, with 1595/1598 passes, two
-failures and one existing skip (`/tmp/library-include-pivot-full-gate.log`). This
+failures and one existing skip (`<tmp>/library-include-pivot-full-gate.log`). This
 is recorded as a failed gate, not passing evidence.
 
 The existing `transformSingleJsonApiToSimplified` now traverses available included
@@ -14202,14 +14202,14 @@ The expanded permission suite passes **84/84 per invocation**, comprising 72 cas
 on the selected backend plus twelve explicit regular-pivot cases. It includes all
 six relationship shapes, both formats, 24 real HTTP cases, third-level includes,
 query metadata/borrowed transaction identity, and write response permission/rollback.
-Logs: `/tmp/library-include-plain-knex.log` (3.430 s) and
-`/tmp/library-include-plain-anyapi.log` (4.017 s). Five direct graph tests also pass
-(`/tmp/library-plain-graph-tests.log`). Commands select the new suites in the
+Logs: `<tmp>/library-include-plain-knex.log` (3.430 s) and
+`<tmp>/library-include-plain-anyapi.log` (4.017 s). Five direct graph tests also pass
+(`<tmp>/library-plain-graph-tests.log`). Commands select the new suites in the
 complete gate; authorization/connector commands include the permission suite, and
 Express 4 selects its twelve HTTP cases.
 
 The final expanded `npm run verify` gate passed on Node 22.16.0, exit 0, log
-`/tmp/library-include-plain-full-gate.log`:
+`<tmp>/library-include-plain-full-gate.log`:
 
 | Job | Result | Duration |
 | --- | --- | --- |
@@ -14230,7 +14230,7 @@ These batch checks do not close the final Part C reviews.
 using the shared query-filtering hook hides every group: the direct group query
 returns `[]`, and an item's group linkage is `null`. Nevertheless, filtering that
 item by the hidden group's name returns its ID and a count of one. Both regular
-and AnyAPI reproduce it (`/tmp/library-joined-visibility-inspection.log`). Required
+and AnyAPI reproduce it (`<tmp>/library-joined-visibility-inspection.log`). Required
 behavior is an empty result/count for that hidden related-field match, while
 independently matching primary fields in an OR search must remain eligible. The
 next batch must apply related visibility inside search joins before filtering and
@@ -14250,12 +14250,12 @@ The previous Socket.IO path checked query action permission but matched write
 snapshots with a separate JavaScript filter interpreter. That bypassed SQL row
 policies and workspace autofilters, leaking IDs to hidden subscribers. It also
 could not reproduce arbitrary SQL predicates, collation or relationship joins.
-The first regression run (`/tmp/library-socket-policy-before.log`) failed 22 of
+The first regression run (`<tmp>/library-socket-policy-before.log`) failed 22 of
 24 tests: 20 behavioral failures and two fixture setup failures because the test
 ID field was not searchable. The ID fixture was corrected separately. The
 initial corrected implementation passed 24/24 per backend in
-`/tmp/library-socket-policy-knex.log` and
-`/tmp/library-socket-policy-anyapi.log`.
+`<tmp>/library-socket-policy-knex.log` and
+`<tmp>/library-socket-policy-anyapi.log`.
 
 Eligibility now calls the existing resource query before/after a write, using
 its transaction and subscriber-owned context. The existing related-read internal
@@ -14278,12 +14278,12 @@ The new suite was expanded to **60 cases per backend**, covering both real
 transports, row/workspace isolation, CRUD and relationships, rollback, reused
 PUT-create context, trusted admission, subscriber replacement, non-atomic bulk,
 SQL text/null/range/array/multi-field/split/join matching, and removal of the last
-matching relationship child. `/tmp/library-socket-sql-expanded.log` failed its
+matching relationship child. `<tmp>/library-socket-sql-expanded.log` failed its
 28 new SQL cases during fixture setup because it used a removed plain foreign-key
 input. Corrected fixtures use JSON:API relationship input and the API mount path;
 that was a test error, not a runtime regression. The corrected focused command
 passed **144/144 per backend**, no failures/skips, 8.816 s regular / 9.999 s
-AnyAPI (`/tmp/library-socket-sql-expanded-fixed.log`). All focused socket,
+AnyAPI (`<tmp>/library-socket-sql-expanded-fixed.log`). All focused socket,
 authorization and connector commands now select this suite, including Express 4.
 
 A7/B2 still must handle raw outer transactions and atomic bulk commit delivery.
@@ -14294,7 +14294,7 @@ establish successful atomic delivery. Live Redis transport, failed commit/rollba
 side-effect outcomes and notification query cost also remain open.
 
 The complete `npm run verify` gate passed on Node 22.16.0, exit 0, log
-`/tmp/library-socket-policy-full-gate.log`:
+`<tmp>/library-socket-policy-full-gate.log`:
 
 | Job | Result | Duration |
 | --- | --- | --- |
@@ -14343,7 +14343,7 @@ The complete relationship batch gate passed on Node 22.16.0:
 | Lint | Passed | — |
 | Documentation | Passed | 2.205 s |
 
-Log: `/tmp/library-related-permissions-full-gate.log`. Existing mode-specific
+Log: `<tmp>/library-related-permissions-full-gate.log`. Existing mode-specific
 and fixed-backend suite caveats still apply. No consumer checks were run.
 
 A subsequent Socket.IO correction uses the existing SQL `applyFilter` contract
@@ -14354,7 +14354,7 @@ both transport failures, then passed with the fix. The fixture now executes
 its real mapped SQL predicate through resource queries as well as verifying
 matching/nonmatching notifications. Focused runs passed **84/84 per backend**
 (2.385 s regular, 2.754 s AnyAPI), including WebSocket and HTTP polling. Log:
-`/tmp/library-socket-custom-filter-sql-final.log`.
+`<tmp>/library-socket-custom-filter-sql-final.log`.
 
 A2-11 is now defined and mapped to independent executed assertions in the
 [conformance guide](conformance.md#independent-write-and-response-invariants).
@@ -14364,13 +14364,13 @@ SQL matcher parity, real drivers, transaction outcomes and final reviews also
 remain open. jskit-ai, vibe64, seeds and the parked migration were untouched.
 
 The combined final runtime gate also passed
-(`/tmp/library-resumed-auth-final-gate.log`): the same full test counts,
+(`<tmp>/library-resumed-auth-final-gate.log`): the same full test counts,
 27.946 s regular / 31.734 s AnyAPI, Express 4 3.847 s / 4.364 s, lint, and
 docs 1.873 s. A subsequent test-only review added four self-type polymorphic
 permission cases to `conformance-authorization`, bringing that file to 60
 cases per backend. The focused authorization command passed **274 regular /
 275 AnyAPI**, with zero failures/skips (5.752 s / 7.588 s), log
-`/tmp/library-resumed-auth-self-related.log`. Those cases prove the same-type
+`<tmp>/library-resumed-auth-self-related.log`. Those cases prove the same-type
 branch retains parent attributes and still enforces the target GET denial.
 
 The subsequent source review reproduced the parent-fieldset issue in
@@ -14379,15 +14379,15 @@ linkage read. Its internal parent GET no longer forces an ID-only fieldset.
 Six programmatic and twelve HTTP linkage cases cover all relationship shapes;
 `conformance-related-permissions` now has **114 cases per backend**, and the
 Express 4 selection includes its 15 HTTP cases. The reproduction log is
-`/tmp/library-linkage-parent-permission-before.log` (expected exit 1).
+`<tmp>/library-linkage-parent-permission-before.log` (expected exit 1).
 
-The gate at `/tmp/library-resumed-auth-reviewed-gate.log` passed all test jobs
+The gate at `<tmp>/library-resumed-auth-reviewed-gate.log` passed all test jobs
 but failed lint on two new self-type test property-layout findings. Those
 were corrected, and lint passed; the failed gate is not passing evidence for
 the expanded final patch. Consumer checkouts remain untouched.
 
 The complete expanded patch then passed `npm run verify` on Node 22.16.0,
-exit 0, log `/tmp/library-resumed-auth-linkage-final-gate.log`:
+exit 0, log `<tmp>/library-resumed-auth-linkage-final-gate.log`:
 
 | Final job | Result | Duration |
 | --- | --- | --- |
@@ -14477,7 +14477,7 @@ package resolution, unchanged source fingerprints and temporary-install cleanup.
 Artifact: version `1.0.29` (unpublished worktree), SHA-256
 `bfc82d9e55f5e619012c262db1a83e02d260c3a7082b2d169cb70949739b6e26`, integrity
 `sha512-t9RLFqu+UvEH/G7G/COUGif3vIXGgRq3wq+kpXcca0y3apQaA3XrERR0SH62jdlWlKYVEs+l0ND4EuB767f6Rw==`.
-The installation `/tmp/json-rest-consumer-lbco1G` was removed. Runtime, migration
+The installation `<tmp>/json-rest-consumer-lbco1G` was removed. Runtime, migration
 guide and scripts were unchanged after packing; this evidence text was added
 afterward.
 
@@ -14488,10 +14488,10 @@ A read-only vibe64 refresh observed HEAD
 work. Earlier pending API migrations are in jskit-ai; earlier persistence-test
 edits are in the accounts seed, not vibe64.
 
-Evidence logs: `/tmp/library-bulk-auth-{knex,anyapi}-before.log`,
-`/tmp/library-bulk-auth-{knex,anyapi}-expanded.log` (stopped after the confirmed
-leak), `/tmp/library-bulk-auth-full-gate.log`, and
-`/tmp/library-bulk-auth-consumer.log`. A2-10 still needs the target method-
+Evidence logs: `<tmp>/library-bulk-auth-{knex,anyapi}-before.log`,
+`<tmp>/library-bulk-auth-{knex,anyapi}-expanded.log` (stopped after the confirmed
+leak), `<tmp>/library-bulk-auth-full-gate.log`, and
+`<tmp>/library-bulk-auth-consumer.log`. A2-10 still needs the target method-
 permission/include and notification matrix. A4/A7/B2 still own the broader
 context-state audit, bulk caller transactions, outcome evidence and deferred
 events. Bulk argument/configuration consolidation and its inactive optimization
@@ -14552,7 +14552,7 @@ the full gate; zero individual skips does not erase those coverage limits.
 All **352 selected jskit-ai tests** passed against the final runtime artifact on
 Node 26.5.0 and Knex 3.2.10. Consumer HEAD remained
 `70163546304ee1fed80cbf1c6ec67517294db855`; unrelated expansion work was preserved.
-Resolution under `/tmp/json-rest-consumer-KCApN0/node_modules/json-rest-api`,
+Resolution under `<tmp>/json-rest-consumer-KCApN0/node_modules/json-rest-api`,
 dependency fingerprint checks and subsequent temporary-directory removal were
 verified. SHA-256:
 `3040dcf5613b2cbd3e1b3947794bbf12597f40c9fdfa6b8fb8cf7e6f0f24aacb`.
@@ -14631,7 +14631,7 @@ Final consumer runner, Node 26.5.0, jskit-ai HEAD
 `70163546304ee1fed80cbf1c6ec67517294db855` with the previously recorded dirty
 expansion preserved: **43 users + 142 workspaces + 144 CRUD + 23 host = 352
 passes**, zero failures. It resolved the packed library under
-`/tmp/json-rest-consumer-b4sZpH/node_modules/json-rest-api`; that temporary directory
+`<tmp>/json-rest-consumer-b4sZpH/node_modules/json-rest-api`; that temporary directory
 was removed and the runner's dependency fingerprint checks passed. Consumer Knex
 remained 3.2.10. Runtime artifact SHA-256:
 `b882d3284045aa1ea08d219382521fa9072d18e08f5d116471c15a5ea07608a1`.
@@ -14995,7 +14995,7 @@ public query caps. Real Express tests independently read back to-many changes.
 | Library lint and git diff --check | success | 0 | — | — |
 
 Commands were `npm test`, `npm run test:anyapi`, `npm run lint`, and
-`node scripts/check-consumer-package.js --consumer /home/merc/Development/current/jskit-ai -- npm test --workspace @jskit-ai/users-core --workspace @jskit-ai/workspaces-core --workspace @jskit-ai/crud-core --workspace @jskit-ai/json-rest-api-core`.
+`node scripts/check-consumer-package.js --consumer <home>/jskit-ai -- npm test --workspace @jskit-ai/users-core --workspace @jskit-ai/workspaces-core --workspace @jskit-ai/crud-core --workspace @jskit-ai/json-rest-api-core`.
 The consumer artifact SHA-256 was
 `13388ffa061643bdf9a6292f72f56c6acd32c8567b7e2a1458d6bd135d59d64e`.
 Package resolution was verified inside a disposable install, source dependency
@@ -15122,7 +15122,7 @@ Vary expectations, all updated without removing their Origin assertions.
 
 Final command: `npm run verify`, Node 22.16.0, SQLite, library base commit
 `51302ce` plus the current goal worktree. Log:
-`/tmp/library-http-full-verify-final.log`.
+`<tmp>/library-http-full-verify-final.log`.
 
 | Stage | Tests | Pass | Fail | Skipped tests | Duration |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -15142,7 +15142,7 @@ conformance guide do not all switch storage modes.
 Paired consumer command on Node 26.5.0:
 
 ```sh
-node scripts/check-consumer-package.js --consumer /home/merc/Development/current/jskit-ai -- \
+node scripts/check-consumer-package.js --consumer <home>/jskit-ai -- \
   npm test --workspace @jskit-ai/users-core --workspace @jskit-ai/workspaces-core \
   --workspace @jskit-ai/crud-core --workspace @jskit-ai/json-rest-api-core
 ```
@@ -15153,8 +15153,8 @@ or failures. jskit-ai HEAD remained
 The packed library contained all runtime changes; SHA-256 was
 `94f90ed0b1359e17c196266eeb84520a64fff192472e799dc0476517ecf375a7`.
 The consumer's Knex peer was 3.2.10. Resolution was checked, the consumer's
-dependency files were not mutated, and `/tmp/json-rest-consumer-q0baD1` was
-confirmed removed. Log: `/tmp/library-http-consumer-final.log`. Evidence prose
+dependency files were not mutated, and `<tmp>/json-rest-consumer-q0baD1` was
+confirmed removed. Log: `<tmp>/library-http-consumer-final.log`. Evidence prose
 was updated after packing; the runtime was unchanged.
 
 The Fastify guide's actual `onBadUrl` example was extracted and executed:
@@ -15185,7 +15185,7 @@ the client; cleanup preserves an unrelated sentinel file. Resource cancellation
 also waits for the owned transaction rollback.
 
 The initial selected native cases failed **10/10**
-(`/tmp/library-multipart-before.log`). Real resource tests also exposed broken
+(`<tmp>/library-multipart-before.log`). Real resource tests also exposed broken
 detector imports and a missing canonical multipart input document. Production
 fixes update Busboy factory/callback usage, propagate matched parser errors,
 enforce bounded defaults, give each Formidable parse a private temporary
@@ -15206,8 +15206,8 @@ Verification on Node 22.16.0:
 | `npm run verify`, Express 4 AnyAPI | 96 | 96 | 0 | 0 | 2.953 s |
 
 Lint and the documentation build passed (2.502 s). Logs:
-`/tmp/library-multipart-focused.log` and
-`/tmp/library-multipart-full-verify.log`. Earlier skip explanations still apply:
+`<tmp>/library-multipart-focused.log` and
+`<tmp>/library-multipart-full-verify.log`. Earlier skip explanations still apply:
 Node's skipped-test count excludes skipped suites, and some legacy fixtures
 listed in the conformance guide do not switch storage modes. Real multipart
 coverage is Express; Fastify continues to reject multipart with 415.
@@ -15218,15 +15218,15 @@ jskit-ai HEAD remained `70163546304ee1fed80cbf1c6ec67517294db855`.
 The packed library SHA-256 was
 `493abc46697fbed0d53ddbd1341368d1c408f60c69381e9cb4c5f0c313e42c7d`,
 with consumer Knex 3.2.10. The runner verified actual package resolution and
-unchanged consumer dependency files; `/tmp/json-rest-consumer-S9NnUh` was
-confirmed removed. Log: `/tmp/library-multipart-consumer.log`. Later guide and
+unchanged consumer dependency files; `<tmp>/json-rest-consumer-S9NnUh` was
+confirmed removed. Log: `<tmp>/library-multipart-consumer.log`. Later guide and
 evidence edits do not change the runtime tested by that artifact.
 
 The actual quick-start JavaScript from the rewritten file-upload guide was
 executed with local dependency resolution, a private working directory and an
 allocated loopback port. A multipart POST returned 201 and the stored URL
 served the exact uploaded bytes. Server, database and temporary directory were
-cleaned up. Log: `/tmp/library-multipart-guide-example.log`. The migration guide
+cleaned up. Log: `<tmp>/library-multipart-guide-example.log`. The migration guide
 documents installation order, bounded parser defaults, 400/413/422 errors,
 duplicate-field rules and Formidable's buffered result without an ephemeral
 path. Caller-owned transaction cleanup, replacement/deletion of committed
@@ -15244,13 +15244,13 @@ Socket.IO rejection and relationship-event review. The total stays **37/214
 The new `tests/cors-transport.test.js` runs **55 tests** per full backend job:
 28 actual Express cases and 27 actual Fastify cases. Express 4 also runs all
 28 Express cases. Initial selected regressions failed **20/20**
-(`/tmp/library-cors-before.log`): early responses lacked CORS, false async
+(`<tmp>/library-cors-before.log`): early responses lacked CORS, false async
 origin decisions granted permission, zero preflight age was ignored, stateful
 regex matching varied across requests, Vary fields were overwritten, and
 preflight denial used an incompatible error envelope. A later interaction pass
 added four initially failing cases where origin/response hooks failed while an
 existing request error was being handled
-(`/tmp/library-cors-secondary-before.log`). They now pass.
+(`<tmp>/library-cors-secondary-before.log`). They now pass.
 
 Both connectors reuse their existing context and response lifecycle for early
 media/Accept/parser failures and explicit request rejection. Request hooks still
@@ -15271,7 +15271,7 @@ existing `vary` package's parser/append behavior (now a direct dependency at
 CORS assertions now compare Vary fields without depending on field order.
 The prior HTTP rejection test was migrated to require response-hook headers.
 
-Full verification on Node 22.16.0, log `/tmp/library-cors-full-verify.log`:
+Full verification on Node 22.16.0, log `<tmp>/library-cors-full-verify.log`:
 
 | Job | Tests | Pass | Fail | Skipped | Duration |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -15285,7 +15285,7 @@ mode-specific skipped tests/suites and legacy backend-fixed fixtures remain as
 previously documented. The focused connector command now includes original
 CORS, new CORS boundary and existing Socket.IO tests. Before the final five
 boundary additions, that command passed **294/294 per backend** and **121/121
-Express 4 per backend** (`/tmp/library-cors-matrix-next.log`). The final full gate
+Express 4 per backend** (`<tmp>/library-cors-matrix-next.log`). The final full gate
 above includes those additions and the last error-handling fixes.
 
 The same packaged jskit-ai verification command recorded above passed all
@@ -15294,8 +15294,8 @@ The same packaged jskit-ai verification command recorded above passed all
 The runtime artifact SHA-256 was
 `4445effbaa7d50d1c56576e761f354e92272c3a1dcb7ad5a39273d0998cae78c`,
 with consumer Knex 3.2.10. Actual package resolution and unchanged dependency
-files were checked by the runner; `/tmp/json-rest-consumer-qS31FQ` was confirmed
-removed. Log: `/tmp/library-cors-consumer.log`. Later documentation/evidence
+files were checked by the runner; `<tmp>/json-rest-consumer-qS31FQ` was confirmed
+removed. Log: `<tmp>/library-cors-consumer.log`. Later documentation/evidence
 edits do not change the tested runtime. Searches of jskit-ai packages and the
 two in-scope seed sources found no CorsPlugin/transport:response call sites
 requiring migration in this batch.
@@ -15305,7 +15305,7 @@ host boundaries. Its first JavaScript block was extracted and executed, changing
 only dependency resolution and the listening port to local/allocated values.
 Allowed preflight, resource POST, malformed-body response and denied preflight
 all passed; the server/database were closed. Log:
-`/tmp/library-cors-guide-example.log`. The API migration guide documents async
+`<tmp>/library-cors-guide-example.log`. The API migration guide documents async
 origin decisions, 403 error envelopes, early response hooks, once-only attempts
 and Vary merging. Fastify's native malformed-URL error remains outside connector
 hooks, explicitly tested and documented; raw host responses remain host-owned.
@@ -15329,16 +15329,16 @@ the write; a previous rejection assertion could swallow its own failure and
 has been corrected. `npm run test:socketio` provides the focused two-backend
 command; the full gate and Express 4 jobs include the contract file.
 
-Initial selected cases failed **24/36** (`/tmp/library-socket-before.log`),
+Initial selected cases failed **24/36** (`<tmp>/library-socket-before.log`),
 covering invalid filter containers, obsolete include/fields options, IDs,
 asynchronous capacity races, duplicate restoration, multiple matching
 subscriptions and missing POST/DELETE relationship notifications. Later
 permission-revocation and JSON-encoding regressions each failed **2/2** before
-their fixes (`/tmp/library-socket-permissions-before.log` and
-`/tmp/library-socket-encoding-before.log`). Actual HTTP writes exposed the
+their fixes (`<tmp>/library-socket-permissions-before.log` and
+`<tmp>/library-socket-encoding-before.log`). Actual HTTP writes exposed the
 WebSocket fixture's duplicate `/api` mount; it now uses the connector's mount
 method. The initial HTTP cases failed **2/2** with 404 rather than 201
-(`/tmp/library-socket-http-before.log`).
+(`<tmp>/library-socket-http-before.log`).
 
 Subscription input now accepts only resource, filters and subscriptionId;
 unused include/fields controls are removed. Filters use existing search-schema
@@ -15360,7 +15360,7 @@ committed transaction state, and verify successful HTTP writes and rejected
 HTTP validation. Full row-policy/autofilter isolation is still A2-10 work.
 
 Full `npm run verify` on Node 22.16.0 passed, log
-`/tmp/library-socket-full-verify.log`:
+`<tmp>/library-socket-full-verify.log`:
 
 | Job | Tests | Pass | Fail | Skipped | Duration |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -15374,8 +15374,8 @@ tests/suites and backend-fixed legacy fixtures remain as documented earlier.
 After the gate, the HTTP test was adjusted to consume the response before
 asserting status, avoiding an unread response on failure. Both focused HTTP
 runs passed **2/2**, no failures/skips, in **1.218/1.394 s**
-(`/tmp/library-socket-http-final.log` and
-`/tmp/library-socket-http-anyapi-final.log`). This did not change runtime code.
+(`<tmp>/library-socket-http-final.log` and
+`<tmp>/library-socket-http-anyapi-final.log`). This did not change runtime code.
 
 Packaged consumer verification passed **352/352 jskit-ai tests** on Node 26.5.0:
 users 43, workspaces 142, CRUD 144, host 23, no failures/skips. Consumer HEAD
@@ -15383,15 +15383,15 @@ remained `70163546304ee1fed80cbf1c6ec67517294db855`, using Knex 3.2.10.
 Artifact SHA-256:
 `e5929bb69bc3d8115af7826b36ea6c1b48aaa1f6844f34ae122097bd82eb7162`.
 The runner checked actual package resolution and unchanged dependency files;
-`/tmp/json-rest-consumer-4uRK90` was confirmed removed. Log:
-`/tmp/library-socket-consumer.log`. Later documentation and test cleanup edits
+`<tmp>/json-rest-consumer-4uRK90` was confirmed removed. Log:
+`<tmp>/library-socket-consumer.log`. Later documentation and test cleanup edits
 do not change the tested runtime.
 
 The rewritten Socket.IO guide's first JavaScript block was executed with local
 dependency resolution and an allocated loopback port. A real client subscribed,
 received the committed notification from HTTP POST 201, fetched the record with
 HTTP GET 200, and unsubscribed successfully; socket, server and database closed.
-Log: `/tmp/library-socket-guide-example.log`. The separate API migration guide
+Log: `<tmp>/library-socket-guide-example.log`. The separate API migration guide
 records removed options, event names, IDs and the actual admission-hook envelope.
 Source searches in jskit-ai packages, vibe64 and its public/accounts seeds found
 no SocketIOPlugin, startSocketServer, subscriptionFilters, subscription.update
@@ -15418,12 +15418,12 @@ negative IDs in both formats.
 The initial zero tests used the positive-only `id` schema and were corrected to
 use integer/string declarations before drawing conclusions about valid zero
 writes. With the corrected fixture and explicit required child IDs, **15/21**
-selected regular cases failed (`/tmp/library-ids-regressions-before.log`): plain
+selected regular cases failed (`<tmp>/library-ids-regressions-before.log`): plain
 conversion dropped zero; PATCH/PUT replaced mismatching zero or invalid body IDs
 with the path ID; plain belongsTo writes unlinked zero; reverse includes omitted
 zero parents. Later opaque cases failed for `__proto__` and `constructor` in
 regular storage and for `constructor` in AnyAPI
-(`/tmp/library-ids-expanded.log`, `/tmp/library-ids-anyapi-expanded.log`).
+(`<tmp>/library-ids-expanded.log`, `<tmp>/library-ids-anyapi-expanded.log`).
 
 The fixes reuse the existing request contracts and ID normalizer. Plain
 conversion retains scalar types for validation; only null clears a to-one
@@ -15431,7 +15431,7 @@ relationship. Path IDs fill absent/undefined body IDs, never explicit zero or
 invalid values. The default normalizer rejects implicit object/boolean IDs;
 error construction also avoids invoking an invalid object's string conversion.
 That final error-boundary regression failed **2/2** before its fix
-(`/tmp/library-ids-error-boundary-before.log`). The original whitespace and
+(`<tmp>/library-ids-error-boundary-before.log`). The original whitespace and
 resource-specific normalization behavior remains covered.
 
 ID-indexed relationship lookups now use null-prototype dictionaries. Zero SQL
@@ -15457,12 +15457,12 @@ link requirement was inferred from that test assumption.
 
 The focused `npm run test:id-contracts` command passed **96/96 regular** and
 **92/92 AnyAPI**, no failures/skips, **2.721/3.229 s**
-(`/tmp/library-ids-command-final.log`). The first full run passed all test jobs
+(`<tmp>/library-ids-command-final.log`). The first full run passed all test jobs
 but stopped at lint on two test formatting errors. After those were corrected,
 a later AnyAPI run found an intermittent Formidable upload cancellation wait:
 the test inspected partial bytes only after a filesystem event. A deterministic
 regression with bytes already written failed **1/1** using that observer
-(`/tmp/library-ids-upload-observer-before.log`). The test helper now polls actual
+(`<tmp>/library-ids-upload-observer-before.log`). The test helper now polls actual
 file state within the existing abort deadline; cancellation still requires real
 partial bytes, followed by cleanup and rollback. No production upload behavior
 or timeout was changed.
@@ -15473,8 +15473,8 @@ The final packaged jskit-ai check passed all **352 tests** on Node 26.5.0: users
 artifact SHA-256:
 `9c988c7f2692360b903fe2e0a9833ce20bc3d28ba6d4576ac591592d47bc311b`.
 The runner verified actual package resolution and unchanged dependency files;
-`/tmp/json-rest-consumer-eYWSeX` was confirmed removed. Log:
-`/tmp/library-ids-consumer-final.log`. Later changes were test observation and
+`<tmp>/json-rest-consumer-eYWSeX` was confirmed removed. Log:
+`<tmp>/library-ids-consumer-final.log`. Later changes were test observation and
 prose only, so that artifact contains the final runtime. Source searches of
 jskit-ai, vibe64 and its public/accounts seeds found no table/migration-helper
 calls requiring an integer-column data conversion. jskit-ai's configured ID
@@ -15487,7 +15487,7 @@ Real database/schema capability matrices and all broader transaction, policy,
 consumer/dependency and final review work remain open.
 
 Final `npm run verify` passed on Node 22.16.0
-(`/tmp/library-ids-final-gate.log`):
+(`<tmp>/library-ids-final-gate.log`):
 
 | Job | Result | Duration |
 | --- | --- | --- |
@@ -15503,8 +15503,8 @@ as previously disclosed; these totals do not imply every test runs against
 both storage modes. A separate exact-pattern run exercised five actual
 detector/HTTP cancellation and existing-partial-bytes observer cases on each
 backend: **5/5 regular**, **5/5 AnyAPI**, no failures/skips, **2.332/2.494 s**
-(`/tmp/library-ids-cancellation-knex.log`,
-`/tmp/library-ids-cancellation-anyapi.log`).
+(`<tmp>/library-ids-cancellation-knex.log`,
+`<tmp>/library-ids-cancellation-anyapi.log`).
 
 A2-05 is now checked. Verified total: **39/214 (18.2%)**:
 **A32/138, B5/48, M2/14, C0/14**. Checklist completion is not an estimate of
@@ -15524,8 +15524,8 @@ search declarations also accept arrays, and omitted declared relationship
 linkage from a plain sparse-response expectation. Those test assumptions were
 corrected before classifying regressions. The corrected run passed **60/60
 regular** and **56/60 AnyAPI**; the four AnyAPI failures demonstrated that its
-write path bypassed custom serializers (`/tmp/library-temporal-knex-regressions.log`,
-`/tmp/library-temporal-anyapi-regressions.log`).
+write path bypassed custom serializers (`<tmp>/library-temporal-knex-regressions.log`,
+`<tmp>/library-temporal-anyapi-regressions.log`).
 
 AnyAPI's descriptor metadata discards functions during persistence; rehydration
 now retains callable nested storage metadata from the compiled resource. Both
@@ -15540,28 +15540,28 @@ and the serializer callback contract.
 
 After the serializer fix, the selected temporal/storage suites passed **86/86
 regular** and **81/81 AnyAPI**, with the historical AnyAPI serializer skip
-removed (`/tmp/library-temporal-knex-fixed.log`,
-`/tmp/library-temporal-anyapi-fixed.log`). Additional callback assertions verify
+removed (`<tmp>/library-temporal-knex-fixed.log`,
+`<tmp>/library-temporal-anyapi-fixed.log`). Additional callback assertions verify
 one serialization per filtered query and context/operation metadata for writes.
 Their first draft expected an uppercase context method; it was corrected to
 the existing lowercase method contract.
 
 Explicit UTC range tests then reproduced server-side temporal errors for
 `0000-01-01T00:00:00+01:00` instead of client validation errors: two failures
-among four focused cases on each backend (`/tmp/library-temporal-range-before.log`,
-`/tmp/library-temporal-range-anyapi-before.log`). Built-in storage now rejects
+among four focused cases on each backend (`<tmp>/library-temporal-range-before.log`,
+`<tmp>/library-temporal-range-anyapi-before.log`). Built-in storage now rejects
 UTC years outside 0000–9999 before writing. Both extremes are covered across
 POST/PUT/PATCH, plus no/minimal-return POST rejection with zero stored rows.
 
 The new `npm run test:temporal` command passed **140/140 regular** and
 **135/135 AnyAPI**, zero failures/skips, **4.374/7.241 s**
-(`/tmp/library-temporal-focused-final.log`). It includes shared temporal values,
+(`<tmp>/library-temporal-focused-final.log`). It includes shared temporal values,
 historical boundaries and getter/setter/computed suites; only the regular job
 includes the historical regular-only storage-mapping file. Initial lint found
 18 formatting errors in the new edits, corrected with the existing ESLint rules.
 
 Final `npm run verify` passed on Node 22.16.0
-(`/tmp/library-temporal-full-gate.log`):
+(`<tmp>/library-temporal-full-gate.log`):
 
 | Job | Result | Duration |
 | --- | --- | --- |
@@ -15584,8 +15584,8 @@ include existing native temporal-value and symbolic serializer contracts.
 Artifact SHA-256:
 `baa345dd8c53b2a997a28d8ca37dc9c9935fae3b6059b5290f98866659eefa13`.
 The runner verified actual resolution and unchanged consumer dependency files;
-`/tmp/json-rest-consumer-pMsF67` was confirmed removed. Log:
-`/tmp/library-temporal-consumer.log`. Only prose changed after the packed runtime.
+`<tmp>/json-rest-consumer-pMsF67` was confirmed removed. Log:
+`<tmp>/library-temporal-consumer.log`. Only prose changed after the packed runtime.
 
 A2-07 is now checked. Verified total: **40/214 (18.7%)**:
 **A33/138, B5/48, M2/14, C0/14**. Actual PostgreSQL/MySQL temporal and schema

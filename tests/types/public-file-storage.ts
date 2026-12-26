@@ -6,7 +6,7 @@ const memoryUrl: string = await local.upload({ filename: 'photo.png', mimetype: 
 const pathUrl: string = await local.upload({ filename: 'photo.png', filepath: '/tmp/photo.png' })
 await local.upload({ filename: 'chunks.txt', data: (async function* () { yield Buffer.from('chunk') })() })
 const adapter: FileStorage = local
-const synchronous: FileStorage = { upload: file => `/uploads/${file.filename}`, delete: () => {} }
+const synchronous: FileStorage = { upload: () => `/uploads/${crypto.randomUUID()}`, delete: () => {} }
 await synchronous.upload({ filename: 'photo.png', data: Buffer.from('example') })
 await adapter.delete(memoryUrl)
 await local.delete(pathUrl)

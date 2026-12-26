@@ -401,41 +401,18 @@ describe('AutoFilter Plugin', () => {
     assert.equal(result.included?.[0]?.attributes.title, 'Visible task')
   })
 
-  it('treats null belongsTo autofilter values as valid null linkage on writes', async () => {
-    const implicitNull = await api.resources.optional_tasks.post({
-      document: createJsonApiDocument('optional_tasks', {
-        title: 'Implicit null project'
-      }),
-      format: 'jsonapi'
-    }, scopedContext('workspace-a', 101))
-
-    const explicitNull = await api.resources.optional_tasks.post({
-      document: createJsonApiDocument(
-        'optional_tasks',
-        {
-          title: 'Explicit null project'
-        },
-        {
-          project: { data: null }
-        }
-      ),
-      format: 'jsonapi'
-    }, scopedContext('workspace-a', 101))
-
-    const implicitFetched = await api.resources.optional_tasks.get({
-      id: implicitNull.data.id,
-      format: 'jsonapi'
-    }, scopedContext('workspace-a', 101))
-
-    const explicitFetched = await api.resources.optional_tasks.get({
-      id: explicitNull.data.id,
-      format: 'jsonapi'
-    }, scopedContext('workspace-a', 101))
-
-    validateJsonApiStructure(implicitFetched)
-    validateJsonApiStructure(explicitFetched)
-    assert.equal(implicitFetched.data.relationships.project.data, null)
-    assert.equal(explicitFetched.data.relationships.project.data, null)
+  it('refuses a required owner that resolves to null, like a missing one', async () => {
+    const missingOwner = error => refusalOf(error, RestApiResourceError)?.subtype === 'forbidden' &&
+      error.code === 'REST_API_AUTOFILTER_CONTEXT' &&
+      error.message === "Missing autofilter value for resolver 'currentProject' on resource 'optional_tasks'"
+    for (const relationships of [undefined, { project: { data: null } }]) {
+      await assert.rejects(api.resources.optional_tasks.post({
+        document: createJsonApiDocument('optional_tasks', { title: 'No project' }, relationships),
+        format: 'jsonapi'
+      }, scopedContext('workspace-a', 101)), missingOwner)
+    }
+    await assert.rejects(api.resources.optional_tasks.query({ format: 'jsonapi' }, scopedContext('workspace-a', 101)), missingOwner)
+    assert.equal(await countRecords(knex, 'autofilter_optional_tasks'), 0)
   })
 
   for (const [title, relationships, attributes] of [
@@ -549,8 +526,14 @@ describe('AutoFilter on the pivot of a many-to-many relationship', () => {
     }
   })
 
-  it('registers an autofiltered pivot on canonical storage, whose links are not pivot rows', { skip: !storageMode.isAnyApi() && 'canonical storage only' }, async () => {
-    const pivotApi = await register({ pivotAutofilter: 'workspace' })
-    assert.deepEqual(pivotApi.resources.af_team_members.vars.schemaInfo.ownershipFields, ['workspace_id'])
+  it('is refused on canonical storage, whose links are not pivot rows, whichever is registered first', { skip: !storageMode.isAnyApi() && 'canonical storage only' }, async () => {
+    for (const pivotFirst of [false, true]) {
+      await assert.rejects(register({ pivotAutofilter: 'workspace', pivotFirst }), error => {
+        assert.match(error.message, /Many-to-many relationship 'af_(teams|members)' of 'af_(teams|members)' goes through 'af_team_members', which has autofilter ownership fields \(workspace_id\)/)
+        assert.match(error.message, /AnyAPI keeps links in its canonical link table, not as 'af_team_members' rows, so those fields would not limit membership/)
+        assert.match(error.message, /scope 'af_(teams|members)' and 'af_(teams|members)' instead, or use table storage$/)
+        return true
+      }, `pivotFirst: ${pivotFirst}`)
+    }
   })
 })

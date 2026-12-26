@@ -6,7 +6,7 @@ import { storageMode } from './helpers/storage-mode.js'
 const writeMethods = ['post', 'put', 'patch', 'delete', 'postRelationship', 'patchRelationship', 'deleteRelationship']
 
 describe(`Reused write context transaction ownership (${storageMode.mode})`, () => {
-  let fixture, group, item, other, failMethod
+  let fixture, group, item, other, failMethod, requestCheck
   const rollbacks = []
   const started = []
   before(async () => {
@@ -16,7 +16,10 @@ describe(`Reused write context transaction ownership (${storageMode.mode})`, () 
         checkPermissions: {
           functionName: 'observe-context-participation',
           handler: ({ context, scopeName }) => {
-            if (failMethod && writeMethods.includes(context.method)) started.push({ method: context.method, scopeName })
+            // Each operation once: its record check (relationship methods check without a stage).
+            if (failMethod && writeMethods.includes(context.method) && context.stage !== 'request') started.push({ method: context.method, scopeName })
+            // A write's request check, or a relationship method's only check (its operation context).
+            if (context.stage === 'request' || !context.originalContext) requestCheck?.(context)
           }
         },
         finish: {
@@ -35,7 +38,7 @@ describe(`Reused write context transaction ownership (${storageMode.mode})`, () 
     })
   })
   beforeEach(async () => {
-    failMethod = undefined
+    failMethod = requestCheck = undefined
     rollbacks.length = 0
     started.length = 0
     await fixture.reset()
@@ -69,6 +72,31 @@ describe(`Reused write context transaction ownership (${storageMode.mode})`, () 
     assert.equal(created.score, 0)
     assert.equal(created.group, undefined)
     assert.equal(await fixture.count('items'), 3)
+  })
+
+  it('starts each write\'s first permission check with none of the previous call\'s input, id, stored record or branch', async () => {
+    const context = {}
+    const operationState = ['id', 'inputRecord', 'minimalRecord', 'originalMinimalRecord', 'exists', 'isCreate', 'isUpdate']
+    const seen = []
+    requestCheck = permission => {
+      const operation = permission.originalContext ?? permission
+      // A PUT that creates asks for the create permission once it knows it creates; that is not its first check.
+      if (permission.method === operation.method) seen.push([operation.method, operationState.filter(field => operation[field] !== undefined)])
+    }
+    const items = fixture.api.resources.items
+    const membership = { id: group.id, relationshipName: 'items', relationshipData: [{ type: 'items', id: '99' }] }
+    await items.put({ id: '99', format: 'plain', returning: 'none', data: { name: 'Created' } }, context)
+    await items.patch({ id: item.id, format: 'plain', returning: 'none', data: { name: 'Patched' } }, context)
+    await items.delete({ id: other.id }, context)
+    // The fixture seeds with explicit ids, which a PostgreSQL sequence does not follow.
+    await items.post({ format: 'plain', returning: 'none', data: { id: '98', name: 'Posted' } }, context)
+    await fixture.api.resources.groups.postRelationship({ ...membership }, context)
+    await fixture.api.resources.groups.deleteRelationship({ ...membership }, context)
+    // A relationship method has its id before it asks; each links the item through a PATCH of its own.
+    assert.deepEqual(seen, [
+      ['put', []], ['patch', []], ['delete', []], ['post', []],
+      ['postRelationship', ['id']], ['patch', []], ['deleteRelationship', ['id']], ['patch', []]
+    ])
   })
 
   for (const method of writeMethods) {

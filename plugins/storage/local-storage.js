@@ -8,6 +8,9 @@ import { createReadStream, promises as fs } from 'fs'
 import path from 'path'
 import crypto from 'crypto'
 
+// The client's extension lands in the stored name and URL, so it is kept only as plain letters and digits.
+const SAFE_EXTENSION = /^\.[a-z0-9]{1,10}$/
+
 export class LocalStorage {
   constructor (options = {}) {
     this.directory = path.resolve(options.directory || './uploads')
@@ -68,7 +71,7 @@ export class LocalStorage {
     const filenameExt = path.extname(file.filename)
     const originalExt = filenameExt.toLowerCase()
     if (this.preserveExtension && originalExt) {
-      extension = originalExt
+      extension = SAFE_EXTENSION.test(originalExt) ? originalExt : ''
     } else {
       // Determine extension from MIME type for safety
       extension = this.getExtensionFromMimeType(file.mimetype)
@@ -133,8 +136,8 @@ export class LocalStorage {
       // Remove path traversal attempts
       .replace(/\.\./g, '')
       .replace(/[/\\]/g, '')
-      // Remove control characters and special chars
-      .replace(/[^\w\s.-]/g, '_')
+      // Replace control characters, special characters and whitespace other than a space
+      .replace(/[^\w .-]/g, '_')
       // Remove leading/trailing dots and spaces
       .replace(/^[\s.]+|[\s.]+$/g, '')
       // Collapse multiple underscores

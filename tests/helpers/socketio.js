@@ -33,12 +33,14 @@ const openSockets = new Set()
 /**
  * A Socket.IO client connected to `server` (an http.Server listening on a port), with `auth` (plus `token`) and
  * one transport. With `expectError` it resolves to the connect_error instead. closeSockets() closes every one.
+ * `headers` are sent with the handshake; Node's polling transport refuses to set `Origin`, websocket sends it.
  */
-export async function connectSocket (server, { token, auth = {}, transport = 'websocket', path = '/api/socket.io', expectError = false, timeout = 3000 } = {}) {
+export async function connectSocket (server, { token, auth = {}, transport = 'websocket', path = '/api/socket.io', expectError = false, timeout = 3000, headers } = {}) {
   const socket = ioClient(`http://127.0.0.1:${server.address().port}`, {
     path,
     auth: token === undefined ? auth : { token, ...auth },
     transports: [transport],
+    ...(headers ? { extraHeaders: headers } : {}),
     reconnection: false,
     autoConnect: false
   })

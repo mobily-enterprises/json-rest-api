@@ -106,10 +106,25 @@ export type RelationshipHookContext<Context extends object = Record<string, unkn
     readonly originalContext?: undefined
   }
 
+// getRelated and getRelationship ask their permission hooks before they check the id: a malformed one is undefined.
+export type RelationshipReadPermissionHookContext<Context extends object = Record<string, unknown>, Method extends 'getRelated' | 'getRelationship' = 'getRelated' | 'getRelationship'> =
+  HookContext<Context> & {
+    readonly method: Method
+    readonly id: DirectResourceId | undefined
+    readonly relationshipName: string
+    readonly originalContext?: undefined
+  }
+
 // CRUD permission checks use a wrapper; relationship hooks receive their operation directly.
 export type PermissionHookContext<Context extends object = Record<string, unknown>> =
-  (Record<string, unknown> & { readonly method: string; readonly originalContext: HookContext<Context> }) |
-  RelationshipHookContext<Context>
+  (Record<string, unknown> & {
+    readonly method: string
+    readonly originalContext: HookContext<Context>
+    /** `request`: the method-level decision, before validation or any stored read; `record`: a later check with validated input or the stored record. */
+    readonly stage: 'request' | 'record'
+  }) |
+  RelationshipHookContext<Context, 'postRelationship' | 'patchRelationship' | 'deleteRelationship'> |
+  RelationshipReadPermissionHookContext<Context>
 
 export type EnrichmentHookContext<Context extends object = Record<string, unknown>> = {
   readonly parentContext: ReadResultHookContext<Context>
@@ -149,8 +164,8 @@ export interface HookContextMap<Context extends object = Record<string, unknown>
   beforeDataGet: ReadHookContext<Context, 'get'>
   beforeDataQuery: ReadHookContext<Context, 'query'>
   checkPermissions: PermissionHookContext<Context>
-  checkPermissionsGetRelationship: RelationshipHookContext<Context, 'getRelationship'>
-  checkPermissionsGetRelated: RelationshipHookContext<Context, 'getRelated'>
+  checkPermissionsGetRelationship: RelationshipReadPermissionHookContext<Context, 'getRelationship'>
+  checkPermissionsGetRelated: RelationshipReadPermissionHookContext<Context, 'getRelated'>
   checkPermissionsPostRelationship: RelationshipHookContext<Context, 'postRelationship'>
   checkPermissionsPatchRelationship: RelationshipHookContext<Context, 'patchRelationship'>
   checkPermissionsDeleteRelationship: RelationshipHookContext<Context, 'deleteRelationship'>

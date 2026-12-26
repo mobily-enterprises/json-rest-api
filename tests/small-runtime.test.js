@@ -140,6 +140,17 @@ describe('Sequential named hooks', () => {
     assert.deepEqual(events, ['before', 'middle', 'after'])
   })
 
+  it('still runs a guard after an earlier handler returns false, and no other handler', async () => {
+    const hooks = new Hooks()
+    const events = []
+    hooks.add('event', 'stops', {}, () => { events.push('stops'); return false })
+    hooks.add('event', 'skipped', {}, () => { events.push('skipped') })
+    hooks.add('event', 'protection', { guard: true }, () => { events.push('protection') })
+    assert.equal(await hooks.run('event', {}), false)
+    assert.deepEqual(events, ['stops', 'protection'])
+    assert.throws(() => hooks.add('event', 'guarded', { guard: 'yes' }, () => {}), { name: 'TypeError', message: "Hook 'guarded' option guard must be a boolean" })
+  })
+
   it('does not run hooks registered during the current dispatch', async () => {
     const hooks = new Hooks()
     const events = []

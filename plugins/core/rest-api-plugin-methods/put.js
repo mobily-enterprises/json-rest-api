@@ -20,7 +20,8 @@ import {
   handleRecordReturnAfterWrite,
   handleWriteMethodError,
   commitOwnedTransaction,
-  keepHiddenLinks
+  keepHiddenLinks,
+  hiddenLinkTargets
 } from './common.js'
 
 /**
@@ -52,6 +53,7 @@ export default async function putMethod ({
       params,
       context: callerContext,
       vars,
+      scope,
       scopes,
       scopeName,
       api,
@@ -64,6 +66,18 @@ export default async function putMethod ({
     validateUpdateRequest({ method: 'put', params, context: preparedContext, vars, scopeOptions, scopeName })
     const context = /** @type {CompletedWriteContext} */ (preparedContext)
 
+    context.exists = await helpers.dataExists({
+      scopeName,
+      context
+    })
+
+    context.isCreate = !context.exists
+    context.isUpdate = context.exists
+
+    // A PUT that creates needs the create permission too, decided before the
+    // targets are read and the attributes validated.
+    if (context.isCreate) await scope.checkPermissions({ method: 'post', originalContext: context, stage: 'request' })
+
     // Checks and locks the targets; a parent whose revision this write advances
     // is updated, not just referenced.
     await validateRelationshipAccess(context, context.inputRecord, helpers, api, {
@@ -74,14 +88,6 @@ export default async function putMethod ({
       scope,
       { context }
     )
-
-    context.exists = await helpers.dataExists({
-      scopeName,
-      context
-    })
-
-    context.isCreate = !context.exists
-    context.isUpdate = context.exists
 
     // Fetch minimal record for authorization checks (only for updates)
     if (context.isUpdate) {
@@ -124,7 +130,7 @@ export default async function putMethod ({
           manyToManyRelationships.push({
             relName,
             relDef: /** @type {PivotField} */ ({
-              through: relDef.through, foreignKey: relDef.foreignKey, otherKey: relDef.otherKey
+              target: relDef.target, through: relDef.through, foreignKey: relDef.foreignKey, otherKey: relDef.otherKey
             }),
             relData: []
           })
@@ -152,6 +158,7 @@ export default async function putMethod ({
       method: 'put',
       originalContext: context,
     })
+    if (context.isCreate) await scope.checkPermissions({ method: 'post', originalContext: context })
 
     await params[writePrecondition]?.()
 
@@ -179,6 +186,8 @@ export default async function putMethod ({
 
     // Process many-to-many relationships after main record update/creation
     for (const { relName, relDef, relData } of manyToManyRelationships) {
+      // A replacement leaves the links to targets the caller cannot see.
+      const hiddenTargets = context.isUpdate ? hiddenLinkTargets({ context, scopes, target: /** @type {string} */ (relDef.target), hooks: { hookNames, hasHooks } }) : undefined
       if (relDef?.through && api.anyapi?.links?.syncMany) {
         await api.anyapi.links.syncMany({
           context,
@@ -187,6 +196,7 @@ export default async function putMethod ({
           relDef,
           relData,
           isUpdate: context.isUpdate,
+          hiddenTargets,
         })
         continue
       }
@@ -202,7 +212,8 @@ export default async function putMethod ({
             relDef,
             relData,
             transaction: context.transaction
-          }
+          },
+          hiddenTargets
         })
       } else if (relData.length > 0) {
         await createPivotRecords(api, context.id, relDef, relData, context.transaction)

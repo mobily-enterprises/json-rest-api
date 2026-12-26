@@ -66,6 +66,12 @@ const hooks = {
     // @ts-expect-error TS18046 Permission wrapper properties are not the operation's typed application state.
     context.auth.userId
   },
+  checkPermissionsGetRelated: ({ context }) => {
+    const method: 'getRelated' = context.method
+    // @ts-expect-error TS2322 The id is checked after the permission hooks; a malformed one is undefined.
+    const id: NonNullable<typeof context.id> = context.id
+    void [method, id]
+  },
   checkPermissionsPatchRelationship: ({ context }) => {
     const method: 'patchRelationship' = context.method
     context.cache.set(context.relationshipName, true)

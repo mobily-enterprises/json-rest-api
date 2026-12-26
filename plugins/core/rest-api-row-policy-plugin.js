@@ -1,5 +1,6 @@
 import { createStorageAdapterUtilities } from './lib/querying/storage-adapter-utils.js'
 import { assertGenuineSystemFlag, isSystemContext } from '../../lib/system-context.js'
+import { pivotRelationships } from './lib/querying-writing/schema-helpers.js'
 
 const INLINE_POLICY_NAME = '<inline>'
 
@@ -46,6 +47,16 @@ function compileRowPolicy ({ scopeName, scopeOptions = {}, policies }) {
   )
 }
 
+const declaresRowPolicy = scopeOptions => ![undefined, null, false].includes(scopeOptions?.rowPolicy)
+
+// AnyAPI links are canonical rows, not pivot rows: a pivot's policy would limit no membership.
+function refuseCanonicalPolicyPivots ({ scopeName, scopeOptions, schemaInfo, scopes }) {
+  for (const { owner, relName, relDef, pivot } of pivotRelationships({ scopeName, schemaInfo, scopeOptions, scopes })) {
+    if (!declaresRowPolicy(pivot.scopeOptions)) continue
+    throw createRowPolicyError(`Many-to-many relationship '${relName}' of '${owner}' goes through '${relDef.through}', which declares a row policy: AnyAPI keeps links in its canonical link table, not as '${relDef.through}' rows, so that policy would not limit membership. Leave the pivot without a row policy and scope '${owner}' and '${relDef.target || relName}' instead, or use table storage`)
+  }
+}
+
 export const RowPolicyPlugin = {
   name: 'row-policy',
   dependencies: ['rest-api', ['rest-api-knex', 'rest-api-anyapi-knex']],
@@ -56,7 +67,7 @@ export const RowPolicyPlugin = {
     }
 
     // Resources added earlier never compile their policy: it would not apply.
-    const declared = Object.keys(scopes).filter(name => ![undefined, null, false].includes(scopes[name].scopeOptions?.rowPolicy))
+    const declared = Object.keys(scopes).filter(name => declaresRowPolicy(scopes[name].scopeOptions))
     if (declared.length) {
       throw createRowPolicyError(`RowPolicyPlugin must be installed before resources that declare rowPolicy: ${declared.join(', ')}`)
     }
@@ -71,6 +82,13 @@ export const RowPolicyPlugin = {
     // Not vars.rowPolicy: resources inherit API vars, and that name is each resource's compiled policy.
     vars.rowPolicies = {
       policies: Object.keys(policies)
+    }
+
+    // Before AnyAPI stores the resource's definition.
+    if (api.anyapi) {
+      addHook('schema:compiled', 'refuse-canonical-policy-pivots', {}, ({ context }) => {
+        refuseCanonicalPolicyPivots({ ...context, scopes })
+      })
     }
 
     addHook('resource:added', 'compile-row-policy', {}, ({ context }) => {

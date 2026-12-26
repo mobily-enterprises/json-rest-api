@@ -13,6 +13,8 @@ import { mysqlBlobColumnBytes, mysqlBlobColumnType } from './querying-writing/bl
 const runOwnedTransaction = withWriteOutcome(transactionMethod)
 
 const MYSQL_DIALECT_PATTERN = /mysql/i
+// MySQL's index kinds and PostgreSQL's access methods.
+const INDEX_TYPES = new Set(['BTREE', 'HASH', 'FULLTEXT', 'SPATIAL', 'GIN', 'GIST', 'SPGIST', 'BRIN'])
 
 function normalizeText (value) {
   if (value == null) return ''
@@ -186,6 +188,10 @@ function normalizeTopLevelIndexes (schemaLike, tableName, tableContext) {
 
     if (unique && indexType) {
       throw new Error(`Unique index '${name}' on table '${tableName}' cannot define indexType.`)
+    }
+    // Knex writes indexType into the DDL unquoted.
+    if (indexType && !INDEX_TYPES.has(indexType)) {
+      throw new Error(`Index '${name}' on table '${tableName}' has unknown indexType '${indexType}'; use one of ${[...INDEX_TYPES].join(', ')}.`)
     }
 
     return {
@@ -477,6 +483,15 @@ function resolveTableSchemaContext (schemaLike, options = {}) {
   for (const [fieldName, definition] of Object.entries(schemaStructure)) {
     if (!definition || typeof definition !== 'object' || Array.isArray(definition)) {
       throw new Error(`Field '${fieldName}' must have an object definition. Wrap bare field maps as { structure: fields }.`)
+    }
+  }
+  // Generated migrations write these into JavaScript source, and Knex into DDL.
+  for (const [fieldName, definition] of Object.entries(schemaStructure)) {
+    for (const option of ['maxLength', 'precision', 'scale']) {
+      const value = definition[option]
+      if (value !== undefined && (!Number.isSafeInteger(value) || value < 0)) {
+        throw new Error(`Field '${fieldName}' ${option} must be a non-negative integer.`)
+      }
     }
   }
   const dialect = normalizeText(options.dialect).toLowerCase()

@@ -102,6 +102,18 @@ describe(`Locking aggregate (${storageMode.mode})`, () => {
       })
     })
 
+    it('counts a link to an account the caller cannot see as null', async () => {
+      await seedLedger(fixture)
+      // Entry 3 stays visible to workspace A; account 2 is in the group it cannot see.
+      await fixture.knex('da_entries').where({ id: 3 }).update({ account_id: 2 })
+      const measures = { accounts: { countDistinct: 'account_id' }, hidden: { count: '*', where: { account_id: 2 } }, unlinked: { count: '*', where: { account_id: null } } }
+      await fixture.api.transaction(async transaction => {
+        assert.deepEqual(await totals(transaction, workspaceA(), { measures }), { accounts: 1, hidden: 0, unlinked: 1 })
+        // A caller in both groups sees account 2 and its entries 4-6.
+        assert.deepEqual(await totals(transaction, { ...workspaceA(), visibility: { groups: ['g1', 'g2'] } }, { measures }), { accounts: 2, hidden: 4, unlinked: 0 })
+      })
+    })
+
     it('totals 2,000 rows exactly, in the statements it takes for 3, without reading a row', async () => {
       const measure = () => fixture.measure(() => fixture.api.transaction(transaction => totals(transaction)))
       await seedLedger(fixture)

@@ -110,6 +110,29 @@ describe(`distinctValues (${storageMode.mode})`, () => {
     assert.deepEqual((await events.distinctValues({ field: 'actor', limit: 100 }, workspaceA())).values, ['alice'])
   })
 
+  it('refuses a caller who may not query before it validates the request, so a probing request learns no field', async () => {
+    const probes = {
+      'unknown option': { field: 'actor', sort: ['actor'] },
+      'unknown field': { field: 'nope' },
+      'hidden field': { field: 'secret' },
+      'bad limit': { field: 'actor', limit: 101 },
+      'bad cursor': { field: 'actor', after: { gt: 'a' } },
+      'unknown filter': { field: 'actor', filters: { nope: 1 } }
+    }
+    const answers = {}
+    for (const [name, params] of Object.entries(probes)) {
+      let answer
+      const { statements } = await fixture.measure(async () => {
+        try { await events.distinctValues(params, { ...workspaceA(), denyQuery: true }); answer = 'answered' } catch (error) {
+          answer = `${cause(error).name}: ${cause(error).message}${cause(error).details?.fields ? ` ${cause(error).details.fields}` : ''}`
+        }
+      })
+      answers[name] = { answer, statements }
+    }
+    const refused = { answer: 'RestApiResourceError: No reads', statements: 0 }
+    assert.deepEqual(answers, Object.fromEntries(Object.keys(probes).map(name => [name, refused])))
+  })
+
   it('costs what its values cost, not the history behind them', async t => {
     const client = fixture.client
     const anyapi = storageMode.isAnyApi()

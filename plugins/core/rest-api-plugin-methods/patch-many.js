@@ -20,6 +20,7 @@ import {
 } from './common.js'
 import {
   atIndex,
+  checkManyRowRequest,
   keepVisible,
   manyRowResponse,
   assertManyRowBlobReads,
@@ -126,7 +127,7 @@ async function runPatchMany (args, { operation, entries, started = false, select
   const chunkSize = resolveChunkSize(params.chunkSize)
   const missing = selection ? 'skip' : resolveMissing(params.missing)
   refuseUnsupportedResource({ api, helpers, perRecordHooks, scopeName, schemaInfo, operation, kind: 'patch', storageHelper: 'dataUpdateByIds' })
-  assertManyRowBlobReads({ api, scopeName, context, returning: context.returning, queryParams: params.queryParams, rows: entries.length })
+  const asked = await assertManyRowBlobReads({ api, scopeName, context, returning: context.returning, queryParams: params.queryParams, rows: entries.length })
   const onlyIf = resolveOnlyIf(params.onlyIf, { schemaInfo, storageAdapter })
   entries.forEach((entry, index) => refuseProtectedInput({ ...entry, schemaInfo, index }))
 
@@ -242,6 +243,7 @@ async function runPatchMany (args, { operation, entries, started = false, select
     returning: context.returning,
     format: context.format,
     queryParams: params.queryParams,
+    asked,
     // The rows are locked by their UPDATE, which leaves a row whose stored values
     // it repeats as it is, so a plain read could answer an older snapshot.
     locked: true
@@ -250,11 +252,10 @@ async function runPatchMany (args, { operation, entries, started = false, select
   return response
 }
 
-function setupManyWrite ({ params, context, vars, scopes, scopeName }, method) {
-  context.method = method
+async function setupManyWrite ({ params, context, vars, helpers, scope, scopes, scopeName }, method) {
+  await checkManyRowRequest({ scope, helpers, context, scopeName, operation: method, method: 'patch' })
   rejectRemovedOptions(params)
   rejectBulkOptions(params)
-  context.scopeName = scopeName
   context.schemaInfo = scopes[scopeName].vars.schemaInfo
   context.format = resolveFormat(params.format, vars.format)
   context.simplified = context.format === 'plain'
@@ -309,7 +310,7 @@ export async function visibleIdsByFilters ({ helpers, context, runHooks, scopeNa
 export async function patchManyMethod (args) {
   const { params, context, scopeName, log } = args
   try {
-    setupManyWrite(args, 'patchMany')
+    await setupManyWrite(args, 'patchMany')
     const { inputKey, records } = selectManyInput(params)
     const entries = records.map((record, index) => {
       if (record.id === undefined || record.id === null) throw atIndex(invalid('data.id', 'Every patch row needs an id'), index)
@@ -327,7 +328,7 @@ export async function patchManyMethod (args) {
 export async function patchWhereIdsMethod (args) {
   const { params, context, scopeName, log } = args
   try {
-    setupManyWrite(args, 'patchWhereIds')
+    await setupManyWrite(args, 'patchWhereIds')
     const shared = selectSharedRecord(params, { scopeName, schemaInfo: context.schemaInfo })
     const ids = requireIds(params.ids, args)
     return await runPatchMany(args, { operation: 'patchWhereIds', entries: entriesFor(ids, shared, { scopeName, schemaInfo: context.schemaInfo }) })
@@ -340,7 +341,7 @@ export async function patchWhereIdsMethod (args) {
 export async function patchWhereMethod (args) {
   const { params, context, scopeName, vars, helpers, log } = args
   try {
-    setupManyWrite(args, 'patchWhere')
+    await setupManyWrite(args, 'patchWhere')
     const shared = selectSharedRecord(params, { scopeName, schemaInfo: context.schemaInfo })
     if (typeof helpers.dataVisibleIds !== 'function') {
       throw unsupported(scopeName, 'patchWhere', 'its storage plugin has no many-row support')

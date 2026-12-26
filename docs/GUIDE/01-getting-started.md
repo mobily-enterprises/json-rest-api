@@ -116,11 +116,11 @@ selected database. For PostgreSQL, use `npm install pg` and configure:
 const knex = knexLib({
   client: 'pg',
   connection: {
-    host: '127.0.0.1',
-    user: 'your_username',
-    password: 'your_password',
-    database: 'your_database_name',
-    port: 5432
+    host: process.env.DATABASE_HOST,
+    user: process.env.DATABASE_USER,
+    password: process.env.DATABASE_PASSWORD,
+    database: process.env.DATABASE_NAME,
+    port: Number(process.env.DATABASE_PORT ?? 5432)
   }
 })
 ```
@@ -131,14 +131,18 @@ For MySQL 8, use `npm install mysql2` and configure:
 const knex = knexLib({
   client: 'mysql2',
   connection: {
-    host: '127.0.0.1',
-    user: 'your_username',
-    password: 'your_password',
-    database: 'your_database_name',
-    port: 3306
+    host: process.env.DATABASE_HOST,
+    user: process.env.DATABASE_USER,
+    password: process.env.DATABASE_PASSWORD,
+    database: process.env.DATABASE_NAME,
+    port: Number(process.env.DATABASE_PORT ?? 3306)
   }
 })
 ```
+
+Both read the connection settings from environment variables. Set them in the
+deployment, or in a local `.env` file that stays out of the repository, rather
+than writing a password into source code.
 
 The project's checks prove SQLite through better-sqlite3, PostgreSQL through pg
 and MariaDB through mysql2. MySQL 8 through mysql2 is supported in code and has
@@ -209,6 +213,11 @@ Generated HTTP routes explicitly use JSON:API format and full write responses.
 They do not inherit a resource's programmatic plain/minimal defaults. There is
 no separate simplified-transport switch.
 
+A mounted resource has no access control of its own: every caller who can
+reach the server may use every method on it. Decide who may do what with
+[permission hooks](13-hooks-and-lifecycle.md#cache-permission-information-across-hooks)
+or [row policies](17-row-policies.md) before anyone else can reach the server.
+
 For a server exposing the countries resource at `/api`, create a country with:
 
 ```bash
@@ -233,7 +242,7 @@ mutating compiled resource metadata after registration.
 | --- | --- | --- |
 | `queryDefaultLimit` | `20` | Default collection size |
 | `queryMaxLimit` | `100` | Maximum requested collection size |
-| `includeDepthLimit` | `3` | Maximum nested include depth |
+| `includeDepthLimit` | `3` | Maximum nested include depth; a value that is not a positive integer is refused when the plugin or resource is registered |
 | `enablePaginationCounts` | `true` | Counts for numbered pagination |
 | `idProperty` | `'id'` | Physical primary-key column for table-backed resources |
 | `normalizeId` | Built-in normalizer | Canonical resource identifiers |

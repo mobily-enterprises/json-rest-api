@@ -9,7 +9,7 @@ needed, then explicitly resumed the fixes. The reviewed Vibe64 source is
 `14269a23`; fixes are pushed at `c233ac8a`. Its new Save Work recovery, Codex goal
 controls and mobile Files layout require a new Vibe64 package. The other npm
 releases below remain current. The five canonical application migrations remain
-paused. The user subsequently authorized hosted deployment with “deploy too”,
+paused. The user subsequently authorized hosted deployment,
 then explicitly required the existing Online checkout for the documentation-only
 rearrangement. Its Markdown/text moves and index updates were committed and
 pushed there; the unused temporary clone was removed. The ordinary deployment
@@ -58,58 +58,25 @@ startup fixture omitted the requested target directory; that failed result is
 retained separately. Creating the fixture directory and rerunning only startup
 and shutdown passed without a package change.
 
-### Hosted deployment and AJV packaging repair
+### Hosted deployment
 
-The first hosted artifact, `20260913134916-826543c`, failed on the first tenant,
-SAS, because its server bundle imported `ajv` from the app root after production
-pruning. AJV is genuinely used by the payments package to validate configuration:
-that package already owns its runtime AJV 8 dependency. Online's external-bundle
-rules displaced the nested import, while the root's dev-only AJV was pruned.
-No dependency was added or changed to a peer.
-
-The failed rollout was stopped and, under the normal installer lock, the previous
-release `20260909052025-38283be` restored. Only SAS needed restarting; public
-`/app` returned HTTP 200 afterward. The other thirteen tenants had not advanced.
-The early `runningGeneration` update did not establish application readiness.
-
-Online commit `f8ca8dd` removes the four AJV/AJV-formats external patterns so the
-bundled payment code includes its real dependencies. A regression executes the
-real payment validator from an isolated generated bundle with no `node_modules`:
-it reproduced the missing-AJV failure before the fix and passes afterward.
-The related runtime-bundle and deployment-cleanup test files pass on Node 26.5.0.
-Artifact creation now imports the finished production server after pruning and
-checks its exports before upload, without starting a listener.
-
-Corrected release `20260913141226-d7d4c8f`, built from Online `d7d4c8f` and public
-Vibe64 `ff02705a`, passed that production import check and completed the normal
-full fleet deployment at 14:24 UTC. An independent read-only check at 14:24:40 UTC
-confirmed the same fourteen tenants as preflight: all running the exact artifact
-release, active services, ready restart status without pending restarts, and
-HTTP 200 from each `/app`. SAS public `/app` and `/api/health`, and private voice
-health, return HTTP 200. All four host services are active. The normal deployment
-also passed every tenant's daemon identity and Playwright runtime checks, pruned
-old releases and cleaned its uploaded installer/artifact.
-
-The corrected attempt reused the unchanged, freshly installed source dependency
-graphs through the supported skip-install flag; production pruning and the new
-import check still ran. Online's subsequent `13c6100` commit changes only README
-guidance; it does not require another runtime deployment. Public Vibe64 remains
-clean and published at `ff02705a`. The five canonical application migrations
-remain paused; deploying their hosted editors did not migrate those projects.
+The hosted service's deployment, failure and recovery details were removed from
+this archive (Git history keeps them). Public Vibe64 remains clean and published
+at `ff02705a`. The five canonical application migrations remain paused.
 
 Separately, the existing Deploy Docs workflow fails at Configure Pages because
 the repository's Pages site returns 404. Installation, docs build and deployment
 never run. This is a repository Pages configuration issue, separate from the
-successful source Verify run and the hosted deployment above. No Pages settings
+successful source Verify run. No Pages settings
 were changed. Evidence is retained under
-`/home/merc/.cache/vibe64-republish-20260913-g82tby59/`.
+`<home>/.cache/vibe64-republish-20260913-g82tby59/`.
 
 ## Follow-up source delivery and publication, 2026-09-13
 
 The user resumed pushes and migrations, then requested “push and publish
 everything first.” This section records that publication phase. The five
-additional application migrations are still pending: `sas/compas-next`,
-`sas/racing`, `sas/dogandgroom`, `matt/beepollen` and `pass/whs2`. Hosted
+additional application migrations are still pending: `<private repository A>`,
+`<private repository B>`, `<private repository C>`, `<private repository D>` and `<private repository E>`. Hosted
 Vibe64/Online deployment remains separate and requires an explicit request.
 Online has not been upgraded or deployed in this phase.
 
@@ -121,16 +88,16 @@ Those migrations remain paused during that work. The following items close only 
 source changes, relevant verification and canonical source publication are
 complete. The earlier 250/250 master count remains historical.
 
-- [ ] `sas/compas-next`: update the published package graph and custom resource
+- [ ] `<private repository A>`: update the published package graph and custom resource
   calls; preserve minimal responses, locking and its two-database ownership;
   verify affected workflows and publish the source.
-- [ ] `sas/racing`: update the published graph; verify authentication, CRUD,
+- [ ] `<private repository B>`: update the published graph; verify authentication, CRUD,
   scoping and response shapes; publish the source.
-- [ ] `sas/dogandgroom`: update the graph, managed transaction owners, duplicate
+- [ ] `<private repository C>`: update the graph, managed transaction owners, duplicate
   retries and upload compensation; verify affected workflows and publish.
-- [ ] `matt/beepollen`: update the graph and move allocation retries outside
+- [ ] `<private repository D>`: update the graph and move allocation retries outside
   failed transaction owners; verify concurrency/failure behavior and publish.
-- [ ] `pass/whs2`: consolidate copied resource repositories while preserving
+- [ ] `<private repository E>`: consolidate copied resource repositories while preserving
   custom SQL, scoping and domain behavior; verify and publish canonical source.
 
 Refresh each application's actual canonical revision and repository guidance
@@ -220,7 +187,7 @@ startup of the installed server returns HTTP 200 for health, application HTML
 and its referenced built JavaScript. It closes normally; an independent check
 confirms its process exited and its port closed. No local browser was launched.
 Startup evidence lives at
-`/home/merc/.cache/vibe64-npm-027-startup-uz7pqr_7/`.
+`<home>/.cache/vibe64-npm-027-startup-uz7pqr_7/`.
 
 Vibe64's first automatic CI failed because its browser integration fixtures had
 no installed Chromium runtime. A CI-only step now installs the locked Playwright
@@ -242,10 +209,10 @@ Automatic CI runs are reported separately. Earlier staged failures and skips
 below remain historical results, not silently relabelled successes. The actual
 published packages, current source identities and acceptance scopes are in the
 adjacent manifest's `publicationFollowup` field. Raw evidence is retained under
-`/home/merc/.cache/json-rest-api-publication-20260913/`,
-`/home/merc/.cache/jskit-npm-release-uf6v9m4a/`,
-`/home/merc/.cache/jskit-seeds-npm-212-fg9ayxhx/` and
-`/home/merc/.cache/vibe64-public-release-20260913.37Mxpo/`.
+`<home>/.cache/json-rest-api-publication-20260913/`,
+`<home>/.cache/jskit-npm-release-uf6v9m4a/`,
+`<home>/.cache/jskit-seeds-npm-212-fg9ayxhx/` and
+`<home>/.cache/vibe64-public-release-20260913.37Mxpo/`.
 
 ## Completed rollout, 2026-09-13
 
@@ -354,7 +321,7 @@ this rollout. Actual Genesis creation was verified from the accepted local
 candidate templates; the canonical local branches now contain the portable
 published dependencies and commits above. Git pushes and Online deployment are
 separate from the approved npm publication. The maintainer's later ports of
-`sas/compas-next`, `sas/racing`, `sas/dogandgroom`, `matt/beepollen` and `pass/whs2`
+`<private repository A>`, `<private repository B>`, `<private repository C>`, `<private repository D>` and `<private repository E>`
 are mapped in [the usage inventory](../../../consumer-migration-feature-usage.md)
 and [GUIDE 33](../../../../docs/GUIDE/33-migrating-to-v2.md), including composed
 repositories, whole-owner duplicate retries and application upload compensation.
@@ -362,7 +329,7 @@ repositories, whole-owner duplicate retries and application upload compensation.
 The adjacent manifest's `currentRollout.publication`, `registryAcceptance` and
 `finalSourceState` contain all versions/integrities, commands, counts, source
 hashes and evidence paths. Temporary raw evidence lives at
-`/tmp/jskit-v2-rollout-42tSXQ`; this report preserves the findings independently
+`<tmp>/jskit-v2-rollout-42tSXQ`; this report preserves the findings independently
 of those disposable files. Historical statuses below describe earlier stages
 and are superseded by this completed result.
 
@@ -424,8 +391,8 @@ Seek publication approval only once the exact release and checks are reviewable;
 then complete genuine portable locks and fresh-install checks. Online deployment
 and changes to deployed application data remain outside this batch.
 
-The user reconfirmed the five canonical applications: `sas/compas-next`,
-`sas/racing`, `sas/dogandgroom`, `matt/beepollen`, and `pass/whs2`. Refresh their
+The user reconfirmed the five canonical applications: `<private repository A>`,
+`<private repository B>`, `<private repository C>`, `<private repository D>`, and `<private repository E>`. Refresh their
 read-only migration-impact inventory and document required ports. Their actual
 code/data migrations remain owner-managed, separately from Vibe64 and its seeds.
 The earlier [schema-helper audit](../../../consumer-migration-feature-usage.md)
@@ -447,7 +414,7 @@ matching source files and 431 valid export targets. The generic `npm pack
 the successful pack explicitly selected the 40 publishable JSKIT workspaces.
 
 Artifacts, disposable consumer copies and evidence live in
-`/tmp/jskit-v2-rollout-42tSXQ`. The temporary registry serves actual verified
+`<tmp>/jskit-v2-rollout-42tSXQ`. The temporary registry serves actual verified
 tarballs read-only on loopback; its current URL/PID is in `registry.json`.
 `mysql.json` describes the owned Oracle MySQL 8 fixture; `stop-mysql.mjs` verifies
 process ownership before shutdown. Both services are now stopped, with inactive
@@ -623,7 +590,7 @@ baseline. The exact f97 artifact is 21.75% smaller packed and 34.67% smaller
 unpacked, partly because development files are excluded; these are not claims
 about executable-code shrinkage or the later unpublished guide additions.
 
-Full review notes are retained under `/tmp/jskit-v2-rollout-42tSXQ` as
+Full review notes are retained under `<tmp>/jskit-v2-rollout-42tSXQ` as
 `final-interaction-review.md`, `final-simplicity-review.md` and
 `final-cost-comparison.md`; their hashes and acceptance limits are recorded in
 the adjacent manifest. This section and the measurement ledger preserve the
@@ -655,7 +622,7 @@ and connectors-core have bundled/outer copies with identical versions and bytes.
 The published `vibe64@0.1.26` artifact already has this arrangement. Independent
 resolver/source review found no class-identity crossing in the actual paths used
 here, so no speculative packaging rewrite was made. The detailed topology review
-is `/tmp/jskit-v2-rollout-42tSXQ/packed-topology-review.md`.
+is `<tmp>/jskit-v2-rollout-42tSXQ/packed-topology-review.md`.
 
 New canonical changes prepared in this goal are the coordinated JSKIT release
 metadata/generated references and dead-export removal; eleven Vibe64 test-fixture
@@ -743,7 +710,7 @@ All execution used Node 24.6.0. The full `npm run verify` checkpoint exercised
 conditional checks were skipped. There were no runtime failures or cancellations.
 Lint, release coordination tests, runtime dependency audit, CI contracts,
 package/provider/migration imports and deterministic generation passed before
-the workspace suites. Log: `/tmp/jskit-v2-verify-20260913.log`.
+the workspace suites. Log: `<tmp>/jskit-v2-verify-20260913.log`.
 
 The failing prose was moved to the existing migration reference. A first short
 link still exceeded the core reference budget by 189 bytes (the baseline had
@@ -751,7 +718,7 @@ only 21 bytes spare), so it was removed; the skill already links the dedicated
 migration guide. No generator workaround or larger budget was retained.
 The final agent-docs package check passes 19 tests with its one browser gate
 skipped, deterministic generation passes, and the VitePress build passes.
-Log: `/tmp/jskit-v2-docs-final-20260913.log`. The skipped browser gate passed
+Log: `<tmp>/jskit-v2-docs-final-20260913.log`. The skipped browser gate passed
 separately below. The broad command itself exited 1; this is staged acceptance
 after the focused documentation correction, not a claim that it exited 0 or
 that every runtime suite was repeated for prose. Executable consumer source is
@@ -762,13 +729,13 @@ Additional real checks passed:
 
 | Verification | Result | Evidence |
 | --- | --- | --- |
-| MySQL 8.0.46, rewarded and user/workspace shipped migrations/workflows | 5 + 7 passed, no skips | `/tmp/jskit-v2-native-oracle-20260913.log` |
-| MySQL 8.0.46, connector persistence, concurrent pools, rollback and CLI restart | 7 passed, no skips | `/tmp/jskit-v2-native-connectors-20260913.log` |
-| PostgreSQL 16.15, six shipped user/workspace migrations and repository workflows | 7 passed, no skips | `/tmp/jskit-v2-native-postgres-20260913.log` |
+| MySQL 8.0.46, rewarded and user/workspace shipped migrations/workflows | 5 + 7 passed, no skips | `<tmp>/jskit-v2-native-oracle-20260913.log` |
+| MySQL 8.0.46, connector persistence, concurrent pools, rollback and CLI restart | 7 passed, no skips | `<tmp>/jskit-v2-native-connectors-20260913.log` |
+| PostgreSQL 16.15, six shipped user/workspace migrations and repository workflows | 7 passed, no skips | `<tmp>/jskit-v2-native-postgres-20260913.log` |
 | Browser: linked package caching, responsive date filters, adaptive navigation and preserved forms | 1 + 1 + 2 passed, no skips | Tool execution records; commands below |
-| Browser: assistant scrolling and billing/account states | 1 + 1 passed, no skips | `/tmp/jskit-v2-browser-assistant-20260913.log`, `/tmp/jskit-v2-browser-payments-20260913.log` |
-| Final lock consistency | `npm ci --dry-run --ignore-scripts` passed | `/tmp/jskit-v2-lock-final-20260913.log` |
-| Library migration guide site | `npm run docs` passed | `/tmp/jra-jskit-migration-docs-20260913.log` |
+| Browser: assistant scrolling and billing/account states | 1 + 1 passed, no skips | `<tmp>/jskit-v2-browser-assistant-20260913.log`, `<tmp>/jskit-v2-browser-payments-20260913.log` |
+| Final lock consistency | `npm ci --dry-run --ignore-scripts` passed | `<tmp>/jskit-v2-lock-final-20260913.log` |
+| Library migration guide site | `npm run docs` passed | `<tmp>/jra-jskit-migration-docs-20260913.log` |
 
 All nine conditional skips in the broad checkpoint were exercised separately:
 six browser cases, the connector database suite, and two native duplicate
@@ -845,15 +812,15 @@ Verified intermediate evidence (not a completed final gate):
   public imports and the same file comparison passed. npm canonicalizes the
   GitHub lock entry to `git+ssh` but fetches this public pinned artifact without
   SSH. The temporary install/cache were removed. Logs:
-  `/tmp/jskit-v2-install-20260913.log`, `/tmp/jskit-v2-artifact-20260913.log`.
+  `<tmp>/jskit-v2-install-20260913.log`, `<tmp>/jskit-v2-artifact-20260913.log`.
 - The first 106 targeted repository tests had 103 passes and three stale fixture
   assumptions: an obsolete private projection metadata path, the previous
   SQLite raw date representation, and missing create-operation metadata in an
   after-commit test resource. The projection now executes a real query; dates
   verify UTC storage and public leap-day output in four time zones. All four
   selected correction checks passed. Logs:
-  `/tmp/jskit-v2-repositories-targeted-20260913.log`,
-  `/tmp/jskit-v2-repositories-corrections-20260913.log`.
+  `<tmp>/jskit-v2-repositories-targeted-20260913.log`,
+  `<tmp>/jskit-v2-repositories-corrections-20260913.log`.
 - New assistant SQLite integration passes 4 tests; rewarded SQLite resource
   workflows pass 5; users/workspaces run six shipped migrations with 5 passes
   and 2 native duplicate-recovery cases skipped. Those two cases require a
@@ -862,7 +829,7 @@ Verified intermediate evidence (not a completed final gate):
   users/workspaces 7/7, no skips or failures. They execute four rewarded and six
   users/workspaces shipped migrations, actual repositories, mapped relationships,
   scope isolation, shared transactions, raw SQL participation and rollback.
-  `/tmp/jskit-v2-native-oracle-20260913.log` records execution; the owned server
+  `<tmp>/jskit-v2-native-oracle-20260913.log` records execution; the owned server
   and temporary data directory were removed. An earlier attempt using the
   system MariaDB alias failed before any tests; it is not MySQL evidence.
 - Dependency review added the direct v2 import dependency to crud-core as well
@@ -909,7 +876,7 @@ verification batch at **144/214 complete, 70 open**.
 
 The maintainer interrupted the combined test run and explicitly ordered another cleanup first, covering code written since the last recorded deslop checkpoint (`f242aa5`) through the current working tree. This includes later committed API/context/runtime work and current uncommitted changes. Review concrete complexity and simplify it; preserve behavior and required unknown/stage contracts. Consumers stay untouched. Run comprehensive verification only after the cleanup and its review are complete.
 
-The owned verification shell/process group212314 was stopped with SIGTERM; command session83821 exited143. Both query budgets passed. The ordinary runtime suite was interrupted:5517 reported tests,5467passed,0failed,50cancelled,0skipped; it is NOT a completed full-suite result. Later canonical/Express4/lint/docs stages never ran. Output is retained in `/tmp/jra-eight-final-stages-20260912.log`. The separate packed declaration correction had already passed (173files, artifact126c68ba2ef972d12f188e8cb9b4c6eea3f23db1); that identifies its earlier snapshot, not future cleanup output.
+The owned verification shell/process group212314 was stopped with SIGTERM; command session83821 exited143. Both query budgets passed. The ordinary runtime suite was interrupted:5517 reported tests,5467passed,0failed,50cancelled,0skipped; it is NOT a completed full-suite result. Later canonical/Express4/lint/docs stages never ran. Output is retained in `<tmp>/jra-eight-final-stages-20260912.log`. The separate packed declaration correction had already passed (173files, artifact126c68ba2ef972d12f188e8cb9b4c6eea3f23db1); that identifies its earlier snapshot, not future cleanup output.
 
 Owners: lifecycle agent handles resource/context/input contracts; storage agent handles SQL/schema/query/write helpers; connector agent handles HTTP/Socket.IO/files; root handles lib/runtime/error/transaction/diagnostic helpers, development scripts, combined review and evidence. Do not start another comprehensive run while those edits are active. Meaningful focused checks remain authorized. The master remains189/250 complete,61open; R-L02 waits for the final post-cleanup artifact.
 
@@ -921,9 +888,9 @@ Concrete cleanup: PUT walks existing relationship maps directly; foreign-key val
 
 Two corrections accompany cleanup: relationship failure diagnostics retain names such as `postRelationship`, and write-error wrapping cannot follow an invented infinite proxy prototype chain. Durable regressions cover both. The attempted logger-generic removal was reverted because the generic deliberately permits additional properties on real loggers; its unchanged type fixture caught that constraint. No replacement framework, context copying or transaction abstraction was introduced.
 
-Focused Node 24 evidence: first-pass storage 122 ordinary + 122 canonical + 100 schema cases; lifecycle 125 + 121; HTTP 31 per mode, selected socket/file 26 per mode, Redis 18 per mode; root runtime/diagnostics 130. Second-pass storage 2 ordinary + 20 canonical; socket/file 16 per mode; diagnostics 109 followed by 40 error-context cases after the final proxy correction. Small stress workloads and literal PUT/PATCH/hooks guide examples passed in both SQLite modes. Typecheck and affected JavaScript lint passed; an explicitly listed declaration file was ignored by ESLint and is checked by TypeScript. These selections overlap and are not a distinct-test total. Logs are `/tmp/jra-deslop-*`; comprehensive results and the final packed guide artifact remain pending below.
+Focused Node 24 evidence: first-pass storage 122 ordinary + 122 canonical + 100 schema cases; lifecycle 125 + 121; HTTP 31 per mode, selected socket/file 26 per mode, Redis 18 per mode; root runtime/diagnostics 130. Second-pass storage 2 ordinary + 20 canonical; socket/file 16 per mode; diagnostics 109 followed by 40 error-context cases after the final proxy correction. Small stress workloads and literal PUT/PATCH/hooks guide examples passed in both SQLite modes. Typecheck and affected JavaScript lint passed; an explicitly listed declaration file was ignored by ESLint and is checked by TypeScript. These selections overlap and are not a distinct-test total. Logs are `<tmp>/jra-deslop-*`; comprehensive results and the final packed guide artifact remain pending below.
 
-The single post-cleanup `npm run verify` subsequently passed under Node 24.6.0, with output in `/tmp/jra-post-deslop-verify-20260912.log`. Source is frozen; 103 changed non-archive files were hashed before final execution. The packed declaration stage passes for artifact `7de97a9f055111af4c797dd3ca2c9becbcce2421` (173 files, 441672 bytes, 257 local links, 28 exports and 24 negative type checks). Affected native coverage is limited to `conformance-queries`, `conformance-storage-boundaries`, `conformance-storage-return-id` and `db-schema-conformance`, on PostgreSQL and MySQL in both modes. This is not another full native matrix. Consumers and the archived 42-file patch remain untouched; no commit or push is requested in this batch.
+The single post-cleanup `npm run verify` subsequently passed under Node 24.6.0, with output in `<tmp>/jra-post-deslop-verify-20260912.log`. Source is frozen; 103 changed non-archive files were hashed before final execution. The packed declaration stage passes for artifact `7de97a9f055111af4c797dd3ca2c9becbcce2421` (173 files, 441672 bytes, 257 local links, 28 exports and 24 negative type checks). Affected native coverage is limited to `conformance-queries`, `conformance-storage-boundaries`, `conformance-storage-return-id` and `db-schema-conformance`, on PostgreSQL and MySQL in both modes. This is not another full native matrix. Consumers and the archived 42-file patch remain untouched; no commit or push is requested in this batch.
 
 ## Hard boundaries
 
@@ -945,15 +912,15 @@ The single post-cleanup `npm run verify` subsequently passed under Node 24.6.0, 
 
 ## Locations and snapshot
 
-- Library: `/home/merc/Development/current/json-rest-api`, pushed commit
+- Library: `<home>/json-rest-api`, pushed commit
   `35919bdb3f252b3fe82581219cccbc42406ccae8` before this batch.
-- Current jskit-ai: `/home/merc/Development/current/jskit-ai`, main at
+- Current jskit-ai: `<home>/jskit-ai`, main at
   `70163546304ee1fed80cbf1c6ec67517294db855`.
-- Active integrations: `/home/merc/Development/current/jskit-ai-integrations`,
+- Active integrations: `<home>/jskit-ai-integrations`,
   branch `integrations`, same base commit at inspection. Its work is mostly
   uncommitted, so checking branch commits alone is insufficient.
 - Temporary local clone for the prepared source migration:
-  `/tmp/json-rest-api-jskit-v2-aQpHrK`. Created from the local jskit-ai repository;
+  `<tmp>/json-rest-api-jskit-v2-aQpHrK`. Created from the local jskit-ai repository;
   no remote fetch, dependencies or application execution. It is not a registered
   worktree. Preserve unrelated active-checkout changes; do not copy them here.
 - The active main checkout's pre-existing modification to
@@ -1390,7 +1357,7 @@ Every successful selection below has zero failures, cancellations or skips.
 
 Native versions were **PostgreSQL 16.15** and **MySQL 8.0.46**. Default binary
 discovery initially failed before tests; the existing extracted binaries under
-`/tmp/jra-database-binaries-dHBjur` supplied the actual servers. No installation
+`<tmp>/jra-database-binaries-dHBjur` supplied the actual servers. No installation
 was needed. All owned native servers stopped and disposable database directories
 were removed after the selections.
 
@@ -1401,7 +1368,7 @@ connectors, so one comprehensive `npm run verify` checkpoint is justified.
 An initial invocation was stopped during packed-type preflight, before its
 runtime suites, when the additional catch defects above were found. Its owned
 temporary package directory was removed. The corrected invocation is logging
-to `/tmp/jra-full-verify-final-20260912.log`.
+to `<tmp>/jra-full-verify-final-20260912.log`.
 
 The default suite completed with **6,200 tests: 6,196 passed, three failed, one
 storage-specific test skipped** (294.46 seconds). The skipped canonical cursor
@@ -1423,14 +1390,14 @@ claim that a single `npm run verify` invocation exited successfully.
 
 | Stage | Final result | Log |
 | --- | --- | --- |
-| `npm run verify`, through the default suite | Internal types, packed public types and both query budgets passed; default suite 6,196 passed, three failed, one skipped out of 6,200. The three diagnostic failures were corrected and rechecked below. | `/tmp/jra-full-verify-final-20260912.log` |
-| Error-context, formatter, enhanced-logger and registry-failure files | 176 passed, including all three failures from the default suite and four new driver-error cases; no failures or skips. | `/tmp/jra-error-classifier-focused.log` |
-| `npm run typecheck` after the classifier correction | Passed. | `/tmp/jra-error-classifier-types.log` |
-| `npm run test:anyapi` | 6,257 passed in 646 suites, zero failures, cancellations or skips. The canonical cursor fixture cleanup passed here. | `/tmp/jra-full-anyapi-final-20260912.log` |
-| `npm run test:public-types` | Passed: 168 files, 439,790 packed bytes, 257 local documentation links, 28 runtime exports and 24 negative checks. | `/tmp/jra-public-types-final-20260912.log` |
-| `npm run test:connectors:express4` | 530 ordinary + 532 canonical passes, zero failures, cancellations or skips. | `/tmp/jra-express4-final-20260912.log` |
-| `npm run lint` | Passed after removing the unused import and formatting the new HTTP diagnostic tests. | `/tmp/jra-lint-clean-20260912.log` |
-| `npm run docs` | Passed; Jekyll 15.728 seconds, no installation, server or browser. | `/tmp/jra-docs-final-20260912.log` |
+| `npm run verify`, through the default suite | Internal types, packed public types and both query budgets passed; default suite 6,196 passed, three failed, one skipped out of 6,200. The three diagnostic failures were corrected and rechecked below. | `<tmp>/jra-full-verify-final-20260912.log` |
+| Error-context, formatter, enhanced-logger and registry-failure files | 176 passed, including all three failures from the default suite and four new driver-error cases; no failures or skips. | `<tmp>/jra-error-classifier-focused.log` |
+| `npm run typecheck` after the classifier correction | Passed. | `<tmp>/jra-error-classifier-types.log` |
+| `npm run test:anyapi` | 6,257 passed in 646 suites, zero failures, cancellations or skips. The canonical cursor fixture cleanup passed here. | `<tmp>/jra-full-anyapi-final-20260912.log` |
+| `npm run test:public-types` | Passed: 168 files, 439,790 packed bytes, 257 local documentation links, 28 runtime exports and 24 negative checks. | `<tmp>/jra-public-types-final-20260912.log` |
+| `npm run test:connectors:express4` | 530 ordinary + 532 canonical passes, zero failures, cancellations or skips. | `<tmp>/jra-express4-final-20260912.log` |
+| `npm run lint` | Passed after removing the unused import and formatting the new HTTP diagnostic tests. | `<tmp>/jra-lint-clean-20260912.log` |
+| `npm run docs` | Passed; Jekyll 15.728 seconds, no installation, server or browser. | `<tmp>/jra-docs-final-20260912.log` |
 
 The final packed artifact SHA-1 is
 `abd6eee251ce6dd12ab009403e664a7b9807b397`. Only test formatting and archived
@@ -1485,7 +1452,7 @@ owners are in [the diagnostic map](../diagnostic-boundaries.md#a7-05-secondary-f
 
 No tests or runtime code changed. The stale transaction-guide claim about the
 removed hook dispatcher was corrected; `npm run docs` passed (Node 24.6.0,
-3.159 seconds, `/tmp/jra-ledger-docs-20260912.log`). Only archived records and
+3.159 seconds, `<tmp>/jra-ledger-docs-20260912.log`). Only archived records and
 that guide sentence changed after the tested package artifact. The manifest's
 library hashes reflect the current files, and its previous artifact hash remains
 explicitly the tested artifact, not a newly packed claim. The consumer patch and
@@ -1502,9 +1469,9 @@ A7-05 is now complete after root review and 23 SQLite + 36 Redis lifecycle passe
 
 ## Eight-item combined verification started
 
-All three agents report runtime source stable. On Node 24.6.0, `npm run verify` is now running once against the combined source; log `/tmp/jra-eight-final-verify-20260912.log`. This checkpoint is justified by actual lifecycle/storage body changes and the boundary fixes; it is not another run for ledger or prose edits. Still pending: inspect every stage/count, fix any confirmed failure with affected checks, execute `npm run test:migration-guide:package` against final unchanged runtime, and refresh manifest hashes and checklist. No consumer checks or commit/push are authorized in this batch.
+All three agents report runtime source stable. On Node 24.6.0, `npm run verify` is now running once against the combined source; log `<tmp>/jra-eight-final-verify-20260912.log`. This checkpoint is justified by actual lifecycle/storage body changes and the boundary fixes; it is not another run for ledger or prose edits. Still pending: inspect every stage/count, fix any confirmed failure with affected checks, execute `npm run test:migration-guide:package` against final unchanged runtime, and refresh manifest hashes and checklist. No consumer checks or commit/push are authorized in this batch.
 
-The initial combined command exited1 after internal types passed and packed public types found4 TS7016 errors in new storage declaration imports (JS-only module dependencies). No full runtime suite ran. A9-05 remains open until corrected; then resume remaining gate stages. Current188/250,62open. Log `/tmp/jra-eight-final-verify-20260912.log`.
+The initial combined command exited1 after internal types passed and packed public types found4 TS7016 errors in new storage declaration imports (JS-only module dependencies). No full runtime suite ran. A9-05 remains open until corrected; then resume remaining gate stages. Current188/250,62open. Log `<tmp>/jra-eight-final-verify-20260912.log`.
 
 
 ## Final post-deslop verification and library pause, 2026-09-12
@@ -1517,7 +1484,7 @@ open; the full goal is not complete. No active jskit-ai, integrations, Vibe64,
 seed or remote-app files were changed. No commit or push was requested.
 
 One post-cleanup `npm run verify` completed successfully under Node 24.6.0
-(exit 0; `/tmp/jra-post-deslop-verify-20260912.log`).
+(exit 0; `<tmp>/jra-post-deslop-verify-20260912.log`).
 
 | Check | Passed | Failed | Skipped |
 | --- | ---: | ---: | ---: |
@@ -1538,7 +1505,7 @@ modes/drivers, not 14484 unique tests. The native selection is exactly the four
 files recorded above, not the entire native matrix. No Redis run was repeated
 after its passing first-pass checks because the second pass left that executable
 setup/cleanup logic unchanged. Native logs are
-`/tmp/jra-post-deslop-native-{pg,mysql}-20260912.log`. Owned database servers and
+`<tmp>/jra-post-deslop-native-{pg,mysql}-20260912.log`. Owned database servers and
 temporary directories were removed; the extracted guide package was removed too.
 
 Internal types, packed public declarations/exports/local documentation links,
@@ -1549,7 +1516,7 @@ Faraday retry-middleware notice did not prevent the build; no dependency was add
 The selected literal migration-guide examples pass against the extracted package
 in both SQLite modes, plus the schema guide's mapped-ID/generated-migration
 example. Command: `npm run test:migration-guide:package`; exit 0;
-`/tmp/jra-post-deslop-packaged-guide-20260912.log`. It reuses checkout test
+`<tmp>/jra-post-deslop-packaged-guide-20260912.log`. It reuses checkout test
 dependencies while resolving runtime source and documentation inside the tarball.
 **Artifact SHA-1: `7de97a9f055111af4c797dd3ca2c9becbcce2421`**, 173 files, 441672 packed
 bytes. This is exactly the artifact accepted by the public declaration check

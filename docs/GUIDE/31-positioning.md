@@ -105,6 +105,11 @@ database collation. A case-insensitive collation can display or paginate the
 wrong order. Do not substitute arbitrary integer strings for valid fractional keys.
 Grouping separates ordering sequences; it does not provide authorization.
 Use [row policies](17-row-policies.md) for mandatory visibility restrictions.
+A new key is chosen between neighbours among every row of the group, rows the
+caller cannot see included. On a tenant-scoped resource, put its ownership
+(autofilter) field in `filters`, for example `filters: ['workspace_id']`:
+otherwise the key a caller gets back tells it that hidden rows exist in the
+group and bounds a hidden neighbour's key.
 
 ## HTTP input
 
@@ -129,7 +134,7 @@ HTTP document contract.
 | Option | Default | Behavior |
 | --- | --- | --- |
 | `field` | `position` | Declared string field holding the ordering key |
-| `filters` | `[]` | Fields defining independent position groups |
+| `filters` | `[]` | Fields defining independent position groups; include a tenant-scoped resource's ownership field |
 | `excludeResources` | `['system_migrations', 'system_logs']` | Resources exempt from positioning |
 | `beforeIdField` | `beforeId` | Request attribute containing the placement target |
 | `defaultPosition` | `last` | Default placement for new records; `first` is also supported |

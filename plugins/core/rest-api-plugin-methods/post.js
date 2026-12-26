@@ -47,6 +47,7 @@ export default async function postMethod ({
       params,
       context: callerContext,
       vars,
+      scope,
       scopes,
       scopeName,
       api,

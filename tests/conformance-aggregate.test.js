@@ -57,12 +57,15 @@ describe(`Resource aggregates (${storageMode.mode})`, () => {
 
   // Set by a test that probes permission checks; the hook stays installed for the whole file.
   let permissionProbe
+  // Rows of both workspaces, linked across them: an optional owner that does not resolve writes nothing.
+  const seeding = { context: createSystemContext('seed the aggregate rows') }
+  const w1Writer = { workspace: 'w1' }
   const seed = async () => {
     await fixture.reset()
-    for (const customer of customers) await fixture.seed('customers', customer)
+    for (const customer of customers) await fixture.seed('customers', customer, undefined, seeding)
     for (const { customer, ...attributes } of sales) {
       // The getter field is written through its stored value.
-      await fixture.seed('sales', { ...attributes, secret: 7, internal: 3 }, customer ? { customer: { data: { type: 'customers', id: String(customer) } } } : {})
+      await fixture.seed('sales', { ...attributes, secret: 7, internal: 3 }, customer ? { customer: { data: { type: 'customers', id: String(customer) } } } : {}, seeding)
     }
   }
 
@@ -74,7 +77,7 @@ describe(`Resource aggregates (${storageMode.mode})`, () => {
           functionName: 'aggregate-permission-probe',
           handler: ({ context }) => {
             if (!permissionProbe || context.originalContext?.method !== 'aggregate') return
-            permissionProbe.seen.push(context.method)
+            permissionProbe.seen.push([context.method, context.stage])
             if (context.originalContext.denyAggregate) throw new RestApiResourceError('Aggregate denied', { subtype: 'forbidden' })
           }
         }
@@ -145,6 +148,27 @@ describe(`Resource aggregates (${storageMode.mode})`, () => {
       assert.equal(dates.meta.page.hasMore, true)
     })
 
+    it('reads a link to a record the caller cannot see as null, as reads, filters and sorts do', async () => {
+      // Sale 3 is w1's and links customer 2, which is w2's: hidden from w1.
+      const w1 = { workspace: 'w1' }
+      const read = await fixture.api.resources.sales.query({ queryParams: { filters: { salesperson: 'Bob' } } }, w1)
+      assert.deepEqual(read.data.map(record => record.relationships.customer.data), [null])
+      const grouped = await aggregate({ groupBy: ['customerId'], measures: { rows: { count: '*' } } }, w1)
+      assert.deepEqual(grouped.data, [{ customerId: null, rows: 1 }, { customerId: '1', rows: 2 }])
+      const measured = await aggregate({
+        measures: {
+          customers: { countDistinct: 'customerId' },
+          linked: { count: 'customerId' },
+          hidden: { count: '*', where: { customerId: '2' } },
+          unlinked: { count: '*', where: { customerId: null } }
+        }
+      }, w1)
+      assert.deepEqual(measured.data, [{ customers: 1, linked: 2, hidden: 0, unlinked: 1 }])
+      // A caller that sees the customer sees the link.
+      const all = await aggregate({ groupBy: ['workspace'], measures: { customers: { countDistinct: 'customerId' }, linked: { count: '*', where: { customerId: '2' } } } })
+      assert.deepEqual(all.data, [{ workspace: 'w1', customers: 2, linked: 1 }, { workspace: 'w2', customers: 1, linked: 2 }])
+    })
+
     it('applies filters and pages by the requested order', async () => {
       const filtered = await aggregate({ groupBy: ['region'], measures: { total: { sum: 'amount' } }, queryParams: { filters: { closed: true } } })
       assert.deepEqual(filtered.data, [{ region: 'north', total: 150.5 }])
@@ -209,8 +233,36 @@ describe(`Resource aggregates (${storageMode.mode})`, () => {
       const seen = []
       permissionProbe = { seen }
       await aggregate({ measures: { rows: { count: '*' } } })
-      assert.deepEqual(seen, ['query'])
+      // The method-level check first, then the one that sees the validated filters.
+      assert.deepEqual(seen, [['query', 'request'], ['query', 'record']])
       await assert.rejects(aggregate({ measures: { rows: { count: '*' } } }, { denyAggregate: true }), /Aggregate denied/)
+    })
+
+    it('refuses a caller without permission before it validates anything, so a probing request learns no field', async () => {
+      permissionProbe = { seen: [] }
+      const probes = {
+        'transformed field': { measures: { x: { sum: 'cents' } } },
+        'field type': { measures: { x: { sum: 'region' } } },
+        'hidden field': { measures: { x: { sum: 'secret' } } },
+        'unknown field': { measures: { x: { sum: 'nope' } } },
+        'unknown group': { groupBy: ['nope'], measures: { rows: { count: '*' } } },
+        'unknown filter': { measures: { rows: { count: '*' } }, queryParams: { filters: { nope: 1 } } },
+        'bad page': { groupBy: ['region'], measures: { rows: { count: '*' } }, queryParams: { page: { size: 1000 } } },
+        'unknown sort': { groupBy: ['region'], measures: { rows: { count: '*' } }, queryParams: { sort: ['nope'] } },
+        'lock outside a transaction': { measures: { rows: { count: '*' } }, lockMode: 'update' }
+      }
+      const answers = {}
+      for (const [name, params] of Object.entries(probes)) {
+        let answer
+        const statements = await statementsDuring(async () => {
+          try { await aggregate(params, { denyAggregate: true }); answer = 'answered' } catch (error) {
+            answer = `${cause(error).name}: ${cause(error).message}${cause(error).details?.fields ? ` ${cause(error).details.fields}` : ''}`
+          }
+        })
+        answers[name] = { answer, statements: statements.length }
+      }
+      const refused = { answer: 'RestApiResourceError: Aggregate denied', statements: 0 }
+      assert.deepEqual(answers, Object.fromEntries(Object.keys(probes).map(name => [name, refused])))
     })
 
     it('rejects fields and options it cannot aggregate faithfully', async () => {
@@ -265,7 +317,14 @@ describe(`Resource aggregates (${storageMode.mode})`, () => {
         [{ groupBy: ['region'], measures: { x: { count: '*' } }, queryParams: { sort: 'region' } }, /^queryParams\.sort must be an array$/],
         [{ groupBy: ['region'], measures: { x: { count: '*' } }, queryParams: { page: [] } }, /^queryParams\.page must be an object$/],
         [{ groupBy: [{ field: 'closedAt', bucket: 'day', timezone: 5 }], measures: { x: { count: '*' } } }, /^timezone must be a string$/],
-        [{ groupBy: [{ field: 'closedAt', bucket: 'day', as: '1day' }], measures: { x: { count: '*' } } }, /^as must be a letter or underscore followed by letters, digits or underscores$/]
+        [{ groupBy: [{ field: 'closedAt', bucket: 'day', as: '1day' }], measures: { x: { count: '*' } } }, /^as must be a letter or underscore followed by letters, digits or underscores$/],
+        // Output names become keys of each result row, where these would reach its prototype.
+        ...['__proto__', 'constructor', 'prototype'].flatMap(name => [
+          [{ measures: JSON.parse(`{"${name}":{"count":"*"}}`) }, new RegExp(`^Measure name '${name}' is reserved$`)],
+          [{ groupBy: [{ field: 'closedAt', bucket: 'day', as: name }], measures: { x: { count: '*' } } }, new RegExp(`^as '${name}' is reserved$`)]
+        ]),
+        // The page's offset, (number - 1) * size, must be a safe integer.
+        [{ groupBy: ['region'], measures: { x: { count: '*' } }, queryParams: { page: { number: Number.MAX_SAFE_INTEGER, size: 2 } } }, /^queryParams\.page\.number is too large$/]
       ]
       for (const [params, message] of cases) {
         await assert.rejects(aggregate(params), error => error instanceof RestApiValidationError && message.test(error.message), JSON.stringify(params))
@@ -435,7 +494,7 @@ describe(`Resource aggregates (${storageMode.mode})`, () => {
 
     it('sees uncommitted rows in a caller transaction', async () => {
       await fixture.api.transaction(async (transaction) => {
-        await fixture.api.resources.sales.post({ transaction, document: { data: { type: 'sales', id: '99', attributes: { region: 'west', amount: 9, units: 1 } } } })
+        await fixture.api.resources.sales.post({ transaction, document: { data: { type: 'sales', id: '99', attributes: { region: 'west', amount: 9, units: 1 } } } }, w1Writer)
         const inside = await aggregate({ transaction, measures: { rows: { count: '*' } }, queryParams: { filters: { region: 'west' } } })
         assert.deepEqual(inside.data, [{ rows: 1 }])
       })
@@ -483,7 +542,7 @@ describe(`Resource aggregates (${storageMode.mode})`, () => {
       const write = (count, attributes) => fixture.api.resources.sales.postMany({
         returning: 'minimal',
         document: { data: Array.from({ length: count }, (_, index) => ({ type: 'sales', id: String(next++), attributes: { salesperson: `S${index % 7}`, amount: 1, units: 1, ...attributes(index) } })) }
-      })
+      }, w1Writer)
       // Planner statistics, as a live database keeps them; SQLite keeps none unless asked.
       // On InnoDB, OPTIMIZE is a rebuild and an ANALYZE: the rebuild drops the index entries
       // of deleted rows that purge has not removed yet, which a range read would count.
@@ -522,7 +581,7 @@ describe(`Resource aggregates (${storageMode.mode})`, () => {
           return { region: 'west', units: index % 5 + 1, amount: 1.5, price: index % 4 === 3 ? null : 2.25, closed: index % 2 === 0 }
         })
         written.push(...rows)
-        return fixture.api.resources.sales.postMany({ returning: 'minimal', document: { data: rows.map(attributes => ({ type: 'sales', id: String(next++), attributes })) } })
+        return fixture.api.resources.sales.postMany({ returning: 'minimal', document: { data: rows.map(attributes => ({ type: 'sales', id: String(next++), attributes })) } }, w1Writer)
       }
       const measures = {
         value: { sum: { multiply: ['units', 'amount'] } },
@@ -569,7 +628,7 @@ describe(`Resource aggregates (${storageMode.mode})`, () => {
       assert.deepEqual(result.data, expected)
 
       // Integer products past 32 bits, which a 32-bit integer column cannot hold.
-      await fixture.seed('sales', { region: 'big', amount: 1, units: 100000 })
+      await fixture.seed('sales', { region: 'big', amount: 1, units: 100000, workspace: null }, undefined, seeding)
       const big = await aggregate({ measures: { squares: { sum: { multiply: ['units', 'units'] } }, mean: { avg: { multiply: ['units', 'units'] } } }, queryParams: { filters: { region: 'big' } } })
       assert.deepEqual(big.data, [{ squares: 1e10, mean: 1e10 }])
     })

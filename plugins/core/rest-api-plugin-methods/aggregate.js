@@ -19,6 +19,11 @@ export default async function aggregateMethod ({ params, context, vars, helpers,
   context.method = 'aggregate'
   context.scopeName = scopeName
   context.schemaInfo = scope.vars.schemaInfo
+  context.transaction = params.transaction
+  context.db = context.transaction || api.knex.instance
+  // Before the measures, groups and filters are compiled, so a caller who may
+  // not query learns no field, type or option from their errors.
+  await scope.checkPermissions({ method: 'query', originalContext: context, stage: 'request' })
 
   const plan = compileAggregateRequest({
     params,
@@ -41,9 +46,6 @@ export default async function aggregateMethod ({ params, context, vars, helpers,
   )
   context.queryParams = { filters: validated.queryParams?.filters || {} }
   const lockMode = params.lockMode === undefined ? null : lockedAggregate({ params, plan, helpers, scopeName })
-
-  context.transaction = params.transaction
-  context.db = context.transaction || api.knex.instance
 
   if (lockMode) {
     context.lock = true

@@ -128,7 +128,7 @@ export const prepareCollectionInclude = async ({ query, targetScope, parentColum
 
 export const buildRelationshipLinks = (scopes, scopeName, record, relationshipName) => {
   const urlPrefix = scopes[scopeName]?.vars?.returnBasePath || scopes[scopeName]?.vars?.mountPath || ''
-  const recordId = getFieldValueForScope(scopes, scopeName, record, 'id')
+  const recordId = encodeURIComponent(getFieldValueForScope(scopes, scopeName, record, 'id'))
 
   return {
     self: `${urlPrefix}/${scopeName}/${recordId}/relationships/${relationshipName}`,
@@ -154,6 +154,16 @@ const buildScopedIncludeContext = ({ requestContext, scopeName, scopeObject, sto
   }
 }
 
+// The scope that filters reads of `scopeName`: a read no scope can filter
+// would show every row, so it is refused.
+export const requireFilterableScope = (scopes, scopeName) => {
+  const scope = scopes && Object.hasOwn(scopes, scopeName) ? scopes[scopeName] : undefined
+  if (typeof scope?.applyQueryFilters !== 'function') {
+    throw new RestApiResourceError(`Related resource '${scopeName}' not found`, { subtype: 'related_type_not_found' })
+  }
+  return scope
+}
+
 export const applyScopeFiltersToIncludeQuery = async ({
   query,
   scopes,
@@ -163,10 +173,7 @@ export const applyScopeFiltersToIncludeQuery = async ({
   tableName,
   queryPurpose = 'include'
 }) => {
-  const scopeObject = scopes[scopeName]
-  if (!scopeObject?.applyQueryFilters) {
-    return { query }
-  }
+  const scopeObject = requireFilterableScope(scopes, scopeName)
 
   const storageAdapter = resolveScopeStorageAdapter(scopes, scopeName, db)
 

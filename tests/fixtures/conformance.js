@@ -31,7 +31,7 @@ export async function createConformanceFixture ({
         await cleanTables(knex, Object.values(tables), { storage })
         nextIds.clear()
       },
-      async seed (type, attributes, relationships, { generatedId = false } = {}) {
+      async seed (type, attributes, relationships, { generatedId = false, context } = {}) {
         changed()
         const id = (nextIds.get(type) || 0) + 1
         const inputRecord = createJsonApiDocument(type, attributes, relationships)
@@ -40,7 +40,7 @@ export async function createConformanceFixture ({
           format: 'jsonapi',
           returning: 'full',
           document: inputRecord
-        })).data
+        }, context)).data
         if (!generatedId) nextIds.set(type, id)
         return created
       },
@@ -63,6 +63,18 @@ export async function createConformanceFixture ({
         }
       },
       count: type => countRecords(knex, tables[type], { storage }),
+      // Statements the work runs, from the driver's query events.
+      async measure (work) {
+        const statements = []
+        const record = query => statements.push(query.sql)
+        knex.on('query', record)
+        try {
+          const result = await work()
+          return { result, statements: statements.length, sql: statements }
+        } finally {
+          knex.removeListener('query', record)
+        }
+      },
       async close () {
         try { await database.close() } finally { storageMode.clearRegistry(knex) }
       }

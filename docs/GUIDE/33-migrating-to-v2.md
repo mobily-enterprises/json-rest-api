@@ -60,6 +60,8 @@ hooks have been removed. Install API methods through a plugin's `addApiMethod` i
 Hooks support named `beforeFunction` or `afterFunction` placement, with one placement
 per handler. Numeric ordering and per-plugin placement are unsupported. Returning
 `false` stops that hook list; throw an appropriate error to reject a request.
+`knexQueryFiltering` and `subscriptionFilters` ignore `false`, and permission and `transport:request`
+hooks treat it as a refusal ([hooks and lifecycle](13-hooks-and-lifecycle.md#return-values)).
 
 Resources are ordinary objects. Call shared methods with their resource receiver;
 use `api.resources.books.get.bind(api.resources.books)` if you need a detached callback.
@@ -452,7 +454,9 @@ For example, `include: ['authors.publisher.country']` now produces
 polymorphic references), so the result remains JSON-serializable. Repeated sibling
 references expand independently; relationships missing from `included` keep their
 identifier instead of being dropped. This changes response shape only; stored
-records and relationships do not require a data migration.
+records and relationships do not require a data migration. Now (see
+[plain output follows the include tree](35-migrating-to-v3.md#plain-output-follows-the-include-tree-unreleased)),
+plain output expands a link only along a requested include path.
 
 Plain conversion also shares one type/ID lookup across the included document.
 This removes repeated searches for large responses without changing call
@@ -2074,8 +2078,13 @@ caching. These values are no longer replaced by defaults.
 Denied OPTIONS responses now use the JSON:API error envelope (`errors[0]`,
 status 403) instead of `{ error: 'CORS origin not allowed' }`. Other requests
 retain their actual resource/status behavior; CORS does not authorize writes.
-Existing credential/origin defaults remain permissive, so use explicit allowed
-origins for credentialed applications. See the [CORS guide](24-cors.md).
+`credentials` now defaults to `false`, so the default `origin: '*'` sends the
+literal `*` without credentials. Installing with `origin: '*'` and
+`credentials: true` now fails: name the allowed origins (a string, an anchored
+regular expression, a function or an array) for credentialed applications.
+An echoed `Origin: null` needs a literal `'null'` entry; only the bare wildcard
+policy answers it with `*`. See the
+[CORS guide](24-cors.md).
 
 `transport:response` now runs for early parser/media/Accept errors and explicit
 `context.reject(...)` responses. Its request body can therefore be undefined;
@@ -2484,7 +2493,9 @@ resource to be repeated in `included`. Relationship identifiers and resource URL
 keep their existing shape; this requires no stored-data migration.
 
 Plain responses resolve references against both primary and included resources.
-Peers in a primary collection can therefore expand fully. Actual cycles end in
+In v2, peers in a primary collection could therefore expand fully; now a
+link is expanded only along a requested include path, so such a peer stays
+`{ id }` unless the include names it. Actual cycles end in
 an `{ id }` reference, with `_type` retained for polymorphic relationships;
 independent branches still receive separate objects. Keep custom computed
 callbacks free of assumptions that a cyclic path will invoke them twice.
@@ -2666,7 +2677,8 @@ computed fields, enrichment or `finishGet` into the existing permission hook:
 checkPermissions: {
   functionName: 'authorize-readable-target',
   handler: ({ context }) => {
-    if (context.method !== 'get') return
+    // The method-level check (stage 'request') comes before the record is read.
+    if (context.method !== 'get' || context.stage === 'request') return
     const request = context.originalContext
     assertCanRead(request.auth, request.minimalRecord)
   }

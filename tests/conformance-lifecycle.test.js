@@ -1,12 +1,12 @@
 import { after, before, beforeEach, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import { assertWriteFailure } from './helpers/test-utils.js'
+import { assertWriteFailure, causesOf, refusalOf } from './helpers/test-utils.js'
 import { setImmediate } from 'node:timers/promises'
-import { RestApiValidationError } from '../lib/rest-api-errors.js'
+import { RestApiResourceError, RestApiValidationError } from '../lib/rest-api-errors.js'
 import { createConformanceFixture } from './fixtures/conformance.js'
 import { createIdConformanceApi } from './fixtures/api-configs.js'
 import { storageMode } from './helpers/storage-mode.js'
-import { writeStages } from './helpers/lifecycle.js'
+import { permissionStage, writeStages } from './helpers/lifecycle.js'
 
 const operations = [
   { name: 'POST', method: 'post', creates: true },
@@ -67,7 +67,7 @@ describe(`Resource write lifecycle (${storageMode.mode})`, () => {
       }
     })
     const stages = new Set(operations.flatMap(({ method }) => writeStages(method, 'full', false))
-      .map(stage => stage.split(':')[1]).filter(name => !['setter', 'getter'].includes(name)))
+      .map(stage => stage.split(':')[1]).filter(name => !['setter', 'getter'].includes(name) && !name.startsWith('checkPermissionsRequest')))
     stages.add('afterRollback')
     await fixture.api.customize({
       hooks: Object.fromEntries([...stages].map(name => [name, {
@@ -76,7 +76,7 @@ describe(`Resource write lifecycle (${storageMode.mode})`, () => {
           const owner = name === 'checkPermissions'
             ? context.originalContext
             : name === 'enrichAttributes' ? context.parentContext : context
-          return observe(`${owner.method}:${name}`, owner)
+          return observe(`${owner.method}:${name === 'checkPermissions' ? permissionStage(context, owner) : name}`, owner)
         }
       }]))
     })
@@ -147,7 +147,9 @@ describe(`Resource write lifecycle (${storageMode.mode})`, () => {
           try {
             const check = async transaction => {
               const result = await invoke(operation, format, 'full', transaction, context)
-              const assigned = snapshots.findIndex(entry => entry.stage === (operation.method === 'post' ? 'post:afterDataCallPost' : `${operation.method}:beforeSchemaValidate`))
+              // PUT and PATCH have the id once the request is validated: a PUT that creates asks for the create permission then.
+              const assignedAt = operation.method === 'post' ? 'post:afterDataCallPost' : operation.method === 'put' && operation.creates ? 'put:checkPermissionsPostRequest' : `${operation.method}:beforeSchemaValidate`
+              const assigned = snapshots.findIndex(entry => entry.stage === assignedAt)
               assert(assigned > 0)
               for (const entry of snapshots.slice(0, assigned)) assert.equal(entry.id, undefined, entry.stage)
               const id = (format === 'plain' ? result : result.data).id
@@ -188,7 +190,7 @@ describe(`Resource write lifecycle (${storageMode.mode})`, () => {
             try {
               const check = async transaction => {
                 const result = await invoke(operation, format, returning, transaction)
-                const expected = writeStages(operation.method, returning, managed)
+                const expected = writeStages(operation.method, returning, managed, operation.creates)
                 assert.deepEqual(events, expected.flatMap(stage => [`${stage}:enter`, `${stage}:exit`]))
                 assert.equal(operationContext.transaction.isCompleted(), !managed)
                 assert.equal(operationContext.transactionCommitted, !managed)
@@ -240,7 +242,7 @@ describe(`Resource write lifecycle (${storageMode.mode})`, () => {
               }
               if (managed) await fixture.api.transaction(check)
               else await check()
-              assert.deepEqual(events, writeStages(operation.method, returning, false).flatMap(stage => [`${stage}:enter`, `${stage}:exit`]))
+              assert.deepEqual(events, writeStages(operation.method, returning, false, operation.creates).flatMap(stage => [`${stage}:enter`, `${stage}:exit`]))
               assert.equal(operationContext.transactionOutcome, 'committed')
             } finally {
               enabled = false
@@ -252,13 +254,13 @@ describe(`Resource write lifecycle (${storageMode.mode})`, () => {
     }
 
     for (const managed of [false, true]) {
-      for (const stage of writeStages(operation.method, 'full', managed)) {
+      for (const stage of writeStages(operation.method, 'full', managed, operation.creates)) {
         writeIt(operation, `${operation.name} ${managed ? 'managed' : 'owned'} failure at ${stage} stops later stages and preserves ownership`, async () => {
           failureStage = stage
           try {
             const check = async transaction => {
               await assert.rejects(invoke(operation, 'jsonapi', 'full', transaction), error => assertWriteFailure(error, { cause: injectedError, outcome: managed ? 'pending' : stage.endsWith(':afterCommit') ? 'committed' : 'rolledBack' }))
-              const stages = writeStages(operation.method, 'full', managed)
+              const stages = writeStages(operation.method, 'full', managed, operation.creates)
               const beforeFailure = stages.slice(0, stages.indexOf(stage))
               const rolledBack = !managed && !stage.endsWith(':afterCommit')
               assert.deepEqual(events, [
@@ -381,4 +383,113 @@ describe(`Composed many-row lifecycle (${storageMode.mode})`, () => {
       })
     }
   }
+})
+
+// A caller refused at the method level learns nothing the input or the stored
+// data would answer, and the write leaves nothing behind.
+describe(`Single-record writes decide permission before the input (${storageMode.mode})`, () => {
+  let fixture, current
+  const calls = []
+  const statements = []
+  const record = query => { statements.push(query.sql) }
+  const transactional = /^\s*(begin|start transaction|rollback|commit|savepoint|release savepoint|rollback to savepoint)\b/i
+  const forbidden = message => error => assertWriteFailure(error, { type: RestApiResourceError, message, outcome: 'rolledBack' }) &&
+    causesOf(error).every(reason => reason.details?.violations === undefined && reason.violations === undefined)
+
+  before(async () => {
+    fixture = await createConformanceFixture()
+    await fixture.api.customize({
+      hooks: {
+        checkPermissions: {
+          functionName: 'refuse-marked-writers',
+          handler: ({ context }) => {
+            const operation = context.originalContext
+            if (!operation?.writer) return
+            calls.push(`${context.method}/${context.stage}`)
+            if (operation.writer === 'none' && ['post', 'put', 'patch', 'delete'].includes(context.method)) {
+              throw new RestApiResourceError('Writes denied', { subtype: 'forbidden' })
+            }
+            if (operation.writer === 'update-only' && context.method === 'post') {
+              throw new RestApiResourceError('Creates denied', { subtype: 'forbidden' })
+            }
+          }
+        }
+      }
+    })
+  })
+  beforeEach(async () => {
+    await fixture.reset()
+    current = await fixture.seed('items', { name: 'Original' })
+    calls.length = 0
+    statements.length = 0
+  })
+  after(async () => { await fixture?.close() })
+
+  // A malformed body naming a missing target: field errors and a target read are what a refusal must not reach.
+  const malformed = id => ({
+    document: {
+      data: {
+        type: 'items',
+        ...(id === undefined ? {} : { id }),
+        attributes: { name: 12345, bogus: true, score: 'many' },
+        relationships: { group: { data: { type: 'groups', id: '999' } } }
+      }
+    }
+  })
+  const refusedInputs = () => [
+    ['post', malformed()],
+    ['post', { data: { name: 5, group: { id: '999' }, version: 'x' } }],
+    ['put', { id: '99', ...malformed('99') }],
+    ['put', { id: current.id, ...malformed(current.id) }],
+    ['patch', { id: current.id, ...malformed(current.id) }],
+    ['patch', { id: '99', ...malformed('99') }],
+    ['patch', { id: current.id, document: { data: { type: 'groups', id: '7', attributes: {} } } }],
+    ['delete', { id: '99' }],
+    ['delete', { id: { not: 'an id' } }],
+    ['delete', { id: current.id, expectedVersion: 'v1' }]
+  ]
+
+  it('refuses a caller without write permission before validating, reading or locking anything', async () => {
+    const inputs = refusedInputs()
+    const answers = []
+    fixture.knex.on('query', record)
+    try {
+      for (const [method, params] of inputs) {
+        statements.length = 0
+        const answer = await fixture.api.resources.items[method](params, { writer: 'none' }).then(() => 'accepted', error => {
+          const reason = causesOf(error).at(-1)
+          return `${reason.constructor.name}: ${reason.message}${reason.details?.violations ? ' (violations)' : ''}`
+        })
+        // What a refused caller learned, and every statement it sent besides its transaction's.
+        answers.push([method, answer, statements.filter(sql => !transactional.test(sql))])
+      }
+    } finally {
+      fixture.knex.removeListener('query', record)
+    }
+    assert.deepEqual(answers, inputs.map(([method]) => [method, 'RestApiResourceError: Writes denied', []]))
+    for (const [method, params] of inputs.slice(0, 2)) {
+      await assert.rejects(fixture.api.resources.items[method](params, { writer: 'none' }), forbidden('Writes denied'))
+    }
+    assert.deepEqual([...new Set(calls)], ['post/request', 'put/request', 'patch/request', 'delete/request'])
+    assert.equal(await fixture.count('items'), 1)
+    assert.equal((await fixture.api.resources.items.get({ id: current.id, format: 'plain' })).name, 'Original')
+  })
+
+  it('needs the create permission for a PUT that creates, before the targets and the attributes', async () => {
+    await assert.rejects(fixture.api.resources.items.put({ id: '99', ...malformed('99') }, { writer: 'update-only' }), forbidden('Creates denied'))
+    await assert.rejects(fixture.api.resources.items.put({ id: '99', data: { name: 'Created' } }, { writer: 'update-only' }), forbidden('Creates denied'))
+    assert.equal(await fixture.count('items'), 1)
+    // A replacement needs no create permission.
+    const replaced = await fixture.api.resources.items.put({ id: current.id, data: { name: 'Replaced', active: true, score: 0 }, format: 'plain' }, { writer: 'update-only' })
+    assert.equal(replaced.name, 'Replaced')
+    calls.length = 0
+    await fixture.api.resources.items.put({ id: '98', data: { name: 'Created' }, returning: 'none' }, { writer: 'all' })
+    assert.deepEqual(calls, ['put/request', 'post/request', 'put/record', 'post/record'])
+  })
+
+  it('still answers validation and existence to a caller the method-level check permits', async () => {
+    await assert.rejects(fixture.api.resources.items.post({ data: { name: 12345, bogus: true } }, { writer: 'all' }), error => refusalOf(error, RestApiValidationError) !== undefined)
+    await assert.rejects(fixture.api.resources.items.delete({ id: '99' }, { writer: 'all' }), error => refusalOf(error, RestApiResourceError)?.subtype === 'not_found')
+    assert.deepEqual([...new Set(calls)], ['post/request', 'delete/request'])
+  })
 })

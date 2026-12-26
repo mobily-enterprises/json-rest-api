@@ -16,6 +16,29 @@ an ordinary request from a disallowed origin can still execute. A denied
 preflight stops the browser from sending the subsequent request. See the
 [Fetch CORS protocol](https://fetch.spec.whatwg.org/#http-cors-protocol).
 
+## Cookie tokens need CSRF protection
+
+The Express and Fastify connectors put a token in `context.request.token` for
+hooks to verify. It is the `Authorization: Bearer` value when the request has
+one; otherwise it is the Auth.js session cookie (`__Secure-authjs.session-token`,
+then `authjs.session-token`). `context.request.tokenSource` says which it was:
+`'header'` for the `Authorization` value, `'cookie'` for the session cookie,
+and `undefined` when the request carries neither (the token is then `null`).
+
+A browser sends that cookie with a request another site's page starts. A
+`multipart/form-data`, `application/x-www-form-urlencoded` or `text/plain` POST
+is a simple request: it gets no preflight, so CORS never refuses it. The Express
+connector accepts a multipart body when [file uploads](26-file-uploads.md) are
+installed, and both connectors accept any body type with
+`strictContentType: false`. A form on another site, or on a sibling subdomain
+that `SameSite=Lax` treats as the same site, can then create records as the
+signed-in user, or run any other POST route. If your hooks accept
+`context.request.token`, give cookie-authenticated writes CSRF protection:
+when `context.request.tokenSource === 'cookie'`, refuse a write whose `Origin`
+header (`context.request.headers.origin`) is not one of your origins, or
+require a CSRF token. An API that is called only with bearer tokens can instead
+refuse any token whose `tokenSource` is not `'header'`.
+
 ## Basic setup
 
 This runnable example uses an in-memory database. The response is visible to
@@ -76,17 +99,14 @@ Pass options directly to `api.use(CorsPlugin, options)`.
 | Option | Default | Behavior |
 | --- | --- | --- |
 | `origin` | `'*'` | Exact string, regular expression, array of candidates, function, or `false` to disable origin permission |
-| `credentials` | `true` | Adds `Access-Control-Allow-Credentials: true` for allowed origins |
+| `credentials` | `false` | Adds `Access-Control-Allow-Credentials: true` for allowed origins; refused together with `origin: '*'` |
 | `methods` | GET, POST, PUT, PATCH, DELETE, OPTIONS | Array advertised in preflight `Access-Control-Allow-Methods` |
 | `allowedHeaders` | Content-Type, Authorization, X-Requested-With, X-HTTP-Method-Override, Accept, Origin | Array advertised in preflight `Access-Control-Allow-Headers` |
 | `exposedHeaders` | X-Total-Count, X-Page-Count, Link, Location | Array of response headers available to browser JavaScript; `[]` omits this header |
 | `maxAge` | `86400` | Preflight cache lifetime in seconds; `0` is respected |
 | `optionsSuccessStatus` | `204` | Successful OPTIONS status; use `200` if required by your client |
 
-The default permits every origin, including credentialed requests. With
-`origin: '*'` and `credentials: true`, the plugin reflects the request's Origin.
-Use an explicit list for applications with credentialed browser sessions. For
-public responses without credentials:
+The defaults, `origin: '*'` without credentials, suit public responses:
 
 ```js
 await api.use(CorsPlugin, { origin: '*', credentials: false })
@@ -94,7 +114,17 @@ await api.use(CorsPlugin, { origin: '*', credentials: false })
 
 This returns the literal `Access-Control-Allow-Origin: *` and omits the credential
 header. A browser credentialed fetch requires an explicit allowed origin;
-the literal wildcard is insufficient. The
+the literal wildcard is insufficient. With `credentials: true`, `origin` must name
+the allowed origins: an exact string, an anchored regular expression such as
+`/^https:\/\/preview\.example\.com$/`, a function, or an array of these.
+Installing with `credentials: true` and `origin: '*'` (or `'*'` inside an array)
+fails with an error, and a `'*'` set later in `api.vars.cors` while credentials
+are on allows no origin. Only a matching Origin is echoed back.
+
+Sandboxed iframes, `file:` pages and some redirects send `Origin: null`. Only
+the bare `origin: '*'` policy without credentials answers it, with the same
+literal `*`; a `'*'` inside an array, a regular expression or a function never
+matches it. List the string `'null'` to allow it explicitly. The
 [Fetch credentials table](https://fetch.spec.whatwg.org/#cors-protocol-and-credentials)
 shows how these response headers interact.
 

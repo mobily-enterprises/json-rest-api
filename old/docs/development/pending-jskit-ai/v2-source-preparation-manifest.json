@@ -2,7 +2,7 @@
   "created": "2026-09-12",
   "status": "Consumer source preparation only; migrations remain paused. Both library deslop passes, all eight library items and final post-cleanup verification completed.",
   "baseCommit": "70163546304ee1fed80cbf1c6ec67517294db855",
-  "baseRepository": "/home/merc/Development/current/jskit-ai",
+  "baseRepository": "<home>/jskit-ai",
   "patch": "v2-source-preparation.patch",
   "patchSha256": "4a873765c707bad4ace4d9831a12582e170a620bad187fb35ecb71086f18cbb2",
   "fileCount": 42,
@@ -682,7 +682,7 @@
       "command": "npm run docs (within npm run verify)",
       "exitCode": 0,
       "dependencyInstallation": false,
-      "log": "/tmp/jra-post-deslop-verify-20260912.log",
+      "log": "<tmp>/jra-post-deslop-verify-20260912.log",
       "durationSeconds": 2.139
     },
     "verification": {
@@ -694,7 +694,7 @@
       "comprehensive": {
         "command": "npm run verify",
         "exitCode": 0,
-        "log": "/tmp/jra-post-deslop-verify-20260912.log",
+        "log": "<tmp>/jra-post-deslop-verify-20260912.log",
         "results": [
           {
             "tests": 6273,
@@ -767,7 +767,7 @@
       },
       "packagedGuide": {
         "command": "npm run test:migration-guide:package",
-        "log": "/tmp/jra-post-deslop-packaged-guide-20260912.log",
+        "log": "<tmp>/jra-post-deslop-packaged-guide-20260912.log",
         "exitCode": 0,
         "artifactSha1": "7de97a9f055111af4c797dd3ca2c9becbcce2421",
         "files": 173,
@@ -791,7 +791,7 @@
         "postgres": {
           "version": "16.15",
           "exitCode": 0,
-          "log": "/tmp/jra-post-deslop-native-pg-20260912.log",
+          "log": "<tmp>/jra-post-deslop-native-pg-20260912.log",
           "results": [
             {
               "tests": 199,
@@ -818,7 +818,7 @@
         "mysql": {
           "version": "8.0.46",
           "exitCode": 0,
-          "log": "/tmp/jra-post-deslop-native-mysql-20260912.log",
+          "log": "<tmp>/jra-post-deslop-native-mysql-20260912.log",
           "results": [
             {
               "tests": 203,
@@ -875,7 +875,7 @@
       "record": "preparation-status.md#completed-verification-checkpoint",
       "default": {
         "command": "npm run verify",
-        "log": "/tmp/jra-full-verify-final-20260912.log",
+        "log": "<tmp>/jra-full-verify-final-20260912.log",
         "exitCode": 1,
         "results": [
           {
@@ -893,7 +893,7 @@
       },
       "classifierCorrection": {
         "command": "node --test tests/error-formatter.test.js tests/enhanced-logger.test.js tests/error-context.test.js tests/anyapi-registry-failures.test.js",
-        "log": "/tmp/jra-error-classifier-focused.log",
+        "log": "<tmp>/jra-error-classifier-focused.log",
         "exitCode": 0,
         "results": [
           {
@@ -910,12 +910,12 @@
       },
       "internalTypes": {
         "command": "npm run typecheck",
-        "log": "/tmp/jra-error-classifier-types.log",
+        "log": "<tmp>/jra-error-classifier-types.log",
         "exitCode": 0
       },
       "anyapi": {
         "command": "npm run test:anyapi",
-        "log": "/tmp/jra-full-anyapi-final-20260912.log",
+        "log": "<tmp>/jra-full-anyapi-final-20260912.log",
         "exitCode": 0,
         "results": [
           {
@@ -932,7 +932,7 @@
       },
       "publicTypes": {
         "command": "npm run test:public-types",
-        "log": "/tmp/jra-public-types-final-20260912.log",
+        "log": "<tmp>/jra-public-types-final-20260912.log",
         "exitCode": 0,
         "files": 168,
         "packedBytes": 439790,
@@ -943,7 +943,7 @@
       },
       "express4": {
         "command": "npm run test:connectors:express4",
-        "log": "/tmp/jra-express4-final-20260912.log",
+        "log": "<tmp>/jra-express4-final-20260912.log",
         "exitCode": 0,
         "results": [
           {
@@ -970,12 +970,12 @@
       },
       "lint": {
         "command": "npm run lint",
-        "log": "/tmp/jra-lint-clean-20260912.log",
+        "log": "<tmp>/jra-lint-clean-20260912.log",
         "exitCode": 0
       },
       "docs": {
         "command": "npm run docs",
-        "log": "/tmp/jra-docs-final-20260912.log",
+        "log": "<tmp>/jra-docs-final-20260912.log",
         "exitCode": 0
       },
       "native": {
@@ -983,9 +983,9 @@
         "postgresVersion": "16.15",
         "mysqlVersion": "8.0.46",
         "logs": [
-          "/tmp/jra-native-boundaries-pg.log",
-          "/tmp/jra-positioning-target-pg.log",
-          "/tmp/jra-native-boundaries-mysql.log"
+          "<tmp>/jra-native-boundaries-pg.log",
+          "<tmp>/jra-positioning-target-pg.log",
+          "<tmp>/jra-native-boundaries-mysql.log"
         ],
         "ownedServersStopped": true
       },
@@ -1010,16 +1010,16 @@
           "skipped": 0
         },
         "remainingStagesRun": false,
-        "log": "/tmp/jra-eight-final-stages-20260912.log"
+        "log": "<tmp>/jra-eight-final-stages-20260912.log"
       },
       "postDeslopInProgress": {
         "command": "npm run verify",
-        "log": "/tmp/jra-post-deslop-verify-20260912.log",
+        "log": "<tmp>/jra-post-deslop-verify-20260912.log",
         "commandSession": 83261,
         "status": "Historical progress snapshot; completed result is now under library.verification.",
         "packagedGuide": {
           "command": "npm run test:migration-guide:package",
-          "log": "/tmp/jra-post-deslop-packaged-guide-20260912.log",
+          "log": "<tmp>/jra-post-deslop-packaged-guide-20260912.log",
           "exitCode": 0,
           "artifactSha1": "7de97a9f055111af4c797dd3ca2c9becbcce2421",
           "files": 173,
@@ -1037,7 +1037,7 @@
   },
   "ownershipSnapshots": [
     {
-      "path": "/home/merc/Development/current/jskit-ai",
+      "path": "<home>/jskit-ai",
       "head": "70163546304ee1fed80cbf1c6ec67517294db855",
       "branch": "main",
       "changedTrackedPaths": 1,
@@ -1046,7 +1046,7 @@
       "changedTrackedPathsSinceBase": 1
     },
     {
-      "path": "/home/merc/Development/current/jskit-ai-integrations",
+      "path": "<home>/jskit-ai-integrations",
       "head": "70163546304ee1fed80cbf1c6ec67517294db855",
       "branch": "integrations",
       "changedTrackedPaths": 62,
@@ -1065,7 +1065,7 @@
   "dependenciesChanged": false,
   "generatedOutputsChanged": false,
   "activeConsumersEdited": false,
-  "temporaryClone": "/tmp/json-rest-api-jskit-v2-aQpHrK",
+  "temporaryClone": "<tmp>/json-rest-api-jskit-v2-aQpHrK",
   "temporaryCloneRemoved": true,
   "supersedes": "migration.patch intent; do not apply both patches",
   "deferredRequirements": [
@@ -1212,7 +1212,7 @@
     },
     "verification": {
       "broadCommand": "npm run verify",
-      "broadLog": "/tmp/jskit-v2-verify-20260913.log",
+      "broadLog": "<tmp>/jskit-v2-verify-20260913.log",
       "broadExitCode": 1,
       "broadJobs": [
         {
@@ -1595,7 +1595,7 @@
       },
       "finalAcceptance": "All broad runtime checks passed; the sole documentation size failure was corrected and affected documentation checks passed. All nine conditional skips exercised separately. No broad runtime rerun for prose.",
       "docsCorrection": {
-        "log": "/tmp/jskit-v2-docs-final-20260913.log",
+        "log": "<tmp>/jskit-v2-docs-final-20260913.log",
         "exitCode": 0,
         "tests": 20,
         "pass": 19,
@@ -1610,21 +1610,21 @@
           "scope": "Rewarded and users/workspaces shipped migrations and workflows",
           "pass": 12,
           "skipped": 0,
-          "log": "/tmp/jskit-v2-native-oracle-20260913.log"
+          "log": "<tmp>/jskit-v2-native-oracle-20260913.log"
         },
         {
           "driver": "MySQL 8.0.46",
           "scope": "Connector raw SQL persistence and CLI",
           "pass": 7,
           "skipped": 0,
-          "log": "/tmp/jskit-v2-native-connectors-20260913.log"
+          "log": "<tmp>/jskit-v2-native-connectors-20260913.log"
         },
         {
           "driver": "PostgreSQL 16.15",
           "scope": "Users/workspaces shipped migrations and workflows",
           "pass": 7,
           "skipped": 0,
-          "log": "/tmp/jskit-v2-native-postgres-20260913.log"
+          "log": "<tmp>/jskit-v2-native-postgres-20260913.log"
         }
       ],
       "browser": {
@@ -1640,9 +1640,9 @@
         ],
         "evidence": "Tool records; assistant/payments logs linked in acceptance ledger"
       },
-      "artifactLog": "/tmp/jskit-v2-artifact-20260913.log",
-      "lockDryRunLog": "/tmp/jskit-v2-lock-final-20260913.log",
-      "libraryGuideBuildLog": "/tmp/jra-jskit-migration-docs-20260913.log"
+      "artifactLog": "<tmp>/jskit-v2-artifact-20260913.log",
+      "lockDryRunLog": "<tmp>/jskit-v2-lock-final-20260913.log",
+      "libraryGuideBuildLog": "<tmp>/jra-jskit-migration-docs-20260913.log"
     },
     "master": {
       "complete": 194,
@@ -1666,13 +1666,13 @@
       "libraryAndJskit": "24.6.0",
       "applications": "26.5.0"
     },
-    "temporaryRoot": "/tmp/jskit-v2-rollout-42tSXQ",
+    "temporaryRoot": "<tmp>/jskit-v2-rollout-42tSXQ",
     "canonicalApplications": [
-      "sas/compas-next",
-      "sas/racing",
-      "sas/dogandgroom",
-      "matt/beepollen",
-      "pass/whs2"
+      "<private repository A>",
+      "<private repository B>",
+      "<private repository C>",
+      "<private repository D>",
+      "<private repository E>"
     ],
     "canonicalApplicationScope": "Read-only impact inventory and migration guidance; code/data ports remain owner-managed.",
     "artifacts": [
@@ -2002,49 +2002,49 @@
         "tests": 8,
         "passed": 8,
         "failed": 0,
-        "log": "/tmp/jskit-v2-release-check-20260913.log"
+        "log": "<tmp>/jskit-v2-release-check-20260913.log"
       },
       "packedExports": {
         "packages": 40,
         "regularFiles": 2161,
         "validExportTargets": 431,
         "issues": 0,
-        "evidence": "/tmp/jskit-v2-rollout-42tSXQ/packed-artifact-audit.json"
+        "evidence": "<tmp>/jskit-v2-rollout-42tSXQ/packed-artifact-audit.json"
       },
       "publicSeedSmoke": {
         "passed": 1,
         "failed": 0,
         "skipped": 0,
-        "log": "/tmp/jskit-v2-rollout-42tSXQ/public-artifact-smoke.log"
+        "log": "<tmp>/jskit-v2-rollout-42tSXQ/public-artifact-smoke.log"
       },
       "vibe64ServerSmoke": {
         "passed": 7,
         "failed": 0,
         "skipped": 0,
-        "log": "/tmp/jskit-v2-rollout-42tSXQ/vibe64-artifact-smoke.log"
+        "log": "<tmp>/jskit-v2-rollout-42tSXQ/vibe64-artifact-smoke.log"
       },
       "vibe64SocketHandshake": {
         "passed": 1,
         "failed": 0,
         "skipped": 0,
-        "log": "/tmp/jskit-v2-rollout-42tSXQ/vibe64-artifact-socket.log"
+        "log": "<tmp>/jskit-v2-rollout-42tSXQ/vibe64-artifact-socket.log"
       },
       "vibe64ClientCommands": {
         "passed": 50,
         "failed": 0,
-        "log": "/tmp/jskit-v2-rollout-42tSXQ/vibe64-artifact-client.log"
+        "log": "<tmp>/jskit-v2-rollout-42tSXQ/vibe64-artifact-client.log"
       },
       "accountsV1Persistence": {
         "passed": 1,
         "failed": 0,
         "skipped": 0,
-        "log": "/tmp/jskit-v2-rollout-42tSXQ/accounts-v1-persistence.log"
+        "log": "<tmp>/jskit-v2-rollout-42tSXQ/accounts-v1-persistence.log"
       },
       "accountsV2FreshPersistence": {
         "passed": 1,
         "failed": 0,
         "skipped": 0,
-        "log": "/tmp/jskit-v2-rollout-42tSXQ/accounts-v2-fresh-persistence.log"
+        "log": "<tmp>/jskit-v2-rollout-42tSXQ/accounts-v2-fresh-persistence.log"
       },
       "accountsUpgrade": {
         "from": "1.0.28",
@@ -2058,13 +2058,13 @@
       "newLiteralGuideExamples": {
         "groupsPassed": 8,
         "failed": 0,
-        "evidence": "/tmp/jskit-v2-rollout-42tSXQ/guide/evidence.json",
+        "evidence": "<tmp>/jskit-v2-rollout-42tSXQ/guide/evidence.json",
         "realDatabase": "MySQL 8.0.46",
         "syntheticCases": "Uncertain owner outcomes and injected cleanup failure; see exact evidence."
       },
       "documentationBuild": {
         "result": "passed",
-        "log": "/tmp/jskit-v2-rollout-42tSXQ/migration-guide-docs.log"
+        "log": "<tmp>/jskit-v2-rollout-42tSXQ/migration-guide-docs.log"
       },
       "consumerFull": {
         "public": {
@@ -2073,7 +2073,7 @@
           "clientTests": 1,
           "lint": "passed",
           "build": "passed",
-          "log": "/tmp/jskit-v2-rollout-42tSXQ/seed-jskit-verify.log"
+          "log": "<tmp>/jskit-v2-rollout-42tSXQ/seed-jskit-verify.log"
         },
         "accounts": {
           "result": "passed",
@@ -2081,7 +2081,7 @@
           "clientTests": 1,
           "lint": "passed",
           "build": "passed",
-          "log": "/tmp/jskit-v2-rollout-42tSXQ/seed-jskit-accounts-verify.log"
+          "log": "<tmp>/jskit-v2-rollout-42tSXQ/seed-jskit-accounts-verify.log"
         },
         "vibe64": {
           "result": "Staged source checks, browser checks, packed installation and actual packed server startup accepted; optional systemd host proof remains explicitly skipped.",
@@ -2091,18 +2091,18 @@
             "passed": 2135,
             "failed": 2,
             "skipped": 1,
-            "log": "/tmp/jskit-v2-rollout-42tSXQ/vibe64-verify-final.log",
+            "log": "<tmp>/jskit-v2-rollout-42tSXQ/vibe64-verify-final.log",
             "corrections": "Two stale integration test assertions corrected: route count24to40 with new unique route assertions; resume setup action added to expected list. No production change.",
             "focusedAfterCorrection": {
               "routes": {
                 "passed": 2,
                 "failed": 0,
-                "log": "/tmp/jskit-v2-rollout-42tSXQ/vibe64-routes-focused.log"
+                "log": "<tmp>/jskit-v2-rollout-42tSXQ/vibe64-routes-focused.log"
               },
               "sessions": {
                 "passed": 55,
                 "failed": 0,
-                "log": "/tmp/jskit-v2-rollout-42tSXQ/vibe64-sessions-focused.log"
+                "log": "<tmp>/jskit-v2-rollout-42tSXQ/vibe64-sessions-focused.log"
               }
             },
             "skip": "Optional systemd/cgroup workflow memory proof requires VIBE64_WORKFLOW_TEST_OWNER and a configured host. Not related to package migration; not executed."
@@ -2115,91 +2115,91 @@
             "passed": 1119,
             "failed": 7,
             "suiteLoadFailures": 1,
-            "log": "/tmp/jskit-v2-rollout-42tSXQ/vibe64-client-full.log",
+            "log": "<tmp>/jskit-v2-rollout-42tSXQ/vibe64-client-full.log",
             "status": "All 8 affected files passed 44 focused checks on Node 26.5.0 after test-only corrections; no repeated full client run.",
             "focusedAfterCorrection": {
               "node": "v26.5.0",
-              "executable": "/home/merc/.nvm/versions/node/v26.5.0/bin/node",
-              "runtimeEvidence": "/tmp/jskit-v2-rollout-42tSXQ/vibe64-client-node26-runtime.json",
-              "execution": "Each file run separately and sequentially using PATH=/home/merc/.nvm/versions/node/v26.5.0/bin:$PATH node node_modules/vitest/vitest.mjs run <one explicit file>",
+              "executable": "<nvm>/versions/node/v26.5.0/bin/node",
+              "runtimeEvidence": "<tmp>/jskit-v2-rollout-42tSXQ/vibe64-client-node26-runtime.json",
+              "execution": "Each file run separately and sequentially using PATH=<nvm>/versions/node/v26.5.0/bin:$PATH node node_modules/vitest/vitest.mjs run <one explicit file>",
               "files": [
                 {
                   "file": "tests/client/databaseErdLayout.vitest.js",
                   "passed": 4,
                   "sha256": "869f22c981fa2910e683844effae1421976e415684d3452a24453bd6b53d12ed",
                   "sourceCopyIdentical": true,
-                  "log": "/tmp/jskit-v2-rollout-42tSXQ/vibe64-client-databaseErdLayout-node26-targeted.log"
+                  "log": "<tmp>/jskit-v2-rollout-42tSXQ/vibe64-client-databaseErdLayout-node26-targeted.log"
                 },
                 {
                   "file": "tests/client/integrationCallbackDefaults.vitest.js",
                   "passed": 3,
                   "sha256": "a26ed618a77f6a86f6be2de6d8fca0ccc2969151d6a26972429f5b4624391e0b",
                   "sourceCopyIdentical": true,
-                  "log": "/tmp/jskit-v2-rollout-42tSXQ/vibe64-client-integrationCallbackDefaults-node26-targeted.log"
+                  "log": "<tmp>/jskit-v2-rollout-42tSXQ/vibe64-client-integrationCallbackDefaults-node26-targeted.log"
                 },
                 {
                   "file": "tests/client/vibe64RecoveryChatAttention.vitest.js",
                   "passed": 1,
                   "sha256": "f0750d35219a781a4cfa43fe394b5005006a64fa4d45419a4004a2901731cd56",
                   "sourceCopyIdentical": true,
-                  "log": "/tmp/jskit-v2-rollout-42tSXQ/vibe64-client-vibe64RecoveryChatAttention-node26-targeted.log"
+                  "log": "<tmp>/jskit-v2-rollout-42tSXQ/vibe64-client-vibe64RecoveryChatAttention-node26-targeted.log"
                 },
                 {
                   "file": "tests/client/databaseErdFullscreen.vitest.js",
                   "passed": 2,
                   "sha256": "fd6486b6fa333a3b0765b1546b1b9ee9daa8a47e9f0b130f00811f9318272862",
                   "sourceCopyIdentical": true,
-                  "log": "/tmp/jskit-v2-rollout-42tSXQ/vibe64-client-databaseErdFullscreen-node26-targeted.log"
+                  "log": "<tmp>/jskit-v2-rollout-42tSXQ/vibe64-client-databaseErdFullscreen-node26-targeted.log"
                 },
                 {
                   "file": "tests/client/useVibe64AutopilotViewRouteHydration.vitest.js",
                   "passed": 17,
                   "sha256": "425f89379ef9ee8cca5fd5ec9abb70e74c442c6e2d83b50aa585d3e98fc853fa",
                   "sourceCopyIdentical": true,
-                  "log": "/tmp/jskit-v2-rollout-42tSXQ/vibe64-client-useVibe64AutopilotViewRouteHydration-node26-targeted.log"
+                  "log": "<tmp>/jskit-v2-rollout-42tSXQ/vibe64-client-useVibe64AutopilotViewRouteHydration-node26-targeted.log"
                 },
                 {
                   "file": "tests/client/useVibe64SourceEditorFileSync.vitest.js",
                   "passed": 2,
                   "sha256": "86106a41859b46b85ff7def986678622e4d630e1777d4d2d467d9e9af04c3858",
                   "sourceCopyIdentical": true,
-                  "log": "/tmp/jskit-v2-rollout-42tSXQ/vibe64-client-useVibe64SourceEditorFileSync-node26-targeted.log"
+                  "log": "<tmp>/jskit-v2-rollout-42tSXQ/vibe64-client-useVibe64SourceEditorFileSync-node26-targeted.log"
                 },
                 {
                   "file": "tests/client/vibe64AutopilotViewCommandSpy.vitest.js",
                   "passed": 12,
                   "sha256": "090acfb96e4a171178c1fe664efe02edfdf27c628814b961d232be8c07f198d8",
                   "sourceCopyIdentical": true,
-                  "log": "/tmp/jskit-v2-rollout-42tSXQ/vibe64-client-vibe64AutopilotViewCommandSpy-node26-targeted.log"
+                  "log": "<tmp>/jskit-v2-rollout-42tSXQ/vibe64-client-vibe64AutopilotViewCommandSpy-node26-targeted.log"
                 },
                 {
                   "file": "tests/client/vibe64DashboardPlacements.vitest.js",
                   "passed": 3,
                   "sha256": "967a6539b05a9a7638f0a97c452ad5a979689a0edebd4834b91406c178eaa915",
                   "sourceCopyIdentical": true,
-                  "log": "/tmp/jskit-v2-rollout-42tSXQ/vibe64-client-vibe64DashboardPlacements-node26-targeted.log"
+                  "log": "<tmp>/jskit-v2-rollout-42tSXQ/vibe64-client-vibe64DashboardPlacements-node26-targeted.log"
                 }
               ],
               "totalPassed": 44,
-              "incidentalNode24Evidence": "/tmp/jskit-v2-rollout-42tSXQ/vibe64-client-targeted-evidence-node24-incidental.json"
+              "incidentalNode24Evidence": "<tmp>/jskit-v2-rollout-42tSXQ/vibe64-client-targeted-evidence-node24-incidental.json"
             },
             "incidentalRun": "The first 44 targeted checks accidentally used Node 24; they were repeated explicitly on Node 26.5.0. Node 24 evidence is retained separately and excluded from app acceptance."
           },
           "build": {
             "result": "passed",
-            "log": "/tmp/jskit-v2-rollout-42tSXQ/vibe64-build.log",
+            "log": "<tmp>/jskit-v2-rollout-42tSXQ/vibe64-build.log",
             "warning": "Existing chunks exceed700kB"
           },
           "packageBoundaries": {
             "result": "passed",
             "workspacePackages": 15,
-            "log": "/tmp/jskit-v2-rollout-42tSXQ/vibe64-package-boundaries.log"
+            "log": "<tmp>/jskit-v2-rollout-42tSXQ/vibe64-package-boundaries.log"
           },
           "affectedLint": {
             "result": "passed",
             "logs": [
-              "/tmp/jskit-v2-rollout-42tSXQ/vibe64-client-fixture-lint.log",
-              "/tmp/jskit-v2-rollout-42tSXQ/vibe64-final-test-lint.log"
+              "<tmp>/jskit-v2-rollout-42tSXQ/vibe64-client-fixture-lint.log",
+              "<tmp>/jskit-v2-rollout-42tSXQ/vibe64-final-test-lint.log"
             ]
           }
         }
@@ -2208,40 +2208,40 @@
         "public": {
           "packages": 5,
           "files": 356,
-          "evidence": "/tmp/jskit-v2-rollout-42tSXQ/installed-seed-jskit.json"
+          "evidence": "<tmp>/jskit-v2-rollout-42tSXQ/installed-seed-jskit.json"
         },
         "vibe64": {
           "packages": 16,
           "files": 1412,
-          "evidence": "/tmp/jskit-v2-rollout-42tSXQ/installed-vibe64.json"
+          "evidence": "<tmp>/jskit-v2-rollout-42tSXQ/installed-vibe64.json"
         },
         "accounts": {
           "packages": 21,
           "files": 853,
-          "evidence": "/tmp/jskit-v2-rollout-42tSXQ/installed-seed-jskit-accounts.json",
+          "evidence": "<tmp>/jskit-v2-rollout-42tSXQ/installed-seed-jskit-accounts.json",
           "libraryRuntimeDeclarationFiles": 130,
           "libraryPackageFiles": 1,
-          "libraryEvidence": "/tmp/jskit-v2-rollout-42tSXQ/library-installed-seed-jskit-accounts.json"
+          "libraryEvidence": "<tmp>/jskit-v2-rollout-42tSXQ/library-installed-seed-jskit-accounts.json"
         }
       },
       "publishDryRun": {
         "result": "passed",
         "packages": 40,
         "published": false,
-        "log": "/tmp/jskit-v2-rollout-42tSXQ/publish-dry-run.log"
+        "log": "<tmp>/jskit-v2-rollout-42tSXQ/publish-dry-run.log"
       },
       "seedBrowsers": {
         "public": {
           "passed": 9,
           "failed": 0,
           "skipped": 0,
-          "evidence": "/tmp/jskit-v2-rollout-42tSXQ/browser-public/result.json"
+          "evidence": "<tmp>/jskit-v2-rollout-42tSXQ/browser-public/result.json"
         },
         "accounts": {
           "passed": 4,
           "failed": 0,
           "skipped": 0,
-          "evidence": "/tmp/jskit-v2-rollout-42tSXQ/browser-accounts/result.json"
+          "evidence": "<tmp>/jskit-v2-rollout-42tSXQ/browser-accounts/result.json"
         },
         "node": "26.5.0",
         "workers": 1,
@@ -2264,7 +2264,7 @@
         },
         "equalFinalProfiles": true,
         "equalMigrationNames": true,
-        "evidence": "/tmp/jskit-v2-rollout-42tSXQ/performance/comparison.json",
+        "evidence": "<tmp>/jskit-v2-rollout-42tSXQ/performance/comparison.json",
         "limitation": "Concurrent local acceptance work; timing/memory samples are observations, not evidence of a speed change. Both owned schemas dropped and absence verified."
       },
       "vibe64Browser": {
@@ -2273,10 +2273,10 @@
         "skipped": 0,
         "node": "26.5.0",
         "workers": 1,
-        "evidence": "/tmp/jskit-v2-rollout-42tSXQ/browser-vibe64/result.json",
+        "evidence": "<tmp>/jskit-v2-rollout-42tSXQ/browser-vibe64/result.json",
         "scope": "Actual built application and JSKIT client; existing strict Studio API mocks.",
         "firstAttempt": "Both cases failed for a stale missing assistant-capabilities fixture. Added the current empty/unavailable catalog response, with no production changes.",
-        "initialEvidence": "/tmp/jskit-v2-rollout-42tSXQ/browser-vibe64-before-capabilities-fixture/result.json"
+        "initialEvidence": "<tmp>/jskit-v2-rollout-42tSXQ/browser-vibe64-before-capabilities-fixture/result.json"
       },
       "candidateSeedCreation": {
         "result": "passed",
@@ -2284,8 +2284,8 @@
         "genesisStack": "1.1.2",
         "publicSnapshot": "9a4c0cd8e2ad1818acb7ed292dc284f0c8f3d00b",
         "accountsSnapshot": "68b5d4bdd247fd424226e1e2ec3e15a0ad1f286a",
-        "evidence": "/tmp/jskit-v2-rollout-42tSXQ/candidate-creation/results.json",
-        "report": "/tmp/jskit-v2-rollout-42tSXQ/candidate-creation/README.md",
+        "evidence": "<tmp>/jskit-v2-rollout-42tSXQ/candidate-creation/results.json",
+        "report": "<tmp>/jskit-v2-rollout-42tSXQ/candidate-creation/README.md",
         "sourceFix": "Both seed genesis/stack.md files now declare project-owned Resource estimates. README notes identify initial unmeasured planning hints; accounts excludes the shared database footprint.",
         "workflow": "Actual Vibe64 managed-project initialization/service plus real Genesis supported templateSources; new to ready; exact sources; preserved destination HEAD/origin/collaboration; rejected reapplication.",
         "freshInstallBuildGraph": "Both passed; installed sources and locks unchanged.",
@@ -2314,15 +2314,15 @@
         "checkedAt": "2026-09-13T09:17:36.031373+00:00",
         "packages": 40,
         "alreadyPublished": 0,
-        "evidence": "/tmp/jskit-v2-rollout-42tSXQ/publication-availability.json"
+        "evidence": "<tmp>/jskit-v2-rollout-42tSXQ/publication-availability.json"
       },
       "vibe64PackedInstall": {
         "result": "passed",
         "node": "26.5.0",
         "package": "vibe64@0.1.26 (local candidate; no publication or release version bump)",
-        "log": "/tmp/jskit-v2-rollout-42tSXQ/vibe64-pack-install.log",
-        "startupEvidence": "/tmp/jskit-v2-rollout-42tSXQ/packed-vibe64/result.json",
-        "artifactEvidence": "/tmp/jskit-v2-rollout-42tSXQ/vibe64-packed-installed-artifacts.json",
+        "log": "<tmp>/jskit-v2-rollout-42tSXQ/vibe64-pack-install.log",
+        "startupEvidence": "<tmp>/jskit-v2-rollout-42tSXQ/packed-vibe64/result.json",
+        "artifactEvidence": "<tmp>/jskit-v2-rollout-42tSXQ/vibe64-packed-installed-artifacts.json",
         "uniqueJskitPackages": 13,
         "jskitInstallations": 15,
         "filesCompared": 1187,
@@ -2331,7 +2331,7 @@
           "@jskit-ai/connectors-core"
         ],
         "topology": "Same-version, identical-byte bundled and outer copies; arrangement already present in published Vibe64. Actual reviewed runtime paths keep identity-sensitive class ownership within one copy. Not a general guarantee for arbitrary cross-copy values.",
-        "topologyReview": "/tmp/jskit-v2-rollout-42tSXQ/packed-topology-review.md",
+        "topologyReview": "<tmp>/jskit-v2-rollout-42tSXQ/packed-topology-review.md",
         "initialAuditCorrection": "The standalone-app audit rejects all nested JSKIT packages; the packed app legitimately bundles transitive packages. The packed audit verifies every copy and records duplication rather than pretending it is deduplicated."
       }
     },
@@ -2368,7 +2368,7 @@
     ],
     "services": {
       "result": "Owned registry, MySQL and application/browser servers stopped; inactive fixtures retained for evidence/review.",
-      "cleanupEvidence": "/tmp/jskit-v2-rollout-42tSXQ/final-service-cleanup.json",
+      "cleanupEvidence": "<tmp>/jskit-v2-rollout-42tSXQ/final-service-cleanup.json",
       "restartNote": "Do not rerun start-mysql.mjs against retained data: it initializes a new fixture. If needed, restart the owned binary using mysql.json args and the recorded LD_LIBRARY_PATH, verify datadir, and record the new PID/start ticks. Never rerun release:npm:prepare."
     },
     "proposedConsumerDependencyChanges": [
@@ -2730,15 +2730,15 @@
       "sourceIdentity": "Fresh comparisons match 2161 packed JSKIT files, 131 library runtime/declaration/manifest files at f97dc859321aee41915f3b0e256a861c382bc1b3, 46 accepted JSKIT migration paths and current 105/11/2/6 changed-file snapshots.",
       "reports": [
         {
-          "path": "/tmp/jskit-v2-rollout-42tSXQ/final-interaction-review.md",
+          "path": "<tmp>/jskit-v2-rollout-42tSXQ/final-interaction-review.md",
           "sha256": "8b3d921189ef0862954d4ae87dac265393b0c4494726889750b075edb8f4ef2c"
         },
         {
-          "path": "/tmp/jskit-v2-rollout-42tSXQ/final-simplicity-review.md",
+          "path": "<tmp>/jskit-v2-rollout-42tSXQ/final-simplicity-review.md",
           "sha256": "6203f20b3e283b713d3de316c213193097afd1db2cfa8a72a4620c4cb2778835"
         },
         {
-          "path": "/tmp/jskit-v2-rollout-42tSXQ/final-cost-comparison.md",
+          "path": "<tmp>/jskit-v2-rollout-42tSXQ/final-cost-comparison.md",
           "sha256": "dff5897fe9e92d9fcbb24852d09b82693c1ce1bcec0d56f44273243a69e5098e"
         }
       ],
@@ -2769,17 +2769,17 @@
       "authorization": "User: Publish them! Then continue and finish everything off.",
       "approved": true,
       "status": "Completed and independently verified against actual registry metadata and downloaded artifacts.",
-      "preflight": "/tmp/jskit-v2-rollout-42tSXQ/publication-approved-preflight.json",
+      "preflight": "<tmp>/jskit-v2-rollout-42tSXQ/publication-approved-preflight.json",
       "command": "npm run release:npm:publish",
       "runtime": "Node 24.6.0",
       "registry": "https://registry.npmjs.org",
       "versionPreparationRepeated": false,
       "commandExitCode": 0,
       "publishedCommandCount": 40,
-      "log": "/tmp/jskit-v2-rollout-42tSXQ/publication.log",
-      "initialVerification": "/tmp/jskit-v2-rollout-42tSXQ/publication-verified-first-attempt.json",
+      "log": "<tmp>/jskit-v2-rollout-42tSXQ/publication.log",
+      "initialVerification": "<tmp>/jskit-v2-rollout-42tSXQ/publication-verified-first-attempt.json",
       "verifiedAt": "2026-09-13T10:05:00.019231+00:00",
-      "verification": "/tmp/jskit-v2-rollout-42tSXQ/registry-installed-accounts-final.json",
+      "verification": "<tmp>/jskit-v2-rollout-42tSXQ/registry-installed-accounts-final.json",
       "registryVersions": 40,
       "byteIdenticalPreparedArchives": 39,
       "allPreparedFilesMatch": true,
@@ -3237,16 +3237,16 @@
       ]
     },
     "registryAcceptance": {
-      "public": "/tmp/jskit-v2-rollout-42tSXQ/public-registry-acceptance.json",
-      "accounts": "/tmp/jskit-v2-rollout-42tSXQ/accounts-registry-checks.json",
-      "vibe64": "/tmp/jskit-v2-rollout-42tSXQ/registry-vibe64-acceptance/result.json",
-      "installedAccounts": "/tmp/jskit-v2-rollout-42tSXQ/registry-installed-accounts-final.json",
-      "installedSeeds": "/tmp/jskit-v2-rollout-42tSXQ/registry-installed-seeds-final.json",
-      "installedVibe64Canonical": "/tmp/jskit-v2-rollout-42tSXQ/registry-installed-vibe64-canonical.json",
-      "installedVibe64Fresh": "/tmp/jskit-v2-rollout-42tSXQ/registry-installed-vibe64-fresh.json",
-      "libraryFullPackage": "/tmp/jskit-v2-rollout-42tSXQ/library-registry-accounts.json",
+      "public": "<tmp>/jskit-v2-rollout-42tSXQ/public-registry-acceptance.json",
+      "accounts": "<tmp>/jskit-v2-rollout-42tSXQ/accounts-registry-checks.json",
+      "vibe64": "<tmp>/jskit-v2-rollout-42tSXQ/registry-vibe64-acceptance/result.json",
+      "installedAccounts": "<tmp>/jskit-v2-rollout-42tSXQ/registry-installed-accounts-final.json",
+      "installedSeeds": "<tmp>/jskit-v2-rollout-42tSXQ/registry-installed-seeds-final.json",
+      "installedVibe64Canonical": "<tmp>/jskit-v2-rollout-42tSXQ/registry-installed-vibe64-canonical.json",
+      "installedVibe64Fresh": "<tmp>/jskit-v2-rollout-42tSXQ/registry-installed-vibe64-fresh.json",
+      "libraryFullPackage": "<tmp>/jskit-v2-rollout-42tSXQ/library-registry-accounts.json",
       "runtime": "Node26.5.0",
-      "nodePath": "/home/merc/.nvm/versions/node/v26.5.0/bin/node",
+      "nodePath": "<nvm>/versions/node/v26.5.0/bin/node",
       "freshChecks": {
         "publicSmoke": {
           "tests": 1,
@@ -3276,9 +3276,9 @@
       "otherChecks": "All three fresh npm ci and graph checks pass; both seed production builds pass; Vibe64 15 package boundaries pass. No broad suites repeated.",
       "environmentFailure": "Initial Vibe64 updater and registry verifier encountered ENOSPC on /tmp. Updater restored all source/lock/fixture state. Only inactive owned rehearsal dependencies were removed; normal retry passed without force or legacy peer options.",
       "cleanup": [
-        "/tmp/jskit-v2-rollout-42tSXQ/inactive-installation-cleanup.json",
-        "/tmp/jskit-v2-rollout-42tSXQ/accounts-registry-database-cleanup.json",
-        "/tmp/jskit-v2-rollout-42tSXQ/mysql-registry.json"
+        "<tmp>/jskit-v2-rollout-42tSXQ/inactive-installation-cleanup.json",
+        "<tmp>/jskit-v2-rollout-42tSXQ/accounts-registry-database-cleanup.json",
+        "<tmp>/jskit-v2-rollout-42tSXQ/mysql-registry.json"
       ]
     },
     "finalSourceState": {
@@ -3492,7 +3492,7 @@
       "acceptedPackagingLimit": "connectors-web0.1.3 additional45byte test-result artifact; every prepared runtime/manifest file unchanged",
       "broadTestsRepeatedAfterPublication": false,
       "finalAudit": {
-        "path": "/tmp/jskit-v2-rollout-42tSXQ/final-completion-audit.json",
+        "path": "<tmp>/jskit-v2-rollout-42tSXQ/final-completion-audit.json",
         "sha256": "7cc0e7f79e9edca20184f970e837d5ad39f5f7617e0da34d33f4ad8a4ccebd22",
         "result": {
           "checkedAt": "2026-09-13T10:14:40.566227+00:00",
@@ -3528,12 +3528,12 @@
         }
       },
       "independentFinalSeedReview": {
-        "path": "/tmp/jskit-v2-rollout-42tSXQ/final-seed-source-review.json",
+        "path": "<tmp>/jskit-v2-rollout-42tSXQ/final-seed-source-review.json",
         "sourceFiles": 139,
         "result": "All source bytes match accepted registry copies; no unintended manifest/lock/source changes."
       },
       "independentFinalVibe64Review": {
-        "path": "/tmp/jskit-v2-rollout-42tSXQ/registry-vibe64-acceptance/final-identity.json",
+        "path": "<tmp>/jskit-v2-rollout-42tSXQ/registry-vibe64-acceptance/final-identity.json",
         "sourceFiles": 898,
         "result": "All source/lock/fixture bytes match; no unrelated third-party changes. Owned home cache removed, four unrelated idle processes untouched."
       },
@@ -3617,7 +3617,7 @@
         "status": "built"
       },
       "ciSetupRepair": "APT disposable-binary download ignores preinstalled versions unavailable from configured repositories. Original failure reproduced; corrected command selects all nine repository binaries. Replacement full CI passed.",
-      "evidenceRoot": "/home/merc/.cache/json-rest-api-publication-20260913"
+      "evidenceRoot": "<home>/.cache/json-rest-api-publication-20260913"
     },
     "jskit": {
       "source": {
@@ -4247,7 +4247,7 @@
           "checkedAt": "2026-09-13T11:35:26.751982+00:00"
         }
       ],
-      "evidenceRoot": "/home/merc/.cache/jskit-npm-release-uf6v9m4a"
+      "evidenceRoot": "<home>/.cache/jskit-npm-release-uf6v9m4a"
     },
     "seeds": {
       "checkedAt": "2026-09-13T11:42:49.754503+00:00",
@@ -4342,14 +4342,14 @@
           ]
         }
       },
-      "evidenceRoot": "/home/merc/.cache/jskit-seeds-npm-212-fg9ayxhx"
+      "evidenceRoot": "<home>/.cache/jskit-seeds-npm-212-fg9ayxhx"
     },
     "pending": [
-      "Migrate sas/compas-next",
-      "Migrate sas/racing",
-      "Migrate sas/dogandgroom",
-      "Migrate matt/beepollen",
-      "Migrate pass/whs2"
+      "Migrate <private repository A>",
+      "Migrate <private repository B>",
+      "Migrate <private repository C>",
+      "Migrate <private repository D>",
+      "Migrate <private repository E>"
     ],
     "historicalScope": "The earlier currentRollout section and 250/250 master count describe the previous completed scope. This follow-up does not change that historical result or claim these five additional migrations are complete.",
     "vibe64": {
@@ -4365,7 +4365,7 @@
       "release": {
         "exitCode": 0,
         "seconds": 180.56,
-        "log": "/home/merc/.cache/vibe64-public-release-20260913.37Mxpo/release.log"
+        "log": "<home>/.cache/vibe64-public-release-20260913.37Mxpo/release.log"
       },
       "registry": "Actual public tarball downloaded; registry integrity, source manifest, owned file bytes and latest verified.",
       "installedStartup": {
@@ -4373,8 +4373,8 @@
         "node": "v26.5.0",
         "pid": 1941701,
         "package": "vibe64@0.1.27",
-        "installRoot": "/home/merc/.cache/vibe64-npm-027-startup-uz7pqr_7/consumer",
-        "appRoot": "/home/merc/.cache/vibe64-npm-027-startup-uz7pqr_7/consumer/node_modules/vibe64",
+        "installRoot": "<home>/.cache/vibe64-npm-027-startup-uz7pqr_7/consumer",
+        "appRoot": "<home>/.cache/vibe64-npm-027-startup-uz7pqr_7/consumer/node_modules/vibe64",
         "baseURL": "http://127.0.0.1:45441",
         "passed": true,
         "serverClosed": true,
@@ -4417,7 +4417,7 @@
         "version": "0.1.27",
         "latest": "0.1.27",
         "gitHead": "f7c1420c240b7214c18e4de9b5aa54ba13f8fbd5",
-        "tarball": "/home/merc/.cache/vibe64-public-release-20260913.37Mxpo/vibe64-0.1.27.tgz",
+        "tarball": "<home>/.cache/vibe64-public-release-20260913.37Mxpo/vibe64-0.1.27.tgz",
         "tarballBytes": 51155332,
         "integrity": "sha512-CXqu20PoUnI7vvkIftSp7TLtTicv1QBosNV6IAYDocn/euin9csCPwcKwtZ6vfxJcPJn0ZOdmG44G+LFk4UGhA==",
         "fileCount": 23918,
@@ -4505,7 +4505,7 @@
       },
       "installedArtifact": {
         "package": "vibe64@0.1.27",
-        "actualTarball": "/home/merc/.cache/vibe64-public-release-20260913.37Mxpo/vibe64-0.1.27.tgz",
+        "actualTarball": "<home>/.cache/vibe64-public-release-20260913.37Mxpo/vibe64-0.1.27.tgz",
         "tarballSha1": "89511caaf6a4b08653c0f802ad3562da1976f44d",
         "tarballIntegrity": "sha512-CXqu20PoUnI7vvkIftSp7TLtTicv1QBosNV6IAYDocn/euin9csCPwcKwtZ6vfxJcPJn0ZOdmG44G+LFk4UGhA==",
         "publishedVibeFilesMatched": 23918,
@@ -4775,7 +4775,7 @@
           "buildSeconds": 22.67,
           "workspaceContracts": 15,
           "umaskFixtureDurationMs": 335.633345,
-          "log": "/home/merc/.cache/vibe64-public-release-20260913.37Mxpo/umask-fixture-ci-success.log"
+          "log": "<home>/.cache/vibe64-public-release-20260913.37Mxpo/umask-fixture-ci-success.log"
         }
       ],
       "finalVerification": {
@@ -4796,7 +4796,7 @@
           ],
           "ownedProcessExited": true,
           "ownedListenerClosed": true,
-          "evidence": "/home/merc/.cache/vibe64-npm-027-startup-uz7pqr_7"
+          "evidence": "<home>/.cache/vibe64-npm-027-startup-uz7pqr_7"
         },
         "focusedUmaskFixtureFile": {
           "pass": 87,
@@ -4804,11 +4804,11 @@
           "skip": 0,
           "durationMs": 13075.990704,
           "node": "26.5.0",
-          "log": "/home/merc/.cache/vibe64-public-release-20260913.37Mxpo/umask-fixture-test.log"
+          "log": "<home>/.cache/vibe64-public-release-20260913.37Mxpo/umask-fixture-test.log"
         }
       },
       "publishedFilesChangedByCiAndFixtureFixes": false,
-      "evidenceRoot": "/home/merc/.cache/vibe64-public-release-20260913.37Mxpo"
+      "evidenceRoot": "<home>/.cache/vibe64-public-release-20260913.37Mxpo"
     },
     "scopeLimits": {
       "online": "Unchanged; not upgraded or deployed. Hosted deployment is separate.",
@@ -4819,8 +4819,8 @@
     "completedAt": "2026-09-13T12:23:47.697285+00:00"
   },
   "publicationRefresh": {
-    "status": "Vibe64 0.1.28 published, installed-package startup verified, corrected hosted fleet deployed and independently verified",
-    "requestedScope": "Review newer pushed repositories, fix confirmed regressions, republish changed npm packages, and deploy the hosted editor from the existing canonical Online checkout. Five canonical application migrations remain paused.",
+    "status": "Vibe64 0.1.28 published and installed-package startup verified; hosted-service deployment details removed from this archive",
+    "requestedScope": "Review newer pushed repositories, fix confirmed regressions and republish changed npm packages. Five canonical application migrations remain paused.",
     "source": {
       "commit": "c233ac8ac27358f6167a1abeaca647955b69da82",
       "originMain": "c233ac8ac27358f6167a1abeaca647955b69da82",
@@ -4846,7 +4846,7 @@
       "server": [
         {
           "command": "npm test -- tests/server/codexTemporaryConversationLifecycle.unit.test.js",
-          "log": "/home/merc/.cache/vibe64-republish-20260913-g82tby59/goal-lifecycle-tests-final.log",
+          "log": "<home>/.cache/vibe64-republish-20260913-g82tby59/goal-lifecycle-tests-final.log",
           "exitCode": 0,
           "tests": 153,
           "pass": 153,
@@ -4856,7 +4856,7 @@
         },
         {
           "command": "npm test -- tests/server/sessionRenewal.unit.test.js",
-          "log": "/home/merc/.cache/vibe64-republish-20260913-g82tby59/goal-renewal-tests-final.log",
+          "log": "<home>/.cache/vibe64-republish-20260913-g82tby59/goal-renewal-tests-final.log",
           "exitCode": 0,
           "tests": 121,
           "pass": 121,
@@ -4880,7 +4880,7 @@
         "knownOwnedProcessesRemaining": []
       },
       "earlierFixtureFailure": {
-        "log": "/home/merc/.cache/vibe64-republish-20260913-g82tby59/goal-lifecycle-tests.log",
+        "log": "<home>/.cache/vibe64-republish-20260913-g82tby59/goal-lifecycle-tests.log",
         "tests": 152,
         "pass": 151,
         "fail": 1,
@@ -4888,10 +4888,10 @@
       },
       "fullLocalSuiteRepeated": false
     },
-    "evidenceRoot": "/home/merc/.cache/vibe64-republish-20260913-g82tby59",
+    "evidenceRoot": "<home>/.cache/vibe64-republish-20260913-g82tby59",
     "scopeLimits": {
       "canonicalApps": "All five migrations remain paused; no app source or data changed.",
-      "online": "Hosted editor deployment complete for all fourteen tenants from the existing canonical checkout. No business-app source/data migration. The subsequent Online README-only commit needs no redeployment.",
+      "online": "Hosted-service deployment details removed from this archive.",
       "otherPackages": "Fetched library/JSKIT/seed heads remain current; no additional npm publication needed.",
       "docsHosting": "Existing public Deploy Docs workflow fails at Configure Pages (site 404); no GitHub Pages configuration change made."
     },
@@ -4901,7 +4901,7 @@
       "version": "0.1.28",
       "latest": "0.1.28",
       "gitHead": "c233ac8ac27358f6167a1abeaca647955b69da82",
-      "tarball": "/home/merc/.cache/vibe64-republish-20260913-g82tby59/vibe64-0.1.28.tgz",
+      "tarball": "<home>/.cache/vibe64-republish-20260913-g82tby59/vibe64-0.1.28.tgz",
       "tarballBytes": 51165588,
       "integrity": "sha512-98f+tS33pPoXO2e+rVPuTMY/AffCuURI3Hmj98yOk7uq7qXumTNHhxOEjJFtUG2kmYZn0shiyGULXbaeOM/v/w==",
       "fileCount": 23918,
@@ -4989,7 +4989,7 @@
     },
     "installedArtifact": {
       "package": "vibe64@0.1.28",
-      "actualTarball": "/home/merc/.cache/vibe64-republish-20260913-g82tby59/vibe64-0.1.28.tgz",
+      "actualTarball": "<home>/.cache/vibe64-republish-20260913-g82tby59/vibe64-0.1.28.tgz",
       "tarballSha1": "564d013d526dad70da2d49cf71d3906bb46fef6e",
       "tarballIntegrity": "sha512-98f+tS33pPoXO2e+rVPuTMY/AffCuURI3Hmj98yOk7uq7qXumTNHhxOEjJFtUG2kmYZn0shiyGULXbaeOM/v/w==",
       "publishedVibeFilesMatched": 23918,
@@ -5119,8 +5119,8 @@
       "node": "v26.5.0",
       "pid": 2072770,
       "package": "vibe64@0.1.28",
-      "installRoot": "/home/merc/.cache/vibe64-republish-20260913-g82tby59/npm-028-startup/consumer",
-      "appRoot": "/home/merc/.cache/vibe64-republish-20260913-g82tby59/npm-028-startup/consumer/node_modules/vibe64",
+      "installRoot": "<home>/.cache/vibe64-republish-20260913-g82tby59/npm-028-startup/consumer",
+      "appRoot": "<home>/.cache/vibe64-republish-20260913-g82tby59/npm-028-startup/consumer/node_modules/vibe64",
       "baseURL": "http://127.0.0.1:34439",
       "passed": true,
       "serverClosed": true,
@@ -5165,7 +5165,7 @@
     },
     "initialInstalledStartupFailure": {
       "cause": "Verification fixture omitted its requested target directory. Created fixture directories and repeated only startup/shutdown; no package or source change.",
-      "evidence": "/home/merc/.cache/vibe64-republish-20260913-g82tby59/npm-028-startup/startup-result-first.json"
+      "evidence": "<home>/.cache/vibe64-republish-20260913-g82tby59/npm-028-startup/startup-result-first.json"
     },
     "automaticCi": {
       "runId": 34759773314,
@@ -5216,84 +5216,8 @@
         "ripgrep missing": 4
       }
     },
-    "hostedDeployment": {
-      "status": "complete",
-      "release": "20260913141226-d7d4c8f",
-      "onlineCommit": "d7d4c8f24a65890beb053517bbb228234a77b391",
-      "publicCommit": "ff02705a4f15e5aff701fae104fd26cee0e4020c",
-      "command": "npm run deploy",
-      "checkout": "/home/merc/Development/current/vibe64-online",
-      "node": "26.5.0",
-      "supportedInstallReuse": "VIBE64_SKIP_NPM_CI=1 on corrected attempt; private/public manifests and locks unchanged since the initial fresh installs. Production pruning and post-prune server import still ran.",
-      "firstFailure": {
-        "release": "20260913134916-826543c",
-        "affectedTenant": "sas",
-        "error": "ERR_MODULE_NOT_FOUND: ajv from app-root server.bundle.mjs after production pruning",
-        "cause": "Online external rules displaced the bundled payment package nested AJV 8 import to the root, whose dev-only AJV was pruned.",
-        "recovery": "Stopped the owned rollout; restored previous release 20260909052025-38283be under installer lock; restarted only SAS and verified public app HTTP 200. Other thirteen tenants had not advanced.",
-        "evidence": "/home/merc/.cache/vibe64-republish-20260913-g82tby59/hosted-deployment/rollback-sas.json"
-      },
-      "fix": {
-        "commit": "f8ca8ddad60ab2e6d2722de06963ccabe38dccfd",
-        "description": "Remove four AJV/AJV-formats external patterns; bundle the actual payment-validator dependencies. Import the finished production server after pruning before upload.",
-        "dependenciesChanged": false,
-        "dependencyOwnership": "AJV remains the payments-core runtime dependency; no new top-level or peer dependency.",
-        "regression": "Real payment validator in isolated generated bundle fails before fix and passes after; existing runtimeBundles and deployArtifactCleanup files pass.",
-        "fullLocalSuiteRepeated": false,
-        "productionImportCheck": "passed"
-      },
-      "evidenceRoot": "/home/merc/.cache/vibe64-republish-20260913-g82tby59/hosted-deployment",
-      "result": {
-        "command": "npm run deploy",
-        "checkout": "/home/merc/Development/current/vibe64-online",
-        "node": "26.5.0",
-        "startedAt": "2026-09-13T14:12:19.033342+00:00",
-        "finishedAt": "2026-09-13T14:24:01.533877+00:00",
-        "exitCode": 0,
-        "log": "/home/merc/.cache/vibe64-republish-20260913-g82tby59/hosted-deployment/deploy-corrected.log",
-        "dependencyInstallation": "Reused the preceding fresh npm ci; both published manifests and locks are unchanged. Production prune and finished-server import still run."
-      },
-      "finalVerification": {
-        "checkedAt": "2026-09-13T14:24:40.387527+00:00",
-        "exitCode": 0,
-        "tenantCount": 14,
-        "tenantSetMatchesPreflight": true,
-        "releaseMatchesArtifact": true,
-        "allTenantHttpApp": 200,
-        "publicSasApp": "200",
-        "publicSasHealth": "200",
-        "voiceHealth": "200",
-        "tenants": [
-          "ahs",
-          "andrei",
-          "chiara",
-          "dave",
-          "digi",
-          "luca",
-          "massimo",
-          "matt",
-          "mercmobily",
-          "pass",
-          "pete",
-          "raphael",
-          "sas",
-          "vibe64tpl"
-        ],
-        "allServicesActive": true,
-        "allRestartStatesReady": true
-      },
-      "laterOnlineCommit": {
-        "commit": "13c6100a7a86513a92f32ad93ce3bb3eaf0f3263",
-        "changedFiles": [
-          "README.md"
-        ],
-        "runtimeChanged": false,
-        "sourceAndOriginMatch": true,
-        "workingTreeClean": true
-      }
-    },
     "recordedAt": "2026-09-13T14:19:25.819922+00:00",
     "completedAt": "2026-09-13T14:25:21.184122+00:00",
-    "verificationScope": "Focused development tests and normal automatic public Verify CI; one actual npm installation startup; actual production-pruned artifact import and normal full hosted fleet rollout/readiness. No comprehensive local suite repeated for records or metadata."
+    "verificationScope": "Focused development tests and normal automatic public Verify CI; one actual npm installation startup. No comprehensive local suite repeated for records or metadata."
   }
 }

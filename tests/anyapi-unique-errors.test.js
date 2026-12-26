@@ -110,6 +110,39 @@ describe(`AnyAPI unique violations (${databaseClient})`, () => {
     assert.equal(Number(await knex('any_records').where({ resource: 'contacts' }).count({ count: '*' }).first().then(row => row.count)), 3)
   })
 
+  it('generates an ID past any run of client-chosen row numbers in as many statements as past one', async () => {
+    // The statements on any_records one generated write sends when a client chose the next `run` row numbers.
+    const statementsPast = async run => {
+      await knex('any_records').delete()
+      const last = Number((await post({ phone: 'generated' })).data.id)
+      // Each chosen write takes the next row number, so the next generated write starts at last + run + 1.
+      const chosen = Array.from({ length: run }, (_, index) => String(last + run + 1 + index))
+      for (const id of chosen) await api.resources.contacts.post({ document: { data: { type: 'contacts', id, attributes: { phone: 'chosen' } } } })
+      const sql = []
+      const listener = query => { if (/any_records/.test(query.sql)) sql.push(query.sql) }
+      knex.on('query', listener)
+      let next
+      try { next = await post({ phone: 'next' }) } finally { knex.off('query', listener) }
+      assert.ok(!chosen.includes(next.data.id), next.data.id)
+      assert.equal((await api.resources.contacts.get({ id: next.data.id })).data.attributes.phone, 'next')
+      assert.equal(Number((await knex('any_records').where({ resource: 'contacts' }).count({ count: '*' }).first()).count), run + 2)
+      return sql.length
+    }
+    assert.equal(await statementsPast(40), await statementsPast(1))
+  })
+
+  it('generates many rows\' IDs past client-chosen row numbers', async () => {
+    const last = Number((await post({ phone: 'generated' })).data.id)
+    // The two chosen writes take the next two row numbers, so the batch's rows start at last + 3.
+    const chosen = [String(last + 3), String(last + 4)]
+    for (const id of chosen) await api.resources.contacts.post({ document: { data: { type: 'contacts', id, attributes: { phone: 'chosen' } } } })
+    const batch = await api.resources.contacts.postMany({ data: [{ phone: 'first' }, { phone: 'second' }, { phone: 'third' }], returning: 'minimal' })
+    const ids = batch.data.map(item => item.id)
+    assert.equal(new Set([...ids, ...chosen]).size, 5, JSON.stringify(ids))
+    assert.deepEqual(await Promise.all(ids.map(async id => (await api.resources.contacts.get({ id })).data.attributes.phone)), ['first', 'second', 'third'])
+    for (const id of chosen) assert.equal((await api.resources.contacts.get({ id })).data.attributes.phone, 'chosen')
+  })
+
   it('refuses upserts on MySQL and MariaDB, and reports a clash inside one elsewhere', async () => {
     const upsert = () => api.resources.contacts.postMany({
       data: [{ id: '900', email: 'ann@example.com' }], onConflict: { keys: ['id'], action: 'merge', merge: ['email'] }

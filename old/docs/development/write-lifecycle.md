@@ -352,13 +352,13 @@ Atomic bulk still has no managed outer completion hooks; B2 owns that work.
 | Post-write record refresh | The shared POST/PUT/PATCH helper now rejects failed refreshes before finish/commit, preserving causes and `postWriteRead` context. Forty-eight shared cases cover all return modes, both representations, owned/borrowed transactions, existing records/pivots, no completion hooks on failure and recovery after rollback. |
 
 The original wrapper probe is recorded in
-`/tmp/library-error-context-probe.log`; reproduced and fixed include failures
+`<tmp>/library-error-context-probe.log`; reproduced and fixed include failures
 are recorded in [verification progress](verification-progress.md). Other
 remaining boundaries are not marked complete based only on source inspection.
-The query and hook probes are `/tmp/library-query-clone-logging-probe.log` and
-`/tmp/library-hook-null-probe.log`.
+The query and hook probes are `<tmp>/library-query-clone-logging-probe.log` and
+`<tmp>/library-hook-null-probe.log`.
 The canonical descriptor read probe is
-`/tmp/library-registry-include-read-probe.log`; it does not establish an
+`<tmp>/library-registry-include-read-probe.log`; it does not establish an
 acceptable partial-response policy.
 
 ### B4 callback/include policy inventory
@@ -385,7 +385,7 @@ These other branches have separate meanings and must not be conflated:
 | Schema relationship enumeration | Empty catches in `toJsonApiRecord` and `buildFieldSelection` now wrap unexpected causes with resource/`relationshipMetadata` context. Public GET/query tests inject a failure at each observed relationship read; helper cases cover typed, frozen and null throws. Optional absent relationship maps still work. |
 
 The source search is recorded in
-`/tmp/library-field-callbacks-boundary-inventory.log`. This inventory completes
+`<tmp>/library-field-callbacks-boundary-inventory.log`. This inventory completes
 the classification task, not all remaining behavior changes or consumer ports.
 The installed hook dispatcher's null-throw defect remains separate from the
 field callback boundaries repaired here.
@@ -403,7 +403,7 @@ source confirms the following consumers of the retained boundaries:
 | FileHandlingPlugin | Before-processing upload handling and rollback cleanup |
 | SocketIOPlugin | Before-data membership capture, finish-time notifications and transaction completion hooks |
 | PositioningPlugin | Before-schema and before-data hooks; work on this plugin is paused |
-| jskit-ai temporal plugin | `finish` normalizes `context.record` and `context.responseRecord`; read-only source inspection at `701635463` |
+| jskit-ai temporal plugin | `finish` normalizes `context.record` and `context.responseRecord`; read-only source inspection |
 
 POST, PATCH and PUT each repeat an attributes-presence check, a call passing
 attributes and schema information already in context, and assignment of the
@@ -550,7 +550,7 @@ explicit contract; they are not discovered from the runtime's hook calls.
 
 The initial unmodified runtime passes all 271 cases in each SQL/storage
 combination: **1,626 baseline checks**, with no failures or skips
-(`/tmp/library-lifecycle-trace-before-native.log`). The implementation removes
+(`<tmp>/library-lifecycle-trace-before-native.log`). The implementation removes
 27 repeated lines from POST/PATCH/PUT without adding another helper; the existing
 helper's line count stays the same. After both changes, the lifecycle/format/
 transaction-context/fieldset matrix passes 411 per SQL/storage combination,

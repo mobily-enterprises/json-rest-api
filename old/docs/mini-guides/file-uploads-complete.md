@@ -1,3 +1,5 @@
+> Historical record, superseded: its setup, options and API names describe pre-2.0 work, not the current project, and it serves client-named uploads inline from the API's own origin. Do not follow it; see `old/README.md`, and [File uploads](../../../docs/GUIDE/26-file-uploads.md) for the current guide.
+
 # Complete File Upload Example with Multiple Files
 
 This guide shows a complete example of implementing file uploads with jsonrestapi, including:

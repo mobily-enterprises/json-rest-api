@@ -4,8 +4,11 @@
  * } from './lifecycle-types.js' */
 import { beginWriteTransaction } from '../../../lib/error-context.js'
 import { rejectRemovedOptions, resolveFormat } from '../lib/querying-writing/response-options.js'
+import { RestApiResourceError } from '../../../lib/rest-api-errors.js'
 import {
+  clearOperationState,
   commitOwnedTransaction,
+  getVisibleRelationshipParent,
   handleWriteMethodError,
   validateRelationshipRoutePayload
 } from './common.js'
@@ -14,7 +17,8 @@ import { requireRelationshipDefinition } from '../lib/querying-writing/relations
 
 /**
  * Replace the selected relationship with params.relationshipData.
- * Validate relationship permission/cardinality, then delegate the data mutation
+ * Authorize, validate the relationship and its linkage and find the parent in
+ * the caller's visible dataset, then delegate the data mutation
  * and version handling to PATCH using the same transaction. This outer method
  * runs its own finish hooks and completes the transaction only when it owns it.
  * @param {RelationshipWriteArguments} args
@@ -23,6 +27,7 @@ export default async function patchRelationshipMethod ({ params, context: caller
   rejectRemovedOptions(params)
   if (params.format !== undefined) resolveFormat(params.format)
   callerContext.method = 'patchRelationship'
+  clearOperationState(callerContext)
   callerContext.scopeName = scopeName
   callerContext.id = requireExistingResourceId(params.id, {
     scopeOptions,
@@ -37,11 +42,12 @@ export default async function patchRelationshipMethod ({ params, context: caller
   const context = /** @type {WriteRelationshipContext} */ (callerContext)
 
   try {
-    requireRelationshipDefinition(context.schemaInfo, context.relationshipName, scopeName)
-
-    // Check permissions
+    // Authorize before the relationship name, the linkage or any stored row
+    // answers anything.
     await runHooks('checkPermissions')
     await runHooks('checkPermissionsPatchRelationship')
+
+    requireRelationshipDefinition(context.schemaInfo, context.relationshipName, scopeName)
 
     const relationshipData = validateRelationshipRoutePayload({
       context,
@@ -50,6 +56,12 @@ export default async function patchRelationshipMethod ({ params, context: caller
       operation: 'patchRelationship',
       relationshipData: params.relationshipData
     })
+
+    // PATCH checks and locks the targets before it reads the stored row: a
+    // parent the caller cannot see answers not found before any target does.
+    if (!await getVisibleRelationshipParent({ context, helpers, scopeName, runHooks })) {
+      throw new RestApiResourceError('Resource not found', { subtype: 'not_found' })
+    }
 
     // Reuse existing patch with relationship data
     await scope.patch({

@@ -1,7 +1,7 @@
 import { normalizeRelationshipIdentifiers } from '../querying-writing/resource-id-normalization.js'
 import { getIdColumn, getStorageColumn } from '../storage/storage-mapping.js'
 import { lockRelationshipTargets } from './relationship-processor.js'
-import { RELATIONSHIP_WRITE_BATCH_SIZE } from '../querying-writing/knex-constants.js'
+import { LINK_VISIBILITY_BATCH_SIZE, RELATIONSHIP_WRITE_BATCH_SIZE } from '../querying-writing/knex-constants.js'
 import { storedSpellings, whereInIdentifiers } from '../querying/identifier-query.js'
 import { applyDatabaseReadOptions, databaseIdentityExpression } from '../querying-writing/database-value-normalizers.js'
 import { assertVersionedRelationshipTransaction, hasVersionedInverse, invalidateManyToManyVersions } from './resource-version.js'
@@ -112,17 +112,36 @@ const insertMissingPivotRecords = async (trx, { tableName, idColumn, foreignKey,
   }
 }
 
+// The targets of the parent's stored links outside `ids` that `hiddenTargets`
+// (hiddenLinkTargets) keeps, read in pages of the pivot's ids.
+const keptHiddenTargets = async (pivot, resourceId, ids, hiddenTargets, trx) => {
+  const kept = []
+  let afterId
+  while (true) {
+    const page = trx(pivot.tableName).where(pivot.foreignKey, resourceId).whereNot(query => whereInIdentifiers(query, pivot.otherKey, ids))
+      .orderBy(`${pivot.tableName}.${pivot.idColumn}`).limit(LINK_VISIBILITY_BATCH_SIZE)
+      .select({ [pivot.idColumn]: databaseIdentityExpression(trx, pivot.idColumn), [pivot.otherKey]: databaseIdentityExpression(trx, pivot.otherKey) })
+    if (afterId !== undefined) page.where(pivot.idColumn, '>', afterId)
+    const rows = await applyDatabaseReadOptions(page)
+    if (rows.length) kept.push(...await hiddenTargets([...new Set(rows.map(row => String(row[pivot.otherKey])))]))
+    if (rows.length < LINK_VISIBILITY_BATCH_SIZE) return kept
+    afterId = rows.at(-1)[pivot.idColumn]
+  }
+}
+
 // The resource operation authorizes targets before calling these storage writers.
-export const updateManyToManyRelationship = async (scope, { api, context }) => {
+// Links to the targets `hiddenTargets` keeps stay, as if the caller had sent them.
+export const updateManyToManyRelationship = async (scope, { api, context, hiddenTargets }) => {
   const { resourceId, relDef, transaction: trx } = context
   assertVersionedRelationshipTransaction(api, relDef, trx)
   const relData = normalizeRelationshipIdentifiers(context.relData || [], { api })
   const pivot = getPivotStorage(api, relDef)
   const targets = await lockRelationshipTargets(api, trx, relData, { exclusive: hasVersionedInverse(api, relDef) })
   const ids = [...new Set(targets.map(record => String(record.id)))]
+  const keep = hiddenTargets ? [...ids, ...await keptHiddenTargets(pivot, resourceId, ids, hiddenTargets, trx)] : ids
   // Negate the complete keep-list once; independent batch deletions lose wanted links.
   const removals = trx(pivot.tableName).where(pivot.foreignKey, resourceId)
-    .whereNot(query => whereInIdentifiers(query, pivot.otherKey, ids))
+    .whereNot(query => whereInIdentifiers(query, pivot.otherKey, keep))
   await invalidateRemovedPivotVersions(api, relDef, removals, trx)
   await removals.delete()
   await insertMissingPivotRecords(trx, pivot, resourceId, ids)

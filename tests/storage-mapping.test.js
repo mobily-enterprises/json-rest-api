@@ -244,6 +244,25 @@ describe('Storage mapping', () => {
     )
   })
 
+  it('writes only declared fields, whatever keys a hook adds to the attributes', async () => {
+    // is_admin is a column no field declares; legacy_ref is the column of externalRef, not a field name.
+    const undeclaredAttributes = { is_admin: true, legacy_ref: 'smuggled' }
+    const document = (attributes, id) => ({ data: { type: 'profiles', ...(id ? { id } : {}), attributes } })
+    const created = await api.resources.profiles.post({ document: document({ displayName: 'Posted', externalRef: 'own-ref' }) }, { undeclaredAttributes })
+    const id = created.data.id
+    const stored = async () => {
+      const { is_admin: isAdmin, legacy_ref: legacyRef, display_name: displayName } = await knex('mapped_profiles').where('id', id).first()
+      return { isAdmin: Boolean(isAdmin), legacyRef, displayName }
+    }
+    assert.deepEqual(await stored(), { isAdmin: false, legacyRef: 'own-ref', displayName: 'Posted' })
+
+    await api.resources.profiles.patch({ id, document: document({ displayName: 'Patched' }, id) }, { undeclaredAttributes })
+    assert.deepEqual(await stored(), { isAdmin: false, legacyRef: 'own-ref', displayName: 'Patched' })
+
+    await api.resources.profiles.put({ id, document: document({ displayName: 'Put', externalRef: 'own-ref', loginCount: 0, createdAt: STORAGE_MAPPING_CREATED_AT }, id) }, { undeclaredAttributes })
+    assert.deepEqual(await stored(), { isAdmin: false, legacyRef: 'own-ref', displayName: 'Put' })
+  })
+
   it('can opt out of snake_case translation for an entire resource', async () => {
     const created = await api.resources.verbatim_profiles.post({
       document: createJsonApiDocument('verbatim_profiles', {

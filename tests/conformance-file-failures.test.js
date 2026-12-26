@@ -4,6 +4,7 @@ import { copyFile, mkdir, mkdtemp, readFile, rm, stat, unlink, writeFile } from 
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { once } from 'node:events'
+import { randomUUID } from 'node:crypto'
 import express from 'express'
 import { RestApiResourceError, RestApiValidationError } from '../lib/rest-api-errors.js'
 import { createConformanceFixture } from './fixtures/conformance.js'
@@ -764,6 +765,196 @@ describe(`Many-row writes and file fields (${storageMode.mode})`, () => {
       }, method)
     }
     assert.equal(await fixture.count('documents'), 2)
+  })
+})
+
+describe(`Uploads from a refused caller (${storageMode.mode})`, () => {
+  let fixture, refuse, uploads, parses, detectorState, seen
+  const file = overrides => ({ filename: 'photo.png', mimetype: 'image/png', size: 1, data: Buffer.from('x'), ...overrides })
+  before(async () => {
+    detectorState = { payload: null }
+    const storage = { async upload () { uploads++; return '/uploads/photo.png' }, async delete () {} }
+    fixture = await createConformanceFixture({
+      createApi: async knex => {
+        const api = await createFileUploadApi(knex, {
+          storage,
+          detectorState,
+          hooks: {
+            checkPermissions: {
+              functionName: 'refuse-document-writes',
+              handler: ({ context }) => {
+                if (context.stage === 'record' && ['post', 'put', 'patch'].includes(context.method)) seen.push(context.originalContext.inputRecord?.data?.attributes?.attachment)
+                // refuse 'record' is a rule that needs the record: it passes the request stage.
+                if (refuse && (refuse === true || refuse === context.stage) && ['post', 'put', 'patch'].includes(context.method)) {
+                  throw new RestApiResourceError('Write refused', { subtype: 'forbidden', resourceType: 'documents' })
+                }
+              }
+            }
+          }
+        })
+        const detector = api.rest.fileDetectors[0]
+        const parse = detector.parse
+        detector.parse = (...args) => { parses++; return parse(...args) }
+        return api
+      },
+      tables: { documents: 'file_documents' }
+    })
+  })
+  beforeEach(async () => { refuse = false; uploads = 0; parses = 0; seen = []; detectorState.payload = null; await fixture.reset() })
+  after(async () => { await fixture?.close() })
+
+  for (const method of ['post', 'put', 'patch']) {
+    it(`refuses ${method} at the record stage without storing the file`, async () => {
+      const documents = fixture.api.resources.documents
+      const seeded = await documents.post({ document: { data: { type: 'documents', attributes: { title: 'Kept' } } }, format: 'jsonapi' })
+      const id = seeded.data.id
+      let cleanups = 0
+      seen = []
+      refuse = 'record'
+      detectorState.payload = { fields: { title: 'Changed' }, files: { attachment: file({ cleanup: async () => { cleanups++ } }) } }
+      const document = { data: { type: 'documents', ...(method === 'post' ? {} : { id }), attributes: {} } }
+      await assert.rejects(documents[method]({ ...(method === 'post' ? {} : { id }), document, format: 'jsonapi' }), error => {
+        const cause = originalCause(error)
+        assert.ok(cause instanceof RestApiResourceError, String(cause))
+        assert.equal(cause.message, 'Write refused')
+        return true
+      })
+      assert.equal(uploads, 0)
+      assert.equal(cleanups, 1)
+      assert.equal(seen.length, 1)
+      assert.match(seen[0], /^pending-file:[0-9a-f-]{36}$/)
+      refuse = false
+      detectorState.payload = null
+      assert.equal(await fixture.count('documents'), 1)
+      assert.equal((await documents.get({ id, format: 'plain' })).title, 'Kept')
+    })
+  }
+
+  it('shows the record-stage check a pending-file marker and stores the URL once it passes', async () => {
+    detectorState.payload = { fields: { title: 'Stored' }, files: { attachment: file() } }
+    const created = await fixture.api.resources.documents.post({ document: { data: { type: 'documents', attributes: {} } }, format: 'jsonapi' })
+    assert.equal(uploads, 1)
+    assert.equal(seen.length, 1)
+    assert.match(seen[0], /^pending-file:/)
+    assert.equal(created.data.attributes.attachment, '/uploads/photo.png')
+    detectorState.payload = null
+    assert.equal((await fixture.api.resources.documents.get({ id: created.data.id, format: 'plain' })).attachment, '/uploads/photo.png')
+  })
+
+  for (const [label, upload] of [
+    ['a valid file', file()],
+    ['a file outside accepts', file({ mimetype: 'text/plain' })],
+    ['a file over maxSize', file({ size: 1024 * 1024 + 1 })],
+    ['an unknown file field', file()]
+  ]) {
+    for (const method of ['post', 'put', 'patch']) {
+      it(`refuses ${method} with ${label} before parsing or storing it`, async () => {
+        const documents = fixture.api.resources.documents
+        const seeded = await documents.post({ document: { data: { type: 'documents', attributes: { title: 'Kept' } } }, format: 'jsonapi' })
+        const id = seeded.data.id
+        refuse = true
+        detectorState.payload = { fields: { title: 'Changed' }, files: { [label === 'an unknown file field' ? 'other' : 'attachment']: upload } }
+        const document = { data: { type: 'documents', ...(method === 'post' ? {} : { id }), attributes: {} } }
+        await assert.rejects(documents[method]({ ...(method === 'post' ? {} : { id }), document, format: 'jsonapi' }), error => {
+          const cause = originalCause(error)
+          assert.ok(cause instanceof RestApiResourceError, String(cause))
+          assert.equal(cause.subtype, 'forbidden')
+          assert.equal(cause.message, 'Write refused')
+          return true
+        })
+        assert.equal(parses, 0)
+        assert.equal(uploads, 0)
+        refuse = false
+        detectorState.payload = null
+        assert.equal(await fixture.count('documents'), 1)
+        assert.deepEqual((await documents.get({ id, format: 'plain' })).title, 'Kept')
+      })
+    }
+  }
+})
+
+describe(`File fields with value rules (${storageMode.mode})`, () => {
+  let fixture, detectorState, uploaded, deleted
+  const file = filename => ({ filename, mimetype: 'image/png', size: 1, data: Buffer.from('x') })
+  const refusal = error => {
+    const cause = originalCause(error)
+    assert.ok(cause instanceof RestApiValidationError, String(cause))
+    return cause.details.violations
+  }
+  before(async () => {
+    detectorState = { payload: null }
+    const storage = {
+      async upload (upload) {
+        const url = upload.filename.startsWith('elsewhere') ? `/elsewhere/${upload.filename}` : `/uploads/${upload.filename}`
+        uploaded.push(url)
+        return url
+      },
+      async delete (url) { deleted.push(url) }
+    }
+    fixture = await createConformanceFixture({
+      createApi: knex => createFileUploadApi(knex, {
+        storage,
+        detectorState,
+        fileFields: ['attachment', 'thumbnail', 'cover'],
+        fileRules: {
+          attachment: { validator: value => value.startsWith('/uploads/') ? undefined : 'must be an upload URL' },
+          thumbnail: { enum: ['/uploads/t.png'] },
+          cover: { length: 40 }
+        }
+      }),
+      tables: { documents: 'file_documents' }
+    })
+  })
+  beforeEach(async () => { uploaded = []; deleted = []; detectorState.payload = null; await fixture.reset() })
+  after(async () => { await fixture?.close() })
+
+  for (const method of ['post', 'put', 'patch']) {
+    it(`${method} stores valid uploads and answers their URLs whatever the fields' rules`, async () => {
+      const documents = fixture.api.resources.documents
+      const id = method === 'post' ? undefined : (await documents.post({ document: { data: { type: 'documents', attributes: { title: 'Kept' } } }, format: 'jsonapi' })).data.id
+      detectorState.payload = { fields: { title: 'Stored' }, files: { attachment: file('a.png'), thumbnail: file('t.png'), cover: file('c.png') } }
+      const document = { data: { type: 'documents', ...(id ? { id } : {}), attributes: {} } }
+      const written = await documents[method]({ ...(id ? { id } : {}), document, format: 'jsonapi', returning: 'full' })
+      const urls = { attachment: '/uploads/a.png', thumbnail: '/uploads/t.png', cover: '/uploads/c.png' }
+      assert.deepEqual(uploaded, Object.values(urls))
+      assert.deepEqual(written.data.attributes, { title: 'Stored', ...urls })
+      detectorState.payload = null
+      const stored = await documents.get({ id: written.data.id, format: 'plain' })
+      assert.deepEqual({ attachment: stored.attachment, thumbnail: stored.thumbnail, cover: stored.cover }, urls)
+    })
+  }
+
+  it('refuses a stored URL that breaks the field\'s rule and deletes its file', async () => {
+    detectorState.payload = { fields: { title: 'Elsewhere' }, files: { thumbnail: file('elsewhere.png') } }
+    await assert.rejects(fixture.api.resources.documents.post({ document: { data: { type: 'documents', attributes: {} } }, format: 'jsonapi' }), error => {
+      assert.deepEqual(refusal(error).map(({ field, rule }) => ({ field, rule })), [{ field: 'data.attributes.thumbnail', rule: 'ENUM_VALUE' }])
+      return true
+    })
+    assert.deepEqual(uploaded, ['/elsewhere/elsewhere.png'])
+    assert.deepEqual(deleted, uploaded)
+    assert.equal(await fixture.count('documents'), 0)
+  })
+
+  it('refuses a stored URL the field\'s validator refuses, with its message, and deletes its file', async () => {
+    detectorState.payload = { fields: { title: 'Elsewhere' }, files: { attachment: file('elsewhere.png') } }
+    await assert.rejects(fixture.api.resources.documents.post({ document: { data: { type: 'documents', attributes: {} } }, format: 'jsonapi' }), error => {
+      assert.deepEqual(refusal(error), [{ field: 'data.attributes.attachment', rule: 'CUSTOM_VALIDATOR_FAILED', message: 'must be an upload URL' }])
+      return true
+    })
+    assert.deepEqual(uploaded, ['/elsewhere/elsewhere.png'])
+    assert.deepEqual(deleted, uploaded)
+    assert.equal(await fixture.count('documents'), 0)
+  })
+
+  it('still applies the rules to a string the client sends, pending-file markers included', async () => {
+    for (const thumbnail of ['https://attacker.example/x.png', `pending-file:${randomUUID()}`]) {
+      await assert.rejects(fixture.api.resources.documents.post({ document: { data: { type: 'documents', attributes: { title: 'Sent', thumbnail } } }, format: 'jsonapi' }), error => {
+        assert.deepEqual(refusal(error).map(({ field, rule }) => ({ field, rule })), [{ field: 'data.attributes.thumbnail', rule: 'ENUM_VALUE' }])
+        return true
+      }, thumbnail)
+    }
+    assert.deepEqual(uploaded, [])
+    assert.equal(await fixture.count('documents'), 0)
   })
 })
 

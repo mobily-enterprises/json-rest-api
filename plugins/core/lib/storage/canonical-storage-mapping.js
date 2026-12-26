@@ -3,6 +3,7 @@ import { serializeFieldValueForStorage } from './storage-mapping.js'
 import { getPolymorphicLinkage } from '../querying-writing/relationship-contracts.js'
 import { INDEXED_STRING_LENGTH } from '../anyapi/schema-utils.js'
 import { RestApiValidationError } from '../../../../lib/rest-api-errors.js'
+import { databaseFamily } from '../querying-writing/database-capabilities.js'
 
 /** @import { CanonicalDescriptor, StorageRow, StorageSchemaInfo, StorageWriteOptions } from './storage-types.js' */
 
@@ -63,6 +64,27 @@ export const translateCanonicalAttributesForStorage = (attributes = {}, descript
 export const getCanonicalResourceIdColumn = (descriptor = {}) => (
   descriptor?.canonical?.logicalIdColumn || 'logical_id'
 )
+
+/**
+ * One past the largest of the rows' IDs that is a decimal integer without a
+ * leading zero. Ordered by length, then text, such IDs read in numeric order
+ * on every supported database. It reads all the resource's rows, so it runs
+ * only when a client already chose the row number.
+ * @param {import('knex').Knex | import('knex').Knex.Transaction} db
+ * @param {import('knex').Knex.QueryBuilder} rows
+ * @param {string} column
+ * @returns {Promise<string>}
+ */
+export async function nextIntegerLogicalId (db, rows, column) {
+  const length = databaseFamily(db) === 'sqlite' ? 'length' : 'char_length'
+  const digitsRemoved = [...'0123456789'].reduce((expression, digit) => `replace(${expression}, '${digit}', '')`, '??')
+  const largest = await rows
+    .whereRaw(`${length}(??) > 0 and ${digitsRemoved} = ''`, [column, column])
+    .whereNot(column, 'like', '0%')
+    .orderByRaw(`${length}(??) desc, ?? desc`, [column, column])
+    .first(column)
+  return String(BigInt(largest?.[column] ?? 0) + 1n)
+}
 
 /** @param {StorageRow | null} [row] @param {Partial<CanonicalDescriptor>} [descriptor] @returns {string | null} */
 export const getCanonicalResourceId = (row = {}, descriptor = {}) => {

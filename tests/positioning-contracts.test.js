@@ -323,3 +323,41 @@ describe(`Positioning with an omitted large group ID (${storageMode.mode})`, () 
     assert.equal(new Set(result.data.map(record => record.attributes.position)).size, 3)
   })
 })
+
+describe(`Positioning a record its parent's PUT links (${storageMode.mode})`, () => {
+  let fixture
+  before(async () => {
+    fixture = await createConformanceFixture({
+      apiOptions: {
+        itemOptions: {
+          schema: {
+            id: { type: 'id' },
+            name: { type: 'string', required: true },
+            groupId: { type: 'id', belongsTo: 'groups', as: 'group', nullable: true, search: true },
+            position: { type: 'string', max: 255 },
+            beforeId: { type: 'string', virtual: true }
+          },
+          sortableFields: ['id', 'position']
+        }
+      }
+    })
+    await fixture.api.use(PositioningPlugin, { excludeResources: ['groups'], autoIndex: false })
+  })
+  after(async () => { await fixture?.close() })
+
+  it('keeps the place of a record that a PUT creating its parent links', async () => {
+    const first = await fixture.seed('items', { name: 'First' })
+    const second = await fixture.seed('items', { name: 'Second' })
+    // The PUT links First through a PATCH of its own, which moves no record.
+    await fixture.api.resources.groups.put({
+      id: '500',
+      document: { data: { type: 'groups', id: '500', attributes: { name: 'Created' }, relationships: { items: { data: [{ type: 'items', id: first.id }] } } } },
+      returning: 'none'
+    })
+    const result = await fixture.api.resources.items.query({ format: 'jsonapi', queryParams: { sort: ['position'] } })
+    assert.deepEqual(result.data.map(record => [record.attributes.name, record.attributes.position, record.relationships.group.data?.id]), [
+      ['First', first.attributes.position, '500'],
+      ['Second', second.attributes.position, undefined]
+    ])
+  })
+})

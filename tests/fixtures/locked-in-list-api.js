@@ -13,14 +13,16 @@ import { useStoragePlugin } from './api-configs.js'
 // rows several owners create over time are.
 // Stages and tasks: each task names a stage of its own workspace
 // (il_tasks.stage_id), every task a different one, so a lock of a thousand
-// tasks checks a thousand links with one locking read of the stages.
+// tasks checks a thousand links with one locking read of the stages. ws-b has
+// OTHER_TASKS tasks, between the first of ws-a's.
 export const IN_LIST_WORKSPACES = Object.freeze(['ws-a', 'ws-b'])
 export const RECORDS_PER_WORKSPACE = 1200
+const OTHER_TASKS = 20
 export const currentRevisionOf = record => record % 2 === 0 ? 10 : 11
 
 /**
  * The API, its tables, and the caller's (ws-a) revision rows by record.
- * @returns {Promise<{ api: any, database: any, revisionsOf: Map<number, Map<number, string>>, otherRevisions: string[], stages: string[], tasks: string[] }>}
+ * @returns {Promise<{ api: any, database: any, revisionsOf: Map<number, Map<number, string>>, otherRevisions: string[], stages: string[], tasks: string[], otherTasks: string[] }>}
  */
 export async function createLockedInListFixture () {
   const database = await createTestDatabase(undefined, { maxConnections: 4 })
@@ -89,7 +91,11 @@ export async function createLockedInListFixture () {
     }
     await insert('il_stages', stages)
     const ownStages = (await knex('il_stages').where({ workspace_id: 'ws-a' }).orderBy('id').pluck('id')).map(String)
-    await insert('il_tasks', ownStages.map((stage, index) => ({ workspace_id: 'ws-a', name: `T${String(index).padStart(4, '0')}`, stage_id: stage })))
+    const otherStages = (await knex('il_stages').where({ workspace_id: 'ws-b' }).orderBy('id').pluck('id')).map(String)
+    await insert('il_tasks', ownStages.flatMap((stage, index) => [
+      { workspace_id: 'ws-a', name: `T${String(index).padStart(4, '0')}`, stage_id: stage },
+      ...(index < OTHER_TASKS ? [{ workspace_id: 'ws-b', name: `U${String(index).padStart(4, '0')}`, stage_id: otherStages[index] }] : [])
+    ]))
     const revisionsOf = new Map()
     for (const row of await knex('il_revisions').where({ workspace_id: 'ws-a' }).select('id', 'record_id', 'revision_number')) {
       if (!revisionsOf.has(Number(row.record_id))) revisionsOf.set(Number(row.record_id), new Map())
@@ -101,7 +107,8 @@ export async function createLockedInListFixture () {
       revisionsOf,
       otherRevisions: (await knex('il_revisions').where({ workspace_id: 'ws-b' }).orderBy('id').pluck('id')).map(String),
       stages: ownStages,
-      tasks: (await knex('il_tasks').where({ workspace_id: 'ws-a' }).orderBy('id').pluck('id')).map(String)
+      tasks: (await knex('il_tasks').where({ workspace_id: 'ws-a' }).orderBy('id').pluck('id')).map(String),
+      otherTasks: (await knex('il_tasks').where({ workspace_id: 'ws-b' }).orderBy('id').pluck('id')).map(String)
     }
   } catch (error) {
     await database.close()

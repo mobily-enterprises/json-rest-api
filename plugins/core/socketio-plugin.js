@@ -1,10 +1,22 @@
 import { throwMissingPackage } from '../../lib/missing-package.js'
 import { randomUUID } from 'node:crypto'
 import { createEnhancedLogger } from '../../lib/enhanced-logger.js'
-import { errorMessage, getOperationDiagnosticContext } from '../../lib/error-context.js'
+import { errorMessage, getOperationDiagnosticContext, isRestApiError, writeErrorOrigin } from '../../lib/error-context.js'
+import { RestApiError, RestApiValidationError } from '../../lib/rest-api-errors.js'
 import { queryConstraint } from './lib/querying/query-constraint.js'
 
 const pendingRoomChanges = new WeakMap()
+// Answers the client may see carry the library's code and message; see clientError.
+const refusal = (message, code, extra) => Object.assign(new RestApiError(message, code), extra)
+
+// Only the library's own errors carry messages meant for clients; any other
+// error (a driver's can repeat SQL and stored values) answers generically, as HTTP does.
+function clientError (error, code, message) {
+  if (!isRestApiError(writeErrorOrigin(error))) return { code, message }
+  let errorCode
+  try { errorCode = error.code } catch { /* Invalid error metadata must not prevent rejection. */ }
+  return { code: typeof errorCode === 'string' && errorCode ? errorCode : code, message: errorMessage(error) || message }
+}
 // Ids a many-row write matches against one subscription per query.
 const MANY_ROW_MATCH_CHUNK = 1000
 
@@ -102,22 +114,72 @@ function sharedMatches () {
   }
 }
 
+// Defaults; maxTotal is unset unless the application sets it.
+const SUBSCRIPTION_LIMITS = { maxPerSocket: 100, maxPerUser: 500, maxTotal: undefined }
+
+function readSubscriptionLimits (options) {
+  const unknown = Object.keys(options).filter(name => !Object.hasOwn(SUBSCRIPTION_LIMITS, name))
+  if (unknown.length) {
+    throw new RestApiValidationError(`Unsupported subscriptions options: ${unknown.join(', ')}`, { fields: unknown.map(name => `subscriptions.${name}`) })
+  }
+  const limits = {}
+  for (const [name, fallback] of Object.entries(SUBSCRIPTION_LIMITS)) {
+    const value = options[name] === undefined ? fallback : options[name]
+    if (value !== undefined && (!Number.isSafeInteger(value) || value < 1)) {
+      throw new RestApiValidationError(`subscriptions.${name} must be a positive safe integer`, { fields: [`subscriptions.${name}`] })
+    }
+    limits[name] = value
+  }
+  return limits
+}
+
 function buildConfig (pluginOptions = {}) {
   const authOptions = pluginOptions.auth || {}
-  const subscriptionOptions = pluginOptions.subscriptions || {}
 
   return {
     auth: {
       authenticate: authOptions.authenticate || null,
-      requireAuth: authOptions.requireAuth === true,
+      // Anonymous sockets only when the application says so.
+      requireAuth: authOptions.requireAuth !== false,
       allowClientProvidedAuth: authOptions.allowClientProvidedAuth === true,
       anonymousContext: authOptions.anonymousContext || null,
       onAuthenticationFailed: authOptions.onAuthenticationFailed || null
     },
-    subscriptions: {
-      maxPerSocket: subscriptionOptions.maxPerSocket ?? 100
-    },
+    subscriptions: readSubscriptionLimits(pluginOptions.subscriptions || {}),
     transport: pluginOptions.transport || {}
+  }
+}
+
+const ORIGIN_REFUSED = 'Origin not allowed'
+
+// `allowed` follows the cors package's origin option: true or '*', a string, a RegExp, or an array of strings and RegExps.
+function originMatches (origin, allowed) {
+  if (allowed === true || allowed === '*') return true
+  return (Array.isArray(allowed) ? allowed : [allowed]).some(entry => entry instanceof RegExp ? entry.test(origin) : entry === origin)
+}
+
+// engine.io calls this for every handshake, WebSocket included, which CORS alone does not cover.
+function createOriginCheck (allowed) {
+  return (req, callback) => {
+    let answered = false
+    const answer = admit => {
+      if (answered) return
+      answered = true
+      if (admit) callback(null, true)
+      else callback(ORIGIN_REFUSED, false)
+    }
+    const { origin, host } = req.headers
+    if (origin === undefined) return answer(true)
+    try {
+      const url = new URL(origin)
+      if (url.origin !== origin) return answer(false)
+      if (host && url.host === new URL(`${url.protocol}//${host}`).host) return answer(true)
+      if (typeof allowed !== 'function') return answer(originMatches(origin, allowed))
+      allowed(origin, (error, value) => answer(!error && originMatches(origin, value)))
+    } catch (error) {
+      if (answered) throw error
+      answer(false)
+    }
   }
 }
 
@@ -137,7 +199,7 @@ async function authenticateSocket ({ socket, api, helpers, log, config }) {
 
     const normalized = normalizeAuthContext(authContext)
     if (!normalized && requireAuth) {
-      throw new Error('Authentication required')
+      throw refusal('Authentication required', 'AUTHENTICATION_REQUIRED')
     }
 
     return normalized
@@ -159,90 +221,143 @@ async function authenticateSocket ({ socket, api, helpers, log, config }) {
 
 async function validateSubscriptionFilters (filters, scope, resource) {
   if (!filters || typeof filters !== 'object' || Array.isArray(filters)) {
-    throw Object.assign(new Error('Filters must be an object'), { code: 'INVALID_FILTERS' })
+    throw refusal('Filters must be an object', 'INVALID_FILTERS')
   }
   if (Object.keys(filters).length === 0) return {}
   // Every compiled resource has a search schema, empty when it declares no search fields.
   const { searchSchemaStructure, searchSchemaInstance } = scope.vars.schemaInfo
   for (const key of Object.keys(filters)) {
     if (!Object.hasOwn(searchSchemaStructure, key)) {
-      throw Object.assign(new Error(`Unknown filter '${key}'`), { code: 'INVALID_FILTERS' })
+      throw refusal(`Unknown filter '${key}'`, 'INVALID_FILTERS')
     }
   }
   const { validatedObject, errors } = await searchSchemaInstance.patch(filters)
   if (errors && Object.keys(errors).length) {
-    throw Object.assign(new Error('Invalid filter values'), { code: 'INVALID_FILTERS', details: errors })
+    throw refusal('Invalid filter values', 'INVALID_FILTERS', { details: errors })
   }
   return validatedObject
 }
 
-async function registerSubscription ({ socket, data, scopes, runHooks, log, config }) {
+const subscriptionLimitError = limit => refusal(`Subscription limit reached for this ${limit}`, 'SUBSCRIPTION_LIMIT')
+
+// The subscriptions held on this server's sockets, in total and by user id. A
+// socket without a user id counts toward the total and its own limit only. The
+// Redis adapter does not share these counts: each server caps its own sockets.
+function createSubscriptionCounts () {
+  const held = new Map()
+  const perUser = new Map()
+  const userOf = socket => socket.data.auth?.userId ?? null
+  return {
+    // The limit one more subscription on `socket` would pass ('connection', 'user', 'server'), or null.
+    limitFor (socket, { maxPerSocket, maxPerUser, maxTotal }) {
+      if (socket.data.subscriptions.length >= maxPerSocket) return 'connection'
+      const user = userOf(socket)
+      if (user !== null && (perUser.get(user) || 0) >= maxPerUser) return 'user'
+      if (maxTotal !== undefined && held.size >= maxTotal) return 'server'
+      return null
+    },
+    hold (socket, subscription) {
+      const user = userOf(socket)
+      held.set(subscription, user)
+      if (user !== null) perUser.set(user, (perUser.get(user) || 0) + 1)
+    },
+    // Releasing twice, as a disconnect during a room join can, releases once.
+    release (subscription) {
+      if (!held.has(subscription)) return
+      const user = held.get(subscription)
+      held.delete(subscription)
+      if (user === null) return
+      const count = perUser.get(user) - 1
+      if (count) perUser.set(user, count)
+      else perUser.delete(user)
+    }
+  }
+}
+
+// `admissions`, when given, counts the subscriptions that reach the hooks and permission checks.
+async function registerSubscription ({ socket, data, api, scopes, runHooks, log, config, counts, admissions }) {
   let scope, scopeName
   try {
+    // Checks that do not depend on the resource come first; past them, a caller
+    // without query permission learns nothing about the resource's filters.
     if (!data || typeof data !== 'object' || Array.isArray(data)) {
-      throw Object.assign(new Error('Subscription must be an object'), { code: 'INVALID_SUBSCRIPTION' })
+      throw refusal('Subscription must be an object', 'INVALID_SUBSCRIPTION')
     }
     for (const key of Object.keys(data)) {
       if (!['resource', 'filters', 'subscriptionId'].includes(key)) {
-        throw Object.assign(new Error(`Subscription option '${key}' is not supported`), { code: 'UNSUPPORTED_OPTION' })
+        throw refusal(`Subscription option '${key}' is not supported`, 'UNSUPPORTED_OPTION')
       }
     }
     const { resource, filters = {}, subscriptionId = randomUUID() } = data
     if (!resource || typeof resource !== 'string') {
-      throw Object.assign(new Error('Resource is required'), { code: 'RESOURCE_REQUIRED' })
+      throw refusal('Resource is required', 'RESOURCE_REQUIRED')
     }
+    if (typeof subscriptionId !== 'string' || subscriptionId.trim() === '') {
+      throw refusal('Subscription ID must be a nonempty string', 'INVALID_SUBSCRIPTION_ID')
+    }
+    if (!filters || typeof filters !== 'object' || Array.isArray(filters)) {
+      throw refusal('Filters must be an object', 'INVALID_FILTERS')
+    }
+    // Checked again after the awaits below, which concurrent subscribes share.
+    const limit = counts.limitFor(socket, config.subscriptions)
+    if (limit) throw subscriptionLimitError(limit)
     const candidate = Object.hasOwn(scopes, resource) ? scopes[resource] : undefined
     if (!candidate?.vars?.schemaInfo) {
-      throw Object.assign(new Error(`Resource '${resource}' not found`), { code: 'RESOURCE_NOT_FOUND' })
+      throw refusal(`Resource '${resource}' not found`, 'RESOURCE_NOT_FOUND')
     }
     scope = candidate
     scopeName = resource
-    if (typeof subscriptionId !== 'string' || subscriptionId.trim() === '') {
-      throw Object.assign(new Error('Subscription ID must be a nonempty string'), { code: 'INVALID_SUBSCRIPTION_ID' })
-    }
+    if (admissions) admissions.count++
     const auth = socket.data.auth || null
-    const subscription = {
-      id: subscriptionId,
-      resource,
-      filters: await validateSubscriptionFilters(filters, scope, resource),
-      auth,
-      context: {},
-      createdAt: new Date()
-    }
+    // The hook supplies the subscriber context the permission check reads, so it
+    // runs first, on the filters as sent; they are validated after the check.
+    const subscription = { id: subscriptionId, resource, filters, auth, context: {}, createdAt: new Date() }
     await runHooks('subscriptionFilters', { subscription, auth })
     if (subscription.id !== subscriptionId || subscription.resource !== resource) {
-      throw Object.assign(new Error('subscriptionFilters may change filters, not subscription identity'), { code: 'INVALID_SUBSCRIPTION' })
+      throw refusal('subscriptionFilters may change filters, not subscription identity', 'INVALID_SUBSCRIPTION')
     }
-    subscription.filters = await validateSubscriptionFilters(subscription.filters, scope, resource)
     if (!subscription.context || typeof subscription.context !== 'object' || Array.isArray(subscription.context)) {
-      throw Object.assign(new Error('Subscription context must be an object'), { code: 'INVALID_SUBSCRIPTION_CONTEXT' })
+      throw refusal('Subscription context must be an object', 'INVALID_SUBSCRIPTION_CONTEXT')
     }
+    // The method-level check: the filters are not validated yet. The admission
+    // query below makes the record-stage check with the validated filters.
     await scope.checkPermissions({
       method: 'query',
-      originalContext: { ...subscription.context, auth: subscription.auth, scopeName: resource, queryParams: { filters: subscription.filters } }
+      originalContext: { ...subscription.context, auth: subscription.auth, scopeName: resource, queryParams: { filters: subscription.filters } },
+      stage: 'request'
     })
+    subscription.filters = await validateSubscriptionFilters(subscription.filters, scope, resource)
+    // The query each notification runs, matching no row: a subscription its
+    // subscriber context cannot query (missing ownership context, a refusing
+    // row policy) is refused now rather than admitted and never notified.
+    await api.resources[resource].query({
+      format: 'jsonapi',
+      queryParams: { filters: subscription.filters, include: [], page: { size: 1 } },
+      [queryConstraint]: { scopeName: resource, idsQuery: [] }
+    }, { ...subscription.context, auth: subscription.auth })
     subscription.generation = randomUUID()
 
-    if (!socket.connected) throw Object.assign(new Error('Socket disconnected during subscription'), { code: 'SOCKET_DISCONNECTED' })
+    if (!socket.connected) throw refusal('Socket disconnected during subscription', 'SOCKET_DISCONNECTED')
     const subscriptions = socket.data.subscriptions
     if (subscriptions.some(item => item.id === subscriptionId)) {
-      throw Object.assign(new Error('Subscription ID is already active'), { code: 'SUBSCRIPTION_EXISTS' })
+      throw refusal('Subscription ID is already active', 'SUBSCRIPTION_EXISTS')
     }
-    if (subscriptions.length >= config.subscriptions.maxPerSocket) {
-      throw Object.assign(new Error('Subscription limit reached for this connection'), { code: 'SUBSCRIPTION_LIMIT' })
-    }
+    const limitNow = counts.limitFor(socket, config.subscriptions)
+    if (limitNow) throw subscriptionLimitError(limitNow)
     // Reserve capacity before awaiting an adapter's room join.
     subscriptions.push(subscription)
+    counts.hold(socket, subscription)
     try {
       await changeRoom(socket, 'join', `${resource}:updates`)
       if (!socket.connected) {
         // A late adapter join can recreate the disconnected socket's membership entry.
         await socket.adapter.delAll(socket.id)
-        throw Object.assign(new Error('Socket disconnected during subscription'), { code: 'SOCKET_DISCONNECTED' })
+        throw refusal('Socket disconnected during subscription', 'SOCKET_DISCONNECTED')
       }
     } catch (error) {
       const index = subscriptions.indexOf(subscription)
       if (index !== -1) subscriptions.splice(index, 1)
+      counts.release(subscription)
       throw error
     }
     try {
@@ -263,28 +378,34 @@ async function registerSubscription ({ socket, data, scopes, runHooks, log, conf
   }
 }
 
-function subscriptionError (error) {
-  let code
-  try { code = error?.code } catch { /* Invalid error metadata must not prevent rejection. */ }
-  return {
-    code: typeof code === 'string' && code ? code : 'SUBSCRIBE_ERROR',
-    message: error == null ? 'Subscription failed' : errorMessage(error)
-  }
-}
+const subscriptionError = error => clientError(error, 'SUBSCRIBE_ERROR', 'Subscription failed')
 
-async function handleRestoreSubscriptions ({ socket, subscriptions, scopes, runHooks, log, config }) {
+async function handleRestoreSubscriptions ({ socket, subscriptions, api, scopes, runHooks, log, config, counts }) {
   const restored = []
   const failed = []
+  const admissions = { count: 0 }
+  const { maxPerSocket } = config.subscriptions
 
   for (const sub of subscriptions) {
+    // Past a limit, or past as many admissions as the socket allows (failed
+    // ones count), an entry is refused without validation, hooks, permission
+    // checks, queries or a diagnostic, so a long list costs no more than its reply.
+    const limit = counts.limitFor(socket, config.subscriptions) ?? (admissions.count >= maxPerSocket ? 'connection' : null)
+    if (limit) {
+      failed.push({ subscriptionId: sub?.subscriptionId || null, error: subscriptionError(subscriptionLimitError(limit)) })
+      continue
+    }
     try {
       const response = await registerSubscription({
         socket,
         data: sub,
+        api,
         scopes,
         runHooks,
         log,
-        config
+        config,
+        counts,
+        admissions
       })
       restored.push(response.subscriptionId)
     } catch (error) {
@@ -351,6 +472,7 @@ export const SocketIOPlugin = {
   async install ({ api, addHook, log, scopes, helpers, vars, runHooks, pluginOptions = {} }) {
     log = createEnhancedLogger(log)
     const config = buildConfig(pluginOptions)
+    const counts = createSubscriptionCounts()
     const pendingChanges = new WeakMap()
     const pendingBroadcasts = new WeakMap()
 
@@ -383,13 +505,15 @@ export const SocketIOPlugin = {
 
     api.startSocketServer = async (server, startOptions = {}) => {
       if (starting || io) throw new Error('Socket.IO server is already starting or started')
-      const authConfig = { ...config.auth, ...(startOptions.auth || {}) }
+      // Start options override plugin options and are read by the same rules.
+      const authConfig = buildConfig({ auth: { ...pluginOptions.auth, ...startOptions.auth } }).auth
       const redisConfig = startOptions.redis ?? pluginOptions.redis ?? null
       const redisAdapterOptions = startOptions.redisAdapter ?? pluginOptions.redisAdapter
 
       const defaultPath = vars.transport?.mountPath ? `${vars.transport.mountPath}/socket.io` : '/socket.io'
       const path = startOptions.path || config.transport.path || defaultPath
-      const cors = startOptions.cors || config.transport.cors || { origin: '*', methods: ['GET', 'POST'] }
+      const cors = startOptions.cors || config.transport.cors
+      const allowRequest = createOriginCheck(cors?.origin)
 
       let redisClients
       let createAdapter
@@ -423,7 +547,7 @@ export const SocketIOPlugin = {
           await Promise.all(pendingConnections)
         }
 
-        const socketServer = new Server({ path, cors, transports: ['websocket', 'polling'] })
+        const socketServer = new Server({ path, cors, allowRequest, transports: ['websocket', 'polling'] })
         if (redisClients) {
           socketServer.adapter(createAdapter(redisClients.pubClient, redisClients.subClient, redisAdapterOptions))
           await logSocketInfo('Socket.IO configured with Redis adapter', getOperationDiagnosticContext({}, {
@@ -477,8 +601,7 @@ export const SocketIOPlugin = {
               ...getOperationDiagnosticContext({}, { phase: 'authentication', method: 'socketAuthenticate', backend: 'socketio' }), error
             })
           } catch { /* The client must still receive the authentication rejection. */ }
-          const message = error == null ? 'Authentication failed' : errorMessage(error) || 'Authentication failed'
-          next(new Error(message, { cause: error }))
+          next(new Error(clientError(error, '', 'Authentication failed').message, { cause: error }))
         }
       })
 
@@ -499,10 +622,12 @@ export const SocketIOPlugin = {
             const result = await registerSubscription({
               socket,
               data: payload,
+              api,
               scopes,
               runHooks,
               log,
-              config
+              config,
+              counts
             })
 
             if (callback) callback({ success: true, data: result })
@@ -534,6 +659,7 @@ export const SocketIOPlugin = {
             scopeName = subscription.resource
 
             socket.data.subscriptions.splice(socket.data.subscriptions.indexOf(subscription), 1)
+            counts.release(subscription)
             const hasOther = socket.data.subscriptions
               .some((sub) => sub.resource === subscription.resource)
             if (!hasOther) {
@@ -554,7 +680,7 @@ export const SocketIOPlugin = {
               callback({
                 error: {
                   code: 'UNSUBSCRIBE_ERROR',
-                  message: error == null ? 'Unsubscribe failed' : errorMessage(error)
+                  message: clientError(error, '', 'Unsubscribe failed').message
                 }
               })
             }
@@ -574,10 +700,12 @@ export const SocketIOPlugin = {
             const result = await handleRestoreSubscriptions({
               socket,
               subscriptions,
+              api,
               scopes,
               runHooks,
               log,
-              config
+              config,
+              counts
             })
 
             if (callback) callback({ success: true, ...result })
@@ -591,7 +719,7 @@ export const SocketIOPlugin = {
               callback({
                 error: {
                   code: 'RESTORE_ERROR',
-                  message: error == null ? 'Subscription restore failed' : errorMessage(error)
+                  message: clientError(error, '', 'Subscription restore failed').message
                 }
               })
             }
@@ -599,6 +727,7 @@ export const SocketIOPlugin = {
         })
 
         socket.on('disconnect', (reason) => {
+          for (const subscription of socket.data.subscriptions) counts.release(subscription)
           logSocketInfo(`Socket disconnected: ${socket.id}`, {
             ...getOperationDiagnosticContext({}, { phase: 'socketDisconnected', method: 'socketDisconnect', backend: 'socketio' }),
             reason,

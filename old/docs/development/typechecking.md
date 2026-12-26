@@ -877,19 +877,19 @@ Node 24.6.0 verification for this storage increment:
   without failures, cancellations or skips. It covers storage boundaries,
   serializers, returned IDs, queries, related-storage boundaries, filtering
   context and reference sorting. Logs:
-  `/tmp/jra-storage-focused-knex.log` and
-  `/tmp/jra-storage-focused-anyapi.log`.
+  `<tmp>/jra-storage-focused-knex.log` and
+  `<tmp>/jra-storage-focused-anyapi.log`.
 - The affected four-file native selection (storage boundaries, serializers,
   queries and reference sorting) passed 209 ordinary and 210 canonical tests on
   PostgreSQL 16.15, and the same counts on MySQL 8.0.46, without failures,
-  cancellations or skips. Logs: `/tmp/jra-storage-native-pg.log` and
-  `/tmp/jra-storage-native-mysql.log`. Both owned servers stopped and both
+  cancellations or skips. Logs: `<tmp>/jra-storage-native-pg.log` and
+  `<tmp>/jra-storage-native-mysql.log`. Both owned servers stopped and both
   temporary data directories were removed.
 - After the final storage review, the three-file SQLite selection for storage
   boundaries, serializers and returned IDs passed 80 ordinary and 83 canonical
   tests, without failures, cancellations or skips. Logs:
-  `/tmp/jra-storage-review-knex.log` and
-  `/tmp/jra-storage-review-anyapi.log`.
+  `<tmp>/jra-storage-review-knex.log` and
+  `<tmp>/jra-storage-review-anyapi.log`.
 - Internal typechecks passed at the storage checkpoints; affected-file lint and
   `git diff --check` passed. The later lifecycle/final combined checks are
   recorded by their owners. No comprehensive suite was rerun for this storage
@@ -906,6 +906,6 @@ public `SelectionParams['fields']`. No executable runtime code changed for this
 correction. Node 24.6.0 internal typechecking and packed public type checking both
 passed afterward. The packed check verified 173 files, 28 runtime exports,
 24 negative cases and 257 local documentation links; logs:
-`/tmp/jra-storage-packed-boundary-typecheck.log` and
-`/tmp/jra-storage-packed-boundary-public-types.log`. No runtime suite was rerun
+`<tmp>/jra-storage-packed-boundary-typecheck.log` and
+`<tmp>/jra-storage-packed-boundary-public-types.log`. No runtime suite was rerun
 for the declaration correction.

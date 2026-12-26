@@ -746,7 +746,7 @@ Revision 2 selects format and returning as replacement options and authorizes co
 
 ### Execution objective for revision 3
 
-Execute `/home/merc/Development/current/json-rest-api/old/library-improvement-plan.md` revision 3 to completion, including all 250 identified items and their acceptance conditions. The 34 narrowed original items and their 36 residuals preserve the previous scope; a completed original item does not satisfy its open residual. Retain the library's light ORM character while implementing the approved format/returning and argument simplifications, justified internal improvements, and separately tracked API capabilities. Breaking API/default/import/hook changes are authorized with coordinated migration of jskit-ai and vibe64. Revalidate evolving consumer source during the ongoing expansion, migrate templates and generated code, remove obsolete paths without runtime compatibility layers, and verify the exact intended artifacts through real consumer workflows. Complete required backend/connector, failure/concurrency, typing, performance, documentation/package checks and three final reviews. Maintain exact checklist/evidence and report migrations, internal changes, and API capabilities separately. Remote publishing/deployment is outside scope. Do not count unimplemented, unavailable, deferred, or unverified required work as complete.
+Execute `<home>/json-rest-api/old/library-improvement-plan.md` revision 3 to completion, including all 250 identified items and their acceptance conditions. The 34 narrowed original items and their 36 residuals preserve the previous scope; a completed original item does not satisfy its open residual. Retain the library's light ORM character while implementing the approved format/returning and argument simplifications, justified internal improvements, and separately tracked API capabilities. Breaking API/default/import/hook changes are authorized with coordinated migration of jskit-ai and vibe64. Revalidate evolving consumer source during the ongoing expansion, migrate templates and generated code, remove obsolete paths without runtime compatibility layers, and verify the exact intended artifacts through real consumer workflows. Complete required backend/connector, failure/concurrency, typing, performance, documentation/package checks and three final reviews. Maintain exact checklist/evidence and report migrations, internal changes, and API capabilities separately. Remote publishing/deployment is outside scope. Do not count unimplemented, unavailable, deferred, or unverified required work as complete.
 
 The goal service is active after the maintainer instructed execution to continue. Its stored objective still cites revision 1 and 188 items; available tools cannot edit that text. The maintainer's newer instructions and this revised objective govern execution. Do not mark the old goal complete to replace its wording, and do not claim the stored text has been edited.
 
@@ -1091,7 +1091,7 @@ status/detail independently from the programmatic typed error.
 
 The full gate after that runtime fix passed: **1431/1432 regular tests** (one
 existing skip), **1427/1427 AnyAPI**, **226/226 Express 4** per mode, lint and
-documentation. Log: `/tmp/library-related-permissions-full-gate.log`.
+documentation. Log: `<tmp>/library-related-permissions-full-gate.log`.
 
 The Socket.IO audit then reproduced custom SQL callbacks being mistaken for
 attribute filters: the plugin looked for a function-valued `filterOperator`
@@ -1099,8 +1099,8 @@ instead of the core's existing `applyFilter`. Both admission validation and
 snapshot matching now use `applyFilter`, requiring/awaiting `filterRecord`.
 The real socket tests use a working mapped SQL callback and independently
 assert ordinary query results. Both 84-test socket runs pass; logs:
-`/tmp/library-socket-custom-filter-before.log` (two expected regression failures)
-and `/tmp/library-socket-custom-filter-sql-final.log` (passing both backends).
+`<tmp>/library-socket-custom-filter-before.log` (two expected regression failures)
+and `<tmp>/library-socket-custom-filter-sql-final.log` (passing both backends).
 Full SQL operator parity and row-policy notification visibility remain open.
 
 [The conformance guide](docs/development/conformance.md#independent-write-and-response-invariants)
@@ -1111,11 +1111,11 @@ Verified total: **42/214 (19.6%)**, with **A 35/138, B 5/48, M 2/14, C 0/14**.
 
 The combined runtime gate passed again after the Socket.IO correction with the
 same test counts, plus lint and docs:
-`/tmp/library-resumed-auth-final-gate.log`. A test-only review then added four
+`<tmp>/library-resumed-auth-final-gate.log`. A test-only review then added four
 self-type polymorphic cases, checking parent full-attribute authorization and
 target GET denial when both records have the same resource type. The focused
 authorization command passed **274 regular / 275 AnyAPI**, zero failures/skips
-(`/tmp/library-resumed-auth-self-related.log`). The parked patch SHA-256 was
+(`<tmp>/library-resumed-auth-self-related.log`). The parked patch SHA-256 was
 rechecked unchanged. The goal service still reports its user-controlled
 `paused` flag; this turn resumed implementation by explicit user instruction,
 but no available goal tool can change that flag to enable automatic continuation.
@@ -1124,7 +1124,7 @@ The continued source review found the same parent-fieldset problem in
 `getRelationship`. A direct GET denied a named parent while linkage returned
 success because its internal GET forced an ID-only fieldset. A standalone
 fixture reproduced the missing rejection (exit 1,
-`/tmp/library-linkage-parent-permission-before.log`). Removing that internal
+`<tmp>/library-linkage-parent-permission-before.log`). Removing that internal
 fieldset retains the parent's data checks while returning only linkage.
 The first three permanent regressions passed within **277 regular / 278
 AnyAPI** authorization checks. Coverage was then expanded across all six
@@ -1135,14 +1135,14 @@ and distinguish direct GET's requested fieldset from its full `minimalRecord`.
 The preceding reviewed gate passed its two full suites and Express 4 jobs,
 then correctly failed lint on two property-layout errors in the newly added
 self-type test. The layout was corrected and lint passed. That run
-(`/tmp/library-resumed-auth-reviewed-gate.log`) is not recorded as a passing
+(`<tmp>/library-resumed-auth-reviewed-gate.log`) is not recorded as a passing
 complete gate; the expanded linkage patch requires the final gate below.
 
 Final expanded-patch gate: **1453/1454 regular SQLite** (one existing skip),
 **1449/1449 AnyAPI SQLite**, **232/232 Express 4** per backend, lint and docs,
 all successful, exit 0. Durations were 34.873 s / 39.417 s for the full suites,
 4.579 s / 5.117 s for Express 4, and 2.209 s for docs. Log:
-`/tmp/library-resumed-auth-linkage-final-gate.log`. Runtime/tests were then
+`<tmp>/library-resumed-auth-linkage-final-gate.log`. Runtime/tests were then
 left unchanged; only final evidence prose was updated. `git diff --check`
 passed. No same-pattern include-result shortcut remains in resource methods;
 the remaining `included.find` is a serializer lookup, not a GET substitute.
@@ -1180,7 +1180,7 @@ The count stays **42/214 (19.6%)**, A35/138, B5/48, M2/14, C0/14.
 The complete library gate passed on Node 22.16.0:
 **1513/1514 regular** (one existing skip), **1509/1509 AnyAPI**, **292/292
 Express 4** per mode, lint and docs, exit 0. Evidence:
-`/tmp/library-socket-policy-full-gate.log`. The parked migration checksum is
+`<tmp>/library-socket-policy-full-gate.log`. The parked migration checksum is
 unchanged. This verifies the current batch, not Part C's final three review passes.
 
 
@@ -1203,7 +1203,7 @@ The expanded suite passes 72 selected-backend cases plus 12 explicit regular-piv
 cases in each invocation; five direct graph cases also pass. The complete gate
 passes **1602/1603 regular** (one existing skip), **1598/1598 AnyAPI**,
 **304/304 Express 4** per mode, lint and docs, exit 0. Log:
-`/tmp/library-include-plain-full-gate.log`. Fail-before evidence and the earlier
+`<tmp>/library-include-plain-full-gate.log`. Fail-before evidence and the earlier
 failed gate are distinguished in [verification progress](docs/development/verification-progress.md).
 The migration guide explains the new permission checks and plain nested shapes.
 Consumer repositories, seeds and the parked migration remain untouched.
@@ -1236,7 +1236,7 @@ combined polymorphic paths, sparse/plain representation, caller transaction
 visibility, distinct reverse counts and stored-value/slot persistence. The complete
 Node 22.16.0 gate passes **1646/1647 regular** (one existing skip), **1642/1642
 AnyAPI**, **310/310 Express 4** per mode, lint and docs, exit 0. Log:
-`/tmp/library-search-visibility-full-gate.log`; fail-before and corrected test-setup
+`<tmp>/library-search-visibility-full-gate.log`; fail-before and corrected test-setup
 evidence is distinguished in [verification progress](docs/development/verification-progress.md).
 The parked migration checksum is unchanged; consumers and seeds remain untouched.
 
@@ -1276,13 +1276,13 @@ The final reviewed complete gate, including the query-error-source fix, passed
 1695/1696 regular (one existing skip), 1691/1691 AnyAPI, 318/318 Express 4 per
 mode, lint and docs, exit 0 on Node 22.16.0. Full-suite durations were
 45.269/56.951 s; Express 4 took 12.479/12.553 s. Log:
-`/tmp/library-reference-filters-reviewed-gate.log`. The preceding gate and
+`<tmp>/library-reference-filters-reviewed-gate.log`. The preceding gate and
 fail-before error-source evidence are recorded separately. Consumer repositories,
 seeds and the parked migration remain unchanged; `git diff --check` passes.
 
 A2-10 remains open: if an application explicitly allows sorting by a relationship
 backing key, current cursors expose that hidden reference value despite null
-linkage. Both modes reproduce it in `/tmp/library-reference-sort-inspection.log`.
+linkage. Both modes reproduce it in `<tmp>/library-reference-sort-inspection.log`.
 The next batch must handle sorting, cursor comparison and output together; hiding
 only the serialized value would make pagination inconsistent. The total remains
 **42/214 (19.6%)**, A35/138, B5/48, M2/14, C0/14. Part C and the other open
@@ -1312,7 +1312,7 @@ The final Node 22.16.0 `npm run verify` gate passed, exit 0:
 **1751/1752 regular** (one existing skip), **1747/1747 AnyAPI**,
 **325/325 Express 4** per mode, lint and docs. Durations were 55.300/70.993 s
 for the full suites, 17.687/18.453 s for Express 4, and 4.769 s for docs.
-Log: `/tmp/library-reference-sorting-full-gate.log`. Migration/policy guides now
+Log: `<tmp>/library-reference-sorting-full-gate.log`. Migration/policy guides now
 explain null reference sorting and starting a fresh cursor traversal after
 upgrading. Consumer repositories and seeds were untouched; the parked migration
 checksum is unchanged and `git diff --check` passes.
@@ -1346,7 +1346,7 @@ Node 22.16.0 `npm run verify` passes, exit 0:
 **1826/1827 regular** (one existing skip), **1822/1822 AnyAPI**,
 **328/328 Express 4** per mode, lint and docs. Durations were 45.868/53.565 s
 for the full suites, 10.925/10.854 s for Express 4 and 2.111 s for docs.
-Log: `/tmp/library-include-limits-full-gate.log`. The focused 319-case runs,
+Log: `<tmp>/library-include-limits-full-gate.log`. The focused 319-case runs,
 global-grouping review failure and final 75-case results are distinguished in
 [verification evidence](docs/development/verification-progress.md).
 
@@ -1382,7 +1382,7 @@ for reproduction, initial failures, final logs and actual test scopes.
 
 The full Node 22.16.0 `npm run verify` passes: **1830/1831 regular** (one existing
 skip), **1826/1826 AnyAPI**, **328/328 Express 4** per mode, lint and docs. Log:
-`/tmp/library-database-environment-full-gate.log`; full suites took 36.853/57.132 s,
+`<tmp>/library-database-environment-full-gate.log`; full suites took 36.853/57.132 s,
 Express 4 12.811/19.407 s, docs 5.788 s.
 
 The first broader ID/include/query/temporal jobs remain red: PostgreSQL regular
@@ -1394,7 +1394,7 @@ CI remain open. Verified total: **44/214 (20.6%)**, A37/138, B5/48, M2/14, C0/14
 
 The separate include-limit follow-up passes **75/75** on both storage modes of
 both real servers (300 checks): PostgreSQL 19.635/28.080 s and MySQL
-23.797/33.119 s, logs `/tmp/library-database-{pg,mysql}-include-limits.log`.
+23.797/33.119 s, logs `<tmp>/library-database-{pg,mysql}-include-limits.log`.
 This strengthens the previous include fix's evidence without closing the wider
 driver/query/temporal checklist items.
 
@@ -1807,8 +1807,8 @@ repositories and seeds remain on hold, and the parked migration patch is unchang
 The four historical positioning suites now obtain their database from the
 existing disposable fixture instead of hardcoding SQLite. PostgreSQL and MySQL
 regular-storage runs each passed **55/60**, with five duplicate-position failures
-under simultaneous inserts/moves (`/tmp/library-positioning-postgres-before.log`
-and `/tmp/library-positioning-mysql-before.log`). Each runner stopped after its
+under simultaneous inserts/moves (`<tmp>/library-positioning-postgres-before.log`
+and `<tmp>/library-positioning-mysql-before.log`). Each runner stopped after its
 failed regular run; canonical positioning on these drivers remains unexecuted.
 No runtime fix or new default runner entry was added. The maintainer then asked
 to leave positioning for now, so this work is paused and A2-16 remains open.
@@ -2437,7 +2437,7 @@ also record the verified source manifest.
 A read-only follow-up exposed an open **A5-03/A5-10** visibility defect: declaring
 a hidden projection sortable exposes its selected value in a cursor, while
 explicitly allowing a hidden stored sort field creates an incomplete cursor.
-Both modes reproduce this in `/tmp/library-hidden-sort-probe.log`. Fix field
+Both modes reproduce this in `<tmp>/library-hidden-sort-probe.log`. Fix field
 capability validation next; do not treat this milestone as final library approval.
 The following hidden-sort batch resolves this finding.
 
@@ -3304,7 +3304,7 @@ The combined gate passed internal type checking, then stopped at packed public d
 
 ### Packed declaration correction verified
 
-A9-05 closes after matching declaration owners are added for the existing runtime constants/query constraint, fieldsets reuse the public selection type, and the constraint shape has one shared declaration. No executable query behavior changes. Internal typecheck and packed public checks pass:173files,28exports,24negative checks,257local links; artifact126c68ba2ef972d12f188e8cb9b4c6eea3f23db1. Remaining gate stages now run once in sequence; output is retained in `/tmp/jra-eight-final-stages-20260912.log`. Current189/250 complete,61open; only R-L02 remains in the library batch.
+A9-05 closes after matching declaration owners are added for the existing runtime constants/query constraint, fieldsets reuse the public selection type, and the constraint shape has one shared declaration. No executable query behavior changes. Internal typecheck and packed public checks pass:173files,28exports,24negative checks,257local links; artifact126c68ba2ef972d12f188e8cb9b4c6eea3f23db1. Remaining gate stages now run once in sequence; output is retained in `<tmp>/jra-eight-final-stages-20260912.log`. Current189/250 complete,61open; only R-L02 remains in the library batch.
 
 ### Maintainer-directed deslop before final verification
 
@@ -3322,7 +3322,7 @@ both SQLite storage modes; the schema guide's mapped-ID/generated-migration
 example also passes. The checker verifies the extracted runtime path and reuses
 only the checkout's test dependencies, not its runtime source. Artifact SHA-1
 `7de97a9f055111af4c797dd3ca2c9becbcce2421`: 173 files, 441672 packed bytes, matching
-the packed public-type check. Log: `/tmp/jra-post-deslop-packaged-guide-20260912.log`.
+the packed public-type check. Log: `<tmp>/jra-post-deslop-packaged-guide-20260912.log`.
 
 All eight requested library entries are accepted: **190/250 complete (76.0%);
 60 open**, comprising 46 overlapping consumer/migration acceptance entries and

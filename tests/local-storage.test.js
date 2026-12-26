@@ -220,6 +220,30 @@ describe('LocalStorage file names', () => {
     assert.match(await renamed.upload({ filename: 'photo', mimetype: 'image/jpeg', data: Buffer.from('x') }), /^\/uploads\/[0-9a-f]{32}\.jpg$/)
   })
 
+  it('keeps a client extension only when it is a dot and 1 to 10 letters or digits', async () => {
+    const long = `.${'a'.repeat(11)}`
+    // [client file name, stored extension, stored name with the original strategy]
+    const cases = [
+      ['x.ht ml', '', 'x'],
+      ['x.<svg>', '', 'x'],
+      ['a.png" onerror="alert(1)', '', 'a'],
+      ['x.p\nng', '', 'x'],
+      [`x${long}`, '', 'x'],
+      ['x.php%00.png', '.png', 'x.php_00.png'],
+      ['x.png/../../a', '.png', 'a.png'],
+      ['x.Tar9', '.tar9', 'x.tar9'],
+      [`x.${'b'.repeat(10)}`, `.${'b'.repeat(10)}`, `x.${'b'.repeat(10)}`]
+    ]
+    for (const [index, [filename, extension, original]] of cases.entries()) {
+      const directory = path.join(tempRoot, `uploads-${index}`)
+      const file = { filename, mimetype: 'image/png', data: Buffer.from('x') }
+      const hashed = await new LocalStorage({ directory }).upload(file)
+      assert.ok(hashed.startsWith('/uploads/') && /^[0-9a-f]{32}$/.test(path.basename(hashed, extension)) && hashed.endsWith(extension), `${JSON.stringify(filename)}: ${hashed}`)
+      assert.equal(await new LocalStorage({ directory, nameStrategy: 'original' }).upload(file), `/uploads/${original}`, JSON.stringify(filename))
+      assert.deepEqual((await fs.readdir(directory)).sort(), [path.basename(hashed), original].sort())
+    }
+  })
+
   it('drops an upper-case original extension from an original name', async () => {
     const storage = new LocalStorage({ directory: path.join(tempRoot, 'uploads'), nameStrategy: 'original' })
     assert.equal(await storage.upload({ filename: 'Photo.JPG', mimetype: 'image/jpeg', data: Buffer.from('x') }), '/uploads/Photo.jpg')
@@ -235,6 +259,8 @@ describe('LocalStorage name rules', () => {
     assert.equal(sanitize.sanitizeFilename('..hidden.'), 'hidden')
     assert.equal(sanitize.sanitizeFilename('a**b'), 'a_b')
     assert.equal(sanitize.sanitizeFilename('...'), 'unnamed')
+    // Spaces stay; other whitespace (line breaks, tabs, Unicode separators) does not reach a file name.
+    assert.equal(sanitize.sanitizeFilename('a b\nc\rd\te\u2028f'), 'a b_c_d_e_f')
   })
 
   it('names an original upload by its sanitized basename and truncates it to fit, keeping the extension', async () => {

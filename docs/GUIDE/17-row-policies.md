@@ -233,6 +233,8 @@ Every invocation must make an explicit decision:
 
 Any other return value is a `REST_API_ROW_POLICY_CONTRACT` error and the query does not run. This makes a missing `return`, an unfinished branch, or a mistakenly omitted decision fail closed.
 
+This is the policy function's contract, not a hook's. A `knexQueryFiltering` handler's `false` denies nothing and does not skip the policy: every filtering handler runs. A `checkPermissions` handler's `false` refuses the operation as forbidden. See [hook return values](13-hooks-and-lifecycle.md#return-values).
+
 ```js
 function assignedTeamPolicy ({ query, context, column, value }) {
   const teamIds = context.subject?.teamIds
@@ -403,8 +405,13 @@ transaction, with target scope/schema and no inherited parent ID or filters.
 
 Regular-storage many-to-many reads also apply the pivot resource's permission and
 policy to membership before standard/windowed include limits and linkage. AnyAPI
-uses tenant-scoped canonical links for these associations; a declared pivot
-resource's row policy does not apply to canonical links.
+uses tenant-scoped canonical links for these associations, not pivot rows, so a
+pivot's row policy could not limit membership there: on AnyAPI, registering a
+many-to-many relationship whose `through` resource declares `rowPolicy`, before
+or after the resources that link through it, throws. Leave the pivot without a
+row policy and put policies on the two linked resources, whose visibility
+canonical membership reads already apply. Pivot query permission hooks are not
+applied to canonical links either.
 
 Both storage backends apply include ordering and limits after target visibility.
 `include: { strategy: 'window', limit: 2, orderBy: ['name'] }` selects up to two
@@ -659,7 +666,7 @@ Inline policies report `policy: '<inline>'` and `source: 'inline'`.
 ## Security rules
 
 1. Derive identity and scope values from trusted context, not unverified filter/query parameters.
-2. Return `false` or throw when required identity is missing. Never silently skip the predicate.
+2. Return `false` from the policy, or throw, when required identity is missing. Never silently skip the predicate.
 3. Group every policy-owned `OR` expression.
 4. Use `column()` and `value()` for logical fields.
 5. Constrain tenant and resource columns in every raw AnyAPI subquery or CTE leg.
@@ -668,6 +675,16 @@ Inline policies report `policy: '<inline>'` and `source: 'inline'`.
 8. Test allowed and denied rows in an interleaved order so post-pagination filtering cannot accidentally pass.
 9. Test counts, subsequent pages, cursors, includes, relationship identifiers, and relationship writes.
 10. Treat a policy error as a request failure. Do not catch it and retry without the policy.
+11. Decide from `context`, not from database session state, in a policy that must hold inside one transaction. Within
+    an `api.transaction`, a link check (a write's check of a row it links to, or a response's check of a to-one link) is
+    answered from the transaction's earlier check of the same row when it would send the same statement. A `SET`, a
+    `RESET`, any statement that calls `set_config` (such as `select set_config('app.user_id', '7', true)`, which a
+    PostgreSQL row security policy or a policy's raw SQL may read) and any statement that assigns a MySQL or MariaDB
+    user variable (`select @app_user := 7`, `select ... into @app_user`) make the next check read again. Session state
+    that a function or procedure the statement calls changes is not seen, nor is a table the policy reads only through
+    a view or a function. A transaction that changes state of that kind must not count on a later link check to refuse
+    a row it has already linked. See
+    [Link checks within a transaction](35-migrating-to-v3.md#link-checks-within-a-transaction-316).
 
 ## Testing recipe
 

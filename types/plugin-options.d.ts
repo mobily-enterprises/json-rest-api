@@ -66,3 +66,25 @@ export interface LabelPluginOptions {
   preferNameFields?: string[]
   disable?: boolean
 }
+// Each limit is a positive safe integer, checked when the plugin installs.
+export interface SocketIOSubscriptionLimits {
+  // Active subscriptions on one socket (default 100).
+  maxPerSocket?: number
+  // Across this server's sockets with the same auth.userId (default 500); a socket without one is not counted here.
+  maxPerUser?: number
+  // Every subscription on this server; unset, the default, sets no limit. The Redis adapter does not share the count.
+  maxTotal?: number
+}
+export interface SocketIOPluginOptions {
+  auth?: {
+    authenticate?: ((args: { socket: unknown; api: unknown; helpers: Record<string, unknown>; log: unknown }) => unknown) | null
+    requireAuth?: boolean
+    allowClientProvidedAuth?: boolean
+    anonymousContext?: Record<string, unknown> | null
+    onAuthenticationFailed?: ((args: { socket: unknown; error: unknown; log: unknown }) => unknown) | null
+  }
+  subscriptions?: SocketIOSubscriptionLimits
+  transport?: { path?: string; cors?: Record<string, unknown> }
+  redis?: Record<string, unknown> | null
+  redisAdapter?: Record<string, unknown>
+}

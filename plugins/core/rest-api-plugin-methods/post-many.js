@@ -20,6 +20,7 @@ import {
 } from './common.js'
 import {
   atIndex,
+  checkManyRowRequest,
   manyRowResponse,
   assertManyRowBlobReads,
   noHooks,
@@ -32,6 +33,9 @@ import {
   unsupported
 } from './many-row-common.js'
 import { VISIBLE_READ_CHUNK } from './patch-many.js'
+
+/** @param {Promise<unknown>} check @returns {Promise<unknown>} the error it refused with, or undefined */
+const refusalOf = check => check.then(() => undefined, error => error)
 
 /**
  * Upserts may only match the caller's own rows: the conflict keys must hold
@@ -125,10 +129,17 @@ async function lockedMatches (helpers, { scopeName, context, attributes, keys, c
  * any other unique index fails the batch), then update the matched rows by id
  * with the merge fields each row supplies.
  * Returns the identifier of every row, merged or inserted.
+ * `patchRefusal`: the request check refused patches, so a row whose keys a
+ * stored row holds is refused with it, found by a read that locks nothing.
  * @param {any} args
- * @param {{ rows: any[], attributes: Record<string, unknown>[], supplied: Set<string>[], onConflict: { keys: string[], merge: string[] }, chunkSize: number, needIds: boolean }} batch
+ * @param {{ rows: any[], attributes: Record<string, unknown>[], supplied: Set<string>[], onConflict: { keys: string[], merge: string[] }, chunkSize: number, needIds: boolean, patchRefusal?: unknown }} batch
  */
-async function mergeRows ({ context, helpers, scope, scopes, runHooks, scopeName }, { rows, attributes, supplied, onConflict, chunkSize, needIds }) {
+async function mergeRows ({ context, helpers, scope, scopes, runHooks, scopeName }, { rows, attributes, supplied, onConflict, chunkSize, needIds, patchRefusal }) {
+  if (patchRefusal) {
+    const seen = await helpers.dataIdsByKeys({ scopeName, context, rows: attributes, keys: onConflict.keys, chunkSize, lock: false })
+    const first = seen.findIndex(id => id !== undefined)
+    if (first !== -1) throw atIndex(patchRefusal, first)
+  }
   const existing = await lockedMatches(helpers, { scopeName, context, attributes, keys: onConflict.keys, chunkSize })
   const matched = attributes.flatMap((_row, index) => existing[index] === undefined ? [] : [index])
   const missing = attributes.flatMap((_row, index) => existing[index] === undefined ? [index] : [])
@@ -136,6 +147,7 @@ async function mergeRows ({ context, helpers, scope, scopes, runHooks, scopeName
   const visible = new Map()
   /** @param {number[]} indexes */
   const checkMatched = async indexes => {
+    if (patchRefusal && indexes.length) throw atIndex(patchRefusal, indexes[0])
     // dataIdsByKeys locked these rows, and may have found one that another
     // transaction committed after this one's snapshot: read them as locked.
     for (const part of chunk(indexes.map(index => existing[index]), VISIBLE_READ_CHUNK)) {
@@ -240,11 +252,12 @@ async function mergeRows ({ context, helpers, scope, scopes, runHooks, scopeName
 export default async function postManyMethod ({
   params, context, vars, helpers, scope, scopes, runHooks, hasHooks, hookNames, perRecordHooks, scopeOptions, scopeName, api, log
 }) {
-  context.method = 'postMany'
   try {
+    await checkManyRowRequest({ scope, helpers, context, scopeName, operation: 'postMany', method: 'post' })
+    // A merge updates the rows its keys match, which needs patch permission; rows that only insert do not.
+    const patchRefusal = params.onConflict?.action === 'merge' ? await refusalOf(scope.checkPermissions({ method: 'patch', originalContext: context, stage: 'request' })) : undefined
     rejectRemovedOptions(params)
     rejectBulkOptions(params)
-    context.scopeName = scopeName
     context.schemaInfo = scopes[scopeName].vars.schemaInfo
     context.format = resolveFormat(params.format, vars.format)
     context.simplified = context.format === 'plain'
@@ -255,7 +268,7 @@ export default async function postManyMethod ({
     refuseUnsupportedResource({
       api, helpers, perRecordHooks, scopeName, schemaInfo: context.schemaInfo, operation: 'postMany', kind: 'post', storageHelper: 'dataInsertMany'
     })
-    assertManyRowBlobReads({ api, scopeName, context, returning: context.returning, queryParams: params.queryParams, rows: records.length })
+    const asked = await assertManyRowBlobReads({ api, scopeName, context, returning: context.returning, queryParams: params.queryParams, rows: records.length })
     const conflict = resolveOnConflict(params.onConflict, { scopeName, schemaInfo: context.schemaInfo, scopes })
     if (conflict?.action === 'merge') {
       // Merged rows are updates: the resource must take patches as a batch too.
@@ -368,7 +381,7 @@ export default async function postManyMethod ({
     const countsRows = context.returning === 'count' && !onConflict
     const needIds = (context.returning !== 'none' && !countsRows) || hasHooks('afterDataCallPostMany')
     const ids = onConflict?.action === 'merge'
-      ? await mergeRows({ context, helpers, scope, scopes, runHooks, scopeName }, { rows, attributes, supplied, onConflict, chunkSize, needIds })
+      ? await mergeRows({ context, helpers, scope, scopes, runHooks, scopeName }, { rows, attributes, supplied, onConflict, chunkSize, needIds, patchRefusal })
       : await helpers.dataInsertMany({ scopeName, context, rows: attributes, chunkSize, needIds, onConflict })
     context.ids = ids?.map(id => id === undefined || id === null ? undefined : String(id))
     await runHooks('afterDataCallPostMany')
@@ -383,6 +396,7 @@ export default async function postManyMethod ({
         returning: context.returning,
         format: context.format,
         queryParams: params.queryParams,
+        asked,
         // A merge may match a row committed after this transaction's snapshot and leave it unchanged.
         locked: onConflict?.action === 'merge'
       })

@@ -35,13 +35,30 @@ import { queryConstraint } from '../lib/querying/query-constraint.js'
 export const writePrecondition = Symbol('writePrecondition')
 
 /**
- * Resolves write input, response options and the managed transaction.
- * @param {Pick<LifecycleArguments, 'params' | 'vars' | 'scopes' | 'scopeName' | 'api' | 'helpers' | 'runHooks'> & { context: LifecycleContext<Resource | Resource[] | null, unknown> }} options
+ * Clears the operation state a context can carry into a write: the previous
+ * call's on a reused context, or the enclosing write's on the copy a nested
+ * write (a relationship's child PATCH) receives. A PUT's `isCreate` left over
+ * would make a PATCH a create to the hooks that branch on it.
+ * @param {LifecycleContext<any, any>} context
  */
-export async function setupCommonRequest ({ params, context, vars, scopes, scopeName, api, helpers, runHooks }) {
+export function clearOperationState (context) {
   context.id = undefined
+  context.inputRecord = undefined
   context.originalInputAttributes = undefined
   context.minimalRecord = undefined
+  context.originalMinimalRecord = undefined
+  context.exists = undefined
+  context.isCreate = undefined
+  context.isUpdate = undefined
+}
+
+/**
+ * Resolves write input, response options and the managed transaction, and
+ * makes the method-level permission check before the input is read.
+ * @param {Pick<LifecycleArguments, 'params' | 'vars' | 'scope' | 'scopes' | 'scopeName' | 'api' | 'helpers' | 'runHooks'> & { context: LifecycleContext<Resource | Resource[] | null, unknown> }} options
+ */
+export async function setupCommonRequest ({ params, context, vars, scope, scopes, scopeName, api, helpers, runHooks }) {
+  clearOperationState(context)
   context.schemaInfo = /** @type {LifecycleResource} */ (scopes[scopeName]).vars.schemaInfo
   rejectRemovedOptions(params)
   context.format = resolveFormat(params.format, vars.format)
@@ -49,8 +66,8 @@ export async function setupCommonRequest ({ params, context, vars, scopes, scope
   context.returning = resolveReturning(params.returning, vars.returning)
   context.params = params
   const inputKey = selectWriteInput(params)
-  context.inputRecord = params[inputKey]
-  if (!context.inputRecord || typeof context.inputRecord !== 'object' || Array.isArray(context.inputRecord)) {
+  const input = params[inputKey]
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
     throw new RestApiValidationError(`${inputKey} must be a record object`, { fields: [inputKey] })
   }
 
@@ -64,6 +81,17 @@ export async function setupCommonRequest ({ params, context, vars, scopes, scope
   await beginWriteTransaction(context, params.transaction, helpers.newTransaction, runHooks)
   context.db = context.transaction || api.knex.instance
 
+  // The method-level decision precedes everything the input or the stored data
+  // could answer: normalization, processing hooks (uploads, position locks),
+  // validation and relationship-target reads. Only option checks that are the
+  // same for every resource come first.
+  await scope.checkPermissions({
+    method: /** @type {string} */ (context.method),
+    originalContext: /** @type {WriteContext} */ (/** @type {unknown} */ (context)),
+    stage: 'request'
+  })
+  context.inputRecord = input
+
   const schema = context.schemaInfo.schemaInstance
   const schemaStructure = context.schemaInfo.schemaInstance.structure
   const schemaRelationships = context.schemaInfo.schemaRelationships
@@ -71,7 +99,7 @@ export async function setupCommonRequest ({ params, context, vars, scopes, scope
   // Both input forms enter the same validation and hook pipeline.
   if (inputKey === 'data') {
     context.inputRecord = transformSimplifiedToJsonApi(
-      { inputRecord: context.inputRecord },
+      { inputRecord: input },
       { context: { scopeName, schemaStructure, schemaRelationships } }
     )
   }
@@ -294,6 +322,16 @@ export const validateResourceAttributesBeforeWrite = async ({
     context.originalInputAttributes = { ...(context.inputRecord.data.attributes || {}) }
   }
 
+  // The resource id is no attribute: as data.id it passes the resource's id
+  // normalizer and is seen by the hooks that run before this validation.
+  const inputAttributes = context.inputRecord.data.attributes || {}
+  if (Object.hasOwn(inputAttributes, 'id') && inputAttributes.id !== undefined) {
+    throw new RestApiValidationError('The resource id cannot be set in attributes', {
+      fields: ['data.attributes.id'],
+      violations: [{ field: 'data.attributes.id', rule: 'id_in_attributes', message: "The resource id is not an attribute. Use 'data.id' instead." }]
+    })
+  }
+
   const schemaStructure = context.schemaInfo.schemaStructure || {}
   const hasLogicalIdField = Object.hasOwn(schemaStructure, 'id')
   const resourceId = context.inputRecord?.data?.id
@@ -352,7 +390,12 @@ export const validateResourceAttributesBeforeWrite = async ({
   if (isPartialValidation) validationMethod = 'patch'
   else if (context.method === 'put') validationMethod = 'replace'
 
-  const { validatedObject, errors } = await schema[validationMethod](attributesForValidation)
+  // A placeholder a plugin put in an attribute (a file stored only in beforeDataCall) skips the
+  // field's rules while it is still there; the plugin applies them to the final value.
+  const skipFields = Object.entries(context.pendingAttributes || {})
+    .filter(([field, placeholder]) => attributesForValidation[field] === placeholder)
+    .map(([field]) => field)
+  const { validatedObject, errors } = await schema[validationMethod](attributesForValidation, { skipFields })
 
   if (Object.keys(errors).length > 0) {
     const violations = Object.entries(errors).map(([field, error]) => {
@@ -791,6 +834,44 @@ export function snapshotReadRecord (context, scopes, hasHooks, method) {
 const LIBRARY_FILTERING_HOOKS = new Set(['polymorphicFiltersHook', 'crossTableFiltersHook', 'basicFiltersHook', 'autofilter-scope', 'apply-row-policy'])
 
 /**
+ * Whether reading `target` outside a system context can hide one of its rows:
+ * it has autofilter owners or a row policy, a filtering hook of the app's own,
+ * or a `checkPermissions` hook, which a read of it runs.
+ * @param {LifecycleResource | undefined} target
+ * @param {{ hookNames: (event: string, scope: LifecycleResource) => string[], hasHooks: (event: string, scope: LifecycleResource) => boolean }} hooks
+ */
+export function targetReadsNarrow (target, { hookNames, hasHooks }) {
+  if (!target) return true
+  const targetVars = /** @type {LifecycleVars & { rowPolicy?: unknown, schemaInfo?: { ownershipFields?: string[] } }} */ (target.vars)
+  return Boolean(targetVars?.schemaInfo?.ownershipFields?.length || targetVars?.rowPolicy) ||
+    hookNames('knexQueryFiltering', target).some(name => !LIBRARY_FILTERING_HOOKS.has(name)) ||
+    hasHooks('checkPermissions', target)
+}
+
+/**
+ * For a write that replaces a many-to-many set: given the targets of a page of
+ * stored links the replacement would remove, the ones whose links stay because
+ * the caller cannot see them, as deleteRelationship and keepHiddenLinks keep
+ * such a link; a link to a visible target, or to one that no longer exists,
+ * goes. A page costs one visibility read, and an existence read when it holds a
+ * hidden target. Undefined when the caller sees every target (a system
+ * context, or reads of the target hide no row): nothing is read. `target` is
+ * the relationship's compiled target, which compile-schemas always sets.
+ * @param {{ context: any, scopes: Record<string, LifecycleResource>, target: string, hooks: Parameters<typeof targetReadsNarrow>[1] }} replacement
+ * @returns {((ids: string[]) => Promise<string[]>) | undefined}
+ */
+export function hiddenLinkTargets ({ context, scopes, target, hooks }) {
+  if (isSystemContext(context) || !targetReadsNarrow(scopes[target], hooks)) return undefined
+  return async ids => {
+    const identifiers = ids.map(id => ({ type: target, id: String(id) }))
+    const visible = new Set(await filterVisibleIdentifiers({ identifiers, scopes, knex: context.db, context }))
+    const hidden = identifiers.filter(identifier => !visible.has(identifier))
+    if (!hidden.length) return []
+    return (await filterVisibleIdentifiers({ identifiers: hidden, scopes, knex: context.db, context, scoped: false })).map((/** @type {Identifier} */ { id }) => id)
+  }
+}
+
+/**
  * Whether the declarations of a table resource say a foreign key references `target`'s id from `column`.
  * @param {LifecycleSchema & { foreignKeys?: any[] }} schemaInfo
  * @param {string} field
@@ -923,6 +1004,19 @@ export const keepHiddenLinks = async ({ context, scopes, schemaInfo, rows, locke
   }
 }
 
+/** @param {Record<string, LifecycleResource>} scopes @param {string} type */
+const registeredType = (scopes, type) => Boolean(Object.hasOwn(scopes, type) && scopes[type]?.vars?.schemaInfo)
+
+/**
+ * The registered resource types a relationship named `name` links to.
+ * @param {any} relationship @param {string} name @param {Record<string, LifecycleResource>} scopes
+ * @returns {string[]}
+ */
+export const relationshipTargetTypes = (relationship, name, scopes) =>
+  (relationship.belongsToPolymorphic?.types ||
+    [relationship.belongsTo || relationship.target || (relationship.type === 'manyToMany' ? name : undefined)])
+    .filter((/** @type {string | undefined} */ type) => type !== undefined && registeredType(scopes, type))
+
 /** @param {ResourceContext} context @param {Record<string, LifecycleResource>} scopes @param {string[]} [resourceTypes] */
 export const validateRequestedIncludes = (context, scopes, resourceTypes = [context.scopeName]) => {
   const paths = context.queryParams?.include || []
@@ -934,19 +1028,65 @@ export const validateRequestedIncludes = (context, scopes, resourceTypes = [cont
     for (const name of path.split('.')) {
       const targets = new Set()
       for (const resourceType of candidates) {
-        const schemaInfo = Object.hasOwn(scopes, resourceType) && scopes[resourceType]?.vars?.schemaInfo
-        if (!schemaInfo) continue
-        const relationship = findRelationshipDefinition(schemaInfo, name)
+        if (!registeredType(scopes, resourceType)) continue
+        const relationship = findRelationshipDefinition(/** @type {LifecycleResource} */ (scopes[resourceType]).vars.schemaInfo, name)
         if (!relationship) continue
-        const types = relationship.belongsToPolymorphic?.types ||
-          [relationship.belongsTo || relationship.target || (relationship.type === 'manyToMany' ? name : undefined)]
-        for (const type of types) {
-          if (type !== undefined && Object.hasOwn(scopes, type) && scopes[type]?.vars?.schemaInfo) targets.add(type)
-        }
+        for (const type of relationshipTargetTypes(relationship, name, scopes)) targets.add(type)
       }
       if (targets.size === 0) throw new RestApiIncludeError({ path, resourceType: context.scopeName })
       // A polymorphic path may apply to a subset of the declared target types.
       candidates = targets
     }
   }
+}
+
+/**
+ * The types a read's named-type permission asks already covered, passed in the
+ * params of the reads it makes for the same request (getRelated's target read,
+ * queryAll's pages), so each type is asked once per request.
+ */
+export const askedNamedTypes = Symbol('askedNamedTypes')
+
+/**
+ * Asks the query permission (stage 'request') of each other resource type the
+ * request's sparse fieldsets and include paths name, before their validation
+ * answers, so a caller who may not query a type learns none of its field or
+ * relationship names. An include path is walked a step at a time, and a type
+ * is asked before a name is looked up in it; the types a path ends at are read
+ * by the include, which asks them then. Each type is asked once and nothing is
+ * read. Unregistered types and unknown names are left to validation.
+ * @param {ResourceContext} context
+ * @param {Record<string, LifecycleResource>} scopes
+ * @param {{ resourceTypes?: string[], asked?: Iterable<string> }} [options] `resourceTypes`: where include paths start
+ * @returns {Promise<Set<string>>} The types asked, with the read's own and those already asked
+ */
+export const checkNamedTypePermissions = async (context, scopes, { resourceTypes = [context.scopeName], asked = [] } = {}) => {
+  const done = new Set([context.scopeName, ...asked])
+  const ask = async (/** @type {string} */ type) => {
+    if (done.has(type)) return
+    done.add(type)
+    const scope = /** @type {LifecycleResource} */ (scopes[type])
+    await scope.checkPermissions({
+      method: 'query',
+      originalContext: { ...context, method: 'query', scopeName: type, schemaInfo: scope.vars.schemaInfo, id: undefined, queryParams: {} },
+      stage: 'request'
+    })
+  }
+  for (const type of Object.keys(context.queryParams?.fields || {})) if (registeredType(scopes, type)) await ask(type)
+  const paths = context.queryParams?.include
+  for (const path of Array.isArray(paths) ? paths : []) {
+    if (typeof path !== 'string') continue
+    let candidates = new Set(resourceTypes)
+    for (const name of path.split('.')) {
+      const targets = new Set()
+      for (const type of candidates) {
+        if (!registeredType(scopes, type)) continue
+        await ask(type)
+        const relationship = findRelationshipDefinition(/** @type {LifecycleResource} */ (scopes[type]).vars.schemaInfo, name)
+        if (relationship) for (const target of relationshipTargetTypes(relationship, name, scopes)) targets.add(target)
+      }
+      candidates = targets
+    }
+  }
+  return done
 }

@@ -101,6 +101,6 @@ uncommitted; no consumer repositories were changed or package published.
 - `git diff --check` passed. The three disposable PostgreSQL, MySQL and Redis
   server processes and their data directories were removed by the test runner.
 
-Detailed logs are temporary development artifacts under `/tmp/jra-input-*`.
+Detailed logs are temporary development artifacts under `<tmp>/jra-input-*`.
 The final read-only documentation review found no stale public-input or
 input-format claims in maintained documentation, examples or scripts.

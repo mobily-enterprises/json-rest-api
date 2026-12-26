@@ -231,8 +231,8 @@ export const PositioningPlugin = {
         reason: 'it is positioned; create and move positioned rows with single writes'
       })
     }
-    addHook('beforeProcessingPostMany', 'refuse-positions-post-many', {}, refusePositions)
-    addHook('beforeProcessingPatchMany', 'refuse-positions-patch-many', {}, refusePositions)
+    addHook('beforeProcessingPostMany', 'refuse-positions-post-many', { guard: true }, refusePositions)
+    addHook('beforeProcessingPatchMany', 'refuse-positions-patch-many', { guard: true }, refusePositions)
     addHook('beforeDataQuery', 'apply-position-sort', {}, ({ context, scopeName }) => {
       if (enabled(scopeName) && !context.queryParams.sort?.length) context.queryParams.sort = [config.field]
     })

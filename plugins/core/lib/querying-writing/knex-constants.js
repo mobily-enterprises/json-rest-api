@@ -11,6 +11,8 @@ export const DEFAULT_MAX_INCLUDE_LIMIT = 1000
 export const DEFAULT_INCLUDE_DEPTH_LIMIT = 3
 export const RELATIONSHIP_WRITE_BATCH_SIZE = 100
 export const RELATIONSHIP_READ_BATCH_SIZE = 100
+// Stored links a set replacement reads per page to find the ones to hidden targets.
+export const LINK_VISIBILITY_BATCH_SIZE = 1000
 
 // Error subtypes
 export const ERROR_SUBTYPES = {

@@ -8,6 +8,7 @@ import path from 'node:path'
 import request from 'supertest'
 import { createBusboyDetector } from '../plugins/core/connectors/lib/busboy-detector.js'
 import { createFormidableDetector, formidableFileSystem } from '../plugins/core/connectors/lib/formidable-detector.js'
+import { multipartLimits } from '../plugins/core/connectors/lib/multipart-helpers.js'
 import { multipartBody, waitForPartialUpload } from './helpers/multipart.js'
 
 for (const parser of ['busboy', 'formidable']) {
@@ -132,6 +133,54 @@ for (const parser of ['busboy', 'formidable']) {
         options = { limits: { parts: 1 } }
         assert.equal((await send([file()])).status, 200)
         assert.equal((await send([file(), { name: 'title', data: 'extra' }])).status, 413)
+      }
+    })
+
+    it('refuses a text field one byte over the default per-field limit, with room left in the total', async () => {
+      const limit = multipartLimits.fieldSize
+      assert.equal((await send([{ name: 'title', data: 'x'.repeat(limit) }, { name: 'note', data: 'y'.repeat(limit) }])).status, 200, error?.stack)
+      assert.deepEqual([result.fields.title.length, result.fields.note.length], [limit, limit])
+      result = undefined
+      assert.equal((await send([{ name: 'note', data: 'y' }, { name: 'title', data: 'x'.repeat(limit + 1) }])).status, 413)
+      assert.equal(error.code, 'REST_API_PAYLOAD')
+      assert.equal(error.message, 'Multipart limit exceeded: title')
+      assert.equal(result, undefined)
+      assert.deepEqual(await readdir(directory), ['unrelated'])
+    })
+
+    // Busboy reads any number of fields and bytes when not told otherwise; the library's defaults stop them.
+    describe('with the default limits', () => {
+      const fields = count => Array.from({ length: count }, (_, index) => ({ name: `field${index}`, data: 'x' }))
+      const refused = async (parts, limit) => {
+        const response = await send(parts)
+        assert.equal(response.status, 413, error?.stack ?? `answered ${response.status}`)
+        assert.equal(error.code, 'REST_API_PAYLOAD')
+        if (parser === 'busboy') assert.equal(error.message, `Multipart limit exceeded: ${limit}`)
+        assert.equal(result, undefined)
+        assert.deepEqual(await readdir(directory), ['unrelated'])
+      }
+
+      it('accepts 100 text fields and refuses 101', async () => {
+        assert.equal((await send(fields(100))).status, 200, error?.stack)
+        assert.equal(Object.keys(result.fields).length, 100)
+        result = undefined
+        await refused(fields(101), 'fieldsLimit')
+      })
+
+      it('accepts a 10 MiB file and refuses one byte more', async () => {
+        assert.equal((await send([file('attachment', Buffer.alloc(10 * 1024 * 1024))])).status, 200, error?.stack)
+        assert.equal(result.files.attachment.size, 10 * 1024 * 1024)
+        result = undefined
+        await refused([file('attachment', Buffer.alloc(10 * 1024 * 1024 + 1))], 'attachment')
+      })
+
+      if (parser === 'busboy') {
+        it('accepts 110 parts and refuses 111, whatever the field and file limits allow', async () => {
+          options = { limits: { fields: 1000, files: 1000 } }
+          assert.equal((await send(fields(110))).status, 200, error?.stack)
+          result = undefined
+          await refused(fields(111), 'partsLimit')
+        })
       }
     })
 

@@ -23,6 +23,14 @@ export const applyPaginationToQuery = ({ query, page = {}, vars, pageSizeLimit, 
   const mode = page.number !== undefined ? 'offset' : parameter || page.size !== undefined ? 'cursor' : 'default'
   const before = parameter === 'before'
   const pageNumber = page.number ?? 1
+  // Knex reads an offset through parseInt, so 3e+300 would read page 2, and past
+  // 2^63 the database fails; past the safe integers the offset is not exact.
+  if (mode === 'offset' && !Number.isSafeInteger((pageNumber - 1) * pageSize)) {
+    throw new RestApiValidationError('Page number is too large', {
+      fields: ['page.number'],
+      violations: [{ field: 'page.number', rule: 'max_value', message: `Page ${pageNumber} of ${pageSize} rows starts past the largest offset, ${Number.MAX_SAFE_INTEGER}` }]
+    })
+  }
 
   if (parameter) {
     let values

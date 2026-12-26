@@ -41,30 +41,30 @@ their error wording, extra properties and any broader sink/retention policy.
 Targeted Node 24.6.0 evidence for the final owner additions:
 
 - Socket.IO contract file: **152/152 ordinary and 152/152 canonical**, real
-  WebSocket and polling. `/tmp/jra-a9-socket-knex.log` and
-  `/tmp/jra-a9-socket-anyapi.log`. Throwing connection-info writers reproduced
-  failed handler installation before correction (`/tmp/jra-a9-socket-info-before.log`).
+  WebSocket and polling. `<tmp>/jra-a9-socket-knex.log` and
+  `<tmp>/jra-a9-socket-anyapi.log`. Throwing connection-info writers reproduced
+  failed handler installation before correction (`<tmp>/jra-a9-socket-info-before.log`).
 - Actual Redis 7.0.15 lifecycle file: **18/18 per storage mode**, no unhandled
-  rejections (`/tmp/jra-a9-redis-setup-after.log`). Both final setup failure cases
-  failed before correction (`/tmp/jra-a9-redis-setup-before.log`).
+  rejections (`<tmp>/jra-a9-redis-setup-after.log`). Both final setup failure cases
+  failed before correction (`<tmp>/jra-a9-redis-setup-before.log`).
 - Cross-table/include error-boundary files and ordinary positioning contracts:
-  **102/102** (`/tmp/jra-a9-config-diagnostics.log`). The relationship tests
+  **102/102** (`<tmp>/jra-a9-config-diagnostics.log`). The relationship tests
   include guarded writers and original cause preservation.
 - Ordinary filter/query warning file: **6/6**
-  (`/tmp/jra-a9-query-diagnostics-knex-completed.log`). This checks a real
+  (`<tmp>/jra-a9-query-diagnostics-knex-completed.log`). This checks a real
   duplicate hasOne result and skipped internal sorting with normal, throwing and
   rejecting writers alongside the previous payload tests. Canonical filter plus
   positioning checks passed **12/12**
-  (`/tmp/jra-a9-query-diagnostics-anyapi-verified.log`); ordinary-only warning
+  (`<tmp>/jra-a9-query-diagnostics-anyapi-verified.log`); ordinary-only warning
   branches are selected only in the ordinary mode.
 - Scoped ESLint passed for all changed diagnostic runtime/regression files
-  (`/tmp/jra-a9-diagnostic-lint-completed.log`). `git diff --check` is clean.
+  (`<tmp>/jra-a9-diagnostic-lint-completed.log`). `git diff --check` is clean.
 - HTTP's before-correction probes found the raw body/header leak and, separately,
   parser snippets in messages/stacks/summaries. Root's passing final evidence is
-  `/tmp/jra-http-diagnostics-after-20260912.log`,
-  `/tmp/jra-http-diagnostics-anyapi-20260912.log`,
-  `/tmp/jra-http-diagnostics-express4-knex-20260912.log`, and
-  `/tmp/jra-http-diagnostics-express4-anyapi-20260912.log`.
+  `<tmp>/jra-http-diagnostics-after-20260912.log`,
+  `<tmp>/jra-http-diagnostics-anyapi-20260912.log`,
+  `<tmp>/jra-http-diagnostics-express4-knex-20260912.log`, and
+  `<tmp>/jra-http-diagnostics-express4-anyapi-20260912.log`.
 
 The formatter's measured local cost and limitations are recorded separately in
 `query-measurements.md`. No new logger enablement mechanism or per-hook context
@@ -179,8 +179,8 @@ At debug level, both pretty and JSON modes emitted the parameter sentinel before
 the handler was entered. A 100,000-character parameter survived as well: the
 captured pre-handler call serialized to 100,163 characters in pretty mode and
 100,241 in JSON mode. These lengths measure the captured-call JSON representation,
-not exact terminal bytes. The probe is `/tmp/library-upstream-diagnostic-probe.mjs`
-with results in `/tmp/library-upstream-diagnostic-probe.log`.
+not exact terminal bytes. The probe is `<tmp>/library-upstream-diagnostic-probe.mjs`
+with results in `<tmp>/library-upstream-diagnostic-probe.log`.
 
 The dependency's `_sanitizeForLogging` handles depth, cycles and function-heavy
 objects, but preserves primitive string values and traverses full arrays/object
@@ -197,7 +197,7 @@ and 52 interpolate their first argument. Counts overlap. The query selects
 logger/console-like receiver spellings and known logging method names; it is a
 review aid, not proof that aliased, computed or dynamically supplied calls are
 covered. Source arguments and locations are recorded in the temporary
-`/tmp/library-log-call-inventory.json`; the generating script and readable list
+`<tmp>/library-log-call-inventory.json`; the generating script and readable list
 use the same prefix with `.mjs` and `.log`.
 
 Review identified additional payload owners beyond the first inventory:
@@ -228,7 +228,7 @@ acceptance; the selected output policy still needs sink-level execution tests.
 
 ## Applied include-log follow-up
 
-The seven-site log-only draft in `/tmp/library-include-log-payload.patch` has
+The seven-site log-only draft in `<tmp>/library-include-log-payload.patch` has
 been applied to `knex-relationship-includes.js` after the 11,584-pass full gate
 finished. It replaces ID arrays with counts and removes whole relationship/include
 definitions and selection arrays from those events. A parser audit of the
@@ -593,25 +593,25 @@ these non-resource operations deliberately report null scope and outcome `none`.
 All commands used Node **24.6.0**, with its bin directory prepended to `PATH`:
 
 - Before correction, the three SQLite pool-release cases produced **2 failures
-  and 1 pass** in `/tmp/jra-a705-sqlite-before.log`; both failures lost the primary
+  and 1 pass** in `<tmp>/jra-a705-sqlite-before.log`; both failures lost the primary
   error to pool release. After correction,
   `node --test tests/db-field-alterations.test.js` passed **23/23** with no
-  failures, cancellations or skips (`/tmp/jra-a705-sqlite-after.log`).
+  failures, cancellations or skips (`<tmp>/jra-a705-sqlite-after.log`).
 - The first six Redis secondary-failure cases produced **6 failures** alongside
   eight passing existing lifecycle cases in
-  `/tmp/jra-a705-redis-before-final.log`. A later throwing/rejecting info-writer
+  `<tmp>/jra-a705-redis-before-final.log`. A later throwing/rejecting info-writer
   check also reproduced the unguarded final startup log before that correction
-  (`/tmp/jra-a705-redis-verified.log`).
+  (`<tmp>/jra-a705-redis-verified.log`).
 - The final command
   `node scripts/test-databases.js redis tests/integration/socketio-lifecycle.test.js`
   passed **16/16 in each storage mode**, with no failures, cancellations, skips or
-  unhandled rejections (`/tmp/jra-a705-redis-final.log`; 3.376s regular and 9.302s
+  unhandled rejections (`<tmp>/jra-a705-redis-final.log`; 3.376s regular and 9.302s
   canonical). It ran actual **Redis 7.0.15**, using
-  `JSON_REST_API_REDIS_BIN=/tmp/jra-redis-binaries-UPZeIA/root/usr/bin/redis-server`
-  and `LD_LIBRARY_PATH=/tmp/jra-redis-binaries-UPZeIA/root/usr/lib/x86_64-linux-gnu`.
+  `JSON_REST_API_REDIS_BIN=<tmp>/jra-redis-binaries-UPZeIA/root/usr/bin/redis-server`
+  and `LD_LIBRARY_PATH=<tmp>/jra-redis-binaries-UPZeIA/root/usr/lib/x86_64-linux-gnu`.
   The runner owns and removes its server and disposable database directory.
 - Scoped ESLint passed for both changed runtime files and both regression files
-  (`/tmp/jra-a705-lint-final.log`).
+  (`<tmp>/jra-a705-lint-final.log`).
 
 The tests also verify ordinary/reconnecting shutdown, startup failure recovery,
 both Redis roles, original frozen error identity, later cleanup attempts and

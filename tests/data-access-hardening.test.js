@@ -14,7 +14,8 @@ import { PositioningPlugin } from '../plugins/core/rest-api-positioning-plugin.j
 import { readOnlyQueryBuilder } from '../plugins/core/lib/querying/read-only-query.js'
 import { storageMode } from './helpers/storage-mode.js'
 import { databaseClient } from './helpers/test-database.js'
-import { causesOf, cleanTables } from './helpers/test-utils.js'
+import { causesOf, cleanTables, refusedAt } from './helpers/test-utils.js'
+import { applyScopeFiltersToIncludeQuery } from '../plugins/core/lib/querying/include-query-helpers.js'
 import { DATA_ACCESS_TABLES, HARDENING_TABLES, addHardeningResources, createDataAccessFixture, seedLedger, workspaceA, workspaceB } from './fixtures/data-access-api.js'
 
 // Regression tests for the security review of many-row writes, scoped reads and locks.
@@ -31,6 +32,17 @@ it('readOnlyQueryBuilder refuses anything that is not a Knex query builder', () 
   for (const value of [{}, null, { where () {} }, 'select 1']) {
     assert.throws(() => readOnlyQueryBuilder(value), { name: 'TypeError', message: 'readOnlyQueryBuilder needs a Knex query builder' }, String(value))
   }
+})
+
+it('refuses to scope an include read for a resource it cannot filter', async () => {
+  // Builds and never runs a query, so it needs no connection.
+  const knex = knexLib({ client: 'better-sqlite3', useNullAsDefault: true })
+  try {
+    for (const scopes of [{}, { notes: { vars: { schemaInfo: { tableName: 'notes' } } } }]) {
+      await assert.rejects(applyScopeFiltersToIncludeQuery({ query: knex('notes'), scopes, scopeName: 'notes', requestContext: {}, db: knex }),
+        error => error instanceof RestApiResourceError && error.subtype === 'related_type_not_found' && error.message === "Related resource 'notes' not found")
+    }
+  } finally { await knex.destroy() }
 })
 
 describe(`Data-access hardening (${storageMode.mode})`, () => {
@@ -54,15 +66,28 @@ describe(`Data-access hardening (${storageMode.mode})`, () => {
         checkDataPermissions: hook('hardening-deny', ({ context }) => {
           if (context.denyIds?.includes(String(context.id))) throw new RestApiResourceError('Denied', { subtype: 'forbidden' })
         }),
-        checkPermissions: hook('hardening-permissions', async ({ context }) => {
+        checkPermissions: hook('hardening-permissions', async ({ context, scopeName }) => {
           const original = context.originalContext || {}
+          original.permissionCalls?.push([scopeName, context.method, context.stage, ...['scopedQuery', 'distinctValues', 'lock'].filter(flag => original[flag] === true)])
+          if (context.method === 'post' && original.denyPost) throw new RestApiResourceError('No posts', { subtype: 'forbidden' })
           if (context.method === 'patch' && original.denyPatch) throw new RestApiResourceError('No patches', { subtype: 'forbidden' })
+          if (context.method === 'delete' && original.denyDelete) throw new RestApiResourceError('No deletes', { subtype: 'forbidden' })
+          if (context.method === 'query' && original.denyQuery) throw new RestApiResourceError('No queries', { subtype: 'forbidden' })
+          if (context.method === 'query' && original.denyQueryOf === scopeName) throw new RestApiResourceError(`No queries of ${scopeName}`, { subtype: 'forbidden' })
           // Another writer moves rows to workspace B between the visibility read and the write.
-          if (original.moveToB) await original.transaction('da_entries').whereIn('id', original.moveToB).update({ workspace_id: 'ws-b' })
+          if (original.moveToB && context.stage === 'record') await original.transaction('da_entries').whereIn('id', original.moveToB).update({ workspace_id: 'ws-b' })
         })
       }
     })
     if (storageMode.isAnyApi()) return
+    // Ahead of the many-row refusals of positions and file fields, a handler that returns false when asked to.
+    const stopsByFalse = (functionName, beforeFunction) => ({ functionName, beforeFunction, handler: ({ context }) => { if (context.stopByFalse) return false } })
+    await fixture.api.customize({
+      hooks: {
+        beforeProcessingPostMany: stopsByFalse('stops-before-post-many-refusals', 'refuse-positions-post-many'),
+        beforeProcessingPatchMany: stopsByFalse('stops-before-patch-many-refusals', 'refuse-positions-patch-many')
+      }
+    })
     await addHardeningResources(fixture.api)
   })
   after(async () => { await fixture?.close() })
@@ -72,6 +97,26 @@ describe(`Data-access hardening (${storageMode.mode})`, () => {
     await seedLedger(fixture)
   }
   const count = async query => Number((await query.count({ total: '*' }).first()).total)
+  // A refusal of the whole resource comes before the read sends anything.
+  const refusedBeforeAnyStatement = async read => {
+    const { statements, sql } = await fixture.measure(() => assert.rejects(read(), forbidden))
+    assert.equal(statements, 0, sql.join(' | '))
+  }
+  // What a refused caller learns from each probing read, and how many statements it sent.
+  const refusedProbes = async (probes, refusal) => {
+    const answers = {}
+    for (const [name, read] of Object.entries(probes)) {
+      let answer
+      const { statements } = await fixture.measure(async () => {
+        try { await read(); answer = 'answered' } catch (error) {
+          answer = `${cause(error).name}: ${cause(error).message}${cause(error).details?.fields ? ` ${cause(error).details.fields}` : ''}`
+        }
+      })
+      answers[name] = { answer, statements }
+    }
+    const refused = { answer: `RestApiResourceError: ${refusal}`, statements: 0 }
+    assert.deepEqual(answers, Object.fromEntries(Object.keys(probes).map(name => [name, refused])))
+  }
 
   describe('scopedQuery', () => {
     it('cannot be widened by OR conditions a caller adds', async () => {
@@ -204,6 +249,133 @@ describe(`Data-access hardening (${storageMode.mode})`, () => {
     })
   })
 
+  it('refuses scopedQuery to a caller who may not query the resource', async () => {
+    await resetAll()
+    const entries = fixture.api.resources.da_entries
+    await refusedBeforeAnyStatement(() => entries.scopedQuery({ alias: 'e' }, { ...workspaceA(), denyQuery: true }))
+    assert.equal(await count((await entries.scopedQuery({ alias: 'e' }, workspaceA())).query), 3)
+  })
+
+  it('refuses a many-row write to a caller who may not make it before it validates, reads or locks anything', async () => {
+    await resetAll()
+    const entries = fixture.api.resources.da_entries
+    const stored = await fixture.rows('da_entries')
+    const denied = { ...workspaceA(), denyPost: true, denyPatch: true, denyDelete: true }
+    const writes = {
+      'postMany with a field error': () => entries.postMany({ data: [{ code: 'x', amount: 'many', access_group: 'g1' }] }, denied),
+      'postMany with no rows': () => entries.postMany({ data: [] }, denied),
+      'postMany with an invalid chunkSize': () => entries.postMany({ data: [{ code: 'x', amount: 1, access_group: 'g1' }], chunkSize: 0 }, denied),
+      'postMany probing conflict keys': () => entries.postMany({ data: [{ code: 'x', amount: 1, access_group: 'g1' }], onConflict: { keys: ['workspace_id', 'code'], action: 'ignore' } }, denied),
+      'patchMany naming hidden and missing ids': () => entries.patchMany({ data: [{ id: '4', status: 'held' }, { id: '99', status: 'held' }] }, denied),
+      'patchMany with a field error': () => entries.patchMany({ data: [{ id: '1', amount: 'many' }] }, denied),
+      'patchWhereIds naming a missing id': () => entries.patchWhereIds({ ids: ['99'], data: { status: 'held' } }, denied),
+      'patchWhere with an unknown filter': () => entries.patchWhere({ filters: { unknown: 1 }, data: { status: 'held' } }, denied),
+      'deleteMany naming hidden and missing ids': () => entries.deleteMany({ ids: ['7', '99'] }, denied),
+      'deleteMany with no ids': () => entries.deleteMany({ ids: [] }, denied),
+      'deleteWhere without filters': () => entries.deleteWhere({}, denied)
+    }
+    for (const [label, write] of Object.entries(writes)) {
+      const { statements, sql } = await fixture.measure(() => assert.rejects(write(), forbidden, label))
+      assert.equal(statements, 0, `${label}: ${sql.join(' | ')}`)
+    }
+    assert.deepEqual(await fixture.rows('da_entries'), stored)
+  })
+
+  // The owner refusal, with no field or filter it could describe.
+  const ownerRefusal = error => cause(error)?.code === 'REST_API_AUTOFILTER_CONTEXT' &&
+    cause(error).message === "Missing autofilter value for resolver 'workspace' on resource 'da_entries'" && cause(error).details?.violations === undefined
+
+  it('refuses a many-row write to a caller without its owner before it validates, reads or locks anything', async () => {
+    await resetAll()
+    const entries = fixture.api.resources.da_entries
+    const stored = await fixture.rows('da_entries')
+    const ownerless = { visibility: { groups: ['g1'] } }
+    const writes = {
+      'postMany with a field error': () => entries.postMany({ data: [{ code: 'x', amount: 'many', bogus: 1 }] }, ownerless),
+      'postMany with conflict keys without the owner': () => entries.postMany({ data: [{ code: 'x', amount: 1, access_group: 'g1' }], onConflict: { keys: ['code'], action: 'ignore' } }, ownerless),
+      'postMany with no rows': () => entries.postMany({ data: [] }, ownerless),
+      'patchMany with a field error': () => entries.patchMany({ data: [{ id: '1', amount: 'many', bogus: 1 }] }, ownerless),
+      'patchMany changing the owner': () => entries.patchMany({ data: [{ id: '1', workspace_id: 'ws-b' }] }, ownerless),
+      'patchWhereIds with a field error': () => entries.patchWhereIds({ ids: ['1'], data: { amount: 'many' } }, ownerless),
+      'patchWhere with an unknown filter': () => entries.patchWhere({ filters: { unknown: 1 }, data: { status: 'held' } }, ownerless),
+      'deleteMany with no ids': () => entries.deleteMany({ ids: [] }, ownerless),
+      'deleteWhere with an unknown filter': () => entries.deleteWhere({ filters: { unknown: 1 } }, ownerless),
+      'deleteWhere without filters': () => entries.deleteWhere({}, ownerless)
+    }
+    for (const [label, write] of Object.entries(writes)) {
+      const { statements, sql } = await fixture.measure(() => assert.rejects(write(), ownerRefusal, label))
+      assert.equal(statements, 0, `${label}: ${sql.join(' | ')}`)
+    }
+    assert.deepEqual(await fixture.rows('da_entries'), stored)
+  })
+
+  it('refuses scopedQuery to a caller who may not query before it validates the request', async () => {
+    await resetAll()
+    const entries = fixture.api.resources.da_entries
+    const denied = { ...workspaceA(), denyQuery: true }
+    await refusedProbes({
+      'unknown option': () => entries.scopedQuery({ nope: 1 }, denied),
+      'bad purpose': () => entries.scopedQuery({ purpose: 'nope' }, denied),
+      'bad alias': () => entries.scopedQuery({ alias: '1 or 1' }, denied),
+      'unknown column': () => entries.scopedQuery({ columns: ['nope'] }, denied),
+      'unknown filter': () => entries.scopedQuery({ filters: { nope: 1 } }, denied),
+      'bad filter value': () => entries.scopedQuery({ filters: { amount: { nope: 1 } } }, denied)
+    }, 'No queries')
+  })
+
+  it('asks a scoped read\'s permission as a query of its resource, first at the request stage, with its flag', async () => {
+    await resetAll()
+    const { da_entries: entries, da_events: events, da_jobs: jobs } = fixture.api.resources
+    // The read's own resource; the linked targets a read checks ask their own.
+    const asked = async (scopeName, read) => {
+      const permissionCalls = []
+      await read({ ...workspaceA(), permissionCalls })
+      return permissionCalls.filter(([name]) => name === scopeName).map(([, ...call]) => call)
+    }
+    const both = (...flags) => [['query', 'request', ...flags], ['query', 'record', ...flags]]
+    assert.deepEqual(await asked('da_entries', context => entries.scopedQuery({ alias: 'e' }, context)), both('scopedQuery'))
+    assert.deepEqual(await asked('da_events', context => events.distinctValues({ field: 'actor' }, context)), both('distinctValues'))
+    // queryAll's own check, then each page's query.
+    assert.deepEqual(await asked('da_entries', context => entries.queryAll({}, context)), [['query', 'request'], ...both()])
+    if (storageMode.isAnyApi()) return
+    await fixture.seed('da_jobs', [{ id: '1', state: 'queued', priority: 1, workspace_id: 'ws-a' }])
+    await fixture.api.transaction(async transaction => {
+      assert.deepEqual(await asked('da_entries', context => entries.lockByIds({ ids: ['1'], transaction }, context)), both('lock'))
+      assert.deepEqual(await asked('da_entries', context => entries.lockWhere({ filters: { status: 'open' }, transaction }, context)), both('lock'))
+      assert.deepEqual(await asked('da_jobs', context => jobs.claim({ filters: { state: 'queued' }, transaction }, context)), both('lock'))
+    })
+  })
+
+  it('refuses queryAll and lock reads naming the fields of a type the caller may not query before validating them', { skip: tableOnly }, async () => {
+    await resetAll()
+    const entries = fixture.api.resources.da_entries
+    const noEvents = { ...workspaceA(), denyQueryOf: 'da_events' }
+    const noAccounts = { ...workspaceA(), denyQueryOf: 'da_accounts' }
+    await refusedProbes({ 'queryAll naming a blob of da_events': () => entries.queryAll({ queryParams: { fields: { da_events: 'payload' } } }, noEvents) }, 'No queries of da_events')
+    await fixture.api.transaction(async transaction => {
+      await refusedProbes({
+        'lockByIds naming a field of da_accounts': () => entries.lockByIds({ ids: ['1'], queryParams: { fields: { da_accounts: 'nope' } }, transaction }, noAccounts),
+        'lockWhere naming a field of da_accounts': () => entries.lockWhere({ filters: { status: 'open' }, queryParams: { fields: { da_accounts: 'nope' } }, transaction }, noAccounts)
+      }, 'No queries of da_accounts')
+    })
+    // A caller who may query both keeps the validation answer.
+    await assert.rejects(entries.queryAll({ queryParams: { fields: { da_events: 'payload' } } }, workspaceA()), refusedAt('fields.da_events', { rule: 'blob_read' }))
+  })
+
+  it('refuses queryAll to a caller who may not query before it validates the request', async () => {
+    await resetAll()
+    const { da_entries: entries, da_events: events } = fixture.api.resources
+    const denied = { ...workspaceA(), denyQuery: true }
+    await refusedProbes({
+      'unknown option': () => entries.queryAll({ nope: 1 }, denied),
+      'bad page size': () => entries.queryAll({ pageSize: 0 }, denied),
+      'bad row limit': () => entries.queryAll({ rowLimit: 0 }, denied),
+      'a page': () => entries.queryAll({ queryParams: { page: { size: 5 } } }, denied),
+      // Only table storage declares the blob, which queryAll refuses to read.
+      ...(storageMode.isAnyApi() ? {} : { 'a blob field': () => events.queryAll({ queryParams: { fields: { da_events: 'payload' } } }, denied) })
+    }, 'No queries')
+  })
+
   describe('upserts', { skip: tableOnly }, () => {
     it('refuses repeated keys whatever the action, and a merge row with an id; an ignore row with another workspace\'s id never reaches its row', async () => {
       await resetAll()
@@ -249,7 +421,9 @@ describe(`Data-access hardening (${storageMode.mode})`, () => {
       await resetAll()
       await fixture.seed('da_labels', [{ id: '1', name: 'kept', color: 'red', workspace_id: 'ws-a' }])
       const merge = { keys: ['workspace_id', 'name'], action: 'merge', merge: ['color'] }
-      await assert.rejects(labels.postMany({ data: [{ name: 'kept', color: 'x' }, { name: 'new', color: 'x' }], onConflict: merge }, { ...workspaceA(), denyPatch: true }), forbidden)
+      // The refused merge finds the matched row by a read that locks nothing.
+      const refused = await fixture.measure(() => assert.rejects(labels.postMany({ data: [{ name: 'kept', color: 'x' }, { name: 'new', color: 'x' }], onConflict: merge }, { ...workspaceA(), denyPatch: true }), forbidden))
+      assert.deepEqual(refused.sql.filter(statement => /\bfor (update|share|no key update)\b|\block in share mode\b|where 0 = 1/i.test(statement)), [], refused.sql.join(' | '))
       assert.deepEqual((await fixture.rows('da_labels')).map(row => [row.name, row.color]), [['kept', 'red']])
       // Rows that only insert need no patch permission.
       await labels.postMany({ data: [{ name: 'new', color: 'x' }], onConflict: merge }, { ...workspaceA(), denyPatch: true })
@@ -360,7 +534,7 @@ describe(`Data-access hardening (${storageMode.mode})`, () => {
       assert.deepEqual(await pivots(), ['1-1', '2-7'])
     })
 
-    it('keeps shared rows out of writes when an optional owner does not resolve', async () => {
+    it('refuses every write when an optional owner does not resolve, and leaves every row', async () => {
       await resetAll()
       await fixture.seed('da_notes', [
         { id: '1', body: 'shared', workspace_id: null },
@@ -368,15 +542,45 @@ describe(`Data-access hardening (${storageMode.mode})`, () => {
         { id: '3', body: 'b', workspace_id: 'ws-b' }
       ])
       const notes = fixture.api.resources.da_notes
+      const missingOwner = error => cause(error)?.code === 'REST_API_AUTOFILTER_CONTEXT' &&
+        cause(error).message === "Missing autofilter value for resolver 'workspace' on resource 'da_notes'"
+      // Reads are not narrowed by the optional owner.
       assert.equal(await count((await notes.scopedQuery({}, anonymous())).query), 3)
-      assert.equal(await count((await notes.scopedQuery({ purpose: 'bulk-write' }, anonymous())).query), 2)
-      await assert.rejects(notes.patchMany({ data: [{ id: '1', body: 'x' }] }, anonymous()), isA(RestApiRecordsNotFoundError))
-      await assert.rejects(notes.deleteMany({ ids: ['1'] }, anonymous()), isA(RestApiRecordsNotFoundError))
-      await assert.rejects(notes.post({ data: { body: 'new shared' } }, anonymous()), forbidden)
-      await assert.rejects(notes.postMany({ data: [{ body: 'new shared' }] }, anonymous()), forbidden)
-      await notes.post({ data: { body: 'owned', workspace_id: 'ws-a' } }, anonymous())
+      assert.equal((await notes.query({}, anonymous())).data.length, 3)
+      const writes = {
+        post: () => notes.post({ data: { body: 'x', workspace_id: 'ws-b' } }, anonymous()),
+        postShared: () => notes.post({ data: { body: 'new shared' } }, anonymous()),
+        put: () => notes.put({ id: '3', data: { body: 'x', workspace_id: 'ws-b' } }, anonymous()),
+        putCreate: () => notes.put({ id: '9', data: { body: 'x', workspace_id: 'ws-b' } }, anonymous()),
+        patch: () => notes.patch({ id: '3', data: { body: 'x' } }, anonymous()),
+        delete: () => notes.delete({ id: '3' }, anonymous()),
+        postMany: () => notes.postMany({ data: [{ body: 'x', workspace_id: 'ws-b' }] }, anonymous()),
+        postManyShared: () => notes.postMany({ data: [{ body: 'new shared' }] }, anonymous()),
+        patchMany: () => notes.patchMany({ data: [{ id: '3', body: 'x' }] }, anonymous()),
+        patchManyShared: () => notes.patchMany({ data: [{ id: '1', body: 'x' }] }, anonymous()),
+        patchWhere: () => notes.patchWhere({ all: true, data: { body: 'x' } }, anonymous()),
+        deleteMany: () => notes.deleteMany({ ids: ['2', '3'] }, anonymous()),
+        deleteManyShared: () => notes.deleteMany({ ids: ['1'] }, anonymous()),
+        deleteWhere: () => notes.deleteWhere({ all: true }, anonymous()),
+        // Malformed many-row writes get the owner refusal, not their field or filter errors.
+        postManyMalformed: () => notes.postMany({ data: [{ body: 5, bogus: 1 }] }, anonymous()),
+        patchManyMalformed: () => notes.patchMany({ data: [{ id: '3', bogus: 1 }] }, anonymous()),
+        patchWhereIdsMalformed: () => notes.patchWhereIds({ ids: [], data: { body: 'x' } }, anonymous()),
+        patchWhereUnknownFilter: () => notes.patchWhere({ filters: { nope: 1 }, data: { body: 'x' } }, anonymous()),
+        deleteManyNoIds: () => notes.deleteMany({ ids: [] }, anonymous()),
+        deleteWhereUnknownFilter: () => notes.deleteWhere({ filters: { nope: 1 } }, anonymous()),
+        patchRelationship: () => notes.patchRelationship({ id: '3', relationshipName: 'entry', relationshipData: null }, anonymous()),
+        bulkWriteScope: () => notes.scopedQuery({ purpose: 'bulk-write' }, anonymous()),
+        lockScope: () => notes.scopedQuery({ purpose: 'lock' }, anonymous())
+      }
+      for (const [name, write] of Object.entries(writes)) await assert.rejects(write(), missingOwner, name)
+      await fixture.api.transaction(async transaction => {
+        await assert.rejects(notes.lockByIds({ ids: ['2', '3'], transaction }, anonymous()), missingOwner, 'lockByIds')
+        await assert.rejects(notes.lockWhere({ filters: {}, transaction }, anonymous()), missingOwner, 'lockWhere')
+        await assert.rejects(notes.claim({ filters: {}, transaction }, anonymous()), missingOwner, 'claim')
+      })
       const stored = await fixture.rows('da_notes')
-      assert.deepEqual(stored.map(row => [row.body, row.workspace_id]), [['shared', null], ['a', 'ws-a'], ['b', 'ws-b'], ['owned', 'ws-a']])
+      assert.deepEqual(stored.map(row => [row.body, row.workspace_id]), [['shared', null], ['a', 'ws-a'], ['b', 'ws-b']])
     })
   })
 
@@ -426,6 +630,44 @@ describe(`Data-access hardening (${storageMode.mode})`, () => {
       })
     })
 
+    it('refuses lockByIds, lockWhere and claim to a caller who may not query the resource', async () => {
+      await resetAll()
+      await fixture.seed('da_jobs', [{ id: '1', state: 'queued', priority: 1, workspace_id: 'ws-a', account_id: 1 }])
+      const entries = fixture.api.resources.da_entries
+      const jobs = fixture.api.resources.da_jobs
+      await fixture.api.transaction(async transaction => {
+        const reads = {
+          lockByIds: context => entries.lockByIds({ ids: ['1'], transaction }, context),
+          lockWhere: context => entries.lockWhere({ filters: { status: 'open' }, transaction }, context),
+          claim: context => jobs.claim({ filters: { state: 'queued' }, transaction }, context)
+        }
+        for (const read of Object.values(reads)) await refusedBeforeAnyStatement(() => read({ ...workspaceA(), denyQuery: true }))
+        for (const [name, read] of Object.entries(reads)) assert.ok((await read(workspaceA())).data.length > 0, name)
+      })
+    })
+
+    it('refuse lockByIds, lockWhere and claim to a caller who may not query before they validate the request', async () => {
+      await resetAll()
+      const entries = fixture.api.resources.da_entries
+      const jobs = fixture.api.resources.da_jobs
+      const denied = { ...workspaceA(), denyQuery: true }
+      await fixture.api.transaction(async transaction => {
+        await refusedProbes({
+          'lockByIds unknown sparse field': () => entries.lockByIds({ ids: ['1'], queryParams: { fields: { da_entries: 'nope' } }, transaction }, denied),
+          'lockByIds other query parameter': () => entries.lockByIds({ ids: ['1'], queryParams: { include: ['account'] }, transaction }, denied),
+          'lockByIds no ids': () => entries.lockByIds({ ids: [], transaction }, denied),
+          'lockByIds hidden id': () => entries.lockByIds({ ids: ['7'], missing: 'throw', transaction }, denied),
+          'lockByIds bad lock mode': () => entries.lockByIds({ ids: ['1'], lockMode: 'nope', transaction }, denied),
+          'lockWhere unknown filter': () => entries.lockWhere({ filters: { nope: 1 }, transaction }, denied),
+          'lockWhere bad limit': () => entries.lockWhere({ filters: { status: 'open' }, limit: 0, transaction }, denied),
+          'lockWhere unknown sort': () => entries.lockWhere({ filters: { status: 'open' }, sort: ['nope'], transaction }, denied),
+          'claim unknown filter': () => jobs.claim({ filters: { nope: 1 }, transaction }, denied),
+          'claim bad limit': () => jobs.claim({ filters: { state: 'queued' }, limit: 5000, transaction }, denied),
+          'claim unknown sort': () => jobs.claim({ filters: { state: 'queued' }, sort: ['nope'], transaction }, denied)
+        }, 'No queries')
+      })
+    })
+
     it('locks a MySQL claim window by primary key on the bare table', { skip: databaseClient !== 'mysql2' && 'MySQL and MariaDB only' }, async () => {
       await resetAll()
       await fixture.seed('da_jobs', [
@@ -454,6 +696,32 @@ describe(`Data-access hardening (${storageMode.mode})`, () => {
       assert.equal((await fixture.knex('da_assets').where({ id: 1 }).first()).owner_id, 'ws-a')
     })
 
+    it('refuses ownership changes through a polymorphic relationship in single writes', async () => {
+      await resetAll()
+      await fixture.seed('da_assets', [{ id: '1', name: 'logo', owner_type: null, owner_id: 'ws-a' }])
+      const assets = fixture.api.resources.da_assets
+      // Account 1 is visible to workspace A; its id is not workspace A's owner value.
+      const document = id => ({ data: { type: 'da_assets', ...(id ? { id } : {}), attributes: { name: 'moved' }, relationships: { owner: { data: { type: 'da_accounts', id: '1' } } } } })
+      const refused = refusedAt('data.relationships.owner.data.id', { rule: 'autofilter_consistency', message: /^Scoped field 'owner_id' must match the resolved autofilter value$/ })
+      await assert.rejects(assets.patch({ id: '1', document: document('1'), format: 'jsonapi', returning: 'none' }, workspaceA()), refused)
+      await assert.rejects(assets.put({ id: '1', document: document('1'), format: 'jsonapi', returning: 'none' }, workspaceA()), refused)
+      await assert.rejects(assets.post({ document: document(), format: 'jsonapi', returning: 'none' }, workspaceA()), refused)
+      assert.deepEqual((await fixture.knex('da_assets').select('id', 'name', 'owner_id')).map(row => [String(row.id), row.name, row.owner_id]), [['1', 'logo', 'ws-a']])
+    })
+
+    for (const [path, write] of [
+      ['postMany', (assets, owner) => assets.postMany({ document: { data: [{ type: 'da_assets', attributes: { name: 'new' }, relationships: { owner: { data: owner } } }] } }, workspaceA())],
+      ['patchRelationship', (assets, owner) => assets.patchRelationship({ id: '1', relationshipName: 'owner', relationshipData: owner }, workspaceA())]
+    ]) {
+      it(`refuses ownership changes through a polymorphic relationship in ${path}`, async () => {
+        await resetAll()
+        await fixture.seed('da_assets', [{ id: '1', name: 'logo', owner_type: null, owner_id: 'ws-a' }])
+        // Account 1 is visible to workspace A; its id is not workspace A's owner value.
+        await assert.rejects(write(fixture.api.resources.da_assets, { type: 'da_accounts', id: '1' }), refusedAt('data.relationships.owner.data.id', { rule: 'autofilter_consistency' }))
+        assert.deepEqual((await fixture.knex('da_assets').select('id', 'name', 'owner_id')).map(row => [String(row.id), row.name, row.owner_id]), [['1', 'logo', 'ws-a']])
+      })
+    }
+
     it('takes real Knex raw values as SQL and checks them against positions and files', async () => {
       await resetAll()
       const entries = fixture.api.resources.da_entries
@@ -467,6 +735,25 @@ describe(`Data-access hardening (${storageMode.mode})`, () => {
       const docs = fixture.api.resources.da_docs
       const doc = await docs.post({ data: { title: 'report' } })
       await assert.rejects(docs.patchMany({ data: [{ id: doc.id, attachment: fixture.knex.raw('?', ['elsewhere']) }] }), refusedFor('file fields'))
+    })
+
+    it('refuses many-row writes of positions and file fields even after an earlier handler returns false', async () => {
+      await resetAll()
+      const { da_ranked: ranked, da_docs: docs } = fixture.api.resources
+      const row = await ranked.post({ data: { name: 'first' } })
+      const doc = await docs.post({ data: { title: 'report' } })
+      const stopping = { stopByFalse: true }
+      const writes = {
+        'postMany of a positioned resource': () => ranked.postMany({ data: [{ name: 'second' }] }, stopping),
+        'patchMany of a position': () => ranked.patchMany({ data: [{ id: row.id, position: 'a0' }] }, stopping),
+        'postMany of a file field': () => docs.postMany({ data: [{ title: 'other', attachment: 'elsewhere' }] }, stopping),
+        'patchMany of a file field': () => docs.patchMany({ data: [{ id: doc.id, attachment: 'elsewhere' }] }, stopping)
+      }
+      const answers = {}
+      for (const [name, write] of Object.entries(writes)) {
+        answers[name] = await write().then(() => 'written', error => isA(RestApiBulkWriteUnsupportedError)(error) ? 'refused' : `${cause(error).name}: ${cause(error).message}`)
+      }
+      assert.deepEqual(answers, Object.fromEntries(Object.keys(writes).map(name => [name, 'refused'])))
     })
 
     it('reports a compare-and-set row unchanged when no stored column changes', async () => {

@@ -344,7 +344,12 @@ export async function addHardeningResources (api) {
     }
   })
   await add('da_notes', {
-    schema: { id: { type: 'id' }, body: { type: 'string', required: true, max: 40 }, workspace_id: { type: 'string', nullable: true, max: 40 } },
+    schema: {
+      id: { type: 'id' },
+      body: { type: 'string', required: true, max: 40 },
+      workspace_id: { type: 'string', nullable: true, max: 40 },
+      entry_id: { type: 'number', nullable: true, belongsTo: 'da_entries', as: 'entry' }
+    },
     autofilter: [{ field: 'workspace_id', resolver: 'workspace', shared: true, required: false }]
   })
   await add('da_assets', {

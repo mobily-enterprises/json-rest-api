@@ -47,6 +47,13 @@ app.listen(3000, () => {
 });
 ```
 
+This server has no access control: anyone who can reach port 3000 (it listens
+on every network interface) may read, create, change and delete every record.
+Every method is allowed until the application adds
+[permission hooks](13-hooks-and-lifecycle.md#cache-permission-information-across-hooks)
+or [row policies](17-row-policies.md); add them before anyone else can reach the
+server.
+
 Note that every time we provide a snippet of code, it will be assumed that
 
 1. The script is edited in the section `/// *** ...programmatic calls here... ***`

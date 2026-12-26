@@ -57,7 +57,13 @@ await api.addResource('images', {
 })
 await api.resources.images.createKnexTable()
 
-app.use('/uploads', express.static('./uploads'))
+// Serve uploads as downloads: the browser saves them and never renders or sniffs them.
+app.use('/uploads', express.static('./uploads', {
+  setHeaders: res => {
+    res.setHeader('Content-Disposition', 'attachment')
+    res.setHeader('X-Content-Type-Options', 'nosniff')
+  }
+}))
 api.http.express.mount(app)
 const server = app.listen(3000)
 ```
@@ -65,8 +71,15 @@ const server = app.listen(3000)
 Install `FileHandlingPlugin` before `ExpressPlugin`, then declare resources.
 An unavailable parser or invalid detector factory fails setup; it no longer
 silently disables uploads. Close the HTTP server and destroy `db` during your
-application's shutdown. Choose the application's own file-serving policy; the
-example serves public files through Express static middleware.
+application's shutdown.
+
+An uploaded file holds whatever the uploader sent. Served inline from the API's
+own origin, an HTML or SVG file would run its script there, with that origin's
+cookies. The example therefore serves stored files with
+`Content-Disposition: attachment`, so a browser downloads them instead of
+displaying them, and `X-Content-Type-Options: nosniff`, so it does not guess a
+type from the bytes. To show uploaded images inline, serve them from a separate
+origin (another host name) that holds no session.
 
 ```sh
 curl -H 'Accept: application/vnd.api+json' \
@@ -85,13 +98,44 @@ plain/JSON:API defaults.
 | --- | --- |
 | `type: 'file'` | Store the resulting URL in this attribute |
 | `storage` | Adapter implementing `upload(file)`; `delete(url)` enables rollback cleanup |
-| `accepts` | Match the part's reported MIME type; exact types, `image/*`, or `['*']` |
+| `accepts` | Match the MIME type the client claims for the part; exact types, `image/*`, or `['*']` |
 | `maxSize` | Inclusive maximum in bytes, or a string such as `'10mb'` or `'1.5gb'`; a value that does not parse throws when the resource is added |
 | `required` | Ordinary resource schema requirement for creation/replacement; PATCH may omit it |
 
-Schema size and MIME checks run after parsing and before uploading to storage.
+`maxLength`, `minLength` and `pattern` are string-field rules that a file field
+would never enforce, so declaring one on a file field throws when the resource is
+added. Rules such as `enum`, `length` or a `validator` apply to the stored URL.
+
+Before a multipart write is parsed, the resource's `checkPermissions` hooks run
+with `stage: 'request'`; a refused caller's files are not parsed, checked or
+stored, and the refusal says nothing about the file fields.
+Schema size and MIME checks run after parsing. The file is stored only after
+attribute validation and the record-stage `checkPermissions` check have passed,
+in the plugin's `beforeDataCall` hook, so a write refused at any stage stores
+nothing. Until then the file attribute holds a pending-file marker, the string
+`pending-file:` followed by a random UUID: `beforeSchemaValidate`,
+`afterSchemaValidate`, the record-stage `checkPermissions` hook (in
+`originalContext.inputRecord`, and on POST in `minimalRecord`) and `beforeDataCall` hooks
+registered before the plugin see the marker, not a URL. From
+`beforeDataCallPost`, `beforeDataCallPut` and `beforeDataCallPatch` on, and in
+setters, storage and the response, the attribute holds the stored URL. A hook
+that replaces the marker decides the value, and that file is not stored.
+Schema validation skips the file field's own rules (such as `enum` or `length`)
+while the field holds its marker and applies them to the stored URL right after
+the upload: a URL they refuse fails the write with the usual 422 validation
+error, and the rollback deletes the file. Any other value, a string the client
+sends included, is validated as usual. The
+parsed files' `cleanup()` runs after the upload, or when the write's
+transaction completes without it.
 Parser limits bound the data accepted during parsing. A numeric `maxSize` of
-zero permits only an empty file. MIME metadata checks do not inspect file bytes.
+zero permits only an empty file.
+
+The MIME check is not a content check. It compares the type the client sent
+with the part, which the client chooses: a part claiming `image/png` can hold
+any bytes, HTML included. `image/*` also admits `image/svg+xml`, and an SVG
+file can carry script; list exact types (`['image/png', 'image/jpeg']`) when
+that matters, and check the bytes yourself where the content must be what it
+claims.
 
 Resource POST, PUT and PATCH support multipart. PUT takes its identity from the
 URL, just like a regular resource call. PATCH may update only text fields while
@@ -168,7 +212,7 @@ them. Default limits are:
 | Per file | 10 MiB | 10 MiB |
 | Files | 10 | 10 |
 | Text fields | 100 | 100 |
-| Text bytes | 64 KiB per field | 6.25 MiB total |
+| Text bytes | 64 KiB per field | 64 KiB per field, 6.25 MiB total; a configured `maxFieldsSize` limits each field and the total |
 | Combined file bytes | Bounded by file count and per-file size | 100 MiB |
 | Parts | 110 | Bounded by file/field counts |
 
@@ -184,6 +228,13 @@ naming strategies are `hash`, `timestamp`, `original` and `custom`. Use `nameGen
 `allowedExtensions` (lower-case, such as `['.jpg', '.png']`) applies to the stored
 extension, whether it is the original one or one taken from the MIME type
 (`.bin` for an unmapped type).
+An original extension is kept, lower-cased, only when it is a dot followed by 1
+to 10 ASCII letters or digits; any other (`.ht ml`, `.<svg>`, a quote or control
+character, a longer one) is dropped and the file is stored without an extension.
+The `original` strategy keeps the inner dots of the client's name, so
+`x.php.png` is stored as `x.php.png`: serve such uploads only from a server that
+picks the type and handler by the last extension, never one that runs a handler
+for an inner `.php` segment, or as downloads, as shown above.
 Filename generation is not a reservation. Uploads reserve their destination
 with exclusive creation and select another name if a concurrent upload has
 claimed it. Existing files, directories and symlinks are occupied names.

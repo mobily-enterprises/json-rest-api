@@ -357,7 +357,10 @@ function buildWritableAttributesStructure (schemaInfo = {}) {
     if (excludedFieldNames.has(fieldName)) continue
     if (fieldDef.computed === true || fieldDef.retired === true) continue
     if (fieldDef.type === undefined) continue
-    attributesStructure[fieldName] = { ...fieldDef }
+    // This structure only describes the attributes; a field's `validator` callback has no JSON Schema
+    // form and runs in the write's own attribute validation.
+    const { validator: _validator, ...describedField } = fieldDef
+    attributesStructure[fieldName] = describedField
   }
 
   return attributesStructure
@@ -552,6 +555,20 @@ function buildRelationshipRouteBodyContract (operation) {
     mode: 'replace',
     document: true
   }
+}
+
+/**
+ * The include depth limit a plugin or resource declares. Requests skip the
+ * depth check for a limit that is not a positive integer, so such a limit is
+ * refused when declared rather than turning the check off.
+ * @param {unknown} value
+ * @returns {number}
+ */
+export function assertIncludeDepthLimit (value) {
+  if (!Number.isSafeInteger(value) || /** @type {number} */ (value) < 1) {
+    throw new RestApiValidationError('includeDepthLimit must be a positive safe integer', { fields: ['includeDepthLimit'] })
+  }
+  return /** @type {number} */ (value)
 }
 
 // Each contract is built on first use and cached on the schemaInfo by the inputs

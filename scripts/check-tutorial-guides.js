@@ -188,8 +188,8 @@ for (const [guide, { filename, names, blockCount, modes = ['knex', 'anyapi'] }] 
       } else if (guide === 'service') {
         assert.deepEqual(result.availability, { sku: 'BOOK-1', available: true })
         const catalog = result.serviceApi.resources.catalog
-        await assert.rejects(catalog.lookupAvailability({ sku: 'BOOK-1' }), /Availability access denied/)
-        await assert.rejects(catalog.lookupAvailability({ sku: '' }, { auth: { canCheckAvailability: true } }), /sku is required/)
+        await assert.rejects(catalog.lookupAvailability({ sku: 'BOOK-1' }), error => error instanceof library.RestApiResourceError && error.subtype === 'forbidden' && /Availability access denied/.test(error.message))
+        await assert.rejects(catalog.lookupAvailability({ sku: '' }, { auth: { canCheckAvailability: true } }), error => error instanceof library.RestApiValidationError && /sku is required/.test(error.message))
         assert.deepEqual(await catalog.lookupAvailability({ sku: 'BOOK-2' }, { auth: { canCheckAvailability: true } }), { sku: 'BOOK-2', available: false })
         assert.equal(result.serviceApi.knex, undefined)
       } else if (guide === 'updates') {
@@ -247,6 +247,10 @@ for (const [guide, { filename, names, blockCount, modes = ['knex', 'anyapi'] }] 
           id: result.fullNote.id, data: { title: 'Denied edit' }
         }, deniedContext), error => error.cause instanceof library.RestApiResourceError && error.subtype === 'forbidden' && error.transactionOutcome === 'rolledBack')
         assert.deepEqual(deniedContext.notePermissions, { canEdit: false })
+        // The recipe gates every edit, not PATCH alone.
+        const forbidden = error => error.cause instanceof library.RestApiResourceError && error.subtype === 'forbidden' && error.transactionOutcome === 'rolledBack'
+        await assert.rejects(api.resources.notes.put({ id: result.fullNote.id, data: { title: 'Denied replace' } }, { auth: { userId: 'reader' } }), forbidden)
+        await assert.rejects(api.resources.notes.delete({ id: result.fullNote.id }, { auth: { userId: 'reader' } }), forbidden)
         const cancellation = new Error('Cancel the notification example')
         await assert.rejects(api.transaction(async transaction => {
           await api.resources.notes.patch({

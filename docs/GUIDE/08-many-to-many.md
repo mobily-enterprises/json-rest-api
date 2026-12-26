@@ -58,14 +58,15 @@ columns. Each pivot record has its own resource ID. Without `target`, the
 relationship's name is the related resource's type (`authors` links `authors`
 records); declare `target: 'people'` when the names differ.
 
-On table storage, a pivot resource cannot declare `autofilter` ownership
-fields: registration refuses it. Link writes (relationship POST, and resource
-writes that carry the relationship) insert pivot rows with the two keys only,
-so the owner column would stay empty, and membership reads apply the pivot's
-own filter, which would then hide the links just written. Scope the two linked
-resources instead (`books` and `authors` here); membership reads already apply
-their filters to the linked records. Canonical storage keeps links outside the
-pivot, so the refusal does not apply there.
+A pivot resource cannot declare `autofilter` ownership fields: registration
+refuses it on either storage. On table storage, link writes (relationship
+POST, and resource writes that carry the relationship) insert pivot rows with
+the two keys only, so the owner column would stay empty, and membership reads
+apply the pivot's own filter, which would then hide the links just written.
+Canonical storage keeps links outside the pivot, so the pivot's filter would
+limit no membership. Scope the two linked resources instead (`books` and
+`authors` here); membership reads already apply their filters to the linked
+records.
 
 ## Create records with membership
 

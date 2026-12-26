@@ -1,4 +1,5 @@
 import { RestApiValidationError } from '../../lib/rest-api-errors.js'
+import { checkManyRowRequest, passManyRowRequest } from './rest-api-plugin-methods/many-row-common.js'
 
 const DEFAULT_MAX_BULK_OPERATIONS = 1000
 
@@ -12,7 +13,7 @@ export const BulkOperationsPlugin = {
   name: 'bulk-operations',
   dependencies: ['rest-api'],
 
-  async install ({ api, log, addHook, pluginOptions }) {
+  async install ({ api, log, addHook, helpers, pluginOptions }) {
     const bulkOptions = pluginOptions || {}
     const { maxBulkOperations = DEFAULT_MAX_BULK_OPERATIONS } = bulkOptions
     const unknown = Object.keys(bulkOptions).filter(name => name !== 'maxBulkOperations')
@@ -25,7 +26,7 @@ export const BulkOperationsPlugin = {
 
     log.info('Installing Bulk Operations plugin', { maxBulkOperations })
 
-    // The body's data array, checked against the limit before anything runs.
+    // The body's data array, checked against the limit once the caller may write.
     const bodyRows = (body, queryString) => {
       const query = [...new URLSearchParams(queryString).keys()]
       if (query.length) {
@@ -57,7 +58,9 @@ export const BulkOperationsPlugin = {
         method: 'POST',
         path,
         handler: async ({ context, body, queryString }) => {
+          await checkManyRowRequest({ scope: resource(), helpers, context, scopeName, operation: 'postMany', method: 'post' })
           bodyRows(body, queryString)
+          passManyRowRequest(context, 'postMany')
           const result = await resource().postMany({ document: body, format: 'jsonapi', returning: 'full' }, context)
           return { statusCode: 201, body: result }
         }
@@ -68,7 +71,9 @@ export const BulkOperationsPlugin = {
         method: 'PATCH',
         path,
         handler: async ({ context, body, queryString }) => {
+          await checkManyRowRequest({ scope: resource(), helpers, context, scopeName, operation: 'patchMany', method: 'patch' })
           bodyRows(body, queryString)
+          passManyRowRequest(context, 'patchMany')
           const result = await resource().patchMany({ document: body, format: 'jsonapi', returning: 'full' }, context)
           return { statusCode: 200, body: result }
         }
@@ -79,12 +84,14 @@ export const BulkOperationsPlugin = {
         method: 'DELETE',
         path,
         handler: async ({ context, body, queryString }) => {
+          await checkManyRowRequest({ scope: resource(), helpers, context, scopeName, operation: 'deleteMany', method: 'delete' })
           const ids = bodyRows(body, queryString).map((identifier, index) => {
             if (identifier?.type !== scopeName || identifier.id === undefined || identifier.id === null) {
               throw new RestApiValidationError(`data[${index}] must be a resource identifier { type: '${scopeName}', id }`, { fields: [`data.${index}`] })
             }
             return identifier.id
           })
+          passManyRowRequest(context, 'deleteMany')
           const result = await resource().deleteMany({ ids, returning: 'minimal' }, context)
           return { statusCode: 200, body: result }
         }

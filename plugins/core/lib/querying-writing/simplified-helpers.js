@@ -1,6 +1,7 @@
 /** Plain-record and JSON:API conversions at the resource boundary. */
 
 import { RestApiValidationError } from '../../../../lib/rest-api-errors.js'
+import { parseIncludeTree } from '../querying/include-query-helpers.js'
 
 const indexIncludedResources = (included, data) => {
   const byType = new Map()
@@ -145,6 +146,8 @@ export const transformSimplifiedToJsonApi = (scope, deps) => {
  * Collections retain their data wrapper, meta and links; single resources
  * return the plain record directly. Missing/null data passes through unchanged.
  * Relationship output uses alias-named objects, not physical foreign-key fields.
+ * Linked records are expanded only along the requested include paths, so the
+ * output follows the include tree; every other link keeps its identifier.
  *
  * @param {Object} scope
  * @param {Object} scope.record - JSON:API response document
@@ -153,12 +156,14 @@ export const transformSimplifiedToJsonApi = (scope, deps) => {
  * @param {Object} [deps.context.schemaStructure] - Compiled resource fields
  * @param {Object} [deps.context.schemaRelationships] - Relationship definitions
  * @param {Object} deps.context.scopes - Resource registry for included records
+ * @param {string|Array<string>} [deps.context.include] - The request's include parameter
  * @returns {Object} Plain record or collection envelope
  * @example
  * transformJsonApiToSimplified({ record: {
  *   data: { type: 'books', id: '7', attributes: { title: 'Book' },
- *     relationships: { author: { data: { type: 'authors', id: '2' } } } }
- * } }, { context: {} }) // { id: '7', title: 'Book', author: { id: '2' } }
+ *     relationships: { author: { data: { type: 'authors', id: '2' } } } },
+ *   included: [{ type: 'authors', id: '2', attributes: { name: 'Ann' } }]
+ * } }, { context: { include: 'author' } }) // { id: '7', title: 'Book', author: { id: '2', name: 'Ann' } }
  */
 export const transformJsonApiToSimplified = (scope, deps) => {
   const jsonApi = scope.record
@@ -168,12 +173,13 @@ export const transformJsonApiToSimplified = (scope, deps) => {
 
   if (!jsonApi?.data) return jsonApi
   const includedByType = indexIncludedResources(jsonApi.included, jsonApi.data)
+  const includeTree = parseIncludeTree(deps.context.include)
 
   // Handle array response (QUERY)
   if (Array.isArray(jsonApi.data)) {
     const simplifiedData = jsonApi.data.map(item =>
       transformSingleJsonApiToSimplified(
-        { data: item, includedByType },
+        { data: item, includedByType, includeTree },
         { context: { schemaStructure: schema, schemaRelationships: relationships, scopes } }
       )
     )
@@ -196,21 +202,22 @@ export const transformJsonApiToSimplified = (scope, deps) => {
 
   // Handle single response (no change for single resources)
   return transformSingleJsonApiToSimplified(
-    { data: jsonApi.data, includedByType },
+    { data: jsonApi.data, includedByType, includeTree },
     { context: { schemaStructure: schema, schemaRelationships: relationships, scopes } }
   )
 }
 
 /**
- * Flatten one resource and expand linkage found in the shared document index.
- * Absent to-one linkage is omitted. Unexpanded references retain their ID;
- * polymorphic references also retain _type. Cycle detection is path-local so
- * repeated siblings expand independently while back-references stay minimal.
+ * Flatten one resource and expand the linkage its include tree names, from the
+ * shared document index. Absent to-one linkage is omitted. Unexpanded references
+ * retain their ID; polymorphic references also retain _type. Each include path
+ * expands once per linkage entry, and a back-reference on the path stays minimal.
  *
  * @param {Object} scope
  * @param {Object} scope.data - JSON:API resource
  * @param {Array<Object>} [scope.included] - Used when no shared index is supplied
  * @param {Map} [scope.includedByType] - Shared type/ID lookup
+ * @param {Object} [scope.includeTree] - Parsed include paths below this resource; none expands nothing
  * @param {Object} deps
  * @param {Object} deps.context
  * @param {Object} [deps.context.schemaRelationships] - Relationship definitions
@@ -219,7 +226,7 @@ export const transformJsonApiToSimplified = (scope, deps) => {
  * @returns {Object} Plain record with minimal or expanded relationship objects
  */
 export const transformSingleJsonApiToSimplified = (scope, deps, ancestors = new Set()) => {
-  const { data, includedByType = indexIncludedResources(scope.included, scope.data) } = scope
+  const { data, includedByType = indexIncludedResources(scope.included, scope.data), includeTree = {} } = scope
   const relationships = deps.context.schemaRelationships || {}
   const scopes = deps.context.scopes
   const identity = JSON.stringify([data.type, data.id])
@@ -230,14 +237,15 @@ export const transformSingleJsonApiToSimplified = (scope, deps, ancestors = new 
   for (const [name, relationship] of Object.entries(data.relationships || {})) {
     if (relationship?.data == null) continue
     const polymorphic = relationships[name]?.belongsToPolymorphic
+    const subtree = Object.hasOwn(includeTree, name) ? includeTree[name] : null
     const convert = reference => {
       const minimal = { id: reference.id, ...(polymorphic ? { _type: reference.type } : {}) }
-      // Expand repeated siblings independently; stop only cycles on this path.
-      if (path.has(JSON.stringify([reference.type, reference.id]))) return minimal
+      // Off the include tree a link is its id, so the output grows with the include tree, not with every path.
+      if (subtree === null || path.has(JSON.stringify([reference.type, reference.id]))) return minimal
       const target = includedByType.get(reference.type)?.get(reference.id)
       if (!target) return minimal
       const schemaInfo = scopes?.[target.type]?.vars?.schemaInfo
-      const nested = transformSingleJsonApiToSimplified({ data: target, includedByType }, {
+      const nested = transformSingleJsonApiToSimplified({ data: target, includedByType, includeTree: subtree }, {
         context: { schemaStructure: schemaInfo?.schemaStructure, schemaRelationships: schemaInfo?.schemaRelationships, scopes }
       }, path)
       if (polymorphic) nested._type = reference.type

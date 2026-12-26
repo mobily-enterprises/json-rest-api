@@ -5,6 +5,7 @@ import fastify from 'fastify'
 import request from 'supertest'
 import { createConformanceFixture } from './fixtures/conformance.js'
 import { createRowPolicyApi, seedPolicyConformanceApi } from './fixtures/api-configs.js'
+import { connectorClient } from './helpers/http.js'
 import { storageMode } from './helpers/storage-mode.js'
 
 const tables = { pivots: 'row_policy_project_tasks', tasks: 'row_policy_tasks', projects: 'row_policy_projects', broken: 'row_policy_broken' }
@@ -14,9 +15,11 @@ for (const connector of ['express', 'fastify']) {
   describe(`Bulk HTTP authorization through ${connector} (${storageMode.mode})`, () => {
     let fixture, app, seeded
     const seen = []
-    const send = async (method, body, query = '', deny = false) => {
+    // The method-level decisions, made before the body is checked.
+    const asked = []
+    const send = async (method, body, query = '', deny = false, owner = true) => {
       const url = `/api/policy_tasks/bulk${query}`
-      const headers = { accept: 'application/vnd.api+json', 'content-type': 'application/vnd.api+json', 'x-deny-write': String(deny) }
+      const headers = { accept: 'application/vnd.api+json', 'content-type': 'application/vnd.api+json', 'x-deny-write': String(deny), 'x-no-owner': String(!owner) }
       if (connector === 'fastify') {
         const response = await app.inject({ method, url, headers, payload: body })
         return { status: response.statusCode, body: response.body ? response.json() : undefined }
@@ -36,6 +39,8 @@ for (const connector of ['express', 'fastify']) {
             functionName: 'bulk-viewer',
             handler: ({ context }) => {
               Object.assign(context, seeded.viewer, { auth: { userId: 'viewer', denyWrite: context.transport.request.headers['x-deny-write'] === 'true' } })
+              // A viewer with no workspace: the tasks' autofilter owner does not resolve.
+              if (context.transport.request.headers['x-no-owner'] === 'true') context.scopeValues = {}
             }
           },
           checkPermissions: {
@@ -43,6 +48,11 @@ for (const connector of ['express', 'fastify']) {
             handler: ({ context }) => {
               if (!['post', 'patch', 'delete'].includes(context.method)) return
               const original = context.originalContext
+              if (context.stage === 'request') {
+                asked.push(context.method)
+                if (original?.auth?.denyWrite) throw Object.assign(new Error('Write denied'), { code: 'WRITE_DENIED', statusCode: 403 })
+                return
+              }
               if (original?.bulkIndex === undefined) return
               seen.push({ userId: original.auth?.userId, index: original.bulkIndex, workspace: original.scopeValues?.workspaceId })
               if (original.auth?.denyWrite) throw Object.assign(new Error('Write denied'), { code: 'WRITE_DENIED', statusCode: 403 })
@@ -56,6 +66,7 @@ for (const connector of ['express', 'fastify']) {
       await fixture.reset()
       seeded = await seedPolicyConformanceApi(fixture.api)
       seen.length = 0
+      asked.length = 0
     })
     after(async () => {
       try { if (connector === 'fastify') await app?.close() } finally { await fixture?.close() }
@@ -109,24 +120,83 @@ for (const connector of ['express', 'fastify']) {
       assert.deepEqual(await titles(), original)
     })
 
-    it('rejects malformed requests and requests over the limit before writing', async () => {
+    const malformed = () => {
       const empty = ['Must be a non-empty array', { pointer: '/data' }]
       const identifier = ["data[0] must be a resource identifier { type: 'policy_tasks', id }", { pointer: '/data/0' }]
-      for (const [method, body, query, expected] of [
+      return [
         ['POST', {}, '', empty],
         ['POST', { data: [] }, '', empty],
         ['POST', { data: [resource('Unwritten')] }, '?atomic=false', ['Bulk routes take no query parameters: atomic', undefined]],
         ['POST', { data: Array.from({ length: 1001 }, (_, index) => resource(`Row ${index}`)) }, '', ['Cannot process more than 1000 entries at once', { pointer: '/data' }]],
+        ['POST', { data: [{ type: 'policy_tasks', attributes: { title: 5 } }] }, '', undefined],
         ['PATCH', { operations: [{ id: '1', data: resource('Old shape', '1') }] }, '', empty],
+        ['PATCH', { data: [resource('Probe', seeded.hiddenTask.id)] }, '', undefined],
         ['DELETE', { data: [seeded.task.id] }, '', identifier],
-        ['DELETE', { data: [{ type: 'policy_projects', id: seeded.task.id }] }, '', identifier]
-      ]) {
+        ['DELETE', { data: [{ type: 'policy_projects', id: seeded.task.id }] }, '', identifier],
+        ['DELETE', { data: [{ type: 'policy_tasks', id: seeded.hiddenTask.id }] }, '', undefined]
+      ]
+    }
+
+    it('rejects malformed requests and requests over the limit before writing, once the caller may write', async () => {
+      const shapes = malformed().filter(([, , , expected]) => expected)
+      for (const [method, body, query, expected] of shapes) {
         const response = await send(method, body, query)
         const label = `${method} ${JSON.stringify(body).slice(0, 80)}: ${JSON.stringify(response.body)}`
         assert.equal(response.status, 422, label)
         assert.deepEqual(response.body.errors.map(error => [error.detail, error.source]), [expected], label)
       }
+      // Each request was allowed first, once; no row reached its own check.
+      assert.deepEqual(asked, shapes.map(([method]) => method.toLowerCase()))
       assert.deepEqual(seen, [])
+      assert.deepEqual(await titles(), original)
+    })
+
+    it('refuses a caller who may not write before it checks the body, its rows or the stored records', async () => {
+      for (const [method, body, query] of malformed()) {
+        const response = await send(method, body, query, true)
+        const label = `${method} ${JSON.stringify(body).slice(0, 80)}: ${JSON.stringify(response.body)}`
+        assert.equal(response.status, 403, label)
+        assert.deepEqual(response.body.errors.map(error => [error.status, error.detail, error.source]), [['403', 'Forbidden', undefined]], label)
+      }
+      assert.deepEqual(seen, [])
+      assert.deepEqual(await titles(), original)
+    })
+
+    it('refuses a caller without its owner before it checks the body, its rows or the stored records', async () => {
+      // A well-formed body gets the owner refusal; a malformed one gets the same answer.
+      const wellFormed = {
+        POST: { data: [resource('Owned')] },
+        PATCH: { data: [resource('Owned', seeded.task.id)] },
+        DELETE: { data: [{ type: 'policy_tasks', id: seeded.task.id }] }
+      }
+      for (const [method, body, query] of malformed()) {
+        const refusal = await send(method, wellFormed[method], '', false, false)
+        assert.notEqual(refusal.status, 422, JSON.stringify(refusal.body))
+        const response = await send(method, body, query, false, false)
+        assert.deepEqual(response, refusal, `${method} ${JSON.stringify(body).slice(0, 80)}`)
+      }
+      assert.deepEqual(seen, [])
+      assert.deepEqual(await titles(), original)
+    })
+
+    it('answers 403, naming no field, to a caller without its owner on single writes, bulk writes and reads', async () => {
+      const client = connectorClient(app, connector)
+      const headers = { accept: 'application/vnd.api+json', 'content-type': 'application/vnd.api+json', 'x-no-owner': 'true' }
+      const requests = [
+        ['POST', '/api/policy_tasks', { data: resource('Owned') }],
+        ['PATCH', `/api/policy_tasks/${seeded.task.id}`, { data: resource('Owned', seeded.task.id) }],
+        ['PATCH', '/api/policy_tasks/bulk', { data: [resource('Owned', seeded.task.id)] }],
+        ['GET', '/api/policy_tasks'],
+        ['GET', `/api/policy_tasks/${seeded.task.id}`]
+      ]
+      for (const [method, url, body] of requests) {
+        const response = await client.send(method, url, { body, headers })
+        const label = `${method} ${url}: ${JSON.stringify(response.body)}`
+        assert.equal(response.status, 403, label)
+        assert.deepEqual(response.body.errors.map(({ meta: _, ...error }) => error), [{
+          status: '403', title: 'Forbidden', detail: "Missing autofilter value for resolver 'workspace' on resource 'policy_tasks'"
+        }], label)
+      }
       assert.deepEqual(await titles(), original)
     })
   })

@@ -1,6 +1,5 @@
 import { createContext } from './lib/request-helpers.js'
-import { buildTransportRouteSchema, getTransportRouteContract } from './lib/transport-route-schemas.js'
-import { validateRequestContractOrThrow } from '../lib/querying-writing/request-contracts.js'
+import { buildTransportRouteSchema } from './lib/transport-route-schemas.js'
 import {
   isWriteMethod,
   isAllowedWriteContentType,
@@ -137,7 +136,9 @@ export const FastifyPlugin = {
         return reply.send(body)
       }
 
-      const preValidation = async (request, reply) => {
+      // The application's request hooks (where it authenticates) answer before anything about the body:
+      // onRequest runs before the media-type check, the parser and the body limit.
+      const onRequest = async (request, reply) => {
         const context = ensureContext(request, reply)
         const { rejected, handled } = await runTransportRequestLifecycle({ context, runHooks })
         if (rejected) {
@@ -152,6 +153,7 @@ export const FastifyPlugin = {
       }
 
       const preParsing = async (request, reply, payload) => {
+        if (request.jsonRestContext?.handled) return payload
         if (strictContentType && isWriteMethod(request.method) && !isAllowedWriteContentType(request.headers?.['content-type'])) {
           await sendResponse(request, reply, 415, getUnsupportedMediaTypeErrorBody())
           return
@@ -159,28 +161,26 @@ export const FastifyPlugin = {
         return payload
       }
 
+      // The request hooks ran before parsing; later stages see the parsed body.
+      const preValidation = async (request) => {
+        const context = request.jsonRestContext
+        if (context) context.transport.request.body = request.body
+      }
+
       return {
         method,
         url: path,
         ...(routeSchema
           ? {
+              // The schema describes the body; the resource method validates it, after the application's
+              // request hooks and its own permission decision, so no field error reaches a refused caller.
               schema: routeSchema,
-              // Use the existing request contract without Ajv's field removal or coercion.
-              validatorCompiler: () => (payload) => {
-                // The shared write-document check refuses these members with its own message, as on Express.
-                if (routeMeta.kind === 'resource' && payload !== null && typeof payload === 'object' &&
-                  (Object.hasOwn(payload, 'included') || Object.hasOwn(payload, 'errors'))) {
-                  return { value: payload }
-                }
-                try {
-                  const contract = getTransportRouteContract({ routeMeta, api })
-                  return { value: validateRequestContractOrThrow(contract, payload) }
-                } catch (error) { return { error } }
-              }
+              validatorCompiler: () => (payload) => ({ value: payload })
             }
           : {}),
         errorHandler: fastifyErrorHandler,
         onSend: setJsonApiResponseType,
+        onRequest,
         preParsing,
         preValidation,
         handler: async (request, reply) => {
@@ -242,6 +242,7 @@ export const FastifyPlugin = {
           })
           fallback.setErrorHandler(route.errorHandler)
           fallback.addHook('onSend', setJsonApiResponseType)
+          fallback.addHook('onRequest', route.onRequest)
           fallback.addHook('preParsing', route.preParsing)
           fallback.setNotFoundHandler({ preValidation: route.preValidation }, route.handler)
         }, { prefix: mountPath })

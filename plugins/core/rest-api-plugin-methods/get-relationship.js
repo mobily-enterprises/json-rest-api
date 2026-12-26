@@ -6,7 +6,7 @@ import { rejectRemovedOptions, resolveFormat } from '../lib/querying-writing/res
 import { RestApiResourceError } from '../../../lib/rest-api-errors.js'
 import { requireRelationshipDefinition } from '../lib/querying-writing/relationship-contracts.js'
 import { buildRelationshipUrl } from '../lib/querying/url-helpers.js'
-import { requireExistingResourceId } from '../lib/querying-writing/resource-id-normalization.js'
+import { normalizeResourceId, requireExistingResourceId } from '../lib/querying-writing/resource-id-normalization.js'
 import { linkageOf } from '../lib/querying/query-constraint.js'
 
 /**
@@ -20,22 +20,20 @@ export default async function getRelationshipMethod ({ params, context: callerCo
   if (params.format !== undefined) resolveFormat(params.format)
   callerContext.method = 'getRelationship'
   callerContext.scopeName = scopeName
-  callerContext.id = requireExistingResourceId(params.id, {
-    scopeOptions,
-    vars,
-    scopeName
-  })
+  // The id as the hooks see it; a malformed one (undefined) is refused after them.
+  callerContext.id = normalizeResourceId(params.id, { scopeOptions, vars }) ?? undefined
   callerContext.relationshipName = params.relationshipName
   callerContext.schemaInfo = scope.vars.schemaInfo
   callerContext.transaction = params.transaction
   callerContext.db = callerContext.transaction || api.knex.instance
   const context = /** @type {RelationshipContext} */ (callerContext)
 
-  const relDef = requireRelationshipDefinition(context.schemaInfo, context.relationshipName, scopeName)
-
-  // Check permissions
+  // Before the id and the relationship name are checked, so a refused caller
+  // learns neither which relationships exist nor which ids are well formed.
   await runHooks('checkPermissions')
   await runHooks('checkPermissionsGetRelationship')
+  if (context.id === undefined) context.id = requireExistingResourceId(params.id, { scopeOptions, vars, scopeName })
+  const relDef = requireRelationshipDefinition(context.schemaInfo, context.relationshipName, scopeName)
 
   // Keep parent attributes available to its GET permission hooks.
   const fullRecord = await scope.get({

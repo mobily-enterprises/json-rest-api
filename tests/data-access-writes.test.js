@@ -167,8 +167,8 @@ describe(`Many-row writes (${storageMode.mode})`, () => {
         }
       })
       await assert.rejects(entries.postMany({ data: [...newEntries(2), newEntries(1, { start: 5000 })[0]] }, { ...workspaceA(), permissionLog: seen }), error => causesOf(error).some(current => current.message === 'too big'))
-      // The shared parent account is checked once for the batch, then each row.
-      assert.deepEqual(seen, ['get', 'post', 'post', 'post'])
+      // The batch is allowed first, before any validation; then the shared parent account once, then each row.
+      assert.deepEqual(seen, ['postMany', 'get', 'post', 'post', 'post'])
       assert.equal((await fixture.rows('da_entries')).length, 9)
     })
 
@@ -723,6 +723,12 @@ describe(`One-record write statements (${storageMode.mode})`, () => {
     // An invalid value answers its validation error first, a missing owner its own error, before any write.
     await assert.rejects(entries.patch({ id: '99', data: { amount: 'many' }, returning: 'none' }, workspaceA()), isA(RestApiValidationError))
     await assert.rejects(entries.patch({ id: '1', data: { amount: 1 }, returning: 'none' }, { visibility: { groups: ['g1'] } }), error => cause(error).code === 'REST_API_AUTOFILTER_CONTEXT')
+    // A caller without its owner gets that refusal, not the field errors a malformed body would answer.
+    const ownerless = { visibility: { groups: ['g1'] } }
+    const ownerRefusal = error => cause(error).code === 'REST_API_AUTOFILTER_CONTEXT' && cause(error).details?.violations === undefined
+    await assert.rejects(entries.patch({ id: '1', data: { amount: 'many', bogus: 1 }, returning: 'none' }, ownerless), ownerRefusal)
+    await assert.rejects(entries.post({ data: { amount: 'many', bogus: 1 }, returning: 'none' }, ownerless), ownerRefusal)
+    await assert.rejects(entries.put({ id: '1', data: { amount: 'many', bogus: 1 }, returning: 'none' }, ownerless), ownerRefusal)
     // A system context changes any row, still in one statement.
     const system = await fixture.measure(() => entries.patch({ id: '7', data: { amount: 71 }, returning: 'none' }, createSystemContext('ledger fix')))
     assert.deepEqual(kinds(system.sql), write, system.sql.join(' | '))
@@ -825,7 +831,7 @@ describe(`One-record write statements (${storageMode.mode})`, () => {
       hooks: {
         checkPermissions: {
           functionName: 'data-access-patch-reader',
-          handler: ({ context: { originalContext } }) => { if (originalContext?.method === 'patch') seen.push(Number(originalContext.minimalRecord.attributes.amount)) }
+          handler: ({ context: { originalContext, stage } }) => { if (originalContext?.method === 'patch' && stage === 'record') seen.push(Number(originalContext.minimalRecord.attributes.amount)) }
         }
       }
     })
@@ -850,8 +856,9 @@ describe(`One-record writes beside a concurrent writer (${storageMode.mode})`, (
       hooks: {
         checkPermissions: {
           functionName: 'data-access-move-away',
-          handler: async ({ context: { originalContext } }) => {
-            if (!originalContext?.moveAway) return
+          // Another writer moves the row once its record check runs.
+          handler: async ({ context: { originalContext, stage } }) => {
+            if (!originalContext?.moveAway || stage !== 'record') return
             const moved = stored(fixture, originalContext.moveAway, originalContext.transaction)
             await moved.row(originalContext.id).update({ [moved.column('workspace_id')]: 'ws-b' })
           }

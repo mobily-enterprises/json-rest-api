@@ -74,6 +74,29 @@ describe(`System context, shared rows, scopedQuery and queryAll (${storageMode.m
     assert.deepEqual(ids(await fixture.api.resources.da_entries.query({ queryParams: { page: { size: 50 } } }, workspaceB())), ['7', '8', '9'])
   })
 
+  const ledgerTotals = { rows: { count: '*' }, total: { sum: 'amount' }, accounts: { countDistinct: 'account_id' } }
+
+  it('aggregates nothing for a caller the row policy refuses, as reads select nothing', async () => {
+    await seedLedger(fixture)
+    const entries = fixture.api.resources.da_entries
+    // The group policy answers false for a caller in no group.
+    const refused = { scopeValues: { workspaceId: 'ws-a' }, visibility: { groups: [] } }
+    assert.deepEqual(ids(await entries.query({ queryParams: { page: { size: 50 } } }, refused)), [])
+    assert.deepEqual((await entries.aggregate({ measures: ledgerTotals }, refused)).data, [{ rows: 0, total: null, accounts: 0 }])
+    assert.deepEqual((await entries.aggregate({ groupBy: ['status'], measures: ledgerTotals }, refused)).data, [])
+  })
+
+  it('refuses an aggregate without its required owner, as reads refuse', async () => {
+    await seedLedger(fixture)
+    const entries = fixture.api.resources.da_entries
+    const missingOwner = error => causesOf(error).some(reason => reason.code === 'REST_API_AUTOFILTER_CONTEXT')
+    await assert.rejects(entries.query({}, { visibility: { groups: ['g1'] } }), missingOwner)
+    for (const params of [{ measures: ledgerTotals }, { groupBy: ['account_id'], measures: { rows: { count: '*' } } }]) {
+      await assert.rejects(entries.aggregate(params, { visibility: { groups: ['g1'] } }), missingOwner)
+      await assert.rejects(entries.aggregate(params, {}), missingOwner)
+    }
+  })
+
   it('makes a system create name its owner', async () => {
     await seedLedger(fixture)
     await assert.rejects(
@@ -104,8 +127,8 @@ describe(`System context, shared rows, scopedQuery and queryAll (${storageMode.m
     await assert.rejects(labels.patch({ id: '1', data: { name: 'renamed' } }, workspaceA()), forbidden)
     await assert.rejects(labels.put({ id: '1', data: { name: 'replaced' } }, workspaceA()), forbidden)
     await assert.rejects(labels.delete({ id: '1' }, workspaceA()), forbidden)
-    await assert.rejects(labels.post({ data: { name: 'nobody' } }, { scopeValues: { workspaceId: null } }), forbidden,
-      'a context without an owner cannot create a shared row')
+    await assert.rejects(labels.post({ data: { name: 'nobody' } }, { scopeValues: { workspaceId: null } }),
+      error => refusalOf(error, RestApiResourceError)?.code === 'REST_API_AUTOFILTER_CONTEXT', 'a context without an owner cannot create a shared row')
     await assert.rejects(labels.patch({ id: '3', data: { name: 'stolen' } }, workspaceA()),
       error => refusalOf(error, RestApiResourceError)?.subtype === 'not_found')
     assert.equal((await labels.patch({ id: '2', data: { name: 'still mine' } }, workspaceA())).name, 'still mine')

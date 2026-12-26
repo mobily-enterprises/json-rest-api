@@ -643,12 +643,15 @@ export async function createIdConformanceApi (knex, { storage = storageMode.mode
   return api
 }
 
-export async function createFastifySchemaApi (app) {
+// Without knex the resources have no storage: only the routes and their transport schemas exist.
+export async function createFastifySchemaApi (app, { knex } = {}) {
   const api = new JsonRestApi({ name: 'fastify-schema-test' })
   await api.use(RestApiPlugin, { format: 'jsonapi' })
+  if (knex) await useStoragePlugin(api, knex)
   await api.use(FastifyPlugin, { app, mountPath: '/api' })
   await api.addResource('users', {
-    schema: { id: { type: 'id' }, name: { type: 'string', required: true } }
+    schema: { id: { type: 'id' }, name: { type: 'string', required: true } },
+    tableName: 'fastify_users'
   })
   await api.addResource('articles', {
     schema: {
@@ -657,8 +660,15 @@ export async function createFastifySchemaApi (app) {
       body: { type: 'string' },
       author_id: { type: 'id', belongsTo: 'users', as: 'author' },
       internal_summary: { type: 'string', computed: true }
-    }
+    },
+    tableName: 'fastify_articles'
   })
+  if (knex) {
+    for (const [resource, table] of [['users', 'fastify_users'], ['articles', 'fastify_articles']]) {
+      await api.resources[resource].createKnexTable()
+      mapTable(knex, api, table, resource)
+    }
+  }
   await api.addRoute({ method: 'POST', path: '/api/custom-endpoint', handler: async ({ body }) => ({ echo: body }) })
   return api
 }
@@ -687,6 +697,11 @@ export async function createConnectorParityApi (knex, { app, connector, returnin
             if (headers['x-throw-request'] === 'yes') {
               await Promise.resolve()
               throw new Error('Connector request hook failed')
+            }
+            // Another library's error carrying an HTTP status (`status` or `statusCode`, as the header names).
+            const statusField = headers['x-throw-status']
+            if (statusField === 'status' || statusField === 'statusCode') {
+              throw Object.assign(new Error('Upstream http://10.0.0.5/internal failed'), { [statusField]: 404 })
             }
             context.marker = headers['x-marker']
           }
@@ -744,9 +759,9 @@ async function withTenantContext (tenantId, fn) {
   }
 }
 
-export async function createRegularSchemaApi (knex, resourceOptions = {}) {
+export async function createRegularSchemaApi (knex, resourceOptions = {}, pluginOptions = {}) {
   const api = new JsonRestApi({ name: 'regular-schema' })
-  await api.use(RestApiPlugin, { format: 'jsonapi', returning: 'full' })
+  await api.use(RestApiPlugin, { format: 'jsonapi', returning: 'full', ...pluginOptions })
   await useStoragePlugin(api, knex, { storage: 'knex' })
   await api.addResource('items', { tableName: 'schema_records', idProperty: 'record_key', ...resourceOptions })
   return api
@@ -1039,6 +1054,7 @@ const serializeDateTimeForSql = (value) => {
 
 // Table storage only: countries (mapped_countries) and profiles (mapped_profiles) whose fields map to other
 // columns or serialize temporal values for storage, and verbatim_profiles, stored under its exact field names.
+// mapped_profiles also has an undeclared is_admin column, and profiles writes add context.undeclaredAttributes.
 export async function createStorageMappingApi (knex) {
   const api = new JsonRestApi({ name: 'storage-mapping-test' })
   await api.use(RestApiPlugin, {
@@ -1075,9 +1091,15 @@ export async function createStorageMappingApi (knex) {
       externalRef: { type: 'string', nullable: true, search: true, storage: { column: 'legacy_ref' } },
       confirmationToken: { type: 'string', virtual: true }
     },
+    // A hook that copies keys the schema does not declare into the write, as a careless application hook might.
+    hooks: {
+      beforeDataCall: { functionName: 'add-undeclared-attributes', handler: ({ context }) => { Object.assign(context.inputRecord.data.attributes, context.undeclaredAttributes) } }
+    },
     tableName: 'mapped_profiles'
   })
   await api.resources.profiles.createKnexTable()
+  // A column no field declares.
+  await knex.schema.alterTable('mapped_profiles', table => { table.boolean('is_admin').defaultTo(false) })
   await api.addResource('verbatim_profiles', {
     storage: { naming: 'exact' },
     schema: { id: { type: 'id' }, displayName: { type: 'string', required: true }, loginCount: { type: 'number', defaultTo: 0 } },
@@ -1619,8 +1641,11 @@ export async function seedForceIndexApi (knex) {
   return (await knex('fi_paths').where({ workspace_id: 'ws-b' }).orderBy('id').pluck('id')).map(String)
 }
 
-// People a row policy narrows to the caller's workspace, hiding archived people
-// and, on ordinary tables, people listed in tc_blocked; notes link to them.
+// People a row policy narrows to the caller's workspace, hiding archived people,
+// on ordinary tables people listed in tc_blocked and the person a session value
+// names (on PostgreSQL the setting tc.hidden_person by name; on MySQL and
+// MariaDB ordinary tables, the user variable @tc_hidden_person by id); notes
+// link to them.
 export async function createTransactionCheckApi (knex, { storage = storageMode.mode } = {}) {
   const api = new JsonRestApi({ name: 'transaction-checks' })
   await api.use(RestApiPlugin, { format: 'jsonapi', returning: 'none' })
@@ -1645,6 +1670,10 @@ export async function createTransactionCheckApi (knex, { storage = storageMode.m
         if (!sameWorkspace(params)) return false
         params.query.where(params.column('archived'), false)
         if (storage === 'knex') params.query.whereNotIn(params.column('id'), params.db('tc_blocked').select('person_id'))
+        if (knex.client.config.client === 'pg') {
+          params.query.whereRaw("?? is distinct from nullif(current_setting('tc.hidden_person', true), '')", [params.column('name')])
+        }
+        if (knex.client.config.client === 'mysql2' && storage === 'knex') params.query.whereRaw('?? <> coalesce(@tc_hidden_person, 0)', [params.column('id')])
         return true
       }
     }
@@ -2526,10 +2555,6 @@ export async function createWebSocketApi (knex, pluginOptions = {}) {
 
       return authContext
     }
-  }
-
-  if (authOptions.requireAuth === undefined) {
-    authOptions.requireAuth = true
   }
 
   socketioOptions.auth = authOptions
@@ -3465,6 +3490,48 @@ export async function createAutoFilterPivotApi (knex, { name, pivotAutofilter, p
   return api
 }
 
+/**
+ * Teams and members linked through the pivot `rp_team_members`, which declares
+ * `pivotRowPolicy` (none when undefined). `pivotFirst` registers the pivot
+ * before the two linked resources. Registration only: no tables.
+ */
+export async function createRowPolicyPivotApi (knex, { name, pivotRowPolicy, pivotFirst = false }) {
+  const api = new JsonRestApi({ name })
+  const previousTenant = storageMode.currentTenant
+  await api.use(RestApiPlugin, { format: 'jsonapi', returning: 'full' })
+  await useStoragePlugin(api, knex)
+  await api.use(RowPolicyPlugin, {
+    policies: {
+      workspace: ({ query, context, column, value }) => {
+        query.where(column('workspace_id'), value('workspace_id', context.workspace))
+        return true
+      }
+    }
+  })
+  const linked = (otherKey, foreignKey, target) => ({
+    schema: { id: { type: 'id' }, name: { type: 'string', required: true, max: 100 } },
+    relationships: { [target]: { type: 'manyToMany', through: 'rp_team_members', foreignKey, otherKey } }
+  })
+  const pivot = {
+    schema: {
+      id: { type: 'id' },
+      team_id: { type: 'id', belongsTo: 'rp_teams', as: 'team', required: true },
+      member_id: { type: 'id', belongsTo: 'rp_members', as: 'member', required: true },
+      workspace_id: { type: 'string', nullable: true }
+    },
+    ...(pivotRowPolicy === undefined ? {} : { rowPolicy: pivotRowPolicy })
+  }
+  try {
+    if (pivotFirst) await api.addResource('rp_team_members', pivot)
+    await api.addResource('rp_teams', linked('member_id', 'team_id', 'rp_members'))
+    await api.addResource('rp_members', linked('team_id', 'member_id', 'rp_teams'))
+    if (!pivotFirst) await api.addResource('rp_team_members', pivot)
+  } finally {
+    if (storageMode.isAnyApi()) storageMode.setCurrentTenant(previousTenant)
+  }
+  return api
+}
+
 export async function createRowPolicyApi (knex, pluginOptions = {}) {
   const tenantId = storageMode.isAnyApi() ? 'row_policy_tenant' : storageMode.defaultTenant
   return withTenantContext(tenantId, () => buildRowPolicyApi(knex, pluginOptions, tenantId))
@@ -4230,7 +4297,8 @@ export async function createFileUploadApi (knex, pluginOptions = {}) {
           storage: fieldStorage,
           accepts: pluginOptions.fileAccepts || ['image/png'],
           required: pluginOptions.fileRequired ?? false,
-          maxSize: pluginOptions.fileMaxSize ?? '1mb'
+          maxSize: pluginOptions.fileMaxSize ?? '1mb',
+          ...pluginOptions.fileRules?.[field]
         }])),
         ...(pluginOptions.versioned ? { revision: { type: 'string', required: true } } : {})
       },
@@ -4523,5 +4591,25 @@ export async function createMigrationScopeApi (knex) {
     tableName: 'scope_memberships'
   })
   await api.resources.memberships.createKnexTable()
+  return api
+}
+
+// Self-linked chain nodes, each with two to-one links (left, right) that may point at another node: the shape whose
+// plain reads must expand only along the requested include paths.
+export async function createChainNodesApi (knex, { storage = storageMode.mode } = {}) {
+  const api = new JsonRestApi({ name: 'chain-nodes' })
+  await api.use(RestApiPlugin, { format: 'plain', returning: 'full', queryDefaultLimit: 50, queryMaxLimit: 50 })
+  await useStoragePlugin(api, knex, { storage, tenantId: 'chain_nodes' })
+  await api.addResource('chain_nodes', {
+    schema: {
+      id: { type: 'id' },
+      name: { type: 'string', required: true },
+      leftId: { type: 'id', belongsTo: 'chain_nodes', as: 'left', nullable: true },
+      rightId: { type: 'id', belongsTo: 'chain_nodes', as: 'right', nullable: true }
+    },
+    tableName: 'chain_nodes'
+  })
+  await api.resources.chain_nodes.createKnexTable()
+  mapTable(knex, api, 'chain_nodes', 'chain_nodes')
   return api
 }

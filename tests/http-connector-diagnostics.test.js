@@ -240,6 +240,10 @@ for (const connector of ['express', 'fastify']) {
       assert.equal(diagnostic[1].backend, fixture.knex.client.config.client)
       assert.equal(diagnostic[1].transactionOutcome, 'rolledBack')
       assert.ok(!JSON.stringify(diagnostic).includes('PRIVATE_NESTED_DIAGNOSTIC'))
+      // Neither the hidden value sent nor the one in the error reaches any log line or the answer.
+      for (const output of [JSON.stringify(logs), response.text]) {
+        for (const secret of ['PRIVATE_INPUT_DIAGNOSTIC', 'PRIVATE_NESTED_DIAGNOSTIC']) assert.ok(!output.includes(secret), `${secret} in ${output}`)
+      }
       assert.equal(await fixture.count('items'), 0)
     })
   })

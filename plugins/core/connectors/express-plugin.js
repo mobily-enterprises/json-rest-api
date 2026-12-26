@@ -160,25 +160,8 @@ export const ExpressPlugin = {
       next()
     })
 
-    // Reject unsupported media types before a body parser can report a syntax error.
-    if (strictContentType) {
-      router.use((req, res, next) => {
-        if (isWriteMethod(req.method) && !isAllowedWriteContentType(req.get('Content-Type'), { allowMultipart: allowsMultipart() })) {
-          sendResponse(req, res, 415, getUnsupportedMediaTypeErrorBody({ allowMultipart: allowsMultipart() })).catch(next)
-          return
-        }
-        next()
-      })
-    }
-
-    // Add body parsing middleware
-    router.use(express.json({
-      limit: requestSizeLimit,
-      strict: false,
-      type: ['application/json', 'application/vnd.api+json']
-    }))
-
-    // Add transport hook middleware
+    // The application's request hooks (where it authenticates) answer before anything about the body:
+    // they read only headers, so the media type, parser and size limit run after them.
     const handleTransportRequest = async (req, res, next) => {
       const { context } = ensureContext(req, res)
       const { rejected, handled } = await runTransportRequestLifecycle({
@@ -203,6 +186,29 @@ export const ExpressPlugin = {
     }
     router.use((req, res, next) => {
       handleTransportRequest(req, res, next).catch(next)
+    })
+
+    // Reject unsupported media types before a body parser can report a syntax error.
+    if (strictContentType) {
+      router.use((req, res, next) => {
+        if (isWriteMethod(req.method) && !isAllowedWriteContentType(req.get('Content-Type'), { allowMultipart: allowsMultipart() })) {
+          sendResponse(req, res, 415, getUnsupportedMediaTypeErrorBody({ allowMultipart: allowsMultipart() })).catch(next)
+          return
+        }
+        next()
+      })
+    }
+
+    // Add body parsing middleware
+    router.use(express.json({
+      limit: requestSizeLimit,
+      strict: false,
+      type: ['application/json', 'application/vnd.api+json']
+    }))
+    router.use((req, res, next) => {
+      // The request hooks ran before parsing; later stages see the parsed body.
+      if (req.transportData) req.transportData.request.body = req.body
+      next()
     })
 
     /**

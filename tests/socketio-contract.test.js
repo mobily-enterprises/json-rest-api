@@ -1,10 +1,12 @@
 import { describe, it, before, beforeEach, after, afterEach } from 'node:test'
 import assert from 'node:assert/strict'
+import { once } from 'node:events'
 import knexLib from 'knex'
 import { createWebSocketApi, closeWebSocketApi } from './fixtures/api-configs.js'
 import { causesOf, cleanTables, createJsonApiDocument, createRelationship, resourceIdentifier } from './helpers/test-utils.js'
 import { storageMode } from './helpers/storage-mode.js'
 import { closeSockets, connectSocket, installSocketBarrier, drainSocketEvents, waitForSocketEvent } from './helpers/socketio.js'
+import { RestApiResourceError, RestApiValidationError, RestApiWriteError } from '../lib/rest-api-errors.js'
 
 for (const transport of ['websocket', 'polling']) {
   describe(`Real Socket.IO ${transport} contracts (${storageMode.mode})`, { timeout: 20000 }, () => {
@@ -13,7 +15,8 @@ for (const transport of ['websocket', 'polling']) {
     let api, server, knex, denyQuery, failFinish, subscriptionGate, gateEntered, authFailure, authHookFailure, observedAuthFailure
     const commits = []
     let diagnosticFailureKind, rejectNotification, resourceFailure, failAdmissionLog, failDiagnosticLog, rejectDiagnosticLog, rejectAuth
-    let nullSubscriptionContext
+    let nullSubscriptionContext, refuseQuery
+    let subscriptionFilterRuns = 0
     const diagnosticEvents = []
     const captureDiagnostic = (...args) => {
       if (failDiagnosticLog && String(args[0]).includes(failDiagnosticLog)) throw new Error('Authentication diagnostic sink failed')
@@ -81,6 +84,8 @@ for (const transport of ['websocket', 'polling']) {
             functionName: 'socket-query-permission',
             handler: ({ context }) => {
               if (rejectNotification && context.method === 'query' && context.originalContext?.auth?.userId === 'server-user') throw resourceFailure
+              // true refuses at every stage; 'request' only at the method-level check, as a role rule may.
+              if (refuseQuery && (refuseQuery === true || context.stage === refuseQuery) && context.method === 'query' && context.originalContext?.auth?.userId === 'server-user') return false
               if (denyQuery && context.method === 'query' && context.originalContext?.auth?.userId === 'server-user') {
                 throw Object.assign(new Error('Subscription query denied'), { code: 'QUERY_DENIED' })
               }
@@ -95,6 +100,7 @@ for (const transport of ['websocket', 'polling']) {
           subscriptionFilters: {
             functionName: 'socket-subscription-gate',
             handler: async ({ context }) => {
+              subscriptionFilterRuns++
               if (nullSubscriptionContext) context.subscription.context = null
               if (subscriptionGate) {
                 gateEntered?.()
@@ -139,6 +145,8 @@ for (const transport of ['websocket', 'polling']) {
       rejectDiagnosticLog = undefined
       rejectAuth = false
       nullSubscriptionContext = false
+      refuseQuery = false
+      subscriptionFilterRuns = 0
     })
     afterEach(() => {
       closeSockets()
@@ -150,7 +158,7 @@ for (const transport of ['websocket', 'polling']) {
     })
 
     it('rejects failed authentication and uses server-authenticated identity', async () => {
-      assert.match((await connect('invalid', true)).message, /Authentication required/)
+      assert.equal((await connect('invalid', true)).message, 'Authentication failed')
       const socket = await connect()
       assert.deepEqual(api.io.sockets.sockets.get(socket.id).data.auth, { userId: 'server-user', roles: ['reader'] })
       const diagnostic = diagnosticEvents.find(([message]) => message === `Socket connected: ${socket.id}`)?.[1]
@@ -200,7 +208,7 @@ for (const transport of ['websocket', 'polling']) {
         authFailure = new Error('Original authentication rejection')
         authHookFailure = new Error('Failure hook rejection')
         failDiagnosticLog = message
-        assert.equal((await connect('valid', true)).message, authFailure.message)
+        assert.equal((await connect('valid', true)).message, 'Authentication failed')
         assert.equal(observedAuthFailure, authFailure)
         assert.equal(api.io.sockets.sockets.size, 0)
       })
@@ -211,7 +219,7 @@ for (const transport of ['websocket', 'polling']) {
       authFailure.details = { upload: Buffer.from('PRIVATE_SOCKET_BYTES'), text: 'x'.repeat(100000) }
       authHookFailure = new Error('Failure hook rejected')
       authHookFailure.details = { text: 'y'.repeat(100000) }
-      assert.equal((await connect('valid', true)).message, authFailure.message)
+      assert.equal((await connect('valid', true)).message, 'Authentication failed')
       assert.equal(observedAuthFailure, authFailure)
       const events = diagnosticEvents.filter(args => /authentication failed|auth failure handler/.test(String(args[0])))
       assert.equal(events.length, 2)
@@ -232,7 +240,7 @@ for (const transport of ['websocket', 'polling']) {
     it('keeps application error details separate from raw authentication input and resource policy', async () => {
       authFailure = new Error('Authentication rejected', { cause: new Error('Application-owned diagnostic text') })
       authFailure.details = { accessKey: 'APPLICATION_DIAGNOSTIC_FIELD' }
-      assert.equal((await connect('PRIVATE_HANDSHAKE_TOKEN', true)).message, authFailure.message)
+      assert.equal((await connect('PRIVATE_HANDSHAKE_TOKEN', true)).message, 'Authentication failed')
       const diagnostic = diagnosticEvents.find(([message]) => message === 'Socket.IO authentication failed')?.[1]
       assert.equal(diagnostic.scopeName, null)
       assert.equal(diagnostic.phase, 'authentication')
@@ -241,11 +249,85 @@ for (const transport of ['websocket', 'polling']) {
       assert.doesNotMatch(JSON.stringify(diagnosticEvents), /PRIVATE_HANDSHAKE_TOKEN/)
     })
 
+    const sqlFailure = () => Object.assign(new Error('select * from `secret_table` - SQLITE_ERROR: no such column: x'), { code: 'SQLITE_ERROR' })
+
+    onceIt('answers an internal handshake failure generically and a library refusal with its message', async () => {
+      authFailure = sqlFailure()
+      assert.equal((await connect('valid', true)).message, 'Authentication failed')
+      authFailure = new RestApiValidationError('Session expired')
+      assert.equal((await connect('valid', true)).message, 'Session expired')
+    })
+
+    for (const admission of ['subscribe', 'restore-subscriptions']) {
+      onceIt(`answers an internal ${admission} failure generically and a library refusal with its code and message`, async () => {
+        const socket = await connect()
+        const admit = async subscriptionId => {
+          const subscription = { resource: 'countries', subscriptionId }
+          if (admission === 'subscribe') return (await subscribe(socket, subscription)).error
+          return (await socket.timeout(3000).emitWithAck(admission, { subscriptions: [subscription] })).failed[0].error
+        }
+        rejectNotification = true
+        resourceFailure = sqlFailure()
+        const internal = await admit('internal')
+        assert.deepEqual(internal, { code: 'SUBSCRIBE_ERROR', message: 'Subscription failed' })
+        resourceFailure = new RestApiResourceError('Countries are closed', { subtype: 'forbidden' })
+        assert.deepEqual(await admit('library'), { code: 'REST_API_RESOURCE', message: 'Countries are closed' })
+        assert.deepEqual(api.io.sockets.sockets.get(socket.id).data.subscriptions, [])
+      })
+    }
+
+    // What a failed write inside a hook throws: the library's write error, carrying the driver's message.
+    const failedWrite = () => new RestApiWriteError(sqlFailure().message, { cause: sqlFailure(), transactionOutcome: 'rolledBack' })
+
+    onceIt('answers generically a write error that wraps an internal failure', async () => {
+      authFailure = failedWrite()
+      assert.equal((await connect('valid', true)).message, 'Authentication failed')
+      authFailure = undefined
+      const socket = await connect()
+      rejectNotification = true
+      resourceFailure = failedWrite()
+      const generic = { code: 'SUBSCRIBE_ERROR', message: 'Subscription failed' }
+      assert.deepEqual((await subscribe(socket, { resource: 'countries', subscriptionId: 'write' })).error, generic)
+      const restored = await socket.timeout(3000).emitWithAck('restore-subscriptions', { subscriptions: [{ resource: 'countries', subscriptionId: 'write' }] })
+      assert.deepEqual(restored.failed.map(item => item.error), [generic])
+    })
+
+    onceIt('answers a permission refusal before resource-specific filter validation', async () => {
+      const socket = await connect()
+      refuseQuery = true
+      const refusal = { code: 'REST_API_RESOURCE', message: 'The operation is not permitted' }
+      for (const filters of [{}, { missing: 1 }, { __proto__: null, constructor: 'x' }]) {
+        assert.deepEqual((await subscribe(socket, { resource: 'countries', filters })).error, refusal, JSON.stringify(filters))
+      }
+      const restored = await socket.timeout(3000).emitWithAck('restore-subscriptions', {
+        subscriptions: [{ resource: 'countries', subscriptionId: 'a', filters: { missing: 1 } }, { resource: 'books', subscriptionId: 'b', filters: { missing: 1 } }]
+      })
+      assert.deepEqual(restored.failed.map(item => item.error), [refusal, refusal])
+      const serverSocket = api.io.sockets.sockets.get(socket.id)
+      assert.deepEqual(serverSocket.data.subscriptions, [])
+      assert.equal(serverSocket.rooms.has('countries:updates'), false)
+      refuseQuery = false
+      assert.equal((await subscribe(socket, { resource: 'countries', filters: { missing: 1 } })).error.code, 'INVALID_FILTERS')
+    })
+
+    onceIt('answers a refusal made at the request stage before filter validation', async () => {
+      const socket = await connect()
+      refuseQuery = 'request'
+      const refusal = { code: 'REST_API_RESOURCE', message: 'The operation is not permitted' }
+      assert.deepEqual((await subscribe(socket, { resource: 'countries', filters: { missing: 1 } })).error, refusal)
+      const restored = await socket.timeout(3000).emitWithAck('restore-subscriptions', {
+        subscriptions: [{ resource: 'countries', subscriptionId: 'a', filters: { missing: 1 } }]
+      })
+      assert.deepEqual(restored.failed.map(item => item.error), [refusal])
+      assert.deepEqual(api.io.sockets.sockets.get(socket.id).data.subscriptions, [])
+      refuseQuery = false
+    })
+
     it('rejects a subscription denied by resource query permissions', async () => {
       const socket = await connect()
       denyQuery = true
       const result = await subscribe(socket, { resource: 'countries' })
-      assert.equal(result.error?.code, 'QUERY_DENIED')
+      assert.deepEqual(result.error, { code: 'SUBSCRIBE_ERROR', message: 'Subscription failed' })
       const events = notifications(socket)
       await record('countries', { name: 'Hidden', code: 'AA' })
       await drainSocketEvents(socket)
@@ -257,8 +339,7 @@ for (const transport of ['websocket', 'polling']) {
       denyQuery = true
       failAdmissionLog = true
       const response = await subscribe(socket, { resource: 'countries' })
-      assert.equal(response.error.code, 'QUERY_DENIED')
-      assert.equal(response.error.message, 'Subscription query denied')
+      assert.deepEqual(response.error, { code: 'SUBSCRIBE_ERROR', message: 'Subscription failed' })
       assert.deepEqual(api.io.sockets.sockets.get(socket.id).data.subscriptions, [])
     })
 
@@ -421,7 +502,7 @@ for (const transport of ['websocket', 'polling']) {
       serverSocket.join = async () => { throw error }
       try {
         const response = await subscribe(socket, { resource: 'countries' })
-        assert.deepEqual(response.error, { code: 'SUBSCRIBE_ERROR', message: 'Room join failed' })
+        assert.deepEqual(response.error, { code: 'SUBSCRIBE_ERROR', message: 'Subscription failed' })
         assert.deepEqual(serverSocket.data.subscriptions, [])
       } finally {
         serverSocket.join = originalJoin
@@ -438,7 +519,7 @@ for (const transport of ['websocket', 'polling']) {
       serverSocket.leave = async () => { throw failure }
       try {
         const response = await socket.timeout(3000).emitWithAck('unsubscribe', { subscriptionId: 'private-removal' })
-        assert.equal(response.error.message, failure.message)
+        assert.deepEqual(response.error, { code: 'UNSUBSCRIBE_ERROR', message: 'Unsubscribe failed' })
         const diagnostic = diagnosticEvents.find(([message]) => message === 'Socket.IO unsubscribe error')?.[1]
         assert.deepEqual([diagnostic.method, diagnostic.scopeName, diagnostic.phase, diagnostic.backend, diagnostic.transactionOutcome],
           ['unsubscribe', 'countries', 'subscriptionRemoval', 'socketio', 'none'])
@@ -459,7 +540,7 @@ for (const transport of ['websocket', 'polling']) {
         const response = await socket.timeout(3000).emitWithAck(admission, admission === 'subscribe'
           ? subscription
           : { subscriptions: [subscription] })
-        assert.equal(admission === 'subscribe' ? response.error.message : response.failed[0].error.message, resourceFailure.message)
+        assert.deepEqual(admission === 'subscribe' ? response.error : response.failed[0].error, { code: 'SUBSCRIBE_ERROR', message: 'Subscription failed' })
         assert.deepEqual(api.io.sockets.sockets.get(socket.id).data.subscriptions, [])
         const event = diagnosticEvents.find(args => String(args[0]).includes('Socket.IO subscribe error'))
         assert.ok(event, 'Expected subscription admission diagnostic')
@@ -711,6 +792,39 @@ for (const transport of ['websocket', 'polling']) {
       assert.deepEqual(result.failed.map(item => item.error.code), ['RESOURCE_NOT_FOUND', 'SUBSCRIPTION_EXISTS'])
     })
 
+    onceIt('refuses subscriptions past the limit before running filters, hooks or permission checks', async () => {
+      const socket = await connect()
+      const restore = subscriptions => socket.timeout(3000).emitWithAck('restore-subscriptions', { subscriptions })
+      const entries = (prefix, count) => Array.from({ length: count }, (_, index) => ({ resource: 'countries', subscriptionId: `${prefix}-${index}` }))
+      // A fresh socket restores up to its limit; each entry past it is refused without its hook running.
+      const first = await restore(entries('first', 3))
+      assert.deepEqual(first.restored, ['first-0', 'first-1'])
+      assert.deepEqual(first.failed, [{ subscriptionId: 'first-2', error: { code: 'SUBSCRIPTION_LIMIT', message: 'Subscription limit reached for this connection' } }])
+      assert.equal(subscriptionFilterRuns, 2)
+      // At its limit, a long restore list and a subscribe do no work at all.
+      const full = await restore([...entries('more', 1000), { resource: 'countries', subscriptionId: 'bad', filters: { missing: 1 } }])
+      assert.deepEqual(full.restored, [])
+      assert.equal(full.failed.length, 1001)
+      assert.ok(full.failed.every(item => item.error.code === 'SUBSCRIPTION_LIMIT'), JSON.stringify(full.failed.slice(-1)))
+      assert.equal((await subscribe(socket, { resource: 'countries', filters: { missing: 1 } })).error?.code, 'SUBSCRIPTION_LIMIT')
+      assert.equal(subscriptionFilterRuns, 2)
+      assert.equal(diagnosticEvents.filter(([event]) => String(event).includes('Socket.IO subscribe error')).length, 1)
+    })
+
+    onceIt('admits at most the limit of entries per restore, failed ones included', async () => {
+      const socket = await connect()
+      const failing = Array.from({ length: 1000 }, (_, index) => ({ resource: 'countries', subscriptionId: `bad-${index}`, filters: { missing: 1 } }))
+      const result = await socket.timeout(3000).emitWithAck('restore-subscriptions', { subscriptions: failing })
+      assert.deepEqual(result.restored, [])
+      assert.deepEqual(result.failed.slice(0, 3).map(item => item.error.code), ['INVALID_FILTERS', 'INVALID_FILTERS', 'SUBSCRIPTION_LIMIT'])
+      assert.ok(result.failed.slice(2).every(item => item.error.code === 'SUBSCRIPTION_LIMIT'))
+      assert.equal(subscriptionFilterRuns, 2)
+      assert.equal(diagnosticEvents.filter(([event]) => String(event).includes('Socket.IO subscribe error')).length, 2)
+      // The bound is per message: the socket, still empty, restores its subscriptions next.
+      const next = await socket.timeout(3000).emitWithAck('restore-subscriptions', { subscriptions: [{ resource: 'countries', subscriptionId: 'good' }] })
+      assert.deepEqual(next.restored, ['good'])
+    })
+
     for (const failure of [null, undefined, Object.freeze(new Error('Restore input failed'))]) {
       for (const loggerFailure of ['none', 'throw', 'reject']) {
         onceIt(`acknowledges a ${String(failure)} restore failure with a ${loggerFailure} diagnostic sink`, async () => {
@@ -725,7 +839,7 @@ for (const transport of ['websocket', 'polling']) {
           assert.deepEqual(responses, [{
             error: {
               code: 'RESTORE_ERROR',
-              message: failure == null ? 'Subscription restore failed' : failure.message
+              message: 'Subscription restore failed'
             }
           }])
           if (loggerFailure === 'none') {
@@ -865,11 +979,13 @@ for (const transport of ['websocket', 'polling']) {
 describe('Socket.IO identity without an authenticator', storageMode.only('knex', 'identity options read no storage'), () => {
   afterEach(() => closeSockets())
   // Each identity option is fixed when the plugin installs, so each gets its own server.
-  const withIdentityServer = async (name, auth, check) => {
+  // `startAuth`, when given, is passed to startSocketServer, over the plugin's `auth`.
+  const withIdentityServer = async (name, auth, check, startAuth) => {
     const knex = knexLib({ client: 'better-sqlite3', connection: { filename: ':memory:' }, useNullAsDefault: true })
     let api, server
     try {
-      ({ api, server } = await createWebSocketApi(knex, { apiName: `socket-identity-${name}`, socketio: { auth: { authenticate: null, requireAuth: false, ...auth } } }))
+      ({ api, server } = await createWebSocketApi(knex, { apiName: `socket-identity-${name}`, startSockets: !startAuth, socketio: { auth: { authenticate: null, requireAuth: false, ...auth } } }))
+      if (startAuth) await api.startSocketServer(server, { auth: startAuth })
       installSocketBarrier(api.io)
       const seen = []
       const counts = { matchQueries: 0 }
@@ -937,6 +1053,28 @@ describe('Socket.IO identity without an authenticator', storageMode.only('knex',
     })
   })
 
+  it('refuses an unauthenticated socket when requireAuth is not set', async () => {
+    await withIdentityServer('default-required', { requireAuth: undefined }, async ({ api, server, seen }) => {
+      const error = await connectSocket(server, { auth: claimed, expectError: true })
+      assert.equal(error.message, 'Authentication required')
+      assert.equal(api.io.sockets.sockets.size, 0)
+      assert.deepEqual(seen, [])
+    })
+  })
+
+  it('reads startSocketServer auth options as strictly as plugin options', async () => {
+    await withIdentityServer('start-required', { requireAuth: true }, async ({ api, server, seen }) => {
+      const error = await connectSocket(server, { auth: claimed, expectError: true })
+      assert.equal(error.message, 'Authentication required')
+      assert.equal(api.io.sockets.sockets.size, 0)
+      assert.deepEqual(seen, [])
+    }, { requireAuth: undefined })
+    await withIdentityServer('start-claims', {}, async ({ server, seen }) => {
+      await subscribeAs(server)
+      assert.deepEqual(seen, [null])
+    }, { requireAuth: false, allowClientProvidedAuth: 'false' })
+  })
+
   it('refuses every connection under requireAuth when nothing authenticates', async () => {
     await withIdentityServer('required', { requireAuth: true }, async ({ server, seen }) => {
       const error = await connectSocket(server, { auth: claimed, expectError: true })
@@ -944,4 +1082,183 @@ describe('Socket.IO identity without an authenticator', storageMode.only('knex',
       assert.deepEqual(seen, [])
     })
   })
+})
+
+describe('Real Socket.IO handshake origins', storageMode.only('knex', 'origin checks read no storage'), () => {
+  afterEach(() => closeSockets())
+  const evil = 'https://evil.example'
+  const withOriginServer = async (name, startOptions, check) => {
+    const knex = knexLib({ client: 'better-sqlite3', connection: { filename: ':memory:' }, useNullAsDefault: true })
+    let api, server
+    try {
+      ({ api, server } = await createWebSocketApi(knex, { apiName: `socket-origin-${name}`, startSockets: false, socketio: { auth: { authenticate: null, requireAuth: false } } }))
+      await api.startSocketServer(server, startOptions)
+      const connections = []
+      api.io.on('connection', socket => connections.push(socket.handshake.headers.origin))
+      const base = `http://127.0.0.1:${server.address().port}`
+      // Node's polling client cannot set Origin, so the polling handshake is sent directly.
+      const pollingHandshake = async origin => {
+        const response = await fetch(`${base}/api/socket.io/?EIO=4&transport=polling`, { headers: origin ? { origin } : {} })
+        return { status: response.status, allowOrigin: response.headers.get('access-control-allow-origin'), body: await response.text() }
+      }
+      const websocket = (origin, expectError = false) => connectSocket(server, { headers: origin ? { origin } : undefined, expectError })
+      await check({ api, base, connections, pollingHandshake, websocket })
+    } finally {
+      closeSockets()
+      try { if (api) await closeWebSocketApi(api, server) } finally {
+        try { await knex.destroy() } finally { storageMode.clearRegistry(knex) }
+      }
+    }
+  }
+  const assertRefused = async ({ api, connections, pollingHandshake, websocket }, origin) => {
+    assert.equal((await websocket(origin, true)).message, 'websocket error')
+    const polling = await pollingHandshake(origin)
+    assert.deepEqual({ status: polling.status, allowOrigin: polling.allowOrigin }, { status: 403, allowOrigin: null }, `polling ${origin}`)
+    assert.deepEqual(JSON.parse(polling.body), { code: 4, message: 'Origin not allowed' })
+    assert.deepEqual(connections, [])
+    assert.equal(api.io.engine.clientsCount, 0)
+  }
+
+  it('refuses a cross-origin handshake on both transports by default', async () => {
+    await withOriginServer('default-refuses', {}, async state => {
+      await assertRefused(state, evil)
+      await assertRefused(state, 'null')
+    })
+  })
+
+  it('admits clients without an Origin and same-origin pages by default', async () => {
+    await withOriginServer('default-admits', {}, async ({ base, connections, pollingHandshake, websocket }) => {
+      await websocket()
+      await websocket(base)
+      assert.deepEqual(connections, [undefined, base])
+      const polling = await pollingHandshake(base)
+      assert.equal(polling.status, 200)
+      assert.equal(polling.allowOrigin, null)
+      assert.match(polling.body, /^0\{"sid"/)
+    })
+  })
+
+  for (const [name, origin] of [['list', ['https://app.example.com']], ['callback', (value, callback) => callback(null, /^https:\/\/app\.example\.com$/)]]) {
+    it(`admits only the configured origins (${name})`, async () => {
+      await withOriginServer(`configured-${name}`, { cors: { origin, methods: ['GET', 'POST'] } }, async state => {
+        await assertRefused(state, evil)
+        const polling = await state.pollingHandshake('https://app.example.com')
+        assert.deepEqual({ status: polling.status, allowOrigin: polling.allowOrigin }, { status: 200, allowOrigin: 'https://app.example.com' })
+        await state.websocket('https://app.example.com')
+        assert.deepEqual(state.connections, ['https://app.example.com'])
+      })
+    })
+  }
+
+  it('refuses a malformed Origin even when every origin is allowed', async () => {
+    await withOriginServer('malformed', { cors: { origin: '*' } }, async ({ pollingHandshake, websocket, connections }) => {
+      assert.equal((await pollingHandshake('not an origin')).status, 403)
+      assert.equal((await websocket('https://any.example/path', true)).message, 'websocket error')
+      await websocket('https://any.example')
+      assert.deepEqual(connections, ['https://any.example'])
+    })
+  })
+})
+
+describe('Socket.IO subscription caps across sockets', storageMode.only('knex', 'caps count subscriptions, not storage'), () => {
+  afterEach(() => closeSockets())
+  // Clients name their user here (allowClientProvidedAuth), so one test can be several users.
+  const withCapServer = async (name, subscriptions, check) => {
+    const knex = knexLib({ client: 'better-sqlite3', connection: { filename: ':memory:' }, useNullAsDefault: true })
+    let api, server
+    try {
+      ({ api, server } = await createWebSocketApi(knex, {
+        apiName: `socket-caps-${name}`,
+        socketio: { auth: { authenticate: null, requireAuth: false, allowClientProvidedAuth: true }, ...(subscriptions && { subscriptions }) }
+      }))
+      await check({ api, server })
+    } finally {
+      closeSockets()
+      try { if (api) await closeWebSocketApi(api, server) } finally {
+        try { await knex.destroy() } finally { storageMode.clearRegistry(knex) }
+      }
+    }
+  }
+  const as = (server, userId) => connectSocket(server, { auth: userId === undefined ? {} : { userId } })
+  const subscribe = (socket, subscriptionId) => socket.timeout(3000).emitWithAck('subscribe', { resource: 'countries', subscriptionId })
+  const outcome = async (socket, subscriptionId) => {
+    const result = await subscribe(socket, subscriptionId)
+    return result.success ? 'active' : `${result.error.code}: ${result.error.message}`
+  }
+  const disconnected = async (api, socket) => {
+    const gone = once(api.io.sockets.sockets.get(socket.id), 'disconnect')
+    socket.disconnect()
+    await gone
+  }
+
+  it('caps one user across sockets and gives a slot back on unsubscribe and disconnect', async () => {
+    await withCapServer('per-user', { maxPerUser: 3 }, async ({ api, server }) => {
+      const first = await as(server, 'u1')
+      const second = await as(server, 'u1')
+      assert.equal(await outcome(first, 'a1'), 'active')
+      assert.equal(await outcome(first, 'a2'), 'active')
+      assert.equal(await outcome(second, 'b1'), 'active')
+      assert.equal(await outcome(second, 'b2'), 'SUBSCRIPTION_LIMIT: Subscription limit reached for this user')
+      // Another user, and a socket with no user id, have their own room.
+      assert.equal(await outcome(await as(server, 'u2'), 'c1'), 'active')
+      const anonymous = await as(server)
+      for (const id of ['d1', 'd2', 'd3', 'd4']) assert.equal(await outcome(anonymous, id), 'active')
+
+      assert.deepEqual(await first.timeout(3000).emitWithAck('unsubscribe', { subscriptionId: 'a1' }), { success: true })
+      assert.equal(await outcome(second, 'b2'), 'active')
+      assert.equal(await outcome(second, 'b3'), 'SUBSCRIPTION_LIMIT: Subscription limit reached for this user')
+
+      await disconnected(api, first)
+      // Restored entries count as subscribes do: one slot came back, so one of two is restored.
+      const restored = await second.timeout(3000).emitWithAck('restore-subscriptions', {
+        subscriptions: [{ resource: 'countries', subscriptionId: 'b3' }, { resource: 'countries', subscriptionId: 'b4' }]
+      })
+      assert.deepEqual(restored, {
+        success: true,
+        restored: ['b3'],
+        failed: [{ subscriptionId: 'b4', error: { code: 'SUBSCRIPTION_LIMIT', message: 'Subscription limit reached for this user' } }]
+      })
+    })
+  })
+
+  it('refuses subscriptions past the server-wide total and frees them on disconnect', async () => {
+    await withCapServer('total', { maxTotal: 2 }, async ({ api, server }) => {
+      const first = await as(server, 'u1')
+      assert.equal(await outcome(first, 'a1'), 'active')
+      assert.equal(await outcome(await as(server, 'u2'), 'b1'), 'active')
+      const third = await as(server)
+      assert.equal(await outcome(third, 'c1'), 'SUBSCRIPTION_LIMIT: Subscription limit reached for this server')
+      await disconnected(api, first)
+      assert.equal(await outcome(third, 'c1'), 'active')
+      assert.equal(await outcome(third, 'c2'), 'SUBSCRIPTION_LIMIT: Subscription limit reached for this server')
+    })
+  })
+
+  it('keeps the per-socket default of 100 for one user socket', async () => {
+    await withCapServer('defaults', undefined, async ({ server }) => {
+      const socket = await as(server, 'u1')
+      const subscriptions = Array.from({ length: 101 }, (_, index) => ({ resource: 'countries', subscriptionId: `s${index}` }))
+      const result = await socket.timeout(10000).emitWithAck('restore-subscriptions', { subscriptions })
+      assert.equal(result.restored.length, 100)
+      assert.deepEqual(result.failed, [{ subscriptionId: 's100', error: { code: 'SUBSCRIPTION_LIMIT', message: 'Subscription limit reached for this connection' } }])
+    })
+  })
+
+  for (const [option, value] of [
+    ['maxPerUser', 0], ['maxPerUser', 2.5], ['maxPerUser', '500'], ['maxPerUser', null],
+    ['maxTotal', 0], ['maxTotal', -1], ['maxTotal', Infinity], ['maxTotal', null],
+    ['maxPerSocket', 0], ['maxPerSocket', 'many'], ['maxPerIdentity', 5]
+  ]) {
+    it(`refuses subscriptions.${option} = ${String(value)} at install`, async () => {
+      const knex = knexLib({ client: 'better-sqlite3', connection: { filename: ':memory:' }, useNullAsDefault: true })
+      try {
+        await assert.rejects(
+          createWebSocketApi(knex, { apiName: `socket-caps-invalid-${option}`, startSockets: false, socketio: { subscriptions: { [option]: value } } }),
+          error => error instanceof RestApiValidationError && error.details?.fields?.[0] === `subscriptions.${option}`
+        )
+      } finally {
+        try { await knex.destroy() } finally { storageMode.clearRegistry(knex) }
+      }
+    })
+  }
 })

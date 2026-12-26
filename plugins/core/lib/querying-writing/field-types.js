@@ -1,21 +1,28 @@
 import { Buffer } from 'node:buffer'
 import { addType, addValidator } from 'json-rest-schema'
 
-const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
+// A domain with a dot that is neither its first nor its last character. The
+// first dot after the domain's first character is the only split tried, so a
+// failing value costs one pass, where /@[^\s@]+\.[^\s@]+$/ tries every dot.
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@][^\s@.]*\.[^\s@]+$/
+// RFC 5321's longest path, checked before the pattern runs.
+const EMAIL_MAX_LENGTH = 254
 const UUID_PATTERN = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/
 const TEXT_SEARCH_OPERATORS = new Set(['like', 'contains', 'startswith', 'endswith'])
 
 // Partial-match filters search fragments of a value, not whole values.
 const isTextSearch = definition => TEXT_SEARCH_OPERATORS.has(String(definition?.filterOperator).toLowerCase())
 
-const formattedStringType = (pattern, format) => {
+const formattedStringType = (pattern, format, maxLength) => {
   const type = (context) => {
     if (typeof context.value !== 'string') context.throwTypeError()
     const value = context.definition.noTrim ? context.value : context.value.trim()
-    if (!isTextSearch(context.definition) && !pattern.test(value)) context.throwTypeError()
+    if (!isTextSearch(context.definition) && ((maxLength !== undefined && value.length > maxLength) || !pattern.test(value))) context.throwTypeError()
     return value
   }
-  type.toJsonSchema = ({ definition }) => isTextSearch(definition) ? { type: 'string' } : { type: 'string', format, pattern: pattern.source }
+  type.toJsonSchema = ({ definition }) => isTextSearch(definition)
+    ? { type: 'string' }
+    : { type: 'string', format, pattern: pattern.source, ...(maxLength === undefined ? {} : { maxLength }) }
   return type
 }
 
@@ -75,7 +82,7 @@ let installed = false
 export function installFieldTypes () {
   if (installed) return
   installed = true
-  addType('email', formattedStringType(EMAIL_PATTERN, 'email'))
+  addType('email', formattedStringType(EMAIL_PATTERN, 'email', EMAIL_MAX_LENGTH))
   addType('uuid', formattedStringType(UUID_PATTERN, 'uuid'))
   addType('xid8', xid8Type)
   addType('blob', blobType)

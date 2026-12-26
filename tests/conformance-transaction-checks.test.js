@@ -63,15 +63,20 @@ describe(`Checks remembered in a transaction (${storageMode.mode})`, () => {
 
   // Links the person twice in one transaction, the second answered by the
   // first, runs `change` in the transaction, then links the person again: the
-  // last link is refused and the transaction writes nothing.
-  const refusedAfter = async (id, change) => {
+  // last link is refused and the transaction writes nothing. `undo` runs last
+  // in the transaction, for state a rollback keeps.
+  const refusedAfter = async (id, change, undo) => {
     await assert.rejects(fixture.api.transaction(async transaction => {
-      await post(note(id), w1(), { transaction })
-      const again = peopleReads(await statementsOf(fixture, () => post(note(id), w1(), { transaction })))
-      // Canonical storage keeps every resource in one table, so the first note's insert forgets the check.
-      if (!canonical) assert.deepEqual(again, [], 'the second link is answered by the first check')
-      await change(transaction)
-      await post(note(id), w1(), { transaction })
+      try {
+        await post(note(id), w1(), { transaction })
+        const again = peopleReads(await statementsOf(fixture, () => post(note(id), w1(), { transaction })))
+        // Canonical storage keeps every resource in one table, so the first note's insert forgets the check.
+        if (!canonical) assert.deepEqual(again, [], 'the second link is answered by the first check')
+        await change(transaction)
+        await post(note(id), w1(), { transaction })
+      } finally {
+        await undo?.(transaction)
+      }
     }), refusedAsMissing(id))
     assert.equal(await fixture.count('tc_notes'), 0)
   }
@@ -123,6 +128,30 @@ describe(`Checks remembered in a transaction (${storageMode.mode})`, () => {
 
   it('refuses a person a row the transaction adds to a table the row policy reads hides', { skip: canonical && 'the policy reads tc_blocked only on ordinary tables' }, async () => {
     await refusedAfter(1, transaction => transaction('tc_blocked').insert({ person_id: 1 }))
+  })
+
+  it('refuses a person a set_config call the transaction sends hides, which the row policy reads', {
+    skip: databaseClient !== 'pg' && 'set_config and the policy that reads it exist only on PostgreSQL; this case runs in node scripts/test-databases.js pg'
+  }, async () => {
+    await refusedAfter(1, transaction => transaction.raw("select set_config('tc.hidden_person', ?, true)", ['Person 1']))
+  })
+
+  it('refuses a person a user variable a SELECT assigns hides, which the row policy reads', {
+    skip: (databaseClient !== 'mysql2' || canonical) &&
+      'the policy reads @tc_hidden_person only on MySQL and MariaDB ordinary tables; this case runs in node scripts/test-databases.js mariadb'
+  }, async () => {
+    // A user variable outlives the transaction on its pooled connection.
+    await refusedAfter(1, transaction => transaction.raw('select @tc_hidden_person := ?', [1]), transaction => transaction.raw('set @tc_hidden_person = null'))
+  })
+
+  it('keeps its checks across a plain SELECT the transaction sends', { skip: canonical && 'each note insert forgets the checks in canonical storage' }, async () => {
+    await fixture.api.transaction(async transaction => {
+      await post(note(1), w1(), { transaction })
+      await transaction('tc_people').count({ total: '*' })
+      await transaction.raw('select 1')
+      assert.deepEqual(peopleReads(await statementsOf(fixture, () => post(note(1), w1(), { transaction }))), [])
+    })
+    assert.equal(await fixture.count('tc_notes'), 2)
   })
 
   it('refuses a person again once a savepoint the check ran in is rolled back', async () => {
@@ -195,6 +224,13 @@ describe(`Checks remembered in a transaction (${storageMode.mode})`, () => {
       const other = adapter.buildBaseQuery({ transaction }).where(adapter.translateColumn('workspace'), 'w2')
         .whereIn(adapter.getIdColumn(), ['1', '2'])
       assert.notEqual(checks.scopeOf(other, other._statements.at(-1), adapter.getIdColumn()).key, scope.key)
+      // Two binding lists whose values hold the separator characters are still two checks.
+      const keyOf = (workspace, name) => {
+        const built = adapter.buildBaseQuery({ transaction }).where(adapter.translateColumn('workspace'), workspace)
+          .where(adapter.translateColumn('name'), name).whereIn(adapter.getIdColumn(), ['1'])
+        return checks.scopeOf(built, built._statements.at(-1), adapter.getIdColumn()).key
+      }
+      assert.notEqual(keyOf('a\u0001sb', 'c'), keyOf('a', 'b\u0001sc'))
       // A query whose rows depend on each other, or on a limit, is not remembered.
       assert.equal(checks.scopeOf(query.clone().limit(1), query._statements.at(-1), adapter.getIdColumn()), undefined)
       assert.equal(checks.scopeOf(query, undefined, adapter.getIdColumn()), undefined)
@@ -249,6 +285,23 @@ describe('What a statement a transaction sends may change', () => {
   const cases = [
     ['select "id" from "people" where "id" in (?)', { reads: true }],
     ['(select 1) union (select 2)', { reads: true }],
+    ['select "set_config_name" from "settings"', { reads: true }],
+    ["select set_config('app.user', ?, true)", forgetsAll],
+    ["SELECT pg_catalog.SET_CONFIG ('app.user', '7', false)", forgetsAll],
+    ['select "set_config"(?, ?, true)', forgetsAll],
+    ["with s as (select set_config('app.user', '7', true)) select * from s", forgetsAll],
+    ["insert into audit (setting) select set_config('app.user', '7', true)", forgetsAll],
+    ['select * from people where owner = @app_user', { reads: true }],
+    ["select ':=' as assign, 'into @x' as target, `a:=b` from people", { reads: true }],
+    ['select @app_user := ?', forgetsAll],
+    ['SELECT @`app user`:=7', forgetsAll],
+    ['select max(id) into @app_user from people', forgetsAll],
+    ['select id from people where id = ? INTO @a, @b', forgetsAll],
+    ['insert into log (n) select @n := @n + 1 from people', forgetsAll],
+    ['set @app_user = 7', forgetsAll],
+    ["set local app.user = '7'", forgetsAll],
+    ['SET app.user TO DEFAULT', forgetsAll],
+    ['reset app.user', forgetsAll],
     ['with recent as (select id from people) select * from recent', { reads: true }],
     ['with gone as (delete from people returning id) select * from gone', forgetsAll],
     ['insert into "people" ("name") values (?) returning "id"', { table: 'people' }],

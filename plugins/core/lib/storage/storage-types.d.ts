@@ -468,7 +468,8 @@ export interface CanonicalLinkMutation extends CanonicalLinkRequest {
 
 export interface CanonicalLinkHelpers {
   attachMany(request: CanonicalLinkMutation): Promise<void>
-  syncMany(request: CanonicalLinkMutation & { isUpdate: boolean }): Promise<void>
+  // `hiddenTargets` answers, for each page of targets a replacement would unlink, those whose links stay.
+  syncMany(request: CanonicalLinkMutation & { isUpdate: boolean, hiddenTargets?: (ids: string[]) => Promise<string[]> }): Promise<void>
   removeMany(request: CanonicalLinkMutation): Promise<void>
   listMany(request: CanonicalLinkRequest): Promise<Array<{ type: string; id: string | null }>>
   fetchManyToManyRows(request: {

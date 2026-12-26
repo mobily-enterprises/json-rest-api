@@ -9,9 +9,11 @@ import { rejectRemovedOptions, resolveFormat } from '../lib/querying-writing/res
 import { requireRelationshipDefinition } from '../lib/querying-writing/relationship-contracts.js'
 import { RestApiResourceError, RestApiValidationError } from '../../../lib/rest-api-errors.js'
 import {
+  clearOperationState,
   commitOwnedTransaction,
   getVisibleRelationshipParent,
   handleWriteMethodError,
+  targetReadsNarrow,
   validateRelationshipRoutePayload
 } from './common.js'
 import {
@@ -26,18 +28,22 @@ import { filterVisibleIdentifiers } from '../lib/querying/include-query-helpers.
 import { isSystemContext } from '../../../lib/system-context.js'
 
 /**
- * The identifiers a many-to-many removal may unlink. Targets that ownership
- * filters or a row policy scope are read for visibility (one read per type and
- * 1,000 ids), and links to targets the caller cannot see stay, as links to
- * missing ones always did. Other targets, and every target in a system context,
- * cost no read. (Reverse hasMany removals check each child's visibility themselves.)
+ * The identifiers a many-to-many removal may unlink. Targets whose reads can
+ * hide rows (targetReadsNarrow: ownership filters, a row policy, the app's own
+ * filtering or permission hooks) are read for visibility as the caller (one
+ * read per type and 1,000 ids), and links to targets the caller cannot see
+ * stay, as links to missing ones always did; a target whose permission hook
+ * refuses the caller's query refuses the removal. Other targets, and every
+ * target in a system context, cost no read. (Reverse hasMany removals check
+ * each child's visibility themselves.)
  * @param {WriteRelationshipContext} context
  * @param {Identifier[]} identifiers
  * @param {any} api
+ * @param {Parameters<typeof targetReadsNarrow>[1]} hooks
  */
-async function removableTargets (context, identifiers, api) {
+async function removableTargets (context, identifiers, api, hooks) {
   if (isSystemContext(context)) return identifiers
-  const scoped = (/** @type {Identifier} */ { type }) => Boolean(api.resources[type]?.vars?.schemaInfo?.ownershipFields?.length || api.resources[type]?.vars?.rowPolicy)
+  const scoped = (/** @type {Identifier} */ { type }) => targetReadsNarrow(api.resources[type], hooks)
   const checked = identifiers.filter(scoped)
   if (!checked.length) return identifiers
   const visible = new Set(await filterVisibleIdentifiers({ identifiers: checked, scopes: api.resources, knex: context.db, context }))
@@ -50,10 +56,11 @@ async function removableTargets (context, identifiers, api) {
  * returns no resource and completes only an owned transaction.
  * @param {RelationshipWriteArguments<Identifier[]>} args
  */
-export default async function deleteRelationshipMethod ({ params, context: callerContext, vars, helpers, scope, scopes, runHooks, scopeOptions, scopeName, api, log }) {
+export default async function deleteRelationshipMethod ({ params, context: callerContext, vars, helpers, scope, scopes, runHooks, hasHooks, hookNames, scopeOptions, scopeName, api, log }) {
   rejectRemovedOptions(params)
   if (params.format !== undefined) resolveFormat(params.format)
   callerContext.method = 'deleteRelationship'
+  clearOperationState(callerContext)
   callerContext.scopeName = scopeName
   callerContext.id = requireExistingResourceId(params.id, {
     scopeOptions,
@@ -68,7 +75,11 @@ export default async function deleteRelationshipMethod ({ params, context: calle
   const context = /** @type {WriteRelationshipContext} */ (callerContext)
 
   try {
-    // Validate
+    // Authorize before the relationship name, the linkage or any stored row
+    // answers anything.
+    await runHooks('checkPermissions')
+    await runHooks('checkPermissionsDeleteRelationship')
+
     const relDef = requireRelationshipDefinition(context.schemaInfo, context.relationshipName, scopeName)
 
     if (relDef.type !== 'hasMany' && relDef.type !== 'manyToMany') {
@@ -86,10 +97,6 @@ export default async function deleteRelationshipMethod ({ params, context: calle
       relationshipData: params.relationshipData
     })
     params.relationshipData = /** @type {Identifier[]} */ (normalizeRelationshipIdentifiers(params.relationshipData, { api }))
-
-    // Check permissions
-    await runHooks('checkPermissions')
-    await runHooks('checkPermissionsDeleteRelationship')
 
     // Verify the parent exists in the caller's visible dataset.
     const parentRecord = await getVisibleRelationshipParent({
@@ -113,7 +120,7 @@ export default async function deleteRelationshipMethod ({ params, context: calle
 
     // Remove relationships
     if (relDef?.through) {
-      params.relationshipData = await removableTargets(context, params.relationshipData, api)
+      params.relationshipData = await removableTargets(context, params.relationshipData, api, { hookNames, hasHooks })
       if (api.anyapi?.links?.removeMany) {
         await api.anyapi.links.removeMany({
           context,

@@ -7,6 +7,7 @@ import { RestApiResourceError } from '../lib/rest-api-errors.js'
 import { createConformanceFixture } from './fixtures/conformance.js'
 import { createIdConformanceApi } from './fixtures/api-configs.js'
 import { storageMode } from './helpers/storage-mode.js'
+import { refusalOf } from './helpers/test-utils.js'
 import { holdManagedTransaction } from './helpers/transaction-completion.js'
 
 const relationships = [
@@ -40,6 +41,8 @@ async function installReadHooks (api) {
         }
         const policy = original?.relatedRead
         if (!policy || policy.target !== scopeName || context.method !== 'get') return
+        // The rule reads the id, which the method-level check comes before.
+        if (name === 'checkPermissions' && context.stage === 'request') return
         policy.trace?.push(name)
         assert.equal(original.id, '0')
         assert.equal(original.schemaInfo, api.resources[scopeName].vars.schemaInfo)
@@ -51,6 +54,37 @@ async function installReadHooks (api) {
   }
   await api.customize({ hooks })
 }
+
+// A caller refused every relationship write; the hook sees the operation directly.
+const relationshipWrites = new Set(['postRelationship', 'patchRelationship', 'deleteRelationship'])
+async function installWriteDenial (api) {
+  await api.customize({
+    hooks: {
+      checkPermissions: {
+        functionName: 'relationship-write-denial',
+        handler: ({ context }) => {
+          if (relationshipWrites.has(context.method) && context.denyRelationshipWrites) {
+            throw new RestApiResourceError('Relationship write denied', { subtype: 'forbidden' })
+          }
+        }
+      }
+    }
+  })
+}
+
+// Each would be answered before the refusal if the relationship name, its
+// cardinality, the linkage, a target or the parent were checked first.
+const refusedWrites = {
+  'an unknown relationship name': { id: 0, relationshipName: 'nope', relationshipData: [{ type: 'groups', id: '0' }] },
+  'a to-one relationship': { id: 0, relationshipName: 'group', relationshipData: [{ type: 'groups', id: '0' }] },
+  'malformed linkage': { id: 0, relationshipName: 'groups', relationshipData: { type: 'x' } },
+  'linkage of the wrong type': { id: 0, relationshipName: 'groups', relationshipData: [{ type: 'items', id: '0' }] },
+  'a missing target': { id: 0, relationshipName: 'groups', relationshipData: [{ type: 'groups', id: '999' }] },
+  'a missing parent': { id: 999, relationshipName: 'groups', relationshipData: [{ type: 'groups', id: '0' }] }
+}
+
+// The statements that read or change rows (not the transaction's own).
+const rowStatements = sql => sql.filter(statement => /\b(select|insert|update|delete)\b/i.test(statement))
 
 async function seedRelated (fixture) {
   await fixture.reset()
@@ -65,8 +99,9 @@ describe(`To-one related permission conformance (${storageMode.mode})`, () => {
   before(async () => {
     fixture = await createConformanceFixture({ createApi: createIdConformanceApi, tables })
     await installReadHooks(fixture.api)
-    // Every test reads, or writes inside a transaction it rolls back, so the
-    // rows are seeded once.
+    await installWriteDenial(fixture.api)
+    // Every test reads, writes inside a transaction it rolls back, or sends a
+    // relationship write that is refused, so the rows are seeded once.
     await seedRelated(fixture)
   })
   after(async () => { await fixture?.close() })
@@ -142,6 +177,28 @@ describe(`To-one related permission conformance (${storageMode.mode})`, () => {
       assert.equal((await fixture.api.resources[target].get({ id: 0, format: 'plain' })).name, target === 'groups' ? 'Group' : 'Item')
     })
   }
+
+  for (const method of relationshipWrites) {
+    it(`refuses ${method} before the relationship name, the linkage, a target or the parent answers`, async () => {
+      const items = fixture.api.resources.items
+      const answers = {}
+      for (const [input, params] of Object.entries(refusedWrites)) {
+        const { result: refusal, sql } = await fixture.measure(() =>
+          items[method](structuredClone(params), { denyRelationshipWrites: true }).then(() => null, error => error))
+        const statements = rowStatements(sql)
+        const reason = refusalOf(refusal, RestApiResourceError)
+        answers[input] = { answer: reason?.subtype === 'forbidden' ? reason.message : (reason ?? refusal)?.message, statements }
+      }
+      // Each input is refused by the permission hook, with no row read or written before it.
+      assert.deepEqual(answers, Object.fromEntries(Object.keys(refusedWrites).map(input => [input, { answer: 'Relationship write denied', statements: [] }])))
+      // The same inputs from a permitted caller are answered by those checks, and change nothing.
+      for (const [input, params] of Object.entries(refusedWrites)) {
+        const answer = await items[method](structuredClone(params)).then(() => null, error => error)
+        assert.notEqual(refusalOf(answer, RestApiResourceError)?.subtype, 'forbidden', input)
+      }
+      assert.deepEqual((await items.getRelationship({ id: 0, relationshipName: 'groups' })).data, [])
+    })
+  }
 })
 
 for (const connector of ['express', 'fastify']) {
@@ -151,6 +208,7 @@ for (const connector of ['express', 'fastify']) {
       app = connector === 'express' ? express() : fastify()
       fixture = await createConformanceFixture({ createApi: createIdConformanceApi, apiOptions: { connector, app }, tables })
       await installReadHooks(fixture.api)
+      await installWriteDenial(fixture.api)
       await fixture.api.customize({
         hooks: {
           'transport:request': {
@@ -159,17 +217,40 @@ for (const connector of ['express', 'fastify']) {
               const headers = context.transport.request.headers
               context.relatedRead = { target: headers['x-target'], deny: headers['x-deny'] }
               context.parentReadRestriction = headers['x-deny-parent']
+              context.denyRelationshipWrites = headers['x-deny-writes'] === '1'
             }
           }
         }
       })
       if (connector === 'fastify') await app.ready()
-      // Every test only reads, so the rows are seeded once.
+      // Every test only reads or sends a refused relationship write, so the
+      // rows are seeded once.
       await seedRelated(fixture)
     })
     after(async () => {
       try { if (connector === 'fastify') await app?.close() } finally { await fixture?.close() }
     })
+    for (const method of ['POST', 'PATCH', 'DELETE']) {
+      it(`answers 403 to a refused ${method} relationship write before its name or body is checked`, async () => {
+        const bodies = {
+          nope: { data: [{ type: 'groups', id: '0' }] },
+          group: { data: [{ type: 'groups', id: '0' }] },
+          groups: { data: { type: 'x' } }
+        }
+        const answers = {}
+        for (const [name, body] of Object.entries(bodies)) {
+          const url = `/api/items/0/relationships/${name}`
+          const headers = { 'content-type': 'application/vnd.api+json', 'x-deny-writes': '1' }
+          const response = connector === 'express'
+            ? await request(app)[method.toLowerCase()](url).set(headers).send(body)
+            : await app.inject({ method, url, headers, payload: body })
+          const { status, detail, source } = (connector === 'express' ? response.body : response.json()).errors[0]
+          answers[name] = { statusCode: response.statusCode, status, detail, source }
+        }
+        const refused = { statusCode: 403, status: '403', detail: 'Relationship write denied', source: undefined }
+        assert.deepEqual(answers, Object.fromEntries(Object.keys(bodies).map(name => [name, refused])))
+      })
+    }
     for (const { parent, name } of linkageRelationships) {
       it(`rejects ${parent}.${name} linkage when the parent GET is forbidden`, async () => {
         const url = `/api/${parent}/0/relationships/${name}`

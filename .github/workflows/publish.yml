@@ -45,8 +45,9 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: '24.6.0'
-      # Trusted publishing needs npm 11.5.1 or later.
-      - run: npm install --global npm@11
+      # Trusted publishing needs npm 11.5.1 or later. An exact version: this job holds the publish identity, so a
+      # newly published npm release must not run here unreviewed. Raise it deliberately.
+      - run: npm install --global npm@11.21.3
       - name: Refuse a version npm already has
         shell: bash
         run: |
@@ -75,9 +76,11 @@ jobs:
           echo "Verify passed on ${SHA}"
       - name: Publish
         shell: bash
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
         run: |
           set -euo pipefail
-          if [[ "${{ inputs.dry_run }}" == "true" ]]; then
+          if [[ "${DRY_RUN}" == "true" ]]; then
             npm publish --dry-run --access public
           else
             npm publish --provenance --access public

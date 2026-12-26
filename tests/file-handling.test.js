@@ -128,7 +128,7 @@ describe('File handling cleanup', () => {
     assert.deepEqual(storage.deleted, [])
   })
 
-  it('deletes uploaded files when a later write validation error rolls back', async () => {
+  it('stores nothing when a later write validation error refuses the write', async () => {
     let cleanupCalls = 0
     detectorState.payload = {
       fields: {},
@@ -151,8 +151,8 @@ describe('File handling cleanup', () => {
     )
 
     assert.equal(cleanupCalls, 1)
-    assert.deepEqual(storage.uploaded, ['/uploads/valid.png'])
-    assert.deepEqual(storage.deleted, ['/uploads/valid.png'])
+    assert.deepEqual(storage.uploaded, [])
+    assert.deepEqual(storage.deleted, [])
   })
 
   it('preserves typed errors from file detectors', async () => {
@@ -268,6 +268,30 @@ describe('File field settings', () => {
       }), { message: /accepts of file field 'attachment' in resource 'documents'/ })
     })
   }
+
+  // json-rest-schema applies these to string fields only.
+  for (const [index, [option, value]] of [['maxLength', 40], ['minLength', 1], ['pattern', /^\/uploads\//]].entries()) {
+    it(`refuses a file field with ${option} when the resource is added`, async () => {
+      await assert.rejects(createFileUploadApi(settingsKnex, {
+        apiName: 'file-string-rule-api',
+        tableName: `file_string_rule_documents_${index}`,
+        tablePrefix: `file_string_rule_${index}`,
+        storage: createTrackingStorage(),
+        fileRules: { attachment: { [option]: value } }
+      }), { message: new RegExp(`File field 'attachment' in resource 'documents' cannot declare ${option}`) })
+    })
+  }
+
+  it('registers a file field with rules that apply to its stored URL', async () => {
+    const api = await createFileUploadApi(settingsKnex, {
+      apiName: 'file-url-rule-api',
+      tableName: 'file_url_rule_documents',
+      tablePrefix: 'file_url_rule',
+      storage: createTrackingStorage(),
+      fileRules: { attachment: { enum: ['/uploads/photo.png'], length: 100, validator: () => undefined } }
+    })
+    assert.ok(api.resources.documents)
+  })
 
   const uploadTo = async (target, state, file) => {
     state.payload = { fields: { title: 'Upload' }, files: { attachment: file } }

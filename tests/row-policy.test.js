@@ -10,7 +10,7 @@ import {
   validateJsonApiStructure,
   refusalOf
 } from './helpers/test-utils.js'
-import { createLatePolicyPluginApi, createRowPolicyApi } from './fixtures/api-configs.js'
+import { createLatePolicyPluginApi, createRowPolicyApi, createRowPolicyPivotApi } from './fixtures/api-configs.js'
 import { createStorageAdapterUtilities } from '../plugins/core/lib/querying/storage-adapter-utils.js'
 
 import { createTestDatabase } from './helpers/test-database.js'
@@ -449,6 +449,48 @@ describe('RowPolicy Plugin', () => {
     assert(policyEvents.some((event) => event.queryPurpose === 'relationship-parent'))
   })
 
+  it('answers not found to relationship additions and removals on a hidden parent, changing nothing', async () => {
+    const hiddenProject = await postProject('Hidden project', 'group-b')
+    const visibleTask = await postTask({ title: 'Visible task', accessGroup: 'group-a' })
+    const linkedTask = await postTask({ title: 'Linked task', accessGroup: 'group-a', projectId: hiddenProject.data.id })
+    await api.resources.policy_projects.postRelationship({
+      id: hiddenProject.data.id, relationshipName: 'shared_tasks', relationshipData: [resourceIdentifier('policy_tasks', linkedTask.data.id)]
+    }, adminContext())
+    const notFound = { code: 'REST_API_RESOURCE', subtype: 'not_found' }
+    const linkage = async relationshipName => (await api.resources.policy_projects.getRelationship({
+      id: hiddenProject.data.id, relationshipName
+    }, adminContext())).data.map(record => record.id)
+
+    for (const relationshipName of ['shared_tasks', 'tasks']) {
+      await assert.rejects(api.resources.policy_projects.postRelationship({
+        id: hiddenProject.data.id, relationshipName, relationshipData: [resourceIdentifier('policy_tasks', visibleTask.data.id)]
+      }, groupContext('group-a')), notFound, `postRelationship ${relationshipName}`)
+      await assert.rejects(api.resources.policy_projects.deleteRelationship({
+        id: hiddenProject.data.id, relationshipName, relationshipData: [resourceIdentifier('policy_tasks', linkedTask.data.id)]
+      }, groupContext('group-a')), notFound, `deleteRelationship ${relationshipName}`)
+      assert.deepEqual(await linkage(relationshipName), [linkedTask.data.id], relationshipName)
+    }
+  })
+
+  it('answers not found to a relationship replacement on a hidden parent before reading or locking its targets', async () => {
+    const hiddenProject = await postProject('Hidden project', 'group-b')
+    const visibleTask = await postTask({ title: 'Visible task', accessGroup: 'group-a' })
+    const answers = {}
+    for (const relationshipName of ['shared_tasks', 'tasks']) {
+      policyEvents.length = 0
+      const refusal = await api.resources.policy_projects.patchRelationship({
+        id: hiddenProject.data.id, relationshipName, relationshipData: [resourceIdentifier('policy_tasks', visibleTask.data.id)]
+      }, groupContext('group-a')).then(() => null, error => error)
+      answers[relationshipName] = {
+        subtype: refusalOf(refusal, RestApiResourceError)?.subtype,
+        targetReads: policyEvents.filter(event => event.scopeName === 'policy_tasks').length
+      }
+    }
+    assert.deepEqual(answers, { shared_tasks: { subtype: 'not_found', targetReads: 0 }, tasks: { subtype: 'not_found', targetReads: 0 } })
+    const linkage = await api.resources.policy_projects.getRelationship({ id: hiddenProject.data.id, relationshipName: 'shared_tasks' }, adminContext())
+    assert.deepEqual(linkage.data, [])
+  })
+
   it('filters related children before pagination and keeps target filters off the parent lookup', async () => {
     const project = await postProject('Visible project', 'group-a')
     const otherProject = await postProject('Other visible project', 'group-a')
@@ -552,5 +594,45 @@ describe('RowPolicy Plugin installed after resources', () => {
       createLatePolicyPluginApi(lateKnex, { plugin: 'row-policy', declare: true, tableName: 'late_policy_declared' }),
       { message: /RowPolicyPlugin must be installed before resources that declare rowPolicy: late_notes/ }
     )
+  })
+})
+
+describe('RowPolicy on the pivot of a many-to-many relationship', () => {
+  const pivotKnex = knexLib({ client: 'better-sqlite3', connection: { filename: ':memory:' }, useNullAsDefault: true })
+  let apis = 0
+  const register = options => createRowPolicyPivotApi(pivotKnex, { name: `row-policy-pivot-${++apis}`, ...options })
+
+  after(async () => {
+    await pivotKnex.destroy()
+  })
+
+  it('is refused on canonical storage, whichever is registered first', { skip: !storageMode.isAnyApi() && 'canonical storage only' }, async () => {
+    for (const pivotRowPolicy of ['workspace', () => true]) {
+      for (const pivotFirst of [false, true]) {
+        await assert.rejects(register({ pivotRowPolicy, pivotFirst }), error => {
+          assert.equal(error.code, 'REST_API_ROW_POLICY_CONTRACT')
+          assert.match(error.message, /Many-to-many relationship 'rp_(teams|members)' of 'rp_(teams|members)' goes through 'rp_team_members', which declares a row policy/)
+          assert.match(error.message, /AnyAPI keeps links in its canonical link table, not as 'rp_team_members' rows, so that policy would not limit membership/)
+          assert.match(error.message, /scope 'rp_(teams|members)' and 'rp_(teams|members)' instead, or use table storage/)
+          return true
+        }, `pivotFirst: ${pivotFirst}`)
+      }
+    }
+  })
+
+  it('registers on table storage, where membership reads apply it', { skip: storageMode.isAnyApi() && 'table storage only' }, async () => {
+    for (const pivotFirst of [false, true]) {
+      const pivotApi = await register({ pivotRowPolicy: 'workspace', pivotFirst })
+      assert.equal(pivotApi.resources.rp_teams.vars.schemaInfo.schemaRelationships.rp_members.through, 'rp_team_members')
+      assert.deepEqual(pivotApi.rowPolicies.getScopeConfig('rp_team_members'), { policy: 'workspace', source: 'registry' })
+    }
+  })
+
+  it('registers a pivot without a row policy', async () => {
+    for (const pivotRowPolicy of [undefined, false]) {
+      const pivotApi = await register({ pivotRowPolicy })
+      assert.equal(pivotApi.resources.rp_teams.vars.schemaInfo.schemaRelationships.rp_members.through, 'rp_team_members')
+      assert.equal(pivotApi.rowPolicies.getScopeConfig('rp_team_members'), null)
+    }
   })
 })

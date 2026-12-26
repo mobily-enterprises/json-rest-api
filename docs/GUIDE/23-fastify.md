@@ -102,29 +102,28 @@ host application's parser and validator configuration is not replaced. Register
 resources before calling `app.ready()` or `app.listen()`. Custom routes
 without resource metadata keep their existing unschematized behavior.
 
-## What gets rejected early
+## Request order
 
-Fastify can now stop malformed write payloads before they reach the app layer:
+The application's `transport:request` hooks, where it authenticates, run first,
+in Fastify's `onRequest` stage: before the media-type check, the JSON parser and
+the body limit. A caller they refuse gets their answer (for example 401), never
+a 415, 400, 413 or field error that would describe the route. Then come the
+`Accept` check (406), the media-type check (415), parsing (400) and the body
+limit (413).
 
-- missing `data`
-- invalid `data.type`
-- invalid `data.id` on `PUT` / `PATCH`
-- malformed attribute payloads
-- unknown attribute fields
-- invalid scalar types according to the resource schema
-- malformed relationship write documents
+Write routes carry a JSON Schema of their request document (`schema.body`), for
+tools that read route schemas. It describes the write contract:
 
-The transport schema also reflects the existing write contract:
+- output-only computed fields are left out of `data.attributes`
+- direct `belongsTo` foreign keys are left out of `data.attributes`
+- relationship linkage belongs under `data.relationships`
 
-- output-only computed fields are removed from `data.attributes`
-- direct `belongsTo` foreign keys are removed from `data.attributes`
-- relationship linkage still belongs under `data.relationships`
-
-Invalid request documents use the library's typed validation error and HTTP 422
-response. Malformed JSON uses HTTP 400. Resource attribute validation, setters,
-permissions, storage and transaction decisions still run in the resource method.
-Transport request hooks run before document validation; errors with an existing
-request context pass through the transport response hook.
+The connector does not validate the body against that schema. The resource
+method validates the document after its own permission decision, as on Express,
+so a refused caller gets 403 and no field errors. Invalid request documents use
+the library's typed validation error and HTTP 422 response; malformed JSON uses
+HTTP 400. Errors with an existing request context pass through the transport
+response hook.
 
 ## HTTP boundaries
 

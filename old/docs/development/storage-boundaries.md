@@ -271,7 +271,7 @@ existing `windowFunctions` flag.
 A direct Node 24 probe found that unparseable MySQL/SQLite versions currently
 return `null` from `supportsWindowFunctions`, contrary to its documented boolean
 result. Both assertions failed (`null !== false`), retained in
-`/tmp/library-capability-baseline.log`. Existing callers treat this as falsy, so
+`<tmp>/library-capability-baseline.log`. Existing callers treat this as falsy, so
 this is a boundary-contract defect rather than evidence of unsupported SQL being
 executed. The three parser branches now return explicit booleans. Eleven direct cases
 and 172 capability/include checks across both storage modes pass. Broader
@@ -669,9 +669,9 @@ Before application, an isolated `createStorageAdapterLookup` draft passed two ch
 using the real conformance fixture's compiled resources. It retains the existing
 scope-name/schema-identity cache rule, publishes fresh adapters, avoids caching
 missing scopes, and isolates independent lookup instances. The draft and probe
-are `/tmp/library-adapter-lookup-draft.mjs` and
-`/tmp/library-adapter-lookup-probe.test.mjs`; logs use
-`/tmp/library-adapter-lookup-probe-`. The draft has now been applied to both plugins in the existing storage adapter
+are `<tmp>/library-adapter-lookup-draft.mjs` and
+`<tmp>/library-adapter-lookup-probe.test.mjs`; logs use
+`<tmp>/library-adapter-lookup-probe-`. The draft has now been applied to both plugins in the existing storage adapter
 module. Resource resolution stays at each plugin call site. The shared helper
 owns lookup, construction and attachment; it caches neither missing resources
 nor request/authorization state. Applied checks cover installed helper paths,

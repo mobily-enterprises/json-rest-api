@@ -11,14 +11,14 @@ Browsers on other origins need preflight answers and `Access-Control-*` headers 
 ## Public contract
 
 - `CorsPlugin` (name `rest-api-cors`, depends on `rest-api`). Install fails unless an HTTP connector has already set `vars.transport`.
-- Options (defaults): `origin` (`'*'`; also an exact string, `RegExp`, array of these, or sync/async predicate), `credentials` (`true`), `methods` (GET, POST, PUT, PATCH, DELETE, OPTIONS), `allowedHeaders` (Content-Type, Authorization, X-Requested-With, X-HTTP-Method-Override, Accept, Origin), `exposedHeaders` (X-Total-Count, X-Page-Count, Link, Location), `maxAge` (`86400`), `optionsSuccessStatus` (`204`). The resolved config is stored in `vars.cors`.
+- Options (defaults): `origin` (`'*'`; also an exact string, `RegExp`, array of these, or sync/async predicate), `credentials` (`false`; install throws when it is `true` and `origin` is or contains `'*'`), `methods` (GET, POST, PUT, PATCH, DELETE, OPTIONS), `allowedHeaders` (Content-Type, Authorization, X-Requested-With, X-HTTP-Method-Override, Accept, Origin), `exposedHeaders` (X-Total-Count, X-Page-Count, Link, Location), `maxAge` (`86400`), `optionsSuccessStatus` (`204`). The resolved config is stored in `vars.cors`.
 - Adds an `OPTIONS` route on the connector's match-all path:
   - allowed origin: `optionsSuccessStatus` with `Access-Control-Allow-Methods`, `Access-Control-Allow-Headers`, `Access-Control-Max-Age`;
   - disallowed origin: `403` JSON:API error `CORS origin not allowed`.
 - On every response (`transport:response`):
   - unless the policy is a pure wildcard (`origin: '*'` with `credentials: false`), `Vary: Origin` is appended even when the origin is refused;
   - for an allowed origin, `Access-Control-Allow-Origin` is `*` in wildcard mode, otherwise the echoed request `Origin`; `Access-Control-Allow-Credentials: true` when credentials are on; `Access-Control-Expose-Headers` when non-empty.
-- A request without `Origin` is only "allowed" in pure wildcard mode. With the default `'*'` plus `credentials: true`, any present origin is echoed back with credentials allowed.
+- A request without `Origin` is only "allowed" in pure wildcard mode. A `'*'` candidate allows no origin while credentials are on (also when set later in `vars.cors`), and `Origin: null` matches only a literal `'null'` string or the bare wildcard policy (`'*'` without credentials, answered `*`), never a `'*'` array entry, a RegExp or a predicate.
 - Disallowed origins on non-OPTIONS requests are not blocked; they simply receive no allow headers.
 
 ## Implementation map

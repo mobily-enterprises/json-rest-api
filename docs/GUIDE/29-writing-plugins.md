@@ -104,7 +104,14 @@ Use `{}` to append a hook, or specify one named `beforeFunction` or `afterFuncti
 anchor in the same event. A missing anchor rejects registration. Numeric order
 and per-plugin ordering options are unsupported. Handlers run sequentially over
 a snapshot of the list. Returning `false` stops that list; throw an error to reject
-an operation. The dispatcher propagates thrown values unchanged.
+an operation. The dispatcher propagates thrown values unchanged. Security lists
+never fail open on `false`: every `knexQueryFiltering` and `subscriptionFilters`
+handler runs whatever an earlier one returns, and `false` from `checkPermissions` (or a relationship method's own
+`checkPermissions…` event), `checkDataPermissions`,
+`checkDataPermissionsGet` or `transport:request` refuses like a thrown
+`RestApiResourceError` with `subtype: 'forbidden'` (HTTP 403). Register a
+protection on any other list with `{ guard: true }`: it runs even after an
+earlier handler returned `false`, as the autofilter's write checks do.
 
 Resource-local hooks use the same placement contract and run only for that
 resource. Register global `resource:added` hooks before adding resources; a

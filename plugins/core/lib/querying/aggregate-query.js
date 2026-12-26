@@ -1,6 +1,7 @@
 import { RestApiValidationError } from '../../../../lib/rest-api-errors.js'
 import { applyDatabaseReadOptions, normalizeStoredFieldValue } from '../querying-writing/database-value-normalizers.js'
 import { databaseFamily } from '../querying-writing/database-capabilities.js'
+import { joinVisibleReferenceValues, referenceVisibilitySelections } from './knex-query-helpers.js'
 
 const NUMERIC_TYPES = new Set(['number', 'integer', 'epochMilliseconds', 'epochSeconds'])
 const ORDERED_TYPES = new Set([...NUMERIC_TYPES, 'string', 'email', 'uuid', 'xid8', 'date', 'dateTime', 'time'])
@@ -17,6 +18,8 @@ const MEASURES = {
 const PARAMS = new Set(['groupBy', 'measures', 'queryParams', 'transaction', 'lockMode'])
 const QUERY_PARAMS = new Set(['filters', 'sort', 'page'])
 const OUTPUT_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/
+// Output names are keys of each result row; these would reach its prototype.
+const RESERVED_OUTPUT_NAMES = new Set(['__proto__', 'constructor', 'prototype'])
 const AGGREGATE_ALIAS = '__jra_aggregate'
 const TEMPORAL_TYPES = new Set(['date', 'dateTime'])
 const BUCKETS = new Set(['day', 'week', 'month', 'year'])
@@ -94,6 +97,7 @@ export function compileAggregateRequest ({ params, schemaInfo, scopeName, defaul
   const measureList = Object.entries(measures).map(([name, spec], index) => {
     const parameter = `measures.${name}`
     if (!OUTPUT_NAME.test(name)) invalid(parameter, `Measure name '${name}' must be a letter or underscore followed by letters, digits or underscores`)
+    if (RESERVED_OUTPUT_NAMES.has(name)) invalid(parameter, `Measure name '${name}' is reserved`)
     if (names.has(name)) invalid(parameter, `Measure '${name}' has the name of a grouped field`)
     names.add(name)
     const { where, ...functions } = isPlainObject(spec) ? spec : {}
@@ -139,6 +143,7 @@ export function compileAggregateRequest ({ params, schemaInfo, scopeName, defaul
     const size = pageParam.size === undefined ? defaultLimit : positiveInteger(pageParam.size, 'queryParams.page.size')
     if (size > maxLimit) invalid('queryParams.page.size', `queryParams.page.size cannot exceed ${maxLimit}`)
     const number = pageParam.number === undefined ? 1 : positiveInteger(pageParam.number, 'queryParams.page.number')
+    if (!Number.isSafeInteger((number - 1) * size)) invalid('queryParams.page.number', 'queryParams.page.number is too large')
     page = { size, number }
   } else if (queryParams.page !== undefined) {
     invalid('queryParams.page', 'An aggregate without groupBy returns one row and takes no page')
@@ -176,6 +181,7 @@ function compileBucket (entry, { parameter, alias, fieldDefinition, names }) {
   if (definition.type === 'date' && zone.kind !== 'utc') invalid(`${parameter}.timezone`, 'A date field has no time of day, so it takes no timezone')
   const name = as ?? field
   if (typeof name !== 'string' || !OUTPUT_NAME.test(name)) invalid(`${parameter}.as`, 'as must be a letter or underscore followed by letters, digits or underscores')
+  if (RESERVED_OUTPUT_NAMES.has(name)) invalid(`${parameter}.as`, `as '${name}' is reserved`)
   if (names.has(name)) invalid(parameter, `groupBy names '${name}' twice; give the bucket another name with as`)
   names.add(name)
   return { name, field, definition, alias, bucket, timezone: zone }
@@ -240,22 +246,40 @@ function compileWhere (where, { parameter, fieldDefinition }) {
   return conditions
 }
 
-/** SQL and bindings for a compiled where, against qualified columns. */
-function whereSql (conditions, { column, storageAdapter }) {
+/**
+ * SQL and bindings for a compiled where, against qualified columns. A field
+ * whose linked record the caller cannot see (`visibleOf` gives the test that it
+ * can) compares as NULL: the column itself is compared, which keeps its
+ * affinity and collation, beside that test.
+ */
+function whereSql (conditions, { column, visibleOf, storageAdapter }) {
   const parts = []
   const bindings = []
   for (const { field, operator, value } of conditions) {
     const target = column(field)
+    let part
+    let partBindings
     if (value === null) {
-      parts.push(operator === 'eq' ? '?? is null' : '?? is not null')
-      bindings.push(target)
+      part = operator === 'eq' ? '?? is null' : '?? is not null'
+      partBindings = [target]
     } else if (operator === 'in' || operator === 'notIn') {
       const values = storageAdapter.translateFilterValue(field, value)
-      parts.push(`?? ${operator === 'in' ? 'in' : 'not in'} (${values.map(() => '?').join(', ')})`)
-      bindings.push(target, ...values)
+      part = `?? ${operator === 'in' ? 'in' : 'not in'} (${values.map(() => '?').join(', ')})`
+      partBindings = [target, ...values]
     } else {
-      parts.push(`?? ${WHERE_OPERATORS[operator]} ?`)
-      bindings.push(target, storageAdapter.translateFilterValue(field, value))
+      part = `?? ${WHERE_OPERATORS[operator]} ?`
+      partBindings = [target, storageAdapter.translateFilterValue(field, value)]
+    }
+    const visible = visibleOf(field)
+    if (!visible) {
+      parts.push(part)
+      bindings.push(...partBindings)
+    } else if (value === null && operator === 'eq') {
+      parts.push(`(${part} or not (${visible.sql}))`)
+      bindings.push(...partBindings, ...visible.bindings)
+    } else {
+      parts.push(`((${visible.sql}) and ${part})`)
+      bindings.push(...visible.bindings, ...partBindings)
     }
   }
   return { sql: parts.join(' and '), bindings }
@@ -327,12 +351,24 @@ const measureValue = (value, measure, resourceType) => {
  * SQL of a product of columns. PostgreSQL multiplies integer columns as 32-bit
  * integers and refuses a product past that range, so it multiplies them as bigint.
  */
-function productSql (factors, { column, family }) {
+function productSql (factors, { valueOf, family }) {
   const cast = ({ definition }) => family === 'pg' && definition.type === 'integer'
+  const values = factors.map(factor => ({ factor, value: valueOf(factor.field) }))
   return {
-    sql: factors.map(factor => cast(factor) ? 'cast(?? as bigint)' : '??').join(' * '),
-    bindings: factors.map(({ field }) => column(field))
+    sql: values.map(({ factor, value }) => cast(factor) ? `cast(${value.sql} as bigint)` : value.sql).join(' * '),
+    bindings: values.flatMap(({ value }) => value.bindings)
   }
+}
+
+/** The fields a plan's measures read, conditions included. */
+export function measuredFields (plan) {
+  const fields = new Set(plan.measures.flatMap(measure => [
+    ...(measure.multiply ? measure.multiply.map(factor => factor.field) : [measure.field]),
+    ...(measure.where || []).map(condition => condition.field)
+  ]))
+  fields.delete('*')
+  fields.delete(null)
+  return fields
 }
 
 /**
@@ -341,9 +377,13 @@ function productSql (factors, { column, family }) {
  * reads only the rows its filters select, through their index, however many
  * other rows the table holds. When filters or policies add joins, which could
  * repeat a row inside a group, the filtered query only supplies identifiers.
- * @param {{ source: import('knex').Knex.QueryBuilder, sourceTable: string, storageAdapter: Record<string, any>, db: import('knex').Knex | import('knex').Knex.Transaction, plan: import('../storage/storage-types.js').AggregatePlan }} request
+ * A field that links a record the caller cannot see reads as NULL, as reads,
+ * filters and sorts show it: a group takes its value from a join of the
+ * visible values (a plain column, which every database groups by), and a
+ * measure or condition reads CASE WHEN <the target is visible> THEN it END.
+ * @param {{ source: import('knex').Knex.QueryBuilder, sourceTable: string, storageAdapter: Record<string, any>, db: import('knex').Knex | import('knex').Knex.Transaction, plan: import('../storage/storage-types.js').AggregatePlan, context: Record<string, any>, dependencies: { scopes: Record<string, any>, knex: any, getStorageAdapter: Function } }} request
  */
-export async function runAggregateQuery ({ source, sourceTable, storageAdapter, db, plan }) {
+export async function runAggregateQuery ({ source, sourceTable, storageAdapter, db, plan, context, dependencies }) {
   const family = databaseFamily(db)
   if (plan.groups.some(group => group.bucket) && storageAdapter.isCanonical()) {
     invalid('groupBy', 'Date buckets need table storage; AnyAPI resources group by stored values only')
@@ -358,25 +398,41 @@ export async function runAggregateQuery ({ source, sourceTable, storageAdapter, 
     : storageAdapter.buildBaseQuery({ transaction: db, tableAlias: AGGREGATE_ALIAS })
       .whereIn(`${AGGREGATE_ALIAS}.${idColumn}`, filtered.select(`${sourceTable}.${idColumn}`))
   const column = field => `${alias}.${storageAdapter.translateColumn(field)}`
+  const linked = await referenceVisibilitySelections({ fields: [...measuredFields(plan)], scopeName: plan.scopeName, alias, context, operation: 'aggregate' }, dependencies)
+  const visibleOf = field => {
+    const selections = linked.get(field)
+    if (!selections) return null
+    return { sql: selections.length ? selections.map(() => 'exists ?').join(' or ') : '1 = 0', bindings: selections }
+  }
+  const valueOf = field => {
+    const visible = visibleOf(field)
+    if (!visible) return { sql: '??', bindings: [column(field)] }
+    return { sql: `(case when ${visible.sql} then ?? end)`, bindings: [...visible.bindings, column(field)] }
+  }
+  const groupFields = plan.groups.filter(group => !group.bucket).map(group => group.field)
+  const groupColumns = groupFields.length
+    ? await joinVisibleReferenceValues({ query, fields: groupFields, scopeName: plan.scopeName, tableAlias: alias, context, aliasPrefix: '__jra_group_', operation: 'aggregate' }, dependencies)
+    : new Map()
 
   for (const group of plan.groups) {
     if (group.bucket) {
       const { sql, bindings } = bucketSql({ family, column: column(group.field), bucket: group.bucket, timezone: group.timezone, type: group.definition.type })
       query.select(db.raw(`${sql} as ??`, [...bindings, group.alias])).groupByRaw(sql, bindings)
     } else {
-      query.select({ [group.alias]: column(group.field) }).groupBy(column(group.field))
+      const grouped = groupColumns.get(group.field)?.column ?? column(group.field)
+      query.select({ [group.alias]: grouped }).groupBy(grouped)
     }
   }
   for (const measure of plan.measures) {
-    if (!measure.where && !measure.multiply) {
+    if (!measure.where && !measure.multiply && (measure.field === '*' || !linked.has(measure.field))) {
       query[measure.fn]({ [measure.alias]: measure.field === '*' ? '*' : column(measure.field) })
       continue
     }
     const value = measure.multiply
-      ? productSql(measure.multiply, { column, family })
-      : measure.field === '*' ? { sql: '1', bindings: [] } : { sql: '??', bindings: [column(measure.field)] }
+      ? productSql(measure.multiply, { valueOf, family })
+      : measure.field === '*' ? { sql: '1', bindings: [] } : valueOf(measure.field)
     // Conditional measures aggregate a CASE that is NULL outside the condition.
-    const condition = measure.where && whereSql(measure.where, { column, storageAdapter })
+    const condition = measure.where && whereSql(measure.where, { column, visibleOf, storageAdapter })
     const argument = condition
       ? { sql: `case when ${condition.sql} then ${value.sql} end`, bindings: [...condition.bindings, ...value.bindings] }
       : value

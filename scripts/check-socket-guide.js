@@ -13,15 +13,29 @@ const setup = [...source.matchAll(/```js\n([\s\S]*?)\n```/g)].find(match => matc
 assert.ok(setup, 'The guide must retain its complete public setup example')
 assert.equal(setup.split('server.listen(3000)').length, 2, 'The setup listens once on 3000, which the check rebinds to a free port')
 const code = setup.replace(/^import .*\n/gm, '').replace('server.listen(3000)', "server.listen(0, '127.0.0.1')")
+const anonymous = 'auth: { requireAuth: false }, '
+assert.equal(code.split(anonymous).length, 2, 'The public setup admits anonymous sockets explicitly')
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor
-let state, database, socket
-try {
-  state = await new AsyncFunction('JsonRestApi', 'express', 'knex', 'createServer', 'RestApiPlugin', 'RestApiKnexPlugin', 'ExpressPlugin', 'SocketIOPlugin', `${code}\nreturn { api, server }`)(
-    JsonRestApi, express, config => { database = knex(config); return database }, createServer, RestApiPlugin, RestApiKnexPlugin, ExpressPlugin, SocketIOPlugin
+const start = async (setupCode, opened) => {
+  const started = await new AsyncFunction('JsonRestApi', 'express', 'knex', 'createServer', 'RestApiPlugin', 'RestApiKnexPlugin', 'ExpressPlugin', 'SocketIOPlugin', `${setupCode}\nreturn { api, server }`)(
+    JsonRestApi, express, config => { const db = knex(config); opened.database = db; return db }, createServer, RestApiPlugin, RestApiKnexPlugin, ExpressPlugin, SocketIOPlugin
   )
-  if (!state.server.listening) await once(state.server, 'listening')
+  if (!started.server.listening) await once(started.server, 'listening')
+  return started
+}
+const client = server => io(`http://127.0.0.1:${server.address().port}`, { path: '/api/socket.io', transports: ['websocket'], reconnection: false, autoConnect: false })
+const stop = async (started, opened) => {
+  try {
+    if (started?.api.io) await new Promise(resolve => started.api.io.close(resolve))
+    else if (started?.server.listening) await new Promise(resolve => started.server.close(resolve))
+  } finally { await opened.database?.destroy() }
+}
+const opened = {}
+let state, socket
+try {
+  state = await start(code, opened)
   installSocketBarrier(state.api.io)
-  socket = io(`http://127.0.0.1:${state.server.address().port}`, { path: '/api/socket.io', transports: ['websocket'], reconnection: false, autoConnect: false })
+  socket = client(state.server)
   const connected = waitForSocketEvent(socket, 'connect', 5000, 'connect_error')
   socket.connect()
   await connected
@@ -62,11 +76,24 @@ try {
   const restored = await socket.timeout(5000).emitWithAck('restore-subscriptions', { subscriptions: [subscription] })
   assert.deepEqual(restored.restored, ['country-list'])
   assert.deepEqual(restored.failed, [])
-  console.log('Literal Socket.IO server guide passed: subscription, filtered changes, deletion, unsubscribe and restore')
+  const refused = await socket.timeout(5000).emitWithAck('subscribe', { resource: 'countries', filters: { missing: 1 } })
+  assert.deepEqual(refused.error, { code: 'INVALID_FILTERS', message: "Unknown filter 'missing'" })
 } finally {
   socket?.disconnect()
-  try {
-    if (state?.api.io) await new Promise(resolve => state.api.io.close(resolve))
-    else if (state?.server.listening) await new Promise(resolve => state.server.close(resolve))
-  } finally { await database?.destroy() }
+  await stop(state, opened)
+}
+
+// Without the explicit option, the same setup refuses a socket nothing authenticates.
+const strictOpened = {}
+let strict, anonymousSocket
+try {
+  strict = await start(code.replace(anonymous, ''), strictOpened)
+  anonymousSocket = client(strict.server)
+  const refusal = waitForSocketEvent(anonymousSocket, 'connect_error', 5000)
+  anonymousSocket.connect()
+  assert.equal((await refusal).message, 'Authentication required')
+  console.log('Literal Socket.IO server guide passed: subscription, filtered changes, deletion, unsubscribe, restore, refusals and the requireAuth default')
+} finally {
+  anonymousSocket?.disconnect()
+  await stop(strict, strictOpened)
 }

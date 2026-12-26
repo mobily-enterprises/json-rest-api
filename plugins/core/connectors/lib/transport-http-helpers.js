@@ -4,9 +4,22 @@ import {
   REST_API_INCLUDE_ERROR_CODE,
   REST_API_TEMPORAL_DATA_ERROR_CODE
 } from '../../../../lib/rest-api-errors.js'
-import { causeChain, isRestApiError } from '../../../../lib/error-context.js'
+import { causeChain, isRestApiError, writeErrorOrigin } from '../../../../lib/error-context.js'
+import { STATUS_CODES } from 'node:http'
 import { parse as parseContentType } from 'content-type'
 import vary from 'vary'
+
+// The HTTP framework's own refusals of a request body: Express's body-parser and
+// raw-body name theirs by `type`, Fastify's carry an `FST_ERR_` code.
+const BODY_PARSER_ERROR_TYPES = new Set([
+  'charset.unsupported', 'encoding.unsupported', 'entity.parse.failed', 'entity.too.large', 'entity.verify.failed',
+  'parameters.too.many', 'request.aborted', 'request.size.invalid', 'stream.encoding.set', 'stream.not.readable'
+])
+const isFrameworkRefusal = error => {
+  try {
+    return BODY_PARSER_ERROR_TYPES.has(error?.type) || (typeof error?.code === 'string' && error.code.startsWith('FST_ERR_'))
+  } catch { return false } // A write's cause may be any thrown value, getters included.
+}
 
 export function mergeResponseHeaders (...sources) {
   const headers = new Map()
@@ -157,12 +170,7 @@ export function mapRestApiErrorToHttp (error) {
   // Only the library's own errors carry messages meant for clients; a write
   // error wraps what failed, once per enclosing write. Other messages, a
   // database's above all, can repeat SQL and stored values.
-  let origin = error
-  const seen = new Set()
-  while (isRestApiError(origin) && origin instanceof RestApiWriteError && !seen.has(origin)) {
-    seen.add(origin)
-    origin = origin.cause
-  }
+  const origin = writeErrorOrigin(error)
   let status = 500
   let errors = [{
     status: '500',
@@ -268,10 +276,12 @@ export function mapRestApiErrorToHttp (error) {
     }]
   } else if (typeof statusHint === 'number' && statusHint >= 400 && statusHint < 500) {
     status = statusHint
+    const title = status === 413 ? 'Content Too Large' : STATUS_CODES[status] ?? 'Bad Request'
     errors = [{
       status: String(status),
-      title: status === 415 ? 'Unsupported Media Type' : status === 413 ? 'Content Too Large' : 'Bad Request',
-      detail: error.message
+      title,
+      // Another library's error can carry a status and a message naming its internals.
+      detail: isRestApiError(origin) || isFrameworkRefusal(origin) ? error.message : title
     }]
   }
 

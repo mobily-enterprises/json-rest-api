@@ -33,7 +33,7 @@ for (const relationshipName of ['items', 'mentions']) {
             functionName: 'reverse-membership-denial',
             handler: ({ context, scopeName }) => {
               const request = context.originalContext
-              if (scopeName === 'items' && context.method === 'patch' && request?.denyChildId === request?.id) throw new RestApiResourceError('Child denied', { subtype: 'forbidden' })
+              if (scopeName === 'items' && context.method === 'patch' && context.stage === 'record' && request?.denyChildId === request?.id) throw new RestApiResourceError('Child denied', { subtype: 'forbidden' })
             }
           },
           afterDataCallPatch: {

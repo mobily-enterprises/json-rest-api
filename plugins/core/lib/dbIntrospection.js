@@ -1367,16 +1367,16 @@ export async function currentKnexMysqlSchema (knex) {
 
 /**
  * The indexes of a MySQL or MariaDB table that the optimizer may use, unique
- * or not, the primary key included: each with its columns in key order, the
- * length of a column prefix (`prefix`, null for the whole column), and whether
- * the index keeps the column in ascending order (`ascending`: not a descending
- * key part, nor an index that keeps no order, such as FULLTEXT). A column list
+ * or not (`unique`), the primary key included: each with its columns in key
+ * order, the length of a column prefix (`prefix`, null for the whole column),
+ * and whether the index keeps the column in ascending order (`ascending`: not a
+ * descending key part, nor an index that keeps no order, such as FULLTEXT). A column list
  * ends before its first functional key part, which names no column. Invisible
  * (MySQL) and ignored (MariaDB) indexes are left out.
  * @param {any} knex
  * @param {string} schema
  * @param {string} tableName
- * @returns {Promise<Array<{ name: string, columns: Array<{ name: string, prefix: number | null, ascending: boolean }> }>>}
+ * @returns {Promise<Array<{ name: string, unique: boolean, columns: Array<{ name: string, prefix: number | null, ascending: boolean }> }>>}
  */
 export async function listKnexMysqlIndexes (knex, schema, tableName) {
   const rows = normalizeRows(await knex.raw(`
@@ -1384,15 +1384,17 @@ export async function listKnexMysqlIndexes (knex, schema, tableName) {
     where table_schema = ? and table_name = ?
     order by index_name, seq_in_index`, [schema, tableName]))
   const byIndex = new Map()
+  const unique = new Set()
   for (const raw of rows) {
     const row = Object.fromEntries(Object.entries(raw).map(([key, value]) => [key.toLowerCase(), value]))
     if (row.is_visible === 'NO' || row.ignored === 'YES') continue
     if (!byIndex.has(row.index_name)) byIndex.set(row.index_name, [])
+    if (Number(row.non_unique) === 0) unique.add(row.index_name)
     byIndex.get(row.index_name).push(row.column_name == null
       ? null
       : { name: row.column_name, prefix: row.sub_part == null ? null : Number(row.sub_part), ascending: row.collation === 'A' })
   }
-  return [...byIndex].map(([name, columns]) => ({ name, columns: columns.includes(null) ? columns.slice(0, columns.indexOf(null)) : columns }))
+  return [...byIndex].map(([name, columns]) => ({ name, unique: unique.has(name), columns: columns.includes(null) ? columns.slice(0, columns.indexOf(null)) : columns }))
 }
 
 /**

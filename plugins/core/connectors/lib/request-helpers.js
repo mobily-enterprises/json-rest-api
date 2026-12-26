@@ -121,30 +121,37 @@ export function parseCookies (cookieString) {
 }
 
 /**
- * Extract token from request based on common patterns
+ * Find the request token and where it came from
  * @param {Object} req - The request object
- * @returns {string|null} The extracted token or null
+ * @returns {{ token: string|null, tokenSource: 'header'|'cookie'|undefined }}
  */
-export function extractToken (req) {
+export function findRequestToken (req) {
   // Check Authorization header for Bearer token
   const authHeader = req.headers.authorization || req.headers.Authorization
   if (authHeader && typeof authHeader === 'string') {
     const bearerMatch = authHeader.match(/^Bearer\s+(.+)$/i)
     if (bearerMatch) {
-      return bearerMatch[1]
+      return { token: bearerMatch[1], tokenSource: 'header' }
     }
   }
 
-  // Check cookies for session token (Auth.js pattern)
+  // Check cookies for session token (Auth.js pattern); a browser sends these with cross-site requests too.
   const cookies = parseCookies(req.headers.cookie || '')
-  if (cookies['__Secure-authjs.session-token']) {
-    return cookies['__Secure-authjs.session-token']
-  }
-  if (cookies['authjs.session-token']) {
-    return cookies['authjs.session-token']
+  const cookieToken = cookies['__Secure-authjs.session-token'] || cookies['authjs.session-token']
+  if (cookieToken) {
+    return { token: cookieToken, tokenSource: 'cookie' }
   }
 
-  return null
+  return { token: null, tokenSource: undefined }
+}
+
+/**
+ * Extract token from request based on common patterns
+ * @param {Object} req - The request object
+ * @returns {string|null} The extracted token or null
+ */
+export function extractToken (req) {
+  return findRequestToken(req).token
 }
 
 /**
@@ -171,7 +178,7 @@ export function createContext (req, res, source) {
       path: req.url || req.path,
       headers: req.headers,
       cookies: parseCookies(req.headers.cookie || ''),
-      token: extractToken(req)
+      ...findRequestToken(req)
     },
     raw: { req, res },
     handled: false,

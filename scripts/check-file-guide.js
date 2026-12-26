@@ -24,10 +24,10 @@ try {
   if (!state.server.listening) await once(state.server, 'listening')
   const base = `http://127.0.0.1:${state.server.address().port}`
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aRz8AAAAASUVORK5CYII=', 'base64')
-  const upload = async (title, bytes, type = 'image/png') => {
+  const upload = async (title, bytes, type = 'image/png', filename = type === 'image/png' ? 'photo.png' : 'note.txt') => {
     const body = new FormData()
     if (title !== undefined) body.set('title', title)
-    body.set('image', new Blob([bytes], { type }), type === 'image/png' ? 'photo.png' : 'note.txt')
+    body.set('image', new Blob([bytes], { type }), filename)
     return fetch(`${base}/api/images`, { method: 'POST', body, headers: { Accept: 'application/vnd.api+json' }, signal: AbortSignal.timeout(5000) })
   }
   const created = await upload('Example', png)
@@ -39,6 +39,12 @@ try {
   const served = await fetch(`${base}${fileUrl}`, { signal: AbortSignal.timeout(5000) })
   assert.equal(served.status, 200)
   assert.deepEqual(Buffer.from(await served.arrayBuffer()), png)
+  // The guide serves uploads as downloads the browser does not render or sniff.
+  const assertDownload = response => {
+    assert.equal(response.headers.get('content-disposition'), 'attachment')
+    assert.equal(response.headers.get('x-content-type-options'), 'nosniff')
+  }
+  assertDownload(served)
   const originalFiles = await readdir(directory)
   assert.equal(originalFiles.length, 1)
   const wrongMime = await upload('Rejected type', Buffer.from('not an image'), 'text/plain')
@@ -51,7 +57,15 @@ try {
   const rows = await state.api.resources.images.query({ format: 'plain' })
   assert.equal(rows.data.length, 1)
   assert.equal(rows.data[0].image, fileUrl)
-  console.log('Literal file guide passed: multipart creation, served bytes, MIME rejection and validation rollback cleanup')
+  // The MIME check trusts the client's claim: a script named .html passes as image/png and is still only a download.
+  const script = Buffer.from('<script>alert(document.domain)</script>')
+  const disguised = await upload('Disguised', script, 'image/png', 'x.html')
+  assert.equal(disguised.status, 201)
+  const disguisedServed = await fetch(`${base}${(await disguised.json()).data.attributes.image}`, { signal: AbortSignal.timeout(5000) })
+  assert.equal(disguisedServed.status, 200)
+  assertDownload(disguisedServed)
+  assert.deepEqual(Buffer.from(await disguisedServed.arrayBuffer()), script)
+  console.log('Literal file guide passed: multipart creation, served bytes as downloads, MIME rejection, validation rollback cleanup and a disguised upload served as a download')
 } finally {
   try {
     if (state?.server.listening) await new Promise((resolve, reject) => state.server.close(error => error ? reject(error) : resolve()))

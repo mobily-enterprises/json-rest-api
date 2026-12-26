@@ -9,7 +9,7 @@ warnings and dependency checks. They do not change the consumer-usage findings.
 
 ## Finding
 
-The inspected consumers do use database migrations, but I found **no call from their maintained source or traced installed framework packages to json-rest-api's migration-generation, schema-diff, table-introspection, table-creation, or field-alteration helpers**. This now includes `sas/dogandgroom`, `sas/compas-next`, `sas/racing`, `pass/whs2`, and `matt/beepollen` on the remote server, their installed JSKIT runtimes, and the three recorded published artifacts found there. Their migration path is JSKIT-owned configuration and authored migration files executed by Knex; CompAS also has an application-owned historical schema bootstrap.
+The inspected consumers do use database migrations, but I found **no call from their maintained source or traced installed framework packages to json-rest-api's migration-generation, schema-diff, table-introspection, table-creation, or field-alteration helpers**. This now includes `<private repository C>`, `<private repository A>`, `<private repository B>`, `<private repository E>`, and `<private repository D>` on the remote server, their installed JSKIT runtimes, and the three recorded published artifacts found there. Their migration path is JSKIT-owned configuration and authored migration files executed by Knex; application A also has an application-owned historical schema bootstrap.
 
 This is not evidence that json-rest-api's implementations are placeholders. They produce real DDL and migration source, and this library has regressions that execute that source against test databases. It is evidence that the current consumer paths inspected here do not establish demand for those particular helpers.
 
@@ -17,7 +17,7 @@ All five remote applications' inspected JSKIT hosts install ordinary Knex storag
 
 ## Remote application evidence
 
-The remote audit read existing source and installed files through the documented administrative access path. It also read GitHub's commit/tree/blob APIs for canonical branch evidence, and read WHS2's managed canonical `main` ref. It did not clone, fetch, pull, install dependencies, refresh a checkout, modify Git configuration, or invoke application scripts. Environment files, credentials and business-data exports were excluded. Infrastructure access details are intentionally omitted here.
+The remote audit read existing source and installed files. It also read GitHub's commit/tree/blob APIs for canonical branch evidence, and read application E's managed canonical `main` ref. It did not clone, fetch, pull, install dependencies, refresh a checkout, modify Git configuration, or invoke application scripts. Environment files, credentials and business-data exports were excluded. Infrastructure access details are intentionally omitted here.
 
 ### Current server checkouts and installed packages
 
@@ -25,17 +25,17 @@ The following materialized server session checkouts were inspected directly. The
 
 | Application | Inspected session source | `HEAD` / canonical commit | Installed `json-rest-api` | Installed `@jskit-ai/json-rest-api-core` | Installed `crud-core` / `database-runtime` |
 | --- | --- | --- | --- | --- | --- |
-| `sas/dogandgroom` | Session `2026-08-17_13-05-55`, `source/` | `65f94edcba4c1fdaf90b1ba7e54baeeb2ecacd4b` | `1.0.29` | `0.1.127` | `0.1.194` / `0.1.183` |
-| `sas/compas-next` | Sessions `2026-08-20_15-08-30` and `2026-08-22_04-39-46`, `source/` | `0f5f895b6a954fae31254d00073a5c49d4c46df6` | `1.0.28` | `0.1.123` | `0.1.190` / `0.1.179` |
-| `sas/racing` | Session `2026-08-22_04-39-54`, `source/` | `de4771c72ac000a76d2e29943de959b98c947df2` | `1.0.28` | `0.1.123` | `0.1.190` / `0.1.179` |
-| `matt/beepollen` | Sessions `2026-08-21_02-45-39` and `2026-08-24_03-41-10`, `source/` | `72a4fdb2550cd513f8e6bb19b3662144453b3023` | `1.0.28` | `0.1.123` | `0.1.190` / `0.1.179` |
-| `pass/whs2` | Session `2026-09-04_02-36-52`, `source/` | `6d0317f2f9197fe1030d37772eb1c638428faaa8` | `1.0.28` | `0.1.123` | `0.1.190` / `0.1.179` |
+| `<private repository C>` | Server session checkout(s) | `<commit>` | `1.0.29` | `0.1.127` | `0.1.194` / `0.1.183` |
+| `<private repository A>` | Server session checkout(s) | `<commit>` | `1.0.28` | `0.1.123` | `0.1.190` / `0.1.179` |
+| `<private repository B>` | Server session checkout(s) | `<commit>` | `1.0.28` | `0.1.123` | `0.1.190` / `0.1.179` |
+| `<private repository D>` | Server session checkout(s) | `<commit>` | `1.0.28` | `0.1.123` | `0.1.190` / `0.1.179` |
+| `<private repository E>` | Server session checkout(s) | `<commit>` | `1.0.28` | `0.1.123` | `0.1.190` / `0.1.179` |
 
-Canonical GitHub repositories are `mobily-enterprises/dogandgroom`, `shipagency/compas-next`, `shipagency/racing`, and `mobily-enterprises/beepollen`. WHS2's server-owned canonical `refs/heads/main` was read directly and matched its checkout.
+Canonical GitHub repositories are `<private repository C>`, `<private repository A>`, `<private repository B>`, and `<private repository D>`. Application E's server-owned canonical `refs/heads/main` was read directly and matched its checkout.
 
-Relevant app-source file counts scanned were 939 for DogAndGroom, 1,030 and 790 for the two CompAS sessions, 94 for Racing, 364 in each BeePollen session, and 1,927 for WHS2. There were zero matches for the six helper names, their internal implementation modules, or the AnyAPI plugin/registry/bootstrap/field-map identifiers. The scan covered JS, CJS, MJS, TS, TSX, Vue, Markdown, YAML and package manifests; it excluded dependencies in this pass, build/cache output, business-data input/output, environment material, and CompAS's legacy `V1/` reference application.
+Relevant app-source file counts scanned were 939 for application C, 1,030 and 790 for the two application A sessions, 94 for application B, 364 in each application D session, and 1,927 for application E. There were zero matches for the six helper names, their internal implementation modules, or the AnyAPI plugin/registry/bootstrap/field-map identifiers. The scan covered JS, CJS, MJS, TS, TSX, Vue, Markdown, YAML and package manifests; it excluded dependencies in this pass, build/cache output, business-data input/output, environment material, and application A's legacy `V1/` reference application.
 
-Installed JSKIT runtime packages were then scanned separately: 702 source files for DogAndGroom, 687 for CompAS, 617 for Racing, 628 for BeePollen and 648 for WHS2. Again there were zero helper/deep-import/AnyAPI matches. These counts exclude package documentation, tests and template copies, so they specifically describe installed runtime code.
+Installed JSKIT runtime packages were then scanned separately: 702 source files for application C, 687 for application A, 617 for application B, 628 for application D and 648 for application E. Again there were zero helper/deep-import/AnyAPI matches. These counts exclude package documentation, tests and template copies, so they specifically describe installed runtime code.
 
 The actual installed wrapper in **each** current checkout is `node_modules/@jskit-ai/json-rest-api-core/src/server/jsonRestApiHost.js`:
 
@@ -49,15 +49,15 @@ Older existing server sessions were also searched. They contained json-rest-api 
 
 ### Application-specific migration paths
 
-**DogAndGroom:** `scripts/prepare-database.js:1` imports JSKIT's `prepareDatabaseFromApp`, and `:4` calls it with `client: "mysql2"` and `seedDatabase`. `knexfile.js:1` imports `createKnexMigrationConfigFromApp`, called at `:11`. Root `db:migrate`, rollback and status scripts invoke Knex directly. Its installed host and database-runtime paths are those described above.
+**Application C:** `scripts/prepare-database.js:1` imports JSKIT's `prepareDatabaseFromApp`, and `:4` calls it with `client: "mysql2"` and `seedDatabase`. `knexfile.js:1` imports `createKnexMigrationConfigFromApp`, called at `:11`. Root `db:migrate`, rollback and status scripts invoke Knex directly. Its installed host and database-runtime paths are those described above.
 
-**CompAS:** `scripts/prepare-database.js:5` imports JSKIT's migration configuration helper. The file defines the historical Knex ledger tables at `:10`, tests for pending historical migrations at `:17`, rejects a populated-database bootstrap at `:57`, lists Knex migrations at `:148`, reads the application-owned schema-only baseline at `:155–157`, and executes that baseline with `knex.raw` at `:172`. `knexfile.js:11` uses the same JSKIT configuration helper. This is a real, application-specific historical-schema/bootstrap problem, but it does not invoke the library's schema diff or migration generators. A resource-level diff would not replace the application's historical ledger and baseline semantics.
+**Application A:** `scripts/prepare-database.js:5` imports JSKIT's migration configuration helper. The file defines the historical Knex ledger tables at `:10`, tests for pending historical migrations at `:17`, rejects a populated-database bootstrap at `:57`, lists Knex migrations at `:148`, reads the application-owned schema-only baseline at `:155–157`, and executes that baseline with `knex.raw` at `:172`. `knexfile.js:11` uses the same JSKIT configuration helper. This is a real, application-specific historical-schema/bootstrap problem, but it does not invoke the library's schema diff or migration generators. A resource-level diff would not replace the application's historical ledger and baseline semantics.
 
-**Racing:** `package.json:33–36` provides prepare and direct Knex latest/rollback/list. `scripts/prepare-database.js:1` and `:4` call JSKIT preparation with its seed. `packages/car-setups/src/server/CarSetupsFeature.js:1` and `:8` use `defineCrudJsonApiFeature`, which reaches the installed ordinary-Knex resource registration wrapper. `packages/car-setups/package.json:50–53` declares package migrations. Its `migrations/20260630063554_crud-initial-schema-car_setups.cjs:3` defines `up(knex)`, with explicit `alterTable` at `:8`, `createTable` at `:15`, and index/foreign-key definitions at `:33–34`. `Procfile:1` selects database preparation for release. Source was additionally scanned from the pinned GitHub tree: 67 relevant code/config/docs files plus 29 Vue files, with no requested helper references.
+**Application B:** `package.json:33–36` provides prepare and direct Knex latest/rollback/list. `scripts/prepare-database.js:1` and `:4` call JSKIT preparation with its seed. `packages/car-setups/src/server/CarSetupsFeature.js:1` and `:8` use `defineCrudJsonApiFeature`, which reaches the installed ordinary-Knex resource registration wrapper. `packages/car-setups/package.json:50–53` declares package migrations. Its `migrations/20260630063554_crud-initial-schema-car_setups.cjs:3` defines `up(knex)`, with explicit `alterTable` at `:8`, `createTable` at `:15`, and index/foreign-key definitions at `:33–34`. `Procfile:1` selects database preparation for release. Source was additionally scanned from the pinned GitHub tree: 67 relevant code/config/docs files plus 29 Vue files, with no requested helper references.
 
-**BeePollen:** `package.json:31–35` provides preparation and Knex migration scripts. `scripts/prepare-database.js:1` and `:3` call JSKIT preparation; development preparation adds the application's seed. `packages/receivals/src/server/ReceivalsFeature.js:1` and `:26` use the standard CRUD feature, with an explicit repository decorator. `packages/receivals/package.json:47–50` declares migrations. Its `migrations/20260421094339_crud-initial-schema-receivals.cjs:9` creates the table, `:27–35` declares indexes/FKs, and `:37–38` contains authored CHECK DDL. The root `migrations/constraints/20260820090000_beepollen-cross-package-foreign-keys.cjs:60–61` queries `information_schema.TABLE_CONSTRAINTS` itself, then adds constraints through Knex at `:72` and `:81–85`. That is application-owned introspection, not the library's `dbIntrospection` module. `packages/json-api-records/src/server/index.js:40–65` extracts JSON:API response/linkage data; it is not a hidden schema helper. The pinned GitHub tree scan covered 301 relevant code/config/docs files plus 66 Vue files, with no requested helper references.
+**Application D:** `package.json:31–35` provides preparation and Knex migration scripts. `scripts/prepare-database.js:1` and `:3` call JSKIT preparation; development preparation adds the application's seed. `packages/receivals/src/server/ReceivalsFeature.js:1` and `:26` use the standard CRUD feature, with an explicit repository decorator. `packages/receivals/package.json:47–50` declares migrations. Its `migrations/20260421094339_crud-initial-schema-receivals.cjs:9` creates the table, `:27–35` declares indexes/FKs, and `:37–38` contains authored CHECK DDL. The root `migrations/constraints/20260820090000_<application D>-cross-package-foreign-keys.cjs:60–61` queries `information_schema.TABLE_CONSTRAINTS` itself, then adds constraints through Knex at `:72` and `:81–85`. That is application-owned introspection, not the library's `dbIntrospection` module. `packages/json-api-records/src/server/index.js:40–65` extracts JSON:API response/linkage data; it is not a hidden schema helper. The pinned GitHub tree scan covered 301 relevant code/config/docs files plus 66 Vue files, with no requested helper references.
 
-**WHS2:** `scripts/prepare-database.js:1` and `:3` use JSKIT's `prepareDatabaseFromApp({ client: "mysql2" })`. `knexfile.js:1` imports JSKIT's configuration helper; `:12` obtains the config, and `:155–156` applies the application's package migration dependency ordering. Missing package/prerequisite checks appear at `:106` and `:113`. This is application-specific ordering of real Knex migrations. Its installed host and all inspected app/runtime source contain no json-rest-api schema-helper or AnyAPI use.
+**Application E:** `scripts/prepare-database.js:1` and `:3` use JSKIT's `prepareDatabaseFromApp({ client: "mysql2" })`. `knexfile.js:1` imports JSKIT's configuration helper; `:12` obtains the config, and `:155–156` applies the application's package migration dependency ordering. Missing package/prerequisite checks appear at `:106` and `:113`. This is application-specific ordering of real Knex migrations. Its installed host and all inspected app/runtime source contain no json-rest-api schema-helper or AnyAPI use.
 
 ### Recorded published artifacts differ from current development source
 
@@ -65,17 +65,17 @@ The audit also followed the three recorded current-publication pointers found fo
 
 | Application | Recorded published artifact | Installed library / host | Source inspection |
 | --- | --- | --- | --- |
-| DogAndGroom | Release `20260910_071045z-44f9c043`, recorded source commit `582dd1227a00aa35b2747572767b3a6a76a36c08` | `json-rest-api@1.0.29`, host `0.1.127` | 938 relevant app files; no helper/AnyAPI matches. Host registers resources at `:240` and ordinary Knex at `:824`. |
-| CompAS | Release `20260711_013658z-a06a10f2`; pointer had no source commit | `json-rest-api@1.0.24`, host `0.1.53` | 556 relevant app files; no helper/AnyAPI matches. Older host registers resources at `:98` and ordinary Knex at `:593`. |
-| BeePollen | Release `20260720_153232z-b2d3b355`; pointer had no source commit | `json-rest-api@1.0.24`, host `0.1.62` | 422 relevant app files; no helper/AnyAPI matches. Older host registers resources at `:98` and ordinary Knex at `:593`. |
+| Application C | Recorded release with a source commit | `json-rest-api@1.0.29`, host `0.1.127` | 938 relevant app files; no helper/AnyAPI matches. Host registers resources at `:240` and ordinary Knex at `:824`. |
+| Application A | Recorded release; pointer had no source commit | `json-rest-api@1.0.24`, host `0.1.53` | 556 relevant app files; no helper/AnyAPI matches. Older host registers resources at `:98` and ordinary Knex at `:593`. |
+| Application D | Recorded release; pointer had no source commit | `json-rest-api@1.0.24`, host `0.1.62` | 422 relevant app files; no helper/AnyAPI matches. Older host registers resources at `:98` and ordinary Knex at `:593`. |
 
-Racing and WHS2 had no current-publication pointer in the inspected project state. This does not establish that they have never been deployed elsewhere. The audit did not probe running application processes, request health endpoints, or query migration history tables. Recorded publication state and installed source are not a fresh production-health check.
+Application B and application E had no current-publication pointer in the inspected project state. This does not establish that they have never been deployed elsewhere. The audit did not probe running application processes, request health endpoints, or query migration history tables. Recorded publication state and installed source are not a fresh production-health check.
 
 None of these artifacts or checkouts establishes production use of this working repository's unpublished revised `2.0.0` implementation. The remote findings concern the older installed versions explicitly listed above.
 
 ### Practical value of retaining the diff
 
-The five applications have real schema work: authored table migrations, cross-package constraints, data seeds, and, in CompAS, historical bootstrap/ledger requirements. A reviewed generated draft could help with a **bounded change to an ordinary resource table** and then be placed in their existing Knex migration sequence. It would need an explicit development workflow; none of the inspected apps currently wires it in.
+The five applications have real schema work: authored table migrations, cross-package constraints, data seeds, and, in application A, historical bootstrap/ledger requirements. A reviewed generated draft could help with a **bounded change to an ordinary resource table** and then be placed in their existing Knex migration sequence. It would need an explicit development workflow; none of the inspected apps currently wires it in.
 
 Their existing migration paths give no reason to trust an unattended whole-database sync from resource schemas. The library's diff cannot replace application migration ordering, historical ledgers, backfills, cross-table dependencies or release recovery. Retaining the real helper with conservative behavior and a reviewed-draft contract is useful; claiming current adoption or automatic migration safety would be unsupported.
 
@@ -88,16 +88,16 @@ storage was investigated separately from that application set.
 
 Primary roots:
 
-- `/home/merc/Development/current/jskit-ai`, HEAD `70163546304ee1fed80cbf1c6ec67517294db855`. One unrelated test was already modified when inspected.
-- `/home/merc/Development/current/vibe64`, HEAD `180be75175745875534b224609b3704757586866`.
-- `/home/merc/Development/current/genesis`, whose template catalogue matches the installed `vibe64/node_modules/genesis-stack/genesis.templates.json`.
-- `/home/merc/Development/current/seed-jskit`, branch `public`, HEAD `02cf10cef15a2a44b73adf52e5cd60e53b7bf9bf`.
-- `/home/merc/Development/current/seed-jskit-accounts`, branch `accounts`, HEAD `91dad8e418ada6594001b8282c2b87c41e8fc3e5`.
-- `/home/merc/Development/current/jskit-seed-workspaces`, an older seed with JSKIT migration-installation tooling.
+- `<home>/jskit-ai`, HEAD `70163546304ee1fed80cbf1c6ec67517294db855`. One unrelated test was already modified when inspected.
+- `<home>/vibe64`, HEAD `180be75175745875534b224609b3704757586866`.
+- `<home>/genesis`, whose template catalogue matches the installed `vibe64/node_modules/genesis-stack/genesis.templates.json`.
+- `<home>/seed-jskit`, branch `public`, HEAD `02cf10cef15a2a44b73adf52e5cd60e53b7bf9bf`.
+- `<home>/seed-jskit-accounts`, branch `accounts`, HEAD `91dad8e418ada6594001b8282c2b87c41e8fc3e5`.
+- `<home>/jskit-seed-workspaces`, an older seed with JSKIT migration-installation tooling.
 
 The two current seed clones both have origin `https://github.com/vibe64-dev/seed-jskit.git`; their branches are exactly those referenced by Vibe64's installed template catalogue. Remote branches were not fetched, so the findings describe local checked-out source and installed packages, not an assertion about uninspected remote updates.
 
-An expanded search covered source under `/home/merc/Development/current`, including ignored and hidden files, with dependency trees, Git internals, archived `old/` directories, build outputs, caches, logs, lockfiles and private environment files excluded. The current `jskit-ai` root has **no `apps/` directory**. The search identified additional app source in `MOVE_TO_VIBE64/convict` and `MOVE_TO_VIBE64/compas-next`, and older JSKIT copies; relevant wrappers were inspected below. Deployment mirrors were not treated as the authoritative Vibe64 source.
+An expanded search covered source under `<home>`, including ignored and hidden files, with dependency trees, Git internals, archived `old/` directories, build outputs, caches, logs, lockfiles and private environment files excluded. The current `jskit-ai` root has **no `apps/` directory**. The search identified additional app source in `<private repository F>` and `<private repository A copy>`, and older JSKIT copies; relevant wrappers were inspected below. Deployment mirrors were not treated as the authoritative Vibe64 source.
 
 Installed `node_modules/@jskit-ai` runtime packages were searched separately in the accounts and workspaces seeds to catch behavior hidden behind published framework wrappers. Vibe64's package manifest and lockfile contain no `json-rest-api` dependency. The accounts seed does have it transitively: `package-lock.json:861` records `@jskit-ai/json-rest-api-core`, and `package-lock.json:3480` records `json-rest-api@1.0.28`.
 
@@ -182,7 +182,7 @@ The public seed's root package has no database migration command or database run
 
 `node_modules/@jskit-ai/jskit-cli/src/server/commandHandlers/packageCommands/migrations.js:70–77` chooses packages by **package migration-sync version**, then `:116` invokes `applyPackageMigrationsOnly`. The installation machinery uses `install-migration` template mutations and authored package migration files; it does not import json-rest-api generation or introspection helpers. Its installed json-rest-api host calls `api.addResource` at `jsonRestApiHost.js:104` and installs ordinary `RestApiKnexPlugin` at `:603`.
 
-Additional app source under `MOVE_TO_VIBE64/convict` and `MOVE_TO_VIBE64/compas-next` follows that older JSKIT resource path. For example, `convict/packages/users/src/server/UsersProvider.js:70–81` registers the resource via `addResourceIfMissing`, and `convict/packages/workflow-support/src/server/jsonRestWorkflow.js:1–4` imports context/collection helpers only. Their package scripts invoke Knex directly (`convict/package.json:32–34`, `compas-next/package.json:30–32`). No helper-generation or AnyAPI call was found there.
+Additional app source under `<private repository F>` and `<private repository A copy>` follows that older JSKIT resource path. For example, `<private repository F>/packages/users/src/server/UsersProvider.js:70–81` registers the resource via `addResourceIfMissing`, and `<private repository F>/packages/workflow-support/src/server/jsonRestWorkflow.js:1–4` imports context/collection helpers only. Their package scripts invoke Knex directly (`<private repository F>/package.json:32–34`, `<private repository A>/package.json:30–32`). No helper-generation or AnyAPI call was found there.
 
 ### Vibe64 database schema browsing
 
@@ -232,19 +232,19 @@ outside the active Vibe64/public/accounts starter migration batch.
 ### Authority and dependency evidence
 
 The first four revisions below were obtained from fresh GitHub API reads of
-their canonical `main` branches. WHS2's revision was read from its managed
+their canonical `main` branches. Application E's revision was read from its managed
 canonical `refs/heads/main`. Source inspection then read files from those exact
 commit objects in existing repositories, rather than treating session HEAD,
 remote-tracking refs or uncommitted session content as canonical authority.
-WHS2 has advanced since the earlier investigation.
+Application E has advanced since the earlier investigation.
 
 | Application | Canonical revision | Authority | Locked `json-rest-api` / JSKIT host |
 | --- | --- | --- | --- |
-| `sas/dogandgroom` | `65f94edcba4c1fdaf90b1ba7e54baeeb2ecacd4b` | GitHub `mobily-enterprises/dogandgroom`, `main` | `1.0.29` / `0.1.127` |
-| `sas/compas-next` | `0f5f895b6a954fae31254d00073a5c49d4c46df6` | GitHub `shipagency/compas-next`, `main` | `1.0.28` / `0.1.123` |
-| `sas/racing` | `de4771c72ac000a76d2e29943de959b98c947df2` | GitHub `shipagency/racing`, `main` | `1.0.28` / `0.1.123` |
-| `matt/beepollen` | `72a4fdb2550cd513f8e6bb19b3662144453b3023` | GitHub `mobily-enterprises/beepollen`, `main` | `1.0.28` / `0.1.123` |
-| `pass/whs2` | `f816e915762aafebb53193caee2b8c70b793a5f9` | Managed canonical `refs/heads/main` | `1.0.29` / `0.1.129` |
+| `<private repository C>` | `<commit>` | GitHub `<private repository C>`, `main` | `1.0.29` / `0.1.127` |
+| `<private repository A>` | `<commit>` | GitHub `<private repository A>`, `main` | `1.0.28` / `0.1.123` |
+| `<private repository B>` | `<commit>` | GitHub `<private repository B>`, `main` | `1.0.28` / `0.1.123` |
+| `<private repository D>` | `<commit>` | GitHub `<private repository D>`, `main` | `1.0.28` / `0.1.123` |
+| `<private repository E>` | `<commit>` | Managed canonical `refs/heads/main` | `1.0.29` / `0.1.129` |
 
 Here, “JSKIT host” means `@jskit-ai/json-rest-api-core`. Versions come from the
 committed application lockfiles, not a fresh installed-artifact or production
@@ -256,11 +256,11 @@ and the chosen application verification runtime.
 The investigation read maintained application source and package manifests,
 then followed the concrete call sites described below. It excluded environment
 files, credentials, business-data exports, dependency trees, build output and
-the legacy CompAS `V1/` reference tree. No remote edits, checkout refresh,
+the legacy application A `V1/` reference tree. No remote edits, checkout refresh,
 fetch, install, application command, migration or test was performed. Access
 details are intentionally omitted.
 
-### DogAndGroom: transaction owners and external cleanup
+### application C: transaction owners and external cleanup
 
 No obsolete `inputRecord`, `returnFullRecord` or `simplified` resource options
 were found in maintained application runtime source. That does not make this
@@ -288,7 +288,7 @@ The current root graph includes CRUD `0.1.194`, database-runtime `0.1.183`,
 users-core `0.1.196` and workspaces-core `0.1.161`. Products and other domain
 decorators still need workflow verification against the coordinated new graph.
 
-### CompAS: remove the custom legacy patch path
+### application A: remove the custom legacy patch path
 
 `packages/jobs/src/server/repository.js:3–7` imports the removed
 `createJsonApiInputRecord` helper. Its custom patch override at `:44–69` calls
@@ -304,11 +304,11 @@ Retain its custom `lockDocumentById` behavior and explicit transaction
 participation. Standard registration helpers and document-extraction helpers
 elsewhere are not, by themselves, evidence that those callers need renaming.
 
-`packages/compas-auth/src/server/repository.js:143–156` owns raw contact SQL
+`<private package>/src/server/repository.js:143–156` owns raw contact SQL
 and local-session operations. Review that custom authentication owner on its
 own terms; this code is not a direct JSON REST resource write.
 
-### Racing: dependency migration with ordinary workflow proof
+### application B: dependency migration with ordinary workflow proof
 
 The maintained-source scan found no direct library imports, obsolete resource
 options, custom transaction owners, duplicate-error recovery or CRUD lifecycle
@@ -317,7 +317,7 @@ Its port is primarily the coordinated package/lockfile update, followed by real
 authentication, CRUD, scoping and response-shape verification. Absence of custom
 callers does not establish that the upgraded application already works.
 
-### BeePollen: move uniqueness retry outside the failed transaction
+### application D: move uniqueness retry outside the failed transaction
 
 `packages/receivals/src/server/receivalOperationLifecycle.js:16–19` classifies
 duplicates using top-level driver fields or a 409/message heuristic. At
@@ -331,11 +331,11 @@ lifecycle and repository extension. Preserve the receival-code rules and
 explicitly test concurrent allocation and failure outcomes. No obsolete direct
 resource option names were found elsewhere in the maintained-source scan.
 
-CompAS, Racing and BeePollen all currently pin CRUD `0.1.190`,
-database-runtime `0.1.179` and users-core `0.1.192`; CompAS also pins
+Application A, application B and application D all currently pin CRUD `0.1.190`,
+database-runtime `0.1.179` and users-core `0.1.192`; application A also pins
 workspaces-core `0.1.157`.
 
-### WHS2: a substantial copied-repository port
+### application E: a substantial copied-repository port
 
 At the exact current canonical revision, **107 authored repository files contain
 748 matches for `inputRecord`, `simplified` or `returnFullRecord`**. These are

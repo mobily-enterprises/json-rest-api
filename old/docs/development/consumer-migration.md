@@ -22,7 +22,7 @@ downstream apps, and reports a large expansion currently in progress.
 
 ## Located checkout and work in progress
 
-The main checkout is `/home/merc/Development/current/jskit-ai`, on `main` at
+The main checkout is `<home>/jskit-ai`, on `main` at
 `70163546304ee1fed80cbf1c6ec67517294db855` when inspected. Its working tree includes
 unrelated connector packages, generated documentation, catalog changes, and a
 package-lock change. None was modified by this inspection. Other jskit-ai
@@ -104,7 +104,7 @@ capabilities remain unfinished.
 
 ## Scoped repository inventory and exact seed discovery
 
-Snapshot refreshed 2026-09-09. All paths are under `/home/merc/Development/current`.
+Snapshot refreshed 2026-09-09. All paths are under `<home>`.
 
 | Checkout | Branch and commit | Dependency and work boundary | Relevant commands |
 | --- | --- | --- | --- |
@@ -142,7 +142,7 @@ This selects test artifacts; it does not translate API calls.
 
 ```sh
 node scripts/check-consumer-package.js \
-  --consumer /home/merc/Development/current/jskit-ai -- \
+  --consumer <home>/jskit-ai -- \
   node --test packages/json-rest-api-core/test/entrypoints.boundary.test.js \
   packages/crud-core/test/assistantPagination.integration.test.js \
   packages/http-runtime/test/client.test.js \
@@ -201,12 +201,12 @@ source checkouts and their installed dependencies are preserved.
 
 ```sh
 node scripts/check-consumer-package.js \
-  --consumer /home/merc/Development/current/seed-jskit-accounts \
-  --jskit /home/merc/Development/current/jskit-ai -- npm run verify
+  --consumer <home>/seed-jskit-accounts \
+  --jskit <home>/jskit-ai -- npm run verify
 
 node scripts/check-consumer-package.js \
-  --consumer /home/merc/Development/current/seed-jskit \
-  --jskit /home/merc/Development/current/jskit-ai -- npm run verify
+  --consumer <home>/seed-jskit \
+  --jskit <home>/jskit-ai -- npm run verify
 ```
 
 This mode uses ordinary npm workspace resolution without an import hook. Before
@@ -264,8 +264,8 @@ the real server. Supply `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, and the matc
 
 ```sh
 node scripts/check-consumer-package.js \
-  --consumer /home/merc/Development/current/seed-jskit-accounts \
-  --jskit /home/merc/Development/current/jskit-ai -- npm run test:database
+  --consumer <home>/seed-jskit-accounts \
+  --jskit <home>/jskit-ai -- npm run test:database
 ```
 
 This passed **1/1**, zero failures/skips, in **4.821 seconds**, using a freshly

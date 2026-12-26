@@ -72,6 +72,13 @@ app.listen(3000, () => {
 // POST http://localhost:3000/api/authors
 ```
 
+This API has no access control: anyone who can reach port 3000 (it listens on
+every network interface) may read, create, change and delete authors. Every
+method is allowed until the application adds
+[permission hooks](docs/GUIDE/13-hooks-and-lifecycle.md#cache-permission-information-across-hooks)
+or [row policies](docs/GUIDE/17-row-policies.md); add them before anyone else can
+reach the server.
+
 ## Documentation
 
 Version 3 adds many-row writes (`postMany`, `patchMany`, `patchWhereIds`,

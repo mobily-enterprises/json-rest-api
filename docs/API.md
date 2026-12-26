@@ -134,7 +134,7 @@ formatting and filtering in your logger. Old `log` and `logging` options reject.
 | `api.addResource(name, options?)` | Registers a unique resource, runs setup hooks and resolves to that resource |
 | `api.resources[name]` | The registered resource object and its methods |
 | `api.customize({ hooks, methods, vars, helpers })` | Adds global hooks, shared resource methods and API defaults; resolves to the API |
-| `api.runHooks(event, context?)` | Runs global handlers sequentially; resolves to `false` if one stops the list, otherwise `true` |
+| `api.runHooks(event, context?)` | Runs global handlers sequentially; resolves to `false` if one stops the list, otherwise `true`. A handler registered with `guard: true` runs even after an earlier one stopped the list. For security lists `false` never stops the list: `knexQueryFiltering` and `subscriptionFilters` run every handler, and permission and `transport:request` lists refuse with a forbidden `RestApiResourceError` ([return values](GUIDE/13-hooks-and-lifecycle.md#return-values)) |
 | `api.vars`, `api.helpers` | Defaults inherited by resource vars and helpers |
 
 Resource options include schemas and plugin configuration, plus local `hooks`,
@@ -334,7 +334,9 @@ All parameters are passed within a single `params` object:
 }
 ```
 
-**Plain Mode (format: 'plain' - default):**
+**Plain Mode (format: 'plain' - default):** linked records are embedded only
+along the requested include paths, to their depth; every other link is `{ id }`
+(with `_type` when polymorphic), as in JSON:API linkage.
 ```javascript
 {
   data: [
@@ -522,7 +524,8 @@ const result = await api.resources[resourceType].get(params, context)
 }
 ```
 
-**Plain Mode (format: 'plain' - default):**
+**Plain Mode (format: 'plain' - default):** a linked record is embedded only
+along a requested include path (here `author`); every other link is `{ id }`.
 ```javascript
 {
   id: '1',
@@ -1520,10 +1523,14 @@ itself, so plain reads later in the transaction see what a previous lock holder
 committed. `lockByIds` locks the visible rows among `ids` in id order
 (`FOR UPDATE`), sorting lists longer than its 1,000-id statements first; hidden
 or missing ids throw `RestApiRecordsNotFoundError` unless `missing: 'skip'`. On
-MySQL and MariaDB it locks every listed id, hidden ones too, until commit, so
-pass ids from a scoped read, never a raw request list. There it reads the
-primary key (`FORCE INDEX (PRIMARY)`), so it examines, and locks, the listed
-rows alone rather than an owner's range of an index. `lockWhere` locks the
+MySQL and MariaDB, where InnoDB locks each row a read examines before it tests
+the scope, it reads through an index whose columns are the caller's ownership
+columns alone (the id at most after them), forced, when the table has one: it
+examines, and locks, the caller's listed rows alone, never another owner's.
+Otherwise it reads the primary key (`FORCE INDEX (PRIMARY)`), which locks the
+listed rows alone but every listed id, hidden ones too, until commit. Listed
+rows of the caller's owner that a row policy hides are locked either way, so
+pass ids from a scoped read, never a raw request list. `lockWhere` locks the
 visible rows the filters select in id order, waiting for other transactions and
 including rows that start to match meanwhile; more than 1,000 throw
 `RestApiRowLimitError`. With `sort` (stored fields, `'-'` for descending) it
@@ -1989,12 +1996,16 @@ await api.customize({
 
 POST, PUT and PATCH retain their method-specific behavior within this sequence:
 
-1. Set up the transaction and response options; run `beforeProcessing`, then the
-   method-specific processing hook.
-2. Validate the request/relationships and perform the method's existence checks.
-   Run `beforeSchemaValidate`, then its method-specific hook; validate attributes;
-   run method-specific `afterSchemaValidate`, then `afterSchemaValidate`.
-3. Authorize the write; run `beforeDataCall`, then its method-specific hook.
+1. Set up the transaction and response options; decide the method-level
+   permission (`checkPermissions`, `stage: 'request'`) before the input is read;
+   run `beforeProcessing`, then the method-specific processing hook.
+2. Validate the request/relationships and perform the method's existence checks
+   (a PUT that creates also needs the `post` permission, decided before the
+   targets are read). Run `beforeSchemaValidate`, then its method-specific hook;
+   validate attributes; run method-specific `afterSchemaValidate`, then
+   `afterSchemaValidate`.
+3. Authorize the record (`stage: 'record'`; a PUT that creates as `put` and
+   `post`); run `beforeDataCall`, then its method-specific hook.
 4. Lock the required records, apply setters and perform the storage operation.
 5. Run method-specific `afterDataCall`, then `afterDataCall`; update relationships
    and refresh minimal stored data.
@@ -2028,7 +2039,9 @@ stage. Mutations remain visible to the caller after completion. Use a separate
 context for every independent operation, especially concurrent calls.
 
 Ordinary CRUD permission hooks receive a wrapper whose `originalContext` points
-to that operation context. Relationship permission hooks receive the operation
+to that operation context. The wrapper's `stage` is `'request'` for the
+method-level check made before any validation or stored read, and `'record'` for
+a later check that sees validated input or the stored record. Relationship permission hooks receive the operation
 directly. Read-enrichment wrappers expose the read context as `parentContext`.
 Library-created nested calls generally use a shallow copy: top-level replacements
 are local to the child, while referenced application objects and caches remain
@@ -2599,7 +2612,8 @@ is not the resource declaration contract. See [virtual-field behavior](GUIDE/12-
 #### Email and UUID Fields
 
 `type: 'email'` and `type: 'uuid'` store trimmed strings and reject values that
-are not an email address or a UUID. Filters with a text operator (`like`,
+are not an email address or a UUID. An email has at most 254 characters, RFC
+5321's limit, checked before its pattern. Filters with a text operator (`like`,
 `contains`, `startsWith`, `endsWith`) accept fragments. Registration rejects any
 type json-rest-schema cannot cast, so a misspelt type fails at `addResource`
 rather than on the first write.
@@ -2727,6 +2741,12 @@ thrown by a hook, answers with the detail `An unexpected error occurred`: a
 database error's message repeats the SQL and its values. The connector's
 `HTTP request error` or `Fastify request error` log entry records only the
 `name` and `code` of a database error.
+
+Another error that carries a 4xx `status` or `statusCode`, such as an HTTP
+client's error thrown by a hook, answers with that status and the status's
+generic text as both `title` and `detail` (`Not Found` for 404), never its own
+message. The library's own errors and the HTTP framework's refusals of a
+request body (Express body-parser's, Fastify's `FST_ERR_…`) keep their message.
 
 Validation violations produce individual HTTP errors with their message and
 location: a document member as a JSON Pointer

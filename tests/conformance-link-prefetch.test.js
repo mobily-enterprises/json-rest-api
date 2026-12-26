@@ -304,6 +304,14 @@ for (const direction of ['unpaired', 'forward', 'inverse']) {
       assert.equal(reads.reduce((total, read) => total + read.rows, 0), size)
     })
 
+    it('leaves out the links to targets the row policy hides from the caller', async () => {
+      const rows = await fixture.api.anyapi.links.fetchManyToManyRows({ scopeName: ownerType, relName: relationship, parentIds: ['100000', '100001'], context: { hideRows: true } })
+      const visible = Array.from({ length: size }, (_, i) => String(i + 1)).filter(id => Number(id) % 100)
+      assert.deepEqual(rows.filter(row => row.parentId === '100000').map(row => row.childId).sort(), visible.sort())
+      assert.deepEqual(rows.filter(row => row.parentId === '100001').map(row => row.childId), ['1'])
+      assert.deepEqual(await fixture.api.anyapi.links.fetchManyToManyRows({ scopeName: ownerType, relName: relationship, parentIds: ['100000'], context: { hideAll: true } }), [])
+    })
+
     it('deduplicates repeated parents and avoids a query for an empty parent list', async () => {
       assert.deepEqual(await measured(() => fetch([])), { value: [], reads: [] })
       const { value, reads } = await measured(() => fetch(Array.from({ length: 33000 }, () => '100000')))

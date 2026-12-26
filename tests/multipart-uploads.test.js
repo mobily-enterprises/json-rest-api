@@ -11,12 +11,13 @@ import knexLib from 'knex'
 import { LocalStorage } from '../plugins/storage/local-storage.js'
 import { createFileUploadApi } from './fixtures/api-configs.js'
 import { cleanTables } from './helpers/test-utils.js'
+import { RestApiResourceError } from '../lib/rest-api-errors.js'
 import { storageMode } from './helpers/storage-mode.js'
 import { multipartBody, waitForPartialUpload } from './helpers/multipart.js'
 
 for (const parser of ['busboy', 'formidable']) {
   describe(`Real express multipart (${parser}, ${storageMode.mode})`, () => {
-    let api, app, knex, directory, temporary, stored, rollback
+    let api, app, knex, directory, temporary, stored, rollback, storage, refuse
     const bytes = Buffer.from([0, 255, 1, 2])
     const file = (data = bytes, name = 'attachment', mimetype = 'image/png') => ({ name, data, filename: 'photo.png', mimetype })
     const title = { name: 'title', data: 'Upload' }
@@ -43,17 +44,28 @@ for (const parser of ['busboy', 'formidable']) {
         fileParser: parser,
         fileMaxSize: 8,
         fileRequired: true,
-        storage: new LocalStorage({ directory: stored, fileBaseUrl: '/uploads' }),
+        storage: storage = new LocalStorage({ directory: stored, fileBaseUrl: '/uploads' }),
         fileParserOptions: parser === 'busboy'
           ? { limits: { fileSize: 64, files: 2, fields: 4, parts: 6 } }
           : { uploadDir: temporary, maxFileSize: 64, maxFiles: 2, maxFields: 4 }
       })
       await api.customize({
-        hooks: { afterRollback: { functionName: 'observe-multipart-rollback', handler: () => rollback?.resolve() } }
+        hooks: {
+          afterRollback: { functionName: 'observe-multipart-rollback', handler: () => rollback?.resolve() },
+          checkPermissions: {
+            functionName: 'refuse-multipart-writes',
+            handler: ({ context }) => {
+              if (refuse && (refuse === true || refuse === context.stage) && ['post', 'put', 'patch'].includes(context.method)) {
+                throw new RestApiResourceError('Write refused', { subtype: 'forbidden', resourceType: 'documents' })
+              }
+            }
+          }
+        }
       })
       assert.equal(api.anyapi ? 'anyapi' : 'knex', storageMode.mode)
     })
     beforeEach(async () => {
+      refuse = false
       await cleanTables(knex, ['file_documents'])
       for (const name of await readdir(stored)) await rm(path.join(stored, name))
     })
@@ -96,6 +108,48 @@ for (const parser of ['busboy', 'formidable']) {
       assert.equal(updated.body.data.attributes.attachment, created.body.data.attributes.attachment)
       assert.equal((await readdir(stored)).length, 1)
       assert.deepEqual(await readdir(temporary), [])
+    })
+
+    it('refuses a caller without write permission before reading, checking or storing any file', async t => {
+      const created = await send([title, file()])
+      assert.equal(created.status, 201, JSON.stringify(created.body))
+      const id = created.body.data.id
+      const kept = await readdir(stored)
+      const upload = t.mock.method(storage, 'upload')
+      refuse = true
+      for (const [label, part] of [['valid', file()], ['outside accepts', file(bytes, 'attachment', 'text/plain')], ['over maxSize', file(Buffer.alloc(16))], ['unknown field', file(bytes, 'unknown')]]) {
+        for (const [method, url] of [['post', '/api/documents'], ['put', `/api/documents/${id}`], ['patch', `/api/documents/${id}`]]) {
+          const response = await send([{ name: 'title', data: 'Changed' }, part], { method, url })
+          const where = `${method} ${label}: ${JSON.stringify(response.body)}`
+          assert.equal(response.status, 403, where)
+          assert.deepEqual(response.body.errors.map(error => [error.status, error.detail]), [['403', 'Write refused']], where)
+          assert.doesNotMatch(JSON.stringify(response.body), /image\/png|text\/plain|Maximum size|Unknown file field/, where)
+          assert.deepEqual(await readdir(stored), kept, where)
+          assert.deepEqual(await readdir(temporary), [], where)
+        }
+      }
+      assert.equal(upload.mock.callCount(), 0)
+      refuse = false
+      assert.deepEqual((await api.resources.documents.query()).data.map(record => record.attributes.title), ['Upload'])
+    })
+
+    it('refuses a write at the record stage without storing its file', async t => {
+      const created = await send([title, file()])
+      assert.equal(created.status, 201, JSON.stringify(created.body))
+      const id = created.body.data.id
+      const kept = await readdir(stored)
+      const upload = t.mock.method(storage, 'upload')
+      refuse = 'record'
+      for (const [method, url] of [['post', '/api/documents'], ['put', `/api/documents/${id}`], ['patch', `/api/documents/${id}`]]) {
+        const response = await send([{ name: 'title', data: 'Changed' }, file()], { method, url })
+        assert.equal(response.status, 403, `${method}: ${JSON.stringify(response.body)}`)
+        assert.deepEqual(response.body.errors.map(error => error.detail), ['Write refused'])
+        assert.deepEqual(await readdir(stored), kept, method)
+        assert.deepEqual(await readdir(temporary), [], method)
+      }
+      assert.equal(upload.mock.callCount(), 0)
+      refuse = false
+      assert.deepEqual((await api.resources.documents.query()).data.map(record => record.attributes.title), ['Upload'])
     })
 
     it('rejects MIME and schema size violations without retaining files', async () => {

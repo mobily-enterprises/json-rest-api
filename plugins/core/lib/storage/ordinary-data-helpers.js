@@ -607,7 +607,7 @@ export function createOrdinaryDataHelpers ({ api, scopes, knex, log, getScopeSto
     }, async () => {
       await runHooks('knexQueryFiltering')
     })
-    return runAggregateQuery({ source: filteredState.query, sourceTable: tableName, storageAdapter, db, plan })
+    return runAggregateQuery({ source: filteredState.query, sourceTable: tableName, storageAdapter, db, plan, context, dependencies: { scopes, knex, getStorageAdapter: getScopeStorageAdapter } })
   }
 
   /** @type {OrdinaryDataWriteHelpers['dataPost']} */

@@ -5,10 +5,10 @@
 import { rejectRemovedOptions, resolveFormat } from '../lib/querying-writing/response-options.js'
 import { transformJsonApiToSimplified } from '../lib/querying-writing/simplified-helpers.js'
 import { RestApiResourceError } from '../../../lib/rest-api-errors.js'
-import { getVisibleRelationshipParent, validateRequestedIncludes } from './common.js'
+import { askedNamedTypes, checkNamedTypePermissions, getVisibleRelationshipParent, relationshipTargetTypes, validateRequestedIncludes } from './common.js'
 import { requireRelationshipDefinition } from '../lib/querying-writing/relationship-contracts.js'
 import { buildRelationshipUrl, buildJsonApiLink } from '../lib/querying/url-helpers.js'
-import { requireExistingResourceId } from '../lib/querying-writing/resource-id-normalization.js'
+import { normalizeResourceId, requireExistingResourceId } from '../lib/querying-writing/resource-id-normalization.js'
 import { queryConstraint } from '../lib/querying/query-constraint.js'
 
 /**
@@ -20,11 +20,8 @@ import { queryConstraint } from '../lib/querying/query-constraint.js'
 async function getRelatedDocument ({ params, context: callerContext, vars, helpers, scope, scopes, runHooks, scopeOptions, scopeName, api }) {
   callerContext.method = 'getRelated'
   callerContext.scopeName = scopeName
-  callerContext.id = requireExistingResourceId(params.id, {
-    scopeOptions,
-    vars,
-    scopeName
-  })
+  // The id as the hooks see it; a malformed one (undefined) is refused after them.
+  callerContext.id = normalizeResourceId(params.id, { scopeOptions, vars }) ?? undefined
   callerContext.relationshipName = params.relationshipName
   callerContext.queryParams = params.queryParams || {}
   callerContext.schemaInfo = scope.vars.schemaInfo
@@ -32,10 +29,15 @@ async function getRelatedDocument ({ params, context: callerContext, vars, helpe
   callerContext.db = callerContext.transaction || api.knex.instance
   const context = /** @type {RelationshipContext} */ (callerContext)
 
-  const relDef = requireRelationshipDefinition(context.schemaInfo, context.relationshipName, scopeName)
-
+  // Before the id and the relationship name are checked, so a refused caller
+  // learns neither which relationships exist nor which ids are well formed.
   await runHooks('checkPermissions')
   await runHooks('checkPermissionsGetRelated')
+  if (context.id === undefined) context.id = requireExistingResourceId(params.id, { scopeOptions, vars, scopeName })
+  const relDef = requireRelationshipDefinition(context.schemaInfo, context.relationshipName, scopeName)
+  // The target reads below take these, so each named type is asked once.
+  const targetTypes = relationshipTargetTypes(relDef, context.relationshipName, scopes)
+  const asked = await checkNamedTypePermissions(context, scopes, { resourceTypes: targetTypes })
   const parentRecord = await getVisibleRelationshipParent({ context, helpers, scopeName, runHooks })
   if (!parentRecord) {
     throw new RestApiResourceError('Resource not found', { subtype: 'not_found' })
@@ -82,7 +84,9 @@ async function getRelatedDocument ({ params, context: callerContext, vars, helpe
         fields: targetType === scopeName ? {} : { [targetType]: 'id' }
       },
       transaction: context.transaction,
-      format: 'jsonapi'
+      format: 'jsonapi',
+      // Its fieldset of the target is this method's own; the target read asks the target.
+      [askedNamedTypes]: [...asked, ...targetTypes]
     }, { ...context })
 
     const linkage = parent.data.relationships?.[context.relationshipName]?.data
@@ -94,7 +98,8 @@ async function getRelatedDocument ({ params, context: callerContext, vars, helpe
       id: relatedId,
       queryParams: context.queryParams,
       transaction: context.transaction,
-      format: 'jsonapi'
+      format: 'jsonapi',
+      [askedNamedTypes]: asked
     }, { ...context })
 
     return { links, data: related.data, ...(related.included ? { included: related.included } : {}) }
@@ -128,7 +133,8 @@ async function getRelatedDocument ({ params, context: callerContext, vars, helpe
     queryParams: { ...context.queryParams },
     transaction: context.transaction,
     format: 'jsonapi',
-    [queryConstraint]: constraint
+    [queryConstraint]: constraint,
+    [askedNamedTypes]: asked
   }, { ...context })
 
   const relatedUrl = buildRelationshipUrl(context, scope, scopeName, context.id, context.relationshipName, false)
@@ -155,6 +161,6 @@ export default async function getRelatedMethod (args) {
   const type = Array.isArray(record.data) ? record.data[0]?.type : record.data.type
   const schemaInfo = type === undefined ? undefined : scopes[type]?.vars.schemaInfo
   return transformJsonApiToSimplified({ record }, {
-    context: { schemaStructure: schemaInfo?.schemaStructure, schemaRelationships: schemaInfo?.schemaRelationships, scopes }
+    context: { schemaStructure: schemaInfo?.schemaStructure, schemaRelationships: schemaInfo?.schemaRelationships, scopes, include: args.context.queryParams?.include }
   })
 }

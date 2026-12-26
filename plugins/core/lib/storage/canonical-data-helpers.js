@@ -10,7 +10,7 @@ import { calculatePaginationMeta, generatePaginationLinks, generateCursorPaginat
 import { getUrlPrefix, buildJsonApiLink, buildCollectionUrl } from '../querying/url-helpers.js'
 import { applyFieldSelectionToQuery, buildFieldSelection } from '../querying-writing/knex-field-helpers.js'
 import { applyDatabaseReadOptions } from '../querying-writing/database-value-normalizers.js'
-import { translateCanonicalAttributesForStorage, getCanonicalResourceId, getCanonicalResourceIdColumn, translateCanonicalRecordFromStorage } from '../storage/canonical-storage-mapping.js'
+import { translateCanonicalAttributesForStorage, getCanonicalResourceId, getCanonicalResourceIdColumn, nextIntegerLogicalId, translateCanonicalRecordFromStorage } from '../storage/canonical-storage-mapping.js'
 import { unwrapQueryBuilderState, withQueryFilteringContext } from '../querying/query-builder-utils.js'
 import { applyInsertReturning, databaseFamily } from '../querying-writing/database-capabilities.js'
 import { serializeJsonApiQuery } from '../querying-writing/connectors-query-parser.js'
@@ -182,31 +182,29 @@ export function createCanonicalDataHelpers ({
       const inserted = Array.isArray(result) ? result[0] : result
       return inserted && typeof inserted === 'object' && 'id' in inserted ? inserted.id : inserted
     }
-    let insertedRowId = await insert()
+    const insertedRowId = await insert()
 
     if (explicitId !== undefined && explicitId !== null) {
       return explicitId
     }
+    if (insertedRowId === undefined || insertedRowId === null) {
+      return insertedRowId
+    }
 
     // The row number is the generated ID, unless a client already chose it as
-    // an ID: then the row is written again, under the next row number.
-    for (;;) {
-      if (insertedRowId === undefined || insertedRowId === null) {
-        return insertedRowId
-      }
-      const generatedLogicalId = String(insertedRowId)
-      // A plain read, not a subquery of the update: on MySQL/MariaDB a locking
-      // read there would lock the index gap and block concurrent inserts. The
-      // unique index still refuses an ID a client takes in between.
-      const taken = await context.db(canonical.tableName).first('id')
-        .where({ [canonical.tenantColumn]: descriptor.tenant, [canonical.resourceColumn]: descriptor.resource, [logicalIdColumn]: generatedLogicalId })
-      if (!taken) {
-        await context.db(canonical.tableName).where({ id: insertedRowId }).update({ [logicalIdColumn]: generatedLogicalId })
-        return generatedLogicalId
-      }
-      await context.db(canonical.tableName).where({ id: insertedRowId }).delete()
-      insertedRowId = await insert()
+    // an ID: then the ID is one past the largest integer ID of the resource,
+    // found in one read, so a run of chosen IDs costs no more than one.
+    // Plain reads, not subqueries of the update: on MySQL/MariaDB a locking
+    // read there would lock the index gap and block concurrent inserts. The
+    // unique index still refuses an ID a client takes in between.
+    const resourceRows = () => context.db(canonical.tableName)
+      .where({ [canonical.tenantColumn]: descriptor.tenant, [canonical.resourceColumn]: descriptor.resource })
+    let generatedLogicalId = String(insertedRowId)
+    if (await resourceRows().where(logicalIdColumn, generatedLogicalId).first('id')) {
+      generatedLogicalId = await nextIntegerLogicalId(context.db, resourceRows(), logicalIdColumn)
     }
+    await context.db(canonical.tableName).where({ id: insertedRowId }).update({ [logicalIdColumn]: generatedLogicalId })
+    return generatedLogicalId
   }
 
   /** @type {CanonicalDataWriteHelpers['dataPut']} */
@@ -790,7 +788,7 @@ export function createCanonicalDataHelpers ({
       await applyBuiltInAnyApiQueryFilters(context)
       await runHooks('knexQueryFiltering')
     })
-    return runAggregateQuery({ source: filteredState.query, sourceTable: tableAlias, storageAdapter, db, plan })
+    return runAggregateQuery({ source: filteredState.query, sourceTable: tableAlias, storageAdapter, db, plan, context, dependencies: { scopes: api.resources, knex, getStorageAdapter: getScopeStorageAdapter } })
   }
 
   /**

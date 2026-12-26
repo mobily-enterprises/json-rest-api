@@ -1,5 +1,5 @@
 import { whereInIdentifiers } from '../querying/identifier-query.js'
-import { loadIncludedParentMap, parseIncludeTree } from '../querying/include-query-helpers.js'
+import { loadIncludedParentMap, parseIncludeTree, requireFilterableScope } from '../querying/include-query-helpers.js'
 import { getResourceFieldset, parseFieldset } from '../querying-writing/field-utils.js'
 import { COMPUTED_DEPENDENCIES_KEY } from '../querying-writing/knex-constants.js'
 import { buildResourceUrl, buildRelationshipUrl } from '../querying/url-helpers.js'
@@ -53,10 +53,7 @@ export function createCanonicalRelationshipReader ({ api, knex, getDescriptor, g
     filters,
     queryPurpose = 'include'
   }) => {
-    const targetScope = api.resources?.[resourceName]
-    if (!targetScope?.applyQueryFilters) {
-      return { query }
-    }
+    const targetScope = requireFilterableScope(api.resources, resourceName)
 
     const storageAdapter = getScopeStorageAdapter(resourceName)
     const queryState = await targetScope.applyQueryFilters({

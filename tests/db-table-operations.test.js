@@ -544,6 +544,59 @@ describe('dbTablesOperations.generateKnexMigrationDiff', () => {
     assert.deepEqual(await introspectKnexTableSnapshot(db, { tableName: 'items' }), current)
   })
 
+  // Migrations are generated as source and run later, so every identifier must stay inside its string literal.
+  it('generates migrations that keep identifiers holding quotes, backslashes and newlines as data', async () => {
+    const hostile = (label) => `${label}'); throw new Error('injected ${label}'); ('\\"\r\n\u2028end`
+    const loadMigration = source => {
+      const migration = {}
+      // eslint-disable-next-line no-new-func -- Parse the generated source; running up() is the test's own step.
+      const define = new Function('exports', source)
+      define(migration)
+      return migration
+    }
+    // Introspection refuses table names that are not plain identifiers, so the table's name is plain.
+    const created = generateKnexMigration('items', makeTableSchema({
+      title: { type: 'string', storage: { column: hostile('column') } }
+    }, { indexes: [{ name: hostile('index'), columns: ['title'] }] }))
+    await loadMigration(created).up(db)
+    assert.deepEqual(Object.keys(await db('items').columnInfo()).sort(), ['id', hostile('column')].sort())
+    const createdSnapshot = await introspectKnexTableSnapshot(db, { tableName: 'items' })
+    assert.deepEqual(createdSnapshot.indexes.map(index => index.name), [hostile('index')])
+
+    // A diff adds a hostile column and drops a live index of a hostile name.
+    const change = generateKnexMigrationDiff('items', createdSnapshot, makeTableSchema({
+      title: { type: 'string', storage: { column: hostile('column') } },
+      note: { type: 'string', nullable: true, storage: { column: hostile('added') } }
+    }), { allowDropIndexes: true })
+    assert.deepEqual(change.plan.dropIndexes.map(index => index.name), [hostile('index')])
+    await loadMigration(change.migration).up(db)
+    const changed = await introspectKnexTableSnapshot(db, { tableName: 'items' })
+    assert.deepEqual(changed.columns.map(column => column.name).sort(), ['id', hostile('column'), hostile('added')].sort())
+    assert.deepEqual(changed.indexes, [])
+  })
+
+  it('refuses numeric options that are not non-negative integers and index types it does not know', () => {
+    const cases = [
+      [{ a: { type: 'string', maxLength: '1); globalThis.injected = true; (' } }, {}, /Field 'a' maxLength must be a non-negative integer/],
+      [{ a: { type: 'string', maxLength: 1.5 } }, {}, /Field 'a' maxLength must be a non-negative integer/],
+      [{ a: { type: 'string', maxLength: '64' } }, {}, /Field 'a' maxLength must be a non-negative integer/],
+      [{ a: { type: 'number', precision: '10, 2); x(', scale: 2 } }, {}, /Field 'a' precision must be a non-negative integer/],
+      [{ a: { type: 'number', precision: 10, scale: -1 } }, {}, /Field 'a' scale must be a non-negative integer/],
+      [{ a: { type: 'number', precision: 10, scale: Infinity } }, {}, /Field 'a' scale must be a non-negative integer/],
+      [{ a: { type: 'string' } }, { indexes: [{ name: 'idx_a', columns: ['a'], indexType: 'FULLTEXT index x(a); DROP TABLE t; --' }] }, /Index 'idx_a' on table 't' has unknown indexType/],
+      [{ a: { type: 'string' } }, { indexes: [{ name: 'idx_a', columns: ['a'], indexType: 'USING' }] }, /Index 'idx_a' on table 't' has unknown indexType/]
+    ]
+    for (const [structure, metadata, message] of cases) {
+      assert.throws(() => generateKnexMigration('t', makeTableSchema(structure, metadata)), message)
+      assert.throws(() => generateKnexMigrationDiff('t', { columns: [] }, makeTableSchema(structure, metadata)), message)
+    }
+    // Known index types are accepted in any case, as before.
+    for (const indexType of ['fulltext', 'BTREE', 'hash', 'SPATIAL', 'gin', 'GIST', 'spgist', 'BRIN']) {
+      const migration = generateKnexMigration('t', makeTableSchema({ a: { type: 'string' } }, { indexes: [{ name: 'idx_a', columns: ['a'], indexType }] }))
+      assert.ok(migration.includes(`{ "indexType": '${indexType.toUpperCase()}' }`), migration)
+    }
+  })
+
   it('generates additive alter migrations from a live snapshot', async () => {
     await db.raw('PRAGMA foreign_keys = ON')
     await db.raw(`

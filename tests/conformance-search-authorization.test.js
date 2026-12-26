@@ -344,12 +344,17 @@ for (const connector of ['express', 'fastify']) {
         hooks: {
           'transport:request': {
             functionName: 'search-http-viewer',
-            handler: ({ context }) => { Object.assign(context, viewer, { denyQueryScope: context.transport.request.headers['x-target'] }) }
+            handler: ({ context }) => {
+              const { headers } = context.transport.request
+              Object.assign(context, viewer, { denyQueryScope: headers['x-target'], denyReads: headers['x-deny-reads'] === 'yes' })
+            }
           },
           checkPermissions: {
             functionName: 'search-http-permission',
             handler: ({ context, scopeName }) => {
               if (context.method === 'query' && context.originalContext?.denyQueryScope === scopeName) throw new RestApiResourceError('Search target denied', { subtype: 'forbidden' })
+              // Relationship reads pass their operation; the other reads a wrapper.
+              if ((context.originalContext ?? context).denyReads) throw new RestApiResourceError('Reads denied', { subtype: 'forbidden' })
             }
           }
         }
@@ -413,6 +418,46 @@ for (const connector of ['express', 'fastify']) {
         }
       })
     }
+    // A query string that does not parse (malformed [json]) is the connector's 400, before any resource method:
+    // it names only the parameter the caller sent.
+    it('refuses a caller who may not read before validating what the request probes, and reads nothing', async () => {
+      const urls = [
+        '/api/items?filter[nope]=1', '/api/items?filter[groupName][json]={"a":1}', '/api/items?sort=nope', '/api/items?page[size]=1000',
+        '/api/items?include=nope', '/api/items/999', '/api/items/1?include=nope', '/api/items/1?fields[items]=nope',
+        '/api/items/1/nope', '/api/items/999/group', '/api/items/1/relationships/nope', '/api/items/999/relationships/group'
+      ]
+      const answers = {}
+      const headers = { 'x-deny-reads': 'yes' }
+      for (const url of urls) {
+        const { result: response, statements } = await fixture.measure(() =>
+          connector === 'express' ? request(app).get(url).set(headers) : app.inject({ method: 'GET', url, headers }))
+        const body = connector === 'express' ? response.body : response.json()
+        answers[url] = { status: response.statusCode, errors: body.errors, data: Object.hasOwn(body, 'data'), statements }
+      }
+      const refused = { status: 403, errors: [{ status: '403', title: 'Forbidden', detail: 'Reads denied' }], data: false, statements: 0 }
+      assert.deepEqual(answers, Object.fromEntries(urls.map(url => [url, refused])))
+    })
+    it('refuses a caller who may not query a type the request names before validating its fields or relationships', async () => {
+      const [item] = (await fixture.api.resources.items.query({}, viewer)).data
+      const urls = ['/api/items?fields[groups]=nope', '/api/items?include=group.nope', `/api/items/${item.id}?fields[groups]=nope`, `/api/items/${item.id}?include=group.nope`, `/api/items/${item.id}/group?include=nope`]
+      const answersFor = async headers => {
+        const answers = {}
+        for (const url of urls) {
+          const { result: response, statements } = await fixture.measure(() =>
+            connector === 'express' ? request(app).get(url).set(headers) : app.inject({ method: 'GET', url, headers }))
+          const body = connector === 'express' ? response.body : response.json()
+          answers[url] = { status: response.statusCode, detail: body.errors?.[0]?.detail, data: Object.hasOwn(body, 'data'), statements }
+        }
+        return answers
+      }
+      const refused = { status: 403, detail: 'Search target denied', data: false, statements: 0 }
+      assert.deepEqual(await answersFor({ 'x-target': 'groups' }), Object.fromEntries(urls.map(url => [url, refused])))
+      // A caller who may query groups keeps the validation answer.
+      for (const [url, answer] of Object.entries(await answersFor({}))) {
+        assert.equal(answer.status, 400, url)
+        assert.match(answer.detail, /sparse field|include path/, url)
+      }
+    })
     it('rejects malformed typed filter input without returning data', async () => {
       const url = '/api/items?' + new URLSearchParams({ 'filter[groupRefs][json]': '[1,' })
       const response = connector === 'express' ? await request(app).get(url) : await app.inject({ method: 'GET', url })

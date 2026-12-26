@@ -138,13 +138,55 @@ for (const counts of [true, false]) {
       })
     }
 
+    // Cursor values reach WHERE comparisons as bound values, never as SQL text.
+    it('compares cursor values holding SQL as data and ignores cursor fields outside the sort', async () => {
+      const byName = page => items.query({ queryParams: { sort: ['name'], fields: { items: 'name' }, page } })
+      for (const value of ["Item 3' OR '1'='1", "Item 3\\'; DELETE FROM schema_enrichment_items; --", 'Item 3" OR 1=1 /*']) {
+        const result = await byName({ size: 2, after: `name:${encodeURIComponent(value)},id:3` })
+        assert.deepEqual(result.data.map(row => row.id), ['4', '5'], value)
+        const backward = await byName({ size: 2, before: `name:${encodeURIComponent(value)},id:3` })
+        assert.deepEqual(backward.data.map(row => row.id), ['2', '3'], value)
+      }
+      // A megabyte cursor binds one value; it still sorts between Item 3 and Item 4.
+      const large = await byName({ size: 2, after: `name:Item 3${'z'.repeat(1024 * 1024)},id:3` })
+      assert.deepEqual(large.data.map(row => row.id), ['4', '5'])
+      // A field the sort does not name is not compared, whatever it holds.
+      const extra = await query({ size: 2, after: `id:3,amount:${encodeURIComponent("x' OR 1=1 --")},name:${encodeURIComponent('Item 7')}` })
+      assert.deepEqual(extra.data.map(row => row.id), ['4', '5'])
+      assert.equal(await fixture.count('items'), 7)
+      queries.length = 0
+      await assert.rejects(byName({ size: 2, after: `amount:${encodeURIComponent("x' OR 1=1 --")},id:3` }), error => {
+        assert.ok(error instanceof RestApiValidationError)
+        assert.equal(error.message, "Cursor is missing a value for sort field 'name'.")
+        assert.equal(error.details.violations[0].rule, 'missing_cursor_value')
+        return true
+      })
+      assert.deepEqual(queries, [])
+    })
+
     it('rejects invalid sizes, page numbers and conflicting modes before SQL', async () => {
       for (const page of [
         { size: 0 }, { size: -1 }, { size: 1.5 }, { number: 0 }, { number: 1.5 },
+        // Pages whose offset, (number - 1) * size, is past the safe integers.
+        { number: 1e300 }, { number: Number.MAX_SAFE_INTEGER, size: 3 }, { number: Number.MAX_SAFE_INTEGER },
         { number: 1, after: 'id:1' }, { number: 1, before: 'id:2' },
         { after: 'id:1', before: 'id:2' }, { after: '' }, { before: ' ' }
-      ]) await assert.rejects(query(page), error => error instanceof RestApiValidationError)
+      ]) await assert.rejects(query(page), error => error instanceof RestApiValidationError, JSON.stringify(page))
       assert.deepEqual(queries, [])
+    })
+
+    it('reads the last page whose offset is a safe integer, and names page.number when past it', async () => {
+      // (last - 1) * 3 is 9007199254740990; one page further is past Number.MAX_SAFE_INTEGER.
+      const last = Math.floor(Number.MAX_SAFE_INTEGER / 3) + 1
+      const result = await query({ number: last, size: 3 })
+      assert.deepEqual(result.data, [])
+      assert.equal(result.meta.pagination.page, last)
+      await assert.rejects(query({ number: last + 1, size: 3 }), error => {
+        assert.ok(error instanceof RestApiValidationError)
+        assert.deepEqual(error.details.fields, ['page.number'])
+        assert.equal(error.details.violations[0].rule, 'max_value')
+        return true
+      })
     })
   })
 }

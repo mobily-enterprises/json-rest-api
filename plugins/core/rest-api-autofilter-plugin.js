@@ -1,12 +1,17 @@
 import { RestApiResourceError, RestApiValidationError } from '../../lib/rest-api-errors.js'
 import { assertGenuineSystemFlag, isSystemContext } from '../../lib/system-context.js'
-import { snapshotResourceConfiguration } from './lib/querying-writing/schema-helpers.js'
+import { pivotRelationships, snapshotResourceConfiguration } from './lib/querying-writing/schema-helpers.js'
 import { createStorageAdapterUtilities } from './lib/querying/storage-adapter-utils.js'
 import { ANY_OWNER, recordWriteCondition } from './lib/querying/query-constraint.js'
 
 const PUBLIC_PRESET_NAME = 'public'
 // Queries that write or lock the rows they select: shared rows are never theirs.
 const WRITE_PURPOSES = new Set(['bulk-write', 'lock', 'claim'])
+// Methods that write the resource they run on; their reads of it are writes too.
+const WRITE_METHODS = new Set([
+  'post', 'put', 'patch', 'delete', 'postMany', 'patchMany', 'patchWhereIds', 'patchWhere', 'deleteMany', 'deleteWhere',
+  'postRelationship', 'patchRelationship', 'deleteRelationship'
+])
 
 function valuesEqual (left, right) {
   if (left === right) return true
@@ -15,12 +20,16 @@ function valuesEqual (left, right) {
   return String(left) === String(right)
 }
 
+// A caller without an owner is refused, not failed: its own code, and the
+// status that HTTP answers it with, since HTTP maps only REST_API_RESOURCE by subtype.
 function buildAutofilterContextError ({ scopeName, filter }) {
   const resolverName = filter.resolverName || '<inline>'
-  const error = new Error(
-    `Missing autofilter value for resolver '${resolverName}' on resource '${scopeName}'`
+  const error = new RestApiResourceError(
+    `Missing autofilter value for resolver '${resolverName}' on resource '${scopeName}'`,
+    { subtype: 'forbidden', resourceType: scopeName }
   )
   error.code = 'REST_API_AUTOFILTER_CONTEXT'
+  error.statusCode = 403
   return error
 }
 
@@ -72,7 +81,19 @@ function getPresetFilters (presetName, presets) {
   throw new Error(`Autofilter preset '${presetName}' must be an array or an object with a filters array.`)
 }
 
-function normalizeFilterDefinition ({ filterDef, resolvers, schemaStructure, scopeName }) {
+// The polymorphic belongs-to (declared in relationships, both fields named)
+// whose type or id column `field` is: relationship planning writes it from that linkage.
+function polymorphicLinkOf (field, schemaRelationships) {
+  for (const [name, definition] of Object.entries(schemaRelationships)) {
+    const polymorphic = definition?.belongsToPolymorphic
+    if (!polymorphic) continue
+    if (field === polymorphic.idField) return { name, member: 'id' }
+    if (field === polymorphic.typeField) return { name, member: 'type' }
+  }
+  return null
+}
+
+function normalizeFilterDefinition ({ filterDef, resolvers, schemaStructure, schemaRelationships = {}, scopeName }) {
   if (!filterDef || typeof filterDef !== 'object' || Array.isArray(filterDef)) {
     throw new Error(`Invalid autofilter definition on resource '${scopeName}'.`)
   }
@@ -108,9 +129,10 @@ function normalizeFilterDefinition ({ filterDef, resolvers, schemaStructure, sco
     throw new Error(`Autofilter field '${field}' on resource '${scopeName}' must define a resolver.`)
   }
 
-  const relationshipName = fieldDef.belongsTo && fieldDef.as
-    ? fieldDef.as
-    : null
+  const belongsTo = Boolean(fieldDef.belongsTo && fieldDef.as)
+  const polymorphic = belongsTo ? null : polymorphicLinkOf(field, schemaRelationships)
+  const relationshipName = belongsTo ? fieldDef.as : polymorphic?.name ?? null
+  const linkageMember = polymorphic?.member ?? 'id'
 
   if (filterDef.shared !== undefined && typeof filterDef.shared !== 'boolean') {
     throw new Error(`Autofilter field '${field}' on resource '${scopeName}' must set shared to true or false.`)
@@ -127,14 +149,16 @@ function normalizeFilterDefinition ({ filterDef, resolvers, schemaStructure, sco
     required: filterDef.required !== false,
     shared: filterDef.shared === true,
     relationshipName,
-    relationshipType: relationshipName ? fieldDef.belongsTo : null,
+    // A polymorphic link names its type in the linkage: it has no single type.
+    relationshipType: belongsTo ? fieldDef.belongsTo : null,
+    linkageMember,
     inputPath: relationshipName
-      ? `data.relationships.${relationshipName}.data.id`
+      ? `data.relationships.${relationshipName}.data.${linkageMember}`
       : `data.attributes.${field}`
   }
 }
 
-function compileAutoFilterDefinition ({ scopeName, scopeOptions = {}, schemaStructure = {}, resolvers, presets }) {
+function compileAutoFilterDefinition ({ scopeName, scopeOptions = {}, schemaStructure = {}, schemaRelationships = {}, resolvers, presets }) {
   const definition = scopeOptions.autofilter
 
   if (definition === undefined || definition === null || definition === false) {
@@ -170,6 +194,7 @@ function compileAutoFilterDefinition ({ scopeName, scopeOptions = {}, schemaStru
       filterDef,
       resolvers,
       schemaStructure,
+      schemaRelationships,
       scopeName
     }))
   }
@@ -187,10 +212,18 @@ async function resolveFilterValue ({ filter, context, scopeName, api, helpers, s
     log
   })
 
-  if (value === undefined && filter.required) {
+  // A null owner is no owner: it would match and stamp ownerless rows.
+  if ((value === undefined || value === null) && filter.required) {
     throw buildAutofilterContextError({ scopeName, filter })
   }
 
+  return value
+}
+
+// An optional owner that did not resolve leaves reads open; a write needs one.
+async function resolveWriteOwner (request) {
+  const value = await resolveFilterValue(request)
+  if (value === undefined) throw buildAutofilterContextError(request)
   return value
 }
 
@@ -217,7 +250,7 @@ function applyResolvedInputValue ({ context, filter, resolvedValue, injectMissin
         return
       }
 
-      if (Array.isArray(relationshipData) || !valuesEqual(relationshipData?.id, resolvedValue)) {
+      if (Array.isArray(relationshipData) || !valuesEqual(relationshipData?.[filter.linkageMember], resolvedValue)) {
         throw buildAutofilterConsistencyError({ filter, resolvedValue })
       }
 
@@ -232,7 +265,9 @@ function applyResolvedInputValue ({ context, filter, resolvedValue, injectMissin
       throw buildAutofilterConsistencyError({ filter, resolvedValue })
     }
 
-    if (injectMissing) {
+    // A polymorphic link's type is unknown here: the owner value goes in as the attribute it is.
+    if (injectMissing && !filter.relationshipType) attributes[filter.field] = resolvedValue
+    else if (injectMissing) {
       relationships[filter.relationshipName] = resolvedValue === null
         ? { data: null }
         : {
@@ -287,17 +322,10 @@ function refuseSharedCreate ({ filter, resolvedValue, scopeName }) {
   })
 }
 
-// An optional owner that did not resolve stamps nothing; the row must still not end up shared.
-function refuseSharedResult ({ compiledConfig, record, scopeName }) {
-  for (const filter of compiledConfig.filters) {
-    if (filter.shared && sharedFieldValue(record, filter) == null) refuseSharedCreate({ filter, resolvedValue: null, scopeName })
-  }
-}
-
 function sharedFieldValue (record, filter) {
   if (filter.relationshipName) {
     const linkage = record?.relationships?.[filter.relationshipName]?.data
-    if (linkage !== undefined) return linkage === null ? null : linkage.id
+    if (linkage !== undefined) return linkage === null ? null : linkage[filter.linkageMember]
   }
   return record?.attributes?.[filter.field]
 }
@@ -311,18 +339,7 @@ async function enforceScopedInput ({ compiledConfig, context, scopeName, injectM
   }
 
   for (const filter of compiledConfig.filters) {
-    const resolvedValue = await resolveFilterValue({
-      filter,
-      context,
-      scopeName,
-      api,
-      helpers,
-      scopes,
-      vars,
-      log
-    })
-
-    if (resolvedValue === undefined) continue
+    const resolvedValue = await resolveWriteOwner({ filter, context, scopeName, api, helpers, scopes, vars, log })
     if (injectMissing) refuseSharedCreate({ filter, resolvedValue, scopeName })
 
     applyResolvedInputValue({
@@ -332,20 +349,20 @@ async function enforceScopedInput ({ compiledConfig, context, scopeName, injectM
       injectMissing
     })
   }
-  if (injectMissing) refuseSharedResult({ compiledConfig, record: context.inputRecord?.data, scopeName })
 }
 
 // Table storage writes a link as a pivot row holding the two keys only, while
 // membership reads apply the pivot's own filters: an owned pivot would hide its links.
-function refuseOwnedPivots ({ scopeName, schemaInfo, scopes }) {
-  const infoOf = name => name === scopeName ? schemaInfo : scopes[name]?.vars?.schemaInfo
-  for (const owner of new Set([scopeName, ...Object.keys(scopes)])) {
-    for (const [relName, relDef] of Object.entries(infoOf(owner)?.schemaRelationships || {})) {
-      if (relDef?.type !== 'manyToMany' || (owner !== scopeName && relDef.through !== scopeName)) continue
-      const fields = infoOf(relDef.through)?.ownershipFields || []
-      if (fields.length === 0) continue
-      throw new Error(`Many-to-many relationship '${relName}' of '${owner}' goes through '${relDef.through}', which has autofilter ownership fields (${fields.join(', ')}): link writes do not fill them, so the pivot's own filter would hide the links they write. Leave the pivot unfiltered and scope '${owner}' and '${relDef.target || relName}' instead`)
-    }
+// AnyAPI keeps links outside the pivot: its owner would limit no membership.
+function refuseOwnedPivots ({ scopeName, schemaInfo, scopes, canonical }) {
+  for (const { owner, relName, relDef, pivot } of pivotRelationships({ scopeName, schemaInfo, scopes })) {
+    const fields = pivot.schemaInfo?.ownershipFields || []
+    if (fields.length === 0) continue
+    const declared = `Many-to-many relationship '${relName}' of '${owner}' goes through '${relDef.through}', which has autofilter ownership fields (${fields.join(', ')})`
+    const instead = `Leave the pivot unfiltered and scope '${owner}' and '${relDef.target || relName}' instead`
+    throw new Error(canonical
+      ? `${declared}: AnyAPI keeps links in its canonical link table, not as '${relDef.through}' rows, so those fields would not limit membership. ${instead}, or use table storage`
+      : `${declared}: link writes do not fill them, so the pivot's own filter would hide the links they write. ${instead}`)
   }
 }
 
@@ -383,12 +400,13 @@ export const AutoFilterPlugin = {
         scopeName,
         scopeOptions,
         schemaStructure: schemaInfo.schemaStructure,
+        schemaRelationships: schemaInfo.schemaRelationships,
         resolvers: state.resolvers,
         presets: state.presets
       })
       // Many-row writes refuse these fields and require them in upsert conflict keys.
       schemaInfo.ownershipFields = (schemaInfo.autofilter?.filters || []).map(filter => filter.field)
-      if (!api.anyapi) refuseOwnedPivots({ scopeName, schemaInfo, scopes })
+      refuseOwnedPivots({ scopeName, schemaInfo, scopes, canonical: Boolean(api.anyapi) })
     })
 
     addHook('knexQueryFiltering', 'autofilter-scope', {}, async ({ context }) => {
@@ -400,6 +418,7 @@ export const AutoFilterPlugin = {
       assertGenuineSystemFlag(context)
       if (isSystemContext(context)) return
       const writes = WRITE_PURPOSES.has(queryPurpose)
+      const writesThisResource = writes || (WRITE_METHODS.has(context.method) && context.scopeName === scopeName)
       const adapterUtils = createStorageAdapterUtilities({ context }, {
         getStorageAdapter: helpers.getStorageAdapter
       })
@@ -420,12 +439,10 @@ export const AutoFilterPlugin = {
         // Every scoped read records the owner a later write of its rows must
         // still match, so a single write that reads first carries it too.
         if (resolvedValue === undefined) {
-          // An optional owner that did not resolve: reads are not narrowed, but
-          // shared rows stay out of writes and locks.
-          if (filter.shared) {
-            if (writes) query.whereNotNull(columnRef)
-            recordWriteCondition(context, scopeName, filter.field, ANY_OWNER)
-          }
+          // An optional owner that did not resolve: reads are not narrowed;
+          // writes, locks and claims are refused.
+          if (writesThisResource) throw buildAutofilterContextError({ scopeName, filter })
+          if (filter.shared) recordWriteCondition(context, scopeName, filter.field, ANY_OWNER)
           continue
         }
         const translatedValue = adapterUtils.translateFilterValue(scopeName, filter.field, resolvedValue)
@@ -448,7 +465,7 @@ export const AutoFilterPlugin = {
       }
     })
 
-    addHook('beforeProcessingPost', 'autofilter-stamp-post', { batch: true }, async ({ context, scopeName }) => {
+    addHook('beforeProcessingPost', 'autofilter-stamp-post', { batch: true, guard: true }, async ({ context, scopeName }) => {
       await enforceScopedInput({
         compiledConfig: scopes[scopeName]?.vars?.schemaInfo?.autofilter,
         context,
@@ -462,7 +479,7 @@ export const AutoFilterPlugin = {
       })
     })
 
-    addHook('beforeProcessingPut', 'autofilter-stamp-put', {}, async ({ context, scopeName }) => {
+    addHook('beforeProcessingPut', 'autofilter-stamp-put', { guard: true }, async ({ context, scopeName }) => {
       await enforceScopedInput({
         compiledConfig: scopes[scopeName]?.vars?.schemaInfo?.autofilter,
         context,
@@ -476,7 +493,7 @@ export const AutoFilterPlugin = {
       })
     })
 
-    addHook('beforeProcessingPatch', 'autofilter-validate-patch', { batch: true }, async ({ context, scopeName }) => {
+    addHook('beforeProcessingPatch', 'autofilter-validate-patch', { batch: true, guard: true }, async ({ context, scopeName }) => {
       await enforceScopedInput({
         compiledConfig: scopes[scopeName]?.vars?.schemaInfo?.autofilter,
         context,
@@ -491,7 +508,7 @@ export const AutoFilterPlugin = {
     })
 
     // Batch form of autofilter-stamp-post: resolve each owner value once, stamp every row.
-    addHook('beforeProcessingPostMany', 'autofilter-stamp-post-many', {}, async ({ context, scopeName }) => {
+    addHook('beforeProcessingPostMany', 'autofilter-stamp-post-many', { guard: true }, async ({ context, scopeName }) => {
       const compiledConfig = scopes[scopeName]?.vars?.schemaInfo?.autofilter
       if (!compiledConfig || compiledConfig.filters.length === 0) return
       assertGenuineSystemFlag(context)
@@ -500,15 +517,24 @@ export const AutoFilterPlugin = {
         return
       }
       for (const filter of compiledConfig.filters) {
-        const resolvedValue = await resolveFilterValue({ filter, context, scopeName, api, helpers, scopes, vars, log })
-        if (resolvedValue === undefined) continue
+        const resolvedValue = await resolveWriteOwner({ filter, context, scopeName, api, helpers, scopes, vars, log })
         refuseSharedCreate({ filter, resolvedValue, scopeName })
         for (const inputRecord of context.inputRecords) {
           applyResolvedInputValue({ context: { inputRecord }, filter, resolvedValue, injectMissing: true })
         }
       }
-      for (const inputRecord of context.inputRecords) refuseSharedResult({ compiledConfig, record: inputRecord?.data, scopeName })
     })
+
+    // A many-row write asks right after its request permission check, before it
+    // validates its input or reads a row (see checkManyRowRequest), as single
+    // writes resolve their owners in their first processing hooks.
+    helpers.requireWriteOwners = async ({ scopeName, context }) => {
+      const compiledConfig = scopes[scopeName]?.vars?.schemaInfo?.autofilter
+      if (!compiledConfig || compiledConfig.filters.length === 0) return
+      assertGenuineSystemFlag(context)
+      if (isSystemContext(context)) return
+      for (const filter of compiledConfig.filters) await resolveWriteOwner({ filter, context, scopeName, api, helpers, scopes, vars, log })
+    }
 
     // Shared rows are readable by every owner but writable only in a system context.
     const refuseSharedRowWrite = ({ context, scopeName }) => {
@@ -523,12 +549,12 @@ export const AutoFilterPlugin = {
         }
       }
     }
-    addHook('beforeDataCallPatch', 'autofilter-shared-row-patch', { batch: true }, refuseSharedRowWrite)
-    addHook('beforeDataCallPut', 'autofilter-shared-row-put', { batch: true }, refuseSharedRowWrite)
-    addHook('beforeDataCallDelete', 'autofilter-shared-row-delete', { batch: true }, refuseSharedRowWrite)
+    addHook('beforeDataCallPatch', 'autofilter-shared-row-patch', { batch: true, guard: true }, refuseSharedRowWrite)
+    addHook('beforeDataCallPut', 'autofilter-shared-row-put', { batch: true, guard: true }, refuseSharedRowWrite)
+    addHook('beforeDataCallDelete', 'autofilter-shared-row-delete', { batch: true, guard: true }, refuseSharedRowWrite)
     // Links of a shared row belong to every owner that sees it.
-    addHook('beforeDataCallPostRelationship', 'autofilter-shared-row-post-relationship', {}, refuseSharedRowWrite)
-    addHook('beforeDataCallDeleteRelationship', 'autofilter-shared-row-delete-relationship', {}, refuseSharedRowWrite)
+    addHook('beforeDataCallPostRelationship', 'autofilter-shared-row-post-relationship', { guard: true }, refuseSharedRowWrite)
+    addHook('beforeDataCallDeleteRelationship', 'autofilter-shared-row-delete-relationship', { guard: true }, refuseSharedRowWrite)
 
     api.autofilter = {
       getConfig: () => ({

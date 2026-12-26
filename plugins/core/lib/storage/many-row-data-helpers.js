@@ -16,9 +16,10 @@ import { applyInsertReturning, databaseFamily } from '../querying-writing/databa
 import { blobRowsPerStatement } from '../querying-writing/blob-fields.js'
 import { loadRelationshipIdentifiers } from '../querying/relationship-identifiers.js'
 import { resolveSearchOperator } from '../querying/knex-query-helpers.js'
-import { runAggregateQuery } from '../querying/aggregate-query.js'
+import { measuredFields, runAggregateQuery } from '../querying/aggregate-query.js'
 import { buildJsonApiResponse } from '../querying/knex-json-api-transformers-querying.js'
 import { deletePivotReferences } from '../writing/many-to-many-manipulations.js'
+import { nextIntegerLogicalId } from './canonical-storage-mapping.js'
 
 // Bound parameters one statement may carry, with headroom for predicates.
 const PLACEHOLDER_LIMITS = { sqlite: 32000, pg: 65000, mysql: 65000 }
@@ -179,6 +180,54 @@ export function createManyRowDataHelpers ({ api, getScopeStorageAdapter, scopes,
   const rowsOf = (storageAdapter, db) => storageAdapter.buildBaseQuery({ transaction: db })
   // AnyAPI's canonical descriptor (tenant, resource and id columns), or null for table storage.
   const canonicalOf = (scopeName, storageAdapter) => storageAdapter.isCanonical() ? scopes[scopeName].vars.schemaInfo.descriptor : null
+  /**
+   * Gives new canonical rows their row ids as logical ids in one UPDATE, but
+   * not a row id a client already chose as an id: those rows get ids past the
+   * resource's largest integer id, as a single create's do (see dataPost).
+   * PostgreSQL and SQLite leave such rows out of the UPDATE. MySQL and MariaDB
+   * cannot read the table an UPDATE writes, so there it meets the duplicate,
+   * which undoes that statement only, and every row takes the second way.
+   * Returns, by row id, the ids given that are not the row id.
+   * @param {{ storageAdapter: any, db: any, descriptor: any, rowIds: Array<string | number | undefined> }} request
+   * @returns {Promise<Map<string, string>>}
+   */
+  const copyRowIds = async ({ storageAdapter, db, descriptor, rowIds }) => {
+    const tableName = storageAdapter.getTableName()
+    const idColumn = storageAdapter.getIdColumn()
+    const { tenantColumn, resourceColumn } = descriptor.canonical
+    const rows = () => rowsOf(storageAdapter, db).whereIn(CANONICAL_ROW_ID, rowIds)
+    let copied = 0
+    if (databaseFamily(db) === 'mysql') {
+      try {
+        copied = await rows().update({ [idColumn]: textOf(db, CANONICAL_ROW_ID) })
+      } catch (error) {
+        if (!isDuplicateKeyError(error)) throw error
+        handledQueryError(db, error)
+      }
+    } else {
+      copied = await rows()
+        .whereNotExists(taken => taken.select(db.raw('1')).from({ taken: tableName })
+          .whereRaw('?? = ??', [`taken.${tenantColumn}`, `${tableName}.${tenantColumn}`])
+          .whereRaw('?? = ??', [`taken.${resourceColumn}`, `${tableName}.${resourceColumn}`])
+          .where(`taken.${idColumn}`, textOf(db, `${tableName}.${CANONICAL_ROW_ID}`)))
+        .update({ [idColumn]: textOf(db, CANONICAL_ROW_ID) })
+    }
+    const assigned = new Map()
+    if (copied === rowIds.length) return assigned
+    const pending = (await rows().whereNull(idColumn).orderBy(CANONICAL_ROW_ID).select(CANONICAL_ROW_ID)).map(row => row[CANONICAL_ROW_ID])
+    const next = BigInt(await nextIntegerLogicalId(db, rowsOf(storageAdapter, db), idColumn))
+    let sql = 'case ??'
+    const bindings = [CANONICAL_ROW_ID]
+    pending.forEach((rowId, index) => {
+      const id = String(next + BigInt(index))
+      assigned.set(String(rowId), id)
+      sql += ' when ? then ?'
+      bindings.push(rowId, id)
+    })
+    await rowsOf(storageAdapter, db).whereIn(CANONICAL_ROW_ID, pending).update({ [idColumn]: db.raw(`${sql} end`, bindings) })
+    return assigned
+  }
+
   // A new row as stored. A canonical row names its tenant and resource, and
   // its logical id when the input gives one.
   const newStorageRow = (scopeName, storageAdapter, attributes, context) => {
@@ -436,8 +485,8 @@ export function createManyRowDataHelpers ({ api, getScopeStorageAdapter, scopes,
     for (const indexes of groups.values()) {
       const columns = Object.keys(storageRows[indexes[0]])
       // A canonical row without a logical id gets its row id as one: the
-      // insert reads the generated row ids back, and one UPDATE copies them.
-      // Such a row cannot clash on the logical id.
+      // insert reads the generated row ids back, and copyRowIds copies them.
+      // Its INSERT cannot clash on the logical id.
       const generated = Boolean(canonical) && !Object.hasOwn(storageRows[indexes[0]], idColumn)
       const returnColumn = generated ? CANONICAL_ROW_ID : idColumn
       const conflict = onConflict && !generated ? onConflict : undefined
@@ -487,8 +536,8 @@ export function createManyRowDataHelpers ({ api, getScopeStorageAdapter, scopes,
           }
         }
         if (generated) {
-          await rowsOf(storageAdapter, db).whereIn(CANONICAL_ROW_ID, stored).update({ [idColumn]: textOf(db, CANONICAL_ROW_ID) })
-          stored = stored.map(id => String(id))
+          const assigned = await copyRowIds({ storageAdapter, db, descriptor: canonical, rowIds: stored })
+          stored = stored.map(id => assigned.get(String(id)) ?? String(id))
         }
         part.forEach((index, position) => {
           ids[index] = stored[position]
@@ -728,20 +777,60 @@ export function createManyRowDataHelpers ({ api, getScopeStorageAdapter, scopes,
     return { query, storageAdapter, tableName, idColumn: `${tableName}.${storageAdapter.getIdColumn()}` }
   }
 
+  // The columns of the caller's ownership conditions on `scopeName` (none for a system context or an unowned resource).
+  const ownedColumns = (scopeName, context, storageAdapter) => Object.entries(context[writeConditions]?.[scopeName] || {})
+    .filter(([, value]) => value !== null && value !== ANY_OWNER)
+    .map(([field]) => storageAdapter.translateColumn(field))
+
+  // The index lockByIds forces on MySQL, or null, by schema, table and ownership columns (see ownershipIndexFor).
+  const ownershipIndexes = new Map()
+
+  /**
+   * A visible, non-unique index of the table whose columns are the caller's
+   * ownership columns alone, the id at most after them. InnoDB ends every such
+   * index with the primary key, so a read of listed ids within the ownership
+   * conditions is a range of (owner, id) points on it: it examines, and locks,
+   * the caller's listed rows alone, and never reaches another owner's.
+   * @returns {Promise<string | null>} the index's name
+   */
+  const ownershipIndexFor = async ({ scopeName, context, storageAdapter, tableName }) => {
+    const owned = ownedColumns(scopeName, context, storageAdapter)
+    if (!owned.length) return null
+    const schema = await currentKnexMysqlSchema(context.db)
+    const cacheKey = JSON.stringify([schema, tableName, [...owned].sort()])
+    if (!ownershipIndexes.has(cacheKey)) {
+      const idColumn = storageAdapter.getIdColumn()
+      const index = (await listKnexMysqlIndexes(context.db, schema, tableName)).find(({ name, unique, columns }) =>
+        name !== 'PRIMARY' && !unique && [owned.length, owned.length + 1].includes(columns.length) &&
+        columns.every(({ name: column, prefix }, position) => prefix === null && (position < owned.length ? owned.includes(column) : column === idColumn)))
+      ownershipIndexes.set(cacheKey, index?.name ?? null)
+    }
+    return ownershipIndexes.get(cacheKey)
+  }
+
   /**
    * Lock the visible rows among `ids` in id order and read them, in one locking
    * read that carries the scope and row-policy predicates. No plain read comes
    * first: under REPEATABLE READ (MySQL, MariaDB) it would fix the snapshot
    * before the lock wait, hiding what the lock holder commits meanwhile.
-   * On MySQL and MariaDB the read goes through the primary key, so it
-   * examines, and locks, the listed rows alone (see readByPrimaryKey).
+   * InnoDB locks each row the read examines before it tests the conditions, so
+   * on MySQL and MariaDB the read goes through the index of the caller's
+   * ownership columns when the table has one (see ownershipIndexFor), so that
+   * another owner's listed rows are never locked, and otherwise through the
+   * primary key, so it examines, and locks, the listed rows alone (see
+   * readByPrimaryKey).
    * Returns the rows the locking read saw as a JSON:API document.
    * @param {{ scopeName: string, context: any, runHooks: Function, ids: Array<string | number>, lockMode?: 'update' | 'noKeyUpdate' | 'share' }} request
    */
   const dataLockByIds = async ({ scopeName, context, runHooks, ids, lockMode }) => {
     const { query, storageAdapter, tableName, idColumn } = await lockingQuery({ scopeName, context, runHooks, operation: 'lockByIds', purpose: 'lock' })
-    readByPrimaryKey(query, context.db, storageAdapter).whereIn(idColumn, ids.map(id => storageAdapter.translateFilterValue('id', id))).orderBy(idColumn)
-    return readRecords({ scopeName, context, query: lockRows(query, context.db, { lockMode }), tableName })
+    const db = context.db
+    const index = databaseFamily(db) === 'mysql' && !storageAdapter.isCanonical() && query._single.table === tableName &&
+      await ownershipIndexFor({ scopeName, context, storageAdapter, tableName })
+    if (index) query.from(db.raw('?? force index (??)', [tableName, index]))
+    else readByPrimaryKey(query, db, storageAdapter)
+    query.whereIn(idColumn, ids.map(id => storageAdapter.translateFilterValue('id', id))).orderBy(idColumn)
+    return readRecords({ scopeName, context, query: lockRows(query, db, { lockMode }), tableName })
   }
 
   // The index lockWhere forces on MySQL and the ORDER BY that reads it, by schema, table, the read's columns and its
@@ -792,9 +881,7 @@ export function createManyRowDataHelpers ({ api, getScopeStorageAdapter, scopes,
    * @returns {Promise<{ name: string, orderBy: Array<{ column: string, direction: 'asc' | 'desc' }> | null }>}
    */
   const lockIndexFor = async ({ scopeName, context, storageAdapter, tableName, filters = {}, order, operation = 'lockWhere' }) => {
-    const owned = Object.entries(context[writeConditions]?.[scopeName] || {})
-      .filter(([, value]) => value !== null && value !== ANY_OWNER)
-      .map(([field]) => storageAdapter.translateColumn(field))
+    const owned = ownedColumns(scopeName, context, storageAdapter)
     const search = context.schemaInfo.searchSchemaStructure || {}
     const simple = definition => definition && !definition.oneOf && !definition.applyFilter && !definition.polymorphicField && !definition.actualField?.includes('.')
     const columnOf = key => storageAdapter.translateColumn(search[key].actualField || key)
@@ -928,15 +1015,16 @@ export function createManyRowDataHelpers ({ api, getScopeStorageAdapter, scopes,
         const index = await lockIndexFor({ scopeName, context, storageAdapter, tableName, filters, operation: 'aggregate' })
         lockRows(query.from(db.raw('?? force index (??)', [tableName, index.name])), db, { lockMode })
       } else if (family === 'pg') {
-        const fields = new Set(plan.measures.flatMap(measure => [
-          ...(measure.multiply ? measure.multiply.map(factor => factor.field) : [measure.field]),
-          ...(measure.where || []).map(condition => condition.field)
-        ]))
-        fields.delete('*')
+        const fields = measuredFields(plan)
+        // A polymorphic link's visibility reads both its type and its id.
+        for (const relationship of Object.values({ ...context.schemaInfo.schemaStructure, ...context.schemaInfo.schemaRelationships })) {
+          const polymorphic = relationship?.belongsToPolymorphic
+          if (polymorphic && (fields.has(polymorphic.idField) || fields.has(polymorphic.typeField))) fields.add(polymorphic.idField).add(polymorphic.typeField)
+        }
         const columns = [idColumn, ...[...fields].map(field => `${tableName}.${storageAdapter.translateColumn(field)}`)]
         source = db.from(lockRows(query.clearSelect().select(columns), db, { lockMode }).as(tableName))
       }
-      const { data: [totals] } = await runAggregateQuery({ source, sourceTable: tableName, storageAdapter, db, plan: counted })
+      const { data: [totals] } = await runAggregateQuery({ source, sourceTable: tableName, storageAdapter, db, plan: counted, context, dependencies: { scopes, knex: api.knex.instance, getStorageAdapter: getScopeStorageAdapter } })
       return totals
     }
     let totals = await read()

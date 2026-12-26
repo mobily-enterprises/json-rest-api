@@ -31,7 +31,7 @@ let corsDefaults
 // The policy the CORS plugin builds from its defaults and these options, set on the shared API.
 const PLUGIN_DEFAULTS = {
   origin: '*',
-  credentials: true,
+  credentials: false,
   methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
   allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'X-HTTP-Method-Override', 'Accept', 'Origin'],
   exposedHeaders: ['X-Total-Count', 'X-Page-Count', 'Link', 'Location'],
@@ -50,7 +50,7 @@ describe('CORS Plugin Tests', { timeout: 30000 }, () => {
       baseUrlApi = await createCorsBaseUrlApi(knex)
 
       await baseUrlApi.use(CorsPlugin, {
-        origin: '*',
+        origin: 'https://example.com',
         credentials: true
       })
 
@@ -106,7 +106,7 @@ describe('CORS Plugin Tests', { timeout: 30000 }, () => {
     // Install CORS plugin
     await api.use(CorsPlugin, {
 
-      origin: '*',
+      origin: 'https://example.com',
       credentials: true,
       methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
       allowedHeaders: ['Content-Type', 'Authorization', 'X-Custom-Header'],
@@ -142,7 +142,7 @@ describe('CORS Plugin Tests', { timeout: 30000 }, () => {
 
   it('builds its policy from the options it is installed with, and its defaults for the rest', () => {
     assert.deepEqual(corsDefaults, {
-      origin: '*',
+      origin: 'https://example.com',
       credentials: true,
       methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
       allowedHeaders: ['Content-Type', 'Authorization', 'X-Custom-Header'],
@@ -172,7 +172,7 @@ describe('CORS Plugin Tests', { timeout: 30000 }, () => {
         .set('Accept', 'application/vnd.api+json')
 
       assert.equal(response.status, 200)
-      // When credentials are true, the origin must be specific, not wildcard
+      // With credentials, only a listed origin is echoed, never a wildcard
       assert.equal(response.headers['access-control-allow-origin'], 'https://example.com')
       assert.equal(response.headers['access-control-allow-credentials'], 'true')
       assert.equal(response.headers['access-control-expose-headers'], 'X-Total-Count, X-Page-Count, Link')
@@ -194,7 +194,7 @@ describe('CORS Plugin Tests', { timeout: 30000 }, () => {
         .set('Accept', 'application/vnd.api+json')
 
       assert.equal(response.status, 201)
-      // When credentials are true, the origin must be specific, not wildcard
+      // With credentials, only a listed origin is echoed, never a wildcard
       assert.equal(response.headers['access-control-allow-origin'], 'https://example.com')
       assert.equal(response.headers['access-control-allow-credentials'], 'true')
       assert.equal(response.headers['access-control-expose-headers'], 'X-Total-Count, X-Page-Count, Link')
@@ -223,7 +223,7 @@ describe('CORS Plugin Tests', { timeout: 30000 }, () => {
         .set('Access-Control-Request-Headers', 'Content-Type')
 
       assert.equal(response.status, 204)
-      // When credentials are true, the origin must be specific, not wildcard
+      // With credentials, only a listed origin is echoed, never a wildcard
       assert.equal(response.headers['access-control-allow-origin'], 'https://example.com')
       assert.equal(response.headers['access-control-allow-credentials'], 'true')
       assert.equal(response.headers['access-control-allow-methods'], 'GET, POST, PUT, PATCH, DELETE, OPTIONS')
@@ -381,6 +381,43 @@ describe('CORS Plugin Tests', { timeout: 30000 }, () => {
     })
   })
 
+  describe('CORS origins with credentials', () => {
+    const sendFrom = (origin, method = 'get') => {
+      const pending = request(app)[method]('/api/countries').set('Origin', origin).set('Accept', 'application/vnd.api+json')
+      return method === 'options' ? pending.set('Access-Control-Request-Method', 'POST') : pending
+    }
+    const assertRefused = async (origin, label) => {
+      const read = await sendFrom(origin)
+      assert.equal(read.status, 200, label)
+      assert.equal(read.headers['access-control-allow-origin'], undefined, label)
+      assert.equal(read.headers['access-control-allow-credentials'], undefined, label)
+      const preflight = await sendFrom(origin, 'options')
+      assert.equal(preflight.status, 403, label)
+      assert.equal(preflight.body.errors[0].detail, 'CORS origin not allowed', label)
+      assert.equal(preflight.headers['access-control-allow-origin'], undefined, label)
+    }
+
+    it('never reflects a wildcard origin while credentials are on', async () => {
+      for (const origin of ['*', ['https://example.com', '*']]) {
+        setCors({ origin, credentials: true })
+        await assertRefused('https://evil.example', JSON.stringify(origin))
+      }
+    })
+
+    it('admits the null origin only when it is listed literally', async () => {
+      for (const origin of [/^.*$/, async () => true, ['https://example.com', /null/]]) {
+        setCors({ origin, credentials: true })
+        await assertRefused('null', String(origin))
+      }
+      setCors({ origin: ['https://example.com', '*'], credentials: false })
+      await assertRefused('null', 'echoed wildcard without credentials')
+      setCors({ origin: ['https://example.com', 'null'], credentials: true })
+      const listed = await sendFrom('null')
+      assert.equal(listed.headers['access-control-allow-origin'], 'null')
+      assert.equal(listed.headers['access-control-allow-credentials'], 'true')
+    })
+  })
+
   describe('CORS Configuration Options', () => {
     it('should respect custom exposed headers configuration', async () => {
       setCors({
@@ -447,6 +484,46 @@ describe('CORS Plugin Tests', { timeout: 30000 }, () => {
 
       assert.equal(response.status, 204)
       assert.equal(response.headers['access-control-allow-headers'], 'Content-Type, X-API-Key, X-Session-Token')
+    })
+  })
+
+  describe('CORS default policy', () => {
+    const knexes = []
+    const createApp = async () => {
+      const ownKnex = knexLib({ client: 'better-sqlite3', connection: { filename: ':memory:' }, useNullAsDefault: true })
+      knexes.push(ownKnex)
+      return createCorsBaseUrlApi(ownKnex)
+    }
+    after(async () => { for (const ownKnex of knexes) await ownKnex.destroy() })
+
+    it('answers every origin, the null origin included, with a bare wildcard and no credentials', async () => {
+      const defaultApp = express()
+      const defaultApi = await createApp()
+      await defaultApi.use(CorsPlugin)
+      defaultApi.http.express.mount(defaultApp)
+      for (const origin of ['https://evil.example', 'null']) {
+        const read = await request(defaultApp).get('/api/countries').set('Origin', origin).set('Accept', 'application/vnd.api+json')
+        assert.equal(read.status, 200, origin)
+        assert.equal(read.headers['access-control-allow-origin'], '*', origin)
+        assert.equal(read.headers['access-control-allow-credentials'], undefined, origin)
+        const preflight = await request(defaultApp).options('/api/countries').set('Origin', origin).set('Access-Control-Request-Method', 'DELETE')
+        assert.equal(preflight.status, 204, origin)
+        assert.equal(preflight.headers['access-control-allow-origin'], '*', origin)
+        assert.equal(preflight.headers['access-control-allow-credentials'], undefined, origin)
+      }
+      assert.equal(defaultApi.vars.cors.origin, '*')
+      assert.equal(defaultApi.vars.cors.credentials, false)
+    })
+
+    it('refuses to install a wildcard origin together with credentials', async () => {
+      const refusingApi = await createApp()
+      for (const options of [{ credentials: true }, { origin: '*', credentials: true }, { origin: ['https://app.example.com', '*'], credentials: true }]) {
+        await assert.rejects(refusingApi.use(CorsPlugin, options), {
+          message: "CorsPlugin cannot combine origin '*' with credentials: true; list the allowed origins, or pass a RegExp or function that matches only them"
+        }, JSON.stringify(options))
+      }
+      await refusingApi.use(CorsPlugin, { origin: 'https://app.example.com', credentials: true })
+      assert.equal(refusingApi.vars.cors.origin, 'https://app.example.com')
     })
   })
 

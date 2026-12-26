@@ -126,6 +126,8 @@ describe('Virtual Fields Tests', () => {
 
       // Virtual field should be in response
       assert.equal(patchResult.data.attributes.passwordConfirmation, 'newpassword')
+      // The hidden password the patch wrote is not
+      assert.ok(!('password' in patchResult.data.attributes))
 
       // Check database - passwordConfirmation should not be stored
       const dbRecord = await knex('virtual_users').where('id', userId).first()
@@ -177,6 +179,22 @@ describe('Virtual Fields Tests', () => {
 
       // Other fields should not be present
       assert.ok(!('username' in patchResult.data.attributes))
+    })
+
+    it('leaves a hidden field out of a PATCH response even when the fieldset names it', async () => {
+      const created = await api.resources.users.post({
+        document: createJsonApiDocument('users', { username: 'hiddenuser', email: 'hidden@example.com', password: 'oldsecret' }),
+        format: 'jsonapi'
+      })
+      const patchResult = await api.resources.users.patch({
+        id: created.data.id,
+        document: { data: { type: 'users', id: created.data.id, attributes: { password: 'newsecret' } } },
+        queryParams: { fields: { users: 'username,password' } },
+        format: 'jsonapi',
+        returning: 'full'
+      })
+      assert.deepEqual(patchResult.data.attributes, { username: 'hiddenuser' })
+      assert.equal((await knex('virtual_users').where('id', created.data.id).first()).password, 'newsecret')
     })
 
     it('should exclude virtual fields when not requested in sparse fieldsets', async () => {
@@ -260,6 +278,7 @@ describe('Virtual Fields Tests', () => {
         passwordConfirmation: 'newpass',
         termsAccepted: false
       })
+      assert.ok(!('password' in putResult.data.attributes))
 
       // Check database - virtual fields should not be stored
       const dbRecord = await knex('virtual_users').where('id', userId).first()

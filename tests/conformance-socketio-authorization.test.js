@@ -457,17 +457,28 @@ for (const transport of ['websocket', 'polling']) {
       })
     }
 
-    for (const token of ['viewer', 'missing-context']) {
-      itOver(false, `suppresses notifications on ${token === 'viewer' ? 'query failure' : 'missing required subscriber context'}`, async () => {
-        const socket = await connect(token)
-        const events = await subscribe(socket)
-        failQuery = true
-        const created = await post('Write still succeeds')
-        await drainSocketEvents(socket)
-        assert.deepEqual(events, [])
-        assert.equal((await api.resources.policy_projects.get({ id: created.id, format: 'plain' }, seeded.admin)).name, 'Write still succeeds')
-      })
-    }
+    itOver(false, 'suppresses notifications on query failure', async () => {
+      const socket = await connect()
+      const events = await subscribe(socket)
+      failQuery = true
+      const created = await post('Write still succeeds')
+      await drainSocketEvents(socket)
+      assert.deepEqual(events, [])
+      assert.equal((await api.resources.policy_projects.get({ id: created.id, format: 'plain' }, seeded.admin)).name, 'Write still succeeds')
+    })
+
+    itOver(false, 'refuses at subscribe a subscription missing required subscriber context', async () => {
+      const socket = await connect('missing-context')
+      const subscription = { resource: 'policy_projects', subscriptionId: 'no-context' }
+      // The owner refusal is the library's, so it keeps its code and message, as over HTTP.
+      const refusal = { code: 'REST_API_AUTOFILTER_CONTEXT', message: "Missing autofilter value for resolver 'workspace' on resource 'policy_projects'" }
+      assert.deepEqual((await socket.timeout(3000).emitWithAck('subscribe', subscription)).error, refusal)
+      const restored = await socket.timeout(3000).emitWithAck('restore-subscriptions', { subscriptions: [subscription] })
+      assert.deepEqual([restored.restored, restored.failed.map(item => item.error)], [[], [refusal]])
+      const serverSocket = api.io.sockets.sockets.get(socket.id)
+      assert.deepEqual(serverSocket.data.subscriptions, [])
+      assert.equal(serverSocket.rooms.has('policy_projects:updates'), false)
+    })
 
     itOver(false, 'emits no notification after a failed write rolls back', async () => {
       const socket = await connect()

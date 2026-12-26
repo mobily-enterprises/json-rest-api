@@ -86,7 +86,8 @@ console.log('JSON:API collection:', jsonapiCollection)
 
 `includedPublisher.country.name` is `France`. Plain collections still have a
 `data` array; included records are embedded into their corresponding parent
-objects. JSON:API collections put related records in `included` and keep
+objects along the requested include paths only. A link off those paths, such as
+a link of the embedded country, stays `{ id }`. JSON:API collections put related records in `included` and keep
 identifiers under each primary record's `relationships.country.data`. The two
 French publishers share one France entry in that document's `included` array.
 The unassigned publisher retains null linkage.
