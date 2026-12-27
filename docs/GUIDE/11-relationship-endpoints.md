@@ -22,7 +22,12 @@ A linkage read returns a document even when programmatic record format is plain.
 A related read respects `format`: plain to-one reads return a record or null,
 plain to-many reads return a collection with `data`, and JSON:API reads return
 a document. Related reads apply the target's fields, filtering and pagination;
-they do not promise every related record in a single response.
+they do not promise every related record in a single response. A to-many
+linkage read is the opposite: it lists every visible member's identifier in
+one response, without paging and without the include limit, so its size grows
+with the membership. For a large membership, page the related read instead;
+the statements each read costs are in
+[row policies](17-row-policies.md#query-purposes-and-lifecycle-coverage).
 
 ## Set up a runnable example
 

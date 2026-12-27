@@ -128,7 +128,8 @@ describe(`Visibility identifier batches (${storageMode.mode})`, () => {
     const { result, queries, rowCounts } = await measure(fixture, () => visible(input, { hideRows: true, duplicateRows: true }))
     assert.deepEqual(result, [input[0], input[100], input[205]])
     assert.equal(queries.length, 2)
-    assert.ok(rowCounts.every(count => count <= 1000))
+    // Each type's query returns its visible distinct ids, groups 1 and 101 and item 1, once despite the joined copies.
+    assert.deepEqual(rowCounts, [2, 1])
     assert.equal(rowCounts.reduce((sum, count) => sum + count, 0), 3)
   })
 
@@ -210,15 +211,22 @@ describe(`Visibility identifier batches (${storageMode.mode})`, () => {
     it('keeps separate tenant APIs isolated when they reuse the same input IDs', async () => {
       const other = await createAnyApiFieldEvolutionApi(fixture.knex, { tenantId: 'other_visibility', canonicalFieldsMap: { name: 'string_3' } })
       await seedStorageAdapterRecords(fixture.knex, other.resources.items.vars.schemaInfo, [{ id: '101', name: 'Other tenant only' }])
-      const input = identifiers('items', 205)
-      const { result, queries } = await measure(fixture, async () => [
-        await visible(input, { hideRows: true }),
-        await filterVisibleIdentifiers({ identifiers: input, scopes: other.resources, knex: fixture.knex, context: {} }),
-        await visible(input, { hideRows: true })
-      ])
-      assert.deepEqual(result, [[input[0]], [input[100]], [input[0]]])
-      assert.equal(queries.length, 3)
-      assert.ok(queries.every(query => query.bindings.length <= 1003))
+      const bindingsFor = async size => {
+        const input = identifiers('items', size)
+        const { result, queries } = await measure(fixture, async () => [
+          await visible(input, { hideRows: true }),
+          await filterVisibleIdentifiers({ identifiers: input, scopes: other.resources, knex: fixture.knex, context: {} }),
+          await visible(input, { hideRows: true })
+        ])
+        assert.deepEqual(result, [[input[0]], [input[100]], [input[0]]])
+        assert.equal(queries.length, 3)
+        return queries.map(query => query.bindings.length)
+      }
+      const few = await bindingsFor(205)
+      const many = await bindingsFor(2050)
+      // The id list is one parameter however long; MySQL's text protocol binds one placeholder per id.
+      if (databaseClient === 'mysql2') assert.deepEqual(many.map((count, index) => count - few[index]), [1845, 1845, 1845])
+      else assert.deepEqual(many, few, `bindings at 205 ids: ${few}, at 2,050: ${many}`)
     })
   }
 })
@@ -228,38 +236,48 @@ describe(`Visibility batches in full include responses (${storageMode.mode})`, (
   before(async () => {
     fixture = await createConformanceFixture({ createApi: createIdConformanceApi, tables, apiOptions: { resourcePolicy: policy, collectionInclude: { limit: null } } })
   })
-  beforeEach(async () => {
+  const parentId = '100000'
+  // `size` children of the parent, each referencing its own group; every 50th group is hidden.
+  const seedChildren = async size => {
     await fixture.reset()
-    await seed(fixture, 'groups', [
-      { id: '1000', name: 'Parent' },
-      ...identifiers('groups', 205).map(({ id }) => ({ id, name: `${Number(id) % 50 === 0 ? 'Hidden' : 'Visible'} group ${id}` }))
-    ])
-    await seed(fixture, 'items', identifiers('items', 205).map(({ id }) => ({
-      id, name: `Item ${id}`, groupId: id, subjectType: 'groups', subjectId: '1000', active: true, score: 0
-    })))
-  })
+    const groups = [{ id: parentId, name: 'Parent' }, ...identifiers('groups', size).map(({ id }) => ({ id, name: `${Number(id) % 50 === 0 ? 'Hidden' : 'Visible'} group ${id}` }))]
+    const items = identifiers('items', size).map(({ id }) => ({ id, name: `Item ${id}`, groupId: id, subjectType: 'groups', subjectId: parentId, active: true, score: 0 }))
+    for (let offset = 0; offset < size + 1; offset += 500) {
+      await seed(fixture, 'groups', groups.slice(offset, offset + 500))
+      if (offset < size) await seed(fixture, 'items', items.slice(offset, offset + 500))
+    }
+  }
   after(async () => { await fixture?.close() })
 
   for (const format of ['jsonapi', 'plain']) {
     it(`returns every included child with filtered references beyond the old 100-id batches (${format})`, async () => {
-      const { result, queries, rowCounts } = await measure(fixture, () => fixture.api.resources.groups.get({
-        id: '1000', format, queryParams: { include: ['mentions'] }
-      }, { hideRows: true }))
-      const children = format === 'jsonapi' ? result.included : result.mentions
-      assert.equal(children.length, 205)
-      assert.deepEqual(children.map(row => row.id).sort(), identifiers('items', 205).map(row => row.id).sort())
-      if (format === 'jsonapi') assert.deepEqual(result.data.relationships.mentions.data.map(row => row.id), children.map(row => row.id))
-      for (const child of children) {
-        const hidden = Number(child.id) % 50 === 0
-        const group = format === 'jsonapi' ? child.relationships.group.data : child.group
-        if (hidden) assert.equal(group, format === 'jsonapi' ? null : undefined)
-        else assert.equal(group.id, child.id)
-        const subject = format === 'jsonapi' ? child.relationships.subject.data : child.subject
-        assert.equal(subject.id, '1000')
+      const readChildren = async size => {
+        await seedChildren(size)
+        const { result, queries, rowCounts } = await measure(fixture, () => fixture.api.resources.groups.get({
+          id: parentId, format, queryParams: { include: ['mentions'] }
+        }, { hideRows: true }))
+        const children = format === 'jsonapi' ? result.included : result.mentions
+        assert.equal(children.length, size)
+        assert.deepEqual(children.map(row => row.id).sort(), identifiers('items', size).map(row => row.id).sort())
+        if (format === 'jsonapi') assert.deepEqual(result.data.relationships.mentions.data.map(row => row.id), children.map(row => row.id))
+        for (const child of children) {
+          const hidden = Number(child.id) % 50 === 0
+          const group = format === 'jsonapi' ? child.relationships.group.data : child.group
+          if (hidden) assert.equal(group, format === 'jsonapi' ? null : undefined)
+          else assert.equal(group.id, child.id)
+          const subject = format === 'jsonapi' ? child.relationships.subject.data : child.subject
+          assert.equal(subject.id, parentId)
+        }
+        assert.equal(queries.length, 1)
+        // The parent and each visible referenced group, once.
+        assert.deepEqual(rowCounts, [size - Math.floor(size / 50) + 1])
+        return queries[0].bindings.length
       }
-      assert.equal(queries.length, 1)
-      assert.ok(queries.every(query => query.bindings.length <= 1003))
-      assert.ok(rowCounts.every(count => count <= 1000))
+      const few = await readChildren(205)
+      const many = await readChildren(2050)
+      // The id list is one parameter however long; MySQL's text protocol binds one placeholder per id.
+      if (databaseClient === 'mysql2') assert.equal(many - few, 1845)
+      else assert.equal(many, few, `bindings for 206 ids: ${few}, for 2,051: ${many}`)
     })
   }
 })

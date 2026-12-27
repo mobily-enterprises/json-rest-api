@@ -16,9 +16,10 @@ export function givenUniqueValue (params, field) {
 }
 
 /**
- * `error` as a RestApiUniqueViolationError for `field`, kept inside a write error when it was one.
+ * `error` as a RestApiUniqueViolationError for `field` (or the `fields` of a key of
+ * several), kept inside a write error when it was one.
  * @param {any} error
- * @param {{ resourceType: string, resourceId?: unknown, field?: string, value?: unknown }} violation
+ * @param {{ resourceType: string, resourceId?: unknown, field?: string, fields?: string[], value?: unknown }} violation
  */
 export function asUniqueViolationError (error, violation) {
   const refusal = new RestApiUniqueViolationError(violation)
@@ -26,41 +27,82 @@ export function asUniqueViolationError (error, violation) {
   return new RestApiWriteError(refusal.message, { cause: refusal, transactionOutcome: error.transactionOutcome })
 }
 
-const SQLITE_UNIQUE = /UNIQUE constraint failed: ([^,]+)$/
-const PG_KEY = /^Key \((?:"((?:[^"]|"")+)"|([^",()\s]+))\)=\(/
+const SQLITE_UNIQUE = /UNIQUE constraint failed: (.+)$/
+const PG_KEY = /^Key \((.+?)\)=\(/
+const PG_COLUMN = /^(?:"((?:[^"]|"")+)"|([^",()\s]+))$/
 const MYSQL_KEY = /for key '(?:[^']*\.)?([^'.]+)'$/
 
+const sameColumns = (left, right) => left.length === right.length && left.every(column => right.includes(column))
+
+// PostgreSQL lists a key's columns as `a, "B c"`, quoting the names it must.
+const pgColumns = list => {
+  const columns = []
+  for (const part of list.split(', ')) {
+    const match = PG_COLUMN.exec(part)
+    if (!match) return null
+    columns.push(match[1]?.replaceAll('""', '"') ?? match[2])
+  }
+  return columns
+}
+
 /**
- * The declared `unique: true` field of a table resource whose one-column index a
- * driver's duplicate-key error reports, or undefined for any other error or index.
- * PostgreSQL and SQLite name the column; MySQL and MariaDB name the index, which
- * createKnexTable and the generated migrations call `uq_<table>_<column>`.
- * @param {any} error
- * @param {{ schemaStructure?: Record<string, any> }} schemaInfo
+ * The unique keys a table resource declares: each `unique: true` field, as the
+ * one-column index `uq_<table>_<column>`, and each `unique: true` entry of its
+ * `indexes`, named as createKnexTable and the generated migrations name it.
+ * @param {{ schemaStructure?: Record<string, any>, indexes?: any[] }} schemaInfo
  * @param {{ getTableName: () => string, translateColumn: (field: string) => string }} adapter
  */
-export function violatedUniqueField (error, schemaInfo, adapter) {
-  const fieldsByColumn = new Map()
-  for (const [field, definition] of Object.entries(schemaInfo.schemaStructure || {})) {
-    if (definition?.unique === true && !definition.virtual) fieldsByColumn.set(adapter.translateColumn(field), field)
-  }
-  if (!fieldsByColumn.size) return undefined
+function declaredUniqueKeys (schemaInfo, adapter) {
+  const structure = schemaInfo.schemaStructure || {}
   const table = adapter.getTableName()
-  const relation = table.split('.').pop()
+  const fieldsByColumn = new Map()
+  for (const [field, definition] of Object.entries(structure)) {
+    if (!definition?.virtual) fieldsByColumn.set(adapter.translateColumn(field), field)
+  }
+  const keys = []
+  for (const [field, definition] of Object.entries(structure)) {
+    if (definition?.unique !== true || definition.virtual) continue
+    const column = adapter.translateColumn(field)
+    keys.push({ name: `uq_${table}_${column}`, columns: [column], fields: [field] })
+  }
+  for (const index of schemaInfo.indexes || []) {
+    if (index?.unique !== true || !Array.isArray(index.columns) || !index.columns.length) continue
+    // An index names fields or columns, as createKnexTable takes them.
+    const columns = index.columns.map(name => Object.hasOwn(structure, name) ? adapter.translateColumn(name) : name)
+    const fields = columns.map(column => fieldsByColumn.get(column) ?? column)
+    keys.push({ name: index.name || `uq_${table}_${columns.join('_')}`, columns, fields })
+  }
+  return keys
+}
+
+/**
+ * The fields of the declared unique key of a table resource that a driver's
+ * duplicate-key error reports, or undefined for any other error or index.
+ * PostgreSQL and SQLite name the columns; MySQL and MariaDB name the index.
+ * @param {any} error
+ * @param {{ schemaStructure?: Record<string, any>, indexes?: any[] }} schemaInfo
+ * @param {{ getTableName: () => string, translateColumn: (field: string) => string }} adapter
+ * @returns {string[] | undefined}
+ */
+export function violatedUniqueKey (error, schemaInfo, adapter) {
+  const keys = declaredUniqueKeys(schemaInfo, adapter)
+  if (!keys.length) return undefined
+  const relation = adapter.getTableName().split('.').pop()
   for (const current of causeChain(error)) {
     const text = String(current.message ?? '')
-    let column
+    let key
     if (current.code === '23505' && current.table === relation) {
-      const match = PG_KEY.exec(String(current.detail ?? ''))
-      column = match && (match[1]?.replaceAll('""', '"') ?? match[2])
+      const columns = pgColumns(PG_KEY.exec(String(current.detail ?? ''))?.[1] ?? '')
+      key = columns && keys.find(candidate => sameColumns(candidate.columns, columns))
     } else if (current.errno === 1062 || current.errno === 1586) {
-      const key = MYSQL_KEY.exec(text)?.[1]
-      column = [...fieldsByColumn.keys()].find(candidate => key === `uq_${table}_${candidate}`)
+      const name = MYSQL_KEY.exec(text)?.[1]
+      key = keys.find(candidate => candidate.name === name)
     } else if (String(current.code ?? '').startsWith('SQLITE_CONSTRAINT')) {
-      const qualified = SQLITE_UNIQUE.exec(text)?.[1]
-      if (qualified?.startsWith(`${relation}.`)) column = qualified.slice(relation.length + 1)
+      const qualified = SQLITE_UNIQUE.exec(text)?.[1]?.split(', ')
+      const columns = qualified?.every(column => column.startsWith(`${relation}.`)) ? qualified.map(column => column.slice(relation.length + 1)) : null
+      key = columns && keys.find(candidate => sameColumns(candidate.columns, columns))
     }
-    if (column && fieldsByColumn.has(column)) return fieldsByColumn.get(column)
+    if (key) return key.fields
   }
   return undefined
 }

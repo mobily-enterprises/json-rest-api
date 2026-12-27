@@ -186,6 +186,6 @@ describe(`expectedVersion refusals (${storageMode.mode})`, () => {
       assert.equal(failure.message, 'Resource not found: items/404')
       return true
     })
-    assert.equal((await items.query({})).data.some(record => record.id === '404'), false)
+    await assert.rejects(items.get({ id: '404' }), error => (error?.cause ?? error).subtype === 'not_found')
   })
 })

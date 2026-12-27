@@ -69,3 +69,45 @@ describe('Unavailable include-window capability', () => {
     })
   }
 })
+
+describe('Standard includes without window functions', () => {
+  let fixture
+  before(async () => {
+    fixture = await createConformanceFixture({
+      createApi: createIdConformanceApi,
+      tables: { groups: 'conformance_groups', items: 'conformance_items', memberships: 'conformance_memberships' },
+      apiOptions: { collectionInclude: { strategy: 'standard', limit: 1, orderBy: ['id'] } }
+    })
+    await fixture.reset()
+    for (const id of ['100', '200']) await fixture.api.resources.groups.post({ document: { data: { type: 'groups', id, attributes: { name: 'Parent' } } } })
+    for (const [id, group] of [['101', '100'], ['102', '100'], ['201', '200']]) {
+      await fixture.api.resources.items.post({ document: { data: { type: 'items', id, attributes: { name: 'Child' }, relationships: { group: { data: { type: 'groups', id: group } } } } } })
+    }
+  })
+  after(async () => { await fixture?.close() })
+  const withoutWindows = async work => {
+    const queries = []
+    const observe = query => queries.push(query.sql)
+    fixture.api.knex.capabilities.windowFunctions = false
+    fixture.knex.on('query', observe)
+    try {
+      return { result: await work(), queries }
+    } finally { fixture.knex.off('query', observe); fixture.api.knex.capabilities.windowFunctions = true }
+  }
+  for (const format of ['jsonapi', 'plain']) {
+    it(`cuts the whole included set once and marks every parent's list as possibly cut (${format})`, async () => {
+      const { result, queries } = await withoutWindows(() => fixture.api.resources.groups.query({ format, queryParams: { include: ['items'] } }))
+      assert.equal(queries.some(sql => /row_number\s*\(/i.test(sql)), false)
+      const lists = result.data.map(row => [row.id, (format === 'jsonapi' ? row.relationships.items.data : row.items).map(child => child.id)])
+      assert.deepEqual(lists.sort(), [['100', ['101']], ['200', []]])
+      for (const row of result.data) {
+        assert.deepEqual(format === 'jsonapi' ? row.relationships.items.meta : row._relationshipMeta?.items, { hasMore: true, limit: 1 })
+      }
+    })
+  }
+  it('leaves an include the limit did not cut unmarked', async () => {
+    const { result } = await withoutWindows(() => fixture.api.resources.groups.get({ id: '200', queryParams: { include: ['items'] } }))
+    assert.deepEqual(result.data.relationships.items.data, [{ type: 'items', id: '201' }])
+    assert.equal(result.data.relationships.items.meta, undefined)
+  })
+})

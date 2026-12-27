@@ -87,10 +87,16 @@ for (const kind of ['belongsTo', 'polymorphic']) {
     after(async () => { await fixture?.close() })
     // Time-limit exception: measured up to 23.0 s (MariaDB AnyAPI on a 2-CPU test machine; 20.3 s on SQLite AnyAPI); it seeds and reads 33,000 rows, the realistic size this proves.
     it('loads all 33,000 children and visible targets without exceeding SQL parameter limits', { timeout: 60000 }, async () => {
+      // The whole request, not only its target query, costs the same statements at 205 children.
+      await seedTree(fixture, kind, 205)
+      const few = await fixture.measure(() => read(fixture, kind, {}, { hideRows: true, includeProbe: probe() }))
+      assert.equal(few.result.included.filter(row => row.type === 'items').length, 205)
+      await fixture.reset()
       await seedTree(fixture, kind, 33000)
       await analyzeSeededTables(fixture.knex)
       const includeProbe = probe()
-      const result = await read(fixture, kind, {}, { hideRows: true, includeProbe })
+      const { result, statements, sql } = await fixture.measure(() => read(fixture, kind, {}, { hideRows: true, includeProbe }))
+      assert.equal(statements, few.statements, `205 children: ${few.sql.join(' | ')}\n33,000 children: ${sql.join(' | ')}`)
       const children = result.included.filter(row => row.type === 'items')
       const targets = result.included.filter(row => row.type === 'groups')
       assert.equal(children.length, 33000)
@@ -191,12 +197,46 @@ for (const strategy of ['standard', 'window']) {
     })
     beforeEach(async () => { await fixture.reset(); await seedTree(fixture, 'belongsTo', 205) })
     after(async () => { await fixture?.close() })
-    it('applies the nested collection limit across the complete parent set', async () => {
+    it('applies the nested collection limit to each parent of the complete parent set', async () => {
       const result = await fixture.api.resources.groups.get({ id: rootId, queryParams: { include: ['mentions.group.items'] } })
       const groups = result.included.filter(row => row.type === 'groups')
       assert.equal(groups.length, 205)
-      for (const group of groups) assert.deepEqual(group.relationships.items.data, strategy === 'window' || group.id === '1' ? [{ type: 'items', id: group.id }] : [])
+      for (const group of groups) {
+        assert.deepEqual(group.relationships.items.data, [{ type: 'items', id: group.id }])
+        assert.equal(group.relationships.items.meta, undefined)
+      }
       assert.equal(result.data.relationships.mentions.data.length, 205)
+    })
+    it('marks every cut nested list, with the same statements for 5 and 205 parents', async () => {
+      const read = async size => {
+        await fixture.reset()
+        await seedTree(fixture, 'belongsTo', size)
+        // A second child for every group, so the limit of one cuts every group's list; its id
+        // (the group's own, then 999) sorts after the first child's both as a number and as text (AnyAPI ids).
+        for (let offset = 0; offset < size; offset += 200) {
+          await seed(fixture, 'items', Array.from({ length: Math.min(200, size - offset) }, (_, index) => {
+            const group = String(offset + index + 1)
+            return { id: `${group}999`, name: `Second ${group}`, active: true, score: 0, groupId: group, subjectType: 'groups', subjectId: group }
+          }))
+        }
+        const queryParams = { include: ['mentions.group.items'] }
+        const { result, statements } = await fixture.measure(() => fixture.api.resources.groups.get({ id: rootId, queryParams }))
+        const groups = result.included.filter(row => row.type === 'groups')
+        assert.equal(groups.length, size)
+        for (const group of groups) {
+          assert.deepEqual(group.relationships.items.data, [{ type: 'items', id: group.id }])
+          assert.deepEqual(group.relationships.items.meta, { hasMore: true, limit: 1 })
+        }
+        const plain = await fixture.api.resources.groups.get({ id: rootId, format: 'plain', queryParams })
+        assert.equal(plain.mentions.length, size)
+        for (const mention of plain.mentions) {
+          assert.deepEqual(mention.group.items.map(item => item.id), [mention.group.id])
+          assert.deepEqual(mention.group._relationshipMeta, { items: { hasMore: true, limit: 1 } })
+        }
+        return statements
+      }
+      const few = await read(5)
+      assert.equal(await read(205), few)
     })
   })
 }
@@ -278,7 +318,13 @@ if (storageMode.isAnyApi()) {
         const { rows, queries } = await measured(() => fetch(scopeName, relName, [...ids, ids[0], ids.at(-1)]))
         assert.deepEqual(rows.sort((a, b) => Number(a.parentId) - Number(b.parentId)), ids.map(id => ({ parentId: id, childId: id, childType })))
         assert.equal(queries.length, 3)
-        assert.ok(queries.every(query => query.bindings.length <= 208))
+        // Each statement binds what a fetch of its own batch's parents alone binds:
+        // the repeated and later parents add nothing to it.
+        const alone = []
+        for (const batch of [ids.slice(0, 100), ids.slice(100, 200), ids.slice(200)]) {
+          alone.push(...(await measured(() => fetch(scopeName, relName, batch))).queries.map(query => query.bindings.length))
+        }
+        assert.deepEqual(queries.map(query => query.bindings.length), alone)
       })
     }
 
@@ -286,7 +332,9 @@ if (storageMode.isAnyApi()) {
       const repeated = await measured(() => fetch('items', 'groups', Array(33000).fill('1')))
       assert.deepEqual(repeated.rows, [{ parentId: '1', childId: '1', childType: 'groups' }])
       assert.equal(repeated.queries.length, 1)
-      assert.ok(repeated.queries[0].bindings.length <= 10)
+      // 33,000 copies of one parent bind what the parent alone binds.
+      const single = await measured(() => fetch('items', 'groups', ['1']))
+      assert.deepEqual(repeated.queries.map(query => query.bindings.length), single.queries.map(query => query.bindings.length))
       assert.deepEqual(await measured(() => fetch('items', 'groups', [])), { rows: [], queries: [] })
     })
 

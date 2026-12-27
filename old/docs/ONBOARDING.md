@@ -1,3 +1,5 @@
+> Historical record, superseded: its commands, counts, paths and API names predate the 2.0 release and describe that code, not the current project, and its relative links may point at pre-archive paths. Do not follow it; see `old/README.md`, [contributing](../../docs/contributing.md) for current development commands, and [tests/README.md](../../tests/README.md) for how the current suite runs.
+
 # Developer Contribution Guide
 
 This guide is for developers who want to contribute to the json-rest-api codebase and understand its internal architecture.

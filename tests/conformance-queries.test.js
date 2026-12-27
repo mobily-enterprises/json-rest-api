@@ -357,21 +357,34 @@ describe(`Shared query conformance (${storageMode.mode})`, () => {
     })
 
     it(`does not add SQL round trips for each many-to-many member (${format})`, async () => {
-      const related = size => fixture.api.resources.groups.getRelated({
-        id: '1', relationshipName: 'members', format, queryParams: { page: { number: 1, size } }
+      const related = (size, number = 1) => fixture.api.resources.groups.getRelated({
+        id: '1', relationshipName: 'members', format, queryParams: { page: { number, size } }
       })
       await related(1)
       const statements = []
       const capture = query => statements.push(query.sql)
       fixture.knex.on('query', capture)
+      let singleCount
       try {
         assert.equal((await related(1)).data.length, 1)
-        const singleCount = statements.length
+        singleCount = statements.length
         statements.length = 0
         assert.equal((await related(3)).data.length, 3)
         assert(singleCount > 0)
         assert.equal(statements.length, singleCount)
       } finally { fixture.knex.off('query', capture) }
+
+      // At 205 members, past the 100-row relationship batches, the first and the last page cost the same.
+      changesSeed()
+      const added = []
+      for (let index = 0; index < 201; index++) added.push(await fixture.seed('items', { name: `Member ${index}`, rank: index, note: null, active: true }))
+      await fixture.api.resources.groups.postRelationship({ id: '1', relationshipName: 'members', relationshipData: added.map(({ id }) => ({ type: 'items', id })) })
+      for (const [number, rows] of [[1, 3], [68, 3]]) {
+        const { result, statements: count } = await fixture.measure(() => related(3, number))
+        assert.equal(result.data.length, rows, `page ${number}`)
+        assert.equal(result.meta.pagination.total, 205)
+        assert.equal(count, singleCount, `page ${number} of 205 members costs ${count} statements, a page of 4 members ${singleCount}`)
+      }
     })
 
     it(`retains pivot-resource permission and filter hooks (${format})`, { skip: storageMode.mode !== 'knex' && 'pivot resources run on table storage; covered by npm test' }, async () => {

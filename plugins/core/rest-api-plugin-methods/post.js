@@ -171,7 +171,7 @@ export default async function postMethod ({
       api,
       scopes,
       runHooks,
-      hasHooks,
+      hookNames,
       helpers
     })
 

@@ -2,6 +2,7 @@ import { describe, it, before, after, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
 
 import {
+  anyApiLinkRows,
   cleanTables,
   createJsonApiDocument,
   validateJsonApiStructure
@@ -54,47 +55,18 @@ const getStoredFieldValue = async ({ api, resource, row, field }) => {
   return row[field]
 }
 
-const loadStoredManyToManyLinks = async ({ api, ownerResource, relationshipName, ownerId }) => {
+// The stored publisher-tag links of one publisher, as pivot rows.
+const loadStoredManyToManyLinks = async ({ ownerId }) => {
+  const table = 'id_norm_override_publisher_tags'
   if (!storageMode.isAnyApi()) {
-    return knex('id_norm_override_publisher_tags')
-      .where({ publisher_id: ownerId })
-      .select('publisher_id', 'tag_id')
+    return knex(table).where({ publisher_id: ownerId }).select('publisher_id', 'tag_id')
   }
-
-  const tenantId = getTenantId(api)
-  const ownerDescriptor = await api.anyapi.registry.getDescriptor(tenantId, ownerResource)
-  const relationshipKey = ownerDescriptor?.manyToMany?.[relationshipName]?.relationship
-
-  const rows = await knex('any_links')
-    .where({ tenant_id: tenantId })
-    .andWhere((builder) => {
-      builder
-        .where((q) => {
-          q.where('relationship', relationshipKey)
-            .andWhere('left_resource', ownerResource)
-            .andWhere('left_id', ownerId)
-        })
-        .orWhere((q) => {
-          q.where('inverse_relationship', relationshipKey)
-            .andWhere('right_resource', ownerResource)
-            .andWhere('right_id', ownerId)
-        })
-    })
+  const rows = await anyApiLinkRows(knex, table)
+    .andWhere(owner => owner.where({ left_resource: 'publishers', left_id: ownerId }).orWhere({ right_resource: 'publishers', right_id: ownerId }))
     .select('left_resource', 'left_id', 'right_resource', 'right_id')
-
-  return rows.map((row) => {
-    if (row.left_resource === ownerResource) {
-      return {
-        publisher_id: row.left_id,
-        tag_id: row.right_id
-      }
-    }
-
-    return {
-      publisher_id: row.right_id,
-      tag_id: row.left_id
-    }
-  }).filter((row) => row.publisher_id === ownerId && row.tag_id != null)
+  return rows.map(row => row.left_resource === 'publishers'
+    ? { publisher_id: row.left_id, tag_id: row.right_id }
+    : { publisher_id: row.right_id, tag_id: row.left_id })
 }
 
 describe('Resource ID normalization', () => {

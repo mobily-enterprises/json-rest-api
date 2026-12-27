@@ -1,3 +1,5 @@
+import { uncheckedBounds } from '../querying-writing/field-types.js'
+
 // Stored resource definitions keep JSON values only. The paths of values JSON
 // cannot hold (callbacks, class instances, RegExps) are recorded, so a server
 // loading the definition knows which fields need code it may not have.
@@ -32,6 +34,20 @@ export const toStoredJson = (value) => {
   return { json: visit(value, []), callbacks }
 }
 
+// Releases before 3.8 stored min and max on strings, which nothing checked.
+// addResource refuses such a bound in code; a definition read back from storage
+// drops it instead, recording `<field>.<option>` (`searchSchema.` before a filter's).
+const withoutUncheckedBounds = (definitions, dropped, prefix = '') => Object.fromEntries(Object.entries(definitions).map(([name, definition]) => {
+  const unchecked = uncheckedBounds(definition)
+  if (!unchecked.length) return [name, definition]
+  const kept = { ...definition }
+  for (const option of unchecked) {
+    delete kept[option]
+    dropped.push(`${prefix}${name}.${option}`)
+  }
+  return [name, kept]
+}))
+
 // The fields a filter reads, defaulting to its own name as compilation does.
 const targetsOf = (name, definition) => definition?.oneOf ||
   (typeof definition?.applyFilter === 'function' || definition?.polymorphicField ? [] : [definition?.actualField || name])
@@ -41,14 +57,16 @@ const targetsOf = (name, definition) => definition?.oneOf ||
  * time. Declared fields win; runtime fields this server added keep its local
  * callbacks. A field whose callbacks exist in no available code is hidden
  * rather than served without them, because a missing serializer or setter
- * would read or write the wrong values.
+ * would read or write the wrong values. Stored bounds a field's type never
+ * checks are dropped and listed in `droppedBounds`.
  * @param {{ declaration?: Record<string, any>, stored?: Record<string, any> | null, local?: { schema?: Record<string, any>, searchSchema?: Record<string, any> }, fromStorage?: boolean }} input
  */
 export const composeResourceOptions = ({ declaration = {}, stored = null, local = {}, fromStorage = false }) => {
   const hidden = new Set()
   const hiddenFilters = new Set()
-  const declaredSchema = declaration.schema || {}
-  const declaredSearch = declaration.searchSchema || {}
+  const droppedBounds = []
+  const declaredSchema = fromStorage ? withoutUncheckedBounds(declaration.schema || {}, droppedBounds) : declaration.schema || {}
+  const declaredSearch = fromStorage ? withoutUncheckedBounds(declaration.searchSchema || {}, droppedBounds, 'searchSchema.') : declaration.searchSchema || {}
   const schema = { ...declaredSchema }
   const searchSchema = { ...declaredSearch }
 
@@ -67,7 +85,7 @@ export const composeResourceOptions = ({ declaration = {}, stored = null, local 
       if (Object.hasOwn(declared, name)) continue
       if (Object.hasOwn(localDefinitions, name)) target[name] = localDefinitions[name]
       else if (needsCode.has(`${kind}.${name}`)) hide.add(name)
-      else target[name] = definition
+      else target[name] = withoutUncheckedBounds({ [name]: definition }, droppedBounds, kind === 'schema' ? '' : 'searchSchema.')[name]
     }
   }
   merge('schema', schema, declaredSchema, local.schema, hidden)
@@ -91,7 +109,7 @@ export const composeResourceOptions = ({ declaration = {}, stored = null, local 
     // An empty list would make every field sortable; id is sortable, listed or not.
     options.sortableFields = sortable.length || !declaration.sortableFields.length ? sortable : ['id']
   }
-  return { options, hidden: [...hidden], hiddenFilters: [...hiddenFilters] }
+  return { options, hidden: [...hidden], hiddenFilters: [...hiddenFilters], droppedBounds: droppedBounds.sort() }
 }
 
 /**

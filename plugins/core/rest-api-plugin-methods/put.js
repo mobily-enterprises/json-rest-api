@@ -66,6 +66,9 @@ export default async function putMethod ({
     validateUpdateRequest({ method: 'put', params, context: preparedContext, vars, scopeOptions, scopeName })
     const context = /** @type {CompletedWriteContext} */ (preparedContext)
 
+    // By id alone, so a row the caller cannot see is an update the scoped read
+    // below refuses as not found, never a create at its id. That second read
+    // comes after the targets are checked and feeds the record-stage permission.
     context.exists = await helpers.dataExists({
       scopeName,
       context
@@ -230,7 +233,7 @@ export default async function putMethod ({
       api,
       scopes,
       runHooks,
-      hasHooks,
+      hookNames,
       helpers
     })
 

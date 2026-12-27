@@ -20,7 +20,8 @@ export const applyPaginationToQuery = ({ query, page = {}, vars, pageSizeLimit, 
     })
   }
   const parameter = page.before !== undefined ? 'before' : page.after !== undefined ? 'after' : null
-  const mode = page.number !== undefined ? 'offset' : parameter || page.size !== undefined ? 'cursor' : 'default'
+  // A read with no page parameters is the first cursor page, so its response says whether more rows follow.
+  const mode = page.number !== undefined ? 'offset' : 'cursor'
   const before = parameter === 'before'
   const pageNumber = page.number ?? 1
   // Knex reads an offset through parseInt, so 3e+300 would read page 2, and past
@@ -52,8 +53,8 @@ export const applyPaginationToQuery = ({ query, page = {}, vars, pageSizeLimit, 
     ))
   }
 
-  // One extra row tells whether another page follows: always for cursors, and
-  // for numbered pages when no count query answers it.
+  // One extra row tells whether another page follows: always for cursors (and
+  // so for the default page), and for numbered pages when no count answers it.
   query.limit(pageSize + (mode === 'cursor' || (mode === 'offset' && !vars.enablePaginationCounts) ? 1 : 0))
   if (mode === 'offset') query.offset((pageNumber - 1) * pageSize)
   return { mode, page: pageNumber, pageSize, before }
@@ -223,7 +224,11 @@ export const generateCursorPaginationLinks = (
 
   const links = {}
   const baseUrl = `${urlPrefix}/${scopeName}`
-  const selfPage = { size: pageSize }
+  const requested = queryParams.page || {}
+  // The default page's self link is the request as made, without page parameters.
+  const selfPage = requested.size === undefined && requested.after === undefined && requested.before === undefined
+    ? {}
+    : { size: pageSize }
 
   if (queryParams.page?.after) {
     selfPage.after = queryParams.page.after

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { once } from 'node:events'
 import { JsonRestApi, RestApiPlugin, RestApiKnexPlugin, ExpressPlugin } from '../index.js'
+import { introspectKnexTableSnapshot } from '../plugins/core/lib/dbIntrospection.js'
 import knexLib from 'knex'
 import express from 'express'
 
@@ -27,6 +28,9 @@ try {
   assert.equal(state.withAuthors.authors[0].name, 'George')
   assert.deepEqual(state.updated, { type: 'authors', id: state.author.id })
   assert.equal(state.document.data.attributes.name, 'Oxford University Press')
+  // The publisher include reads authors by publisher_id, which the guide says createKnexTable indexes.
+  const authorIndexes = (await introspectKnexTableSnapshot(database, { tableName: 'authors', idColumn: 'id' })).indexes
+  assert.ok(authorIndexes.some(index => index.columns[0] === 'publisher_id'), JSON.stringify(authorIndexes))
   if (!state.server.listening) await once(state.server, 'listening')
   const base = `http://127.0.0.1:${state.server.address().port}/api`
   for (const path of [

@@ -45,12 +45,16 @@ function normalizeAuthContext (auth) {
   return normalized
 }
 
+// A match needs only ids: the empty fieldset skips linkage reads, getters and computed fields.
+const matchQueryParams = (scopeName, filters, size) =>
+  ({ filters, fields: { [scopeName]: '' }, include: [], page: { size } })
+
 async function matchesSubscription ({ subscription, scopeName, id, transaction, api, scopes, log }) {
   try {
     const result = await api.resources[scopeName].query({
       format: 'jsonapi',
       transaction,
-      queryParams: { filters: subscription.filters, include: [], page: { size: 1 } },
+      queryParams: matchQueryParams(scopeName, subscription.filters, 1),
       [queryConstraint]: { scopeName, values: { id } }
     }, { ...subscription.context, auth: subscription.auth })
     return result.data.some(record => record.type === scopeName && String(record.id) === String(id))
@@ -332,7 +336,7 @@ async function registerSubscription ({ socket, data, api, scopes, runHooks, log,
     // row policy) is refused now rather than admitted and never notified.
     await api.resources[resource].query({
       format: 'jsonapi',
-      queryParams: { filters: subscription.filters, include: [], page: { size: 1 } },
+      queryParams: matchQueryParams(resource, subscription.filters, 1),
       [queryConstraint]: { scopeName: resource, idsQuery: [] }
     }, { ...subscription.context, auth: subscription.auth })
     subscription.generation = randomUUID()
@@ -805,7 +809,7 @@ export const SocketIOPlugin = {
             format: 'jsonapi',
             transaction,
             pageSizeLimit: part.length,
-            queryParams: { filters: subscription.filters, include: [], page: { size: part.length } },
+            queryParams: matchQueryParams(scopeName, subscription.filters, part.length),
             [queryConstraint]: { scopeName, idsQuery: part }
           }, { ...subscription.context, auth: subscription.auth })
           for (const record of result.data) matched.add(String(record.id))

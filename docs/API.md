@@ -373,7 +373,9 @@ Accept: application/vnd.api+json
 
 **Basic Query:**
 ```javascript
-// Get all articles (plain mode by default)
+// The first page of articles: at most queryDefaultLimit (20) rows.
+// meta.pagination.hasMore and links.next say whether more follow;
+// server code that needs every row calls queryAll instead.
 const result = await api.resources.articles.query({});
 
 // HTTP equivalent
@@ -1455,7 +1457,9 @@ const { data, included } = await api.resources.entries.queryAll(
 Reads every record `query` would select, in cursor pages of `pageSize` rows
 (default 1,000) in id order or `queryParams.sort`. `queryParams` takes
 `filters`, `sort`, `fields` and `include`, but not `page`. Past `rowLimit` rows
-it throws `RestApiRowLimitError`. Works on both storages.
+it throws `RestApiRowLimitError`; with no `rowLimit` there is no limit and every
+matching row is held in memory, so request handlers should set one. Works on
+both storages.
 
 ### Many-Row Writes
 
@@ -1598,7 +1602,9 @@ a private symbol that object spread keeps and serialization drops; a context
 with `system: true` but no marker throws `REST_API_SYSTEM_CONTEXT_FORGED`.
 Autofilter filters may be `shared: true` (on a nullable field): reads include
 rows whose field is NULL, while many-row writes, locks and single writes stay
-on the owner's rows.
+on the owner's rows. On table storage a unique index that includes the shared
+field does not constrain shared rows, since NULLs never clash in a unique index;
+see [unique values within an owner](GUIDE/16-autofiltering.md#unique-values-within-an-owner).
 
 ---
 
@@ -2216,7 +2222,7 @@ const result = await api.resources.articles.query({
 
 | `queryParams.page` | Behavior |
 | --- | --- |
-| Omitted or `{}` | Capped default limit, no pagination metadata |
+| Omitted or `{}` | First cursor page at the default size: `meta.pagination` has `pageSize` and `hasMore`, and `links.next` follows when more rows match |
 | `{ number: 2, size: 20 }` | Offset page 2 |
 | `{ size: 20 }` | First cursor page |
 | `{ after: cursor, size: 20 }` | Forward cursor page |
@@ -2376,11 +2382,17 @@ relationships: {
 
 `include: ['snapshots']` then returns at most `limit` visible snapshots per
 booking, ordered by `orderBy`, in one query. The default (`standard`) strategy
-applies one limit to the whole included set instead. A configured `limit` is
+limits each parent the same way on a database with window functions; without
+them it applies one limit to the whole included set. A configured `limit` is
 used as given; it is checked against the declaring resource's `queryMaxLimit`
 when the resource is registered. Without one, an include returns at most the
-target's `queryDefaultLimit` rows, capped by its `queryMaxLimit` and 1000. Window includes need
-database window functions (`api.knex.capabilities.windowFunctions`). See
+target's `queryDefaultLimit` rows per parent, capped by its `queryMaxLimit` and 1000.
+A list the limit cut says so, as default linkage does: the relationship object
+carries `meta: { hasMore: true, limit }`, and a plain record names it in
+`_relationshipMeta`. When one limit over the whole set cut it, every parent's
+list is marked, since any of them may be incomplete. Window includes need
+database window functions (`api.knex.capabilities.windowFunctions`) and are
+refused without them. See
 [window includes](GUIDE/34-scoped-reads-and-locks.md#window-includes).
 
 #### Default To-Many Linkage
@@ -2394,6 +2406,13 @@ cut list gets `meta: { hasMore: true, limit }` and `links` (`self`, `related`); 
 format the record gets `_relationshipMeta: { <relationship>: { hasMore: true, limit } }`.
 `getRelationship` is never cut, and `hasOne` linkage is one identifier or `null`. See
 [has-many linkage](GUIDE/06-has-many.md).
+
+A `hasOne` whose parent several target rows name (nothing makes its foreign key
+unique unless the field declares `unique: true`) lists the one with the highest
+id, in its linkage, its include and `getRelationship` alike. Each reads that one
+row per parent in one query (a `ROW_NUMBER` window, or the highest id per parent
+without window functions), however many rows name the parent. Table storage
+logs one warning per include that found such parents.
 
 ## Configuration Options
 
@@ -2430,7 +2449,7 @@ await api.addResource('articles', {
   sortableFields: ['id', 'title'],
   schema: {
     id: { type: 'id' },
-    title: { type: 'string', required: true, max: 200, search: true },
+    title: { type: 'string', required: true, maxLength: 200, search: true },
     content: { type: 'string', required: true },
     published_at: { type: 'dateTime', nullable: true },
     metadata: { type: 'object', nullable: true },
@@ -2654,6 +2673,17 @@ alone. Only stored attributes can be retired, not belongs-to fields. AnyAPI
 resources can retire fields at run time with
 [`retireKnexFields`](GUIDE/21-schema-and-migrations.md#retiring-and-migrating-anyapi-fields).
 
+#### Length and Range Bounds
+
+`minLength` and `maxLength` bound the length of a `string`, `email` or `uuid`
+field, and `maxLength` also sizes its table column (255 without it). `min` and `max` bound the value of
+`number`, `integer`, `epochMilliseconds` and `epochSeconds` fields; `minItems`
+and `maxItems` bound an array. A bound on a type that never checks it, such as
+`max: 100` on a string, would accept any value, so `addResource` refuses it and
+names the option to declare instead. A value past a bound fails with
+`RestApiValidationError` (422), rule `MAX_LENGTH`, `MIN_LENGTH`, `MAX_VALUE` or
+`MIN_VALUE`, naming the field and the limit.
+
 #### Unique Fields
 
 On table storage `unique: true` gives the column a one-column unique index; use
@@ -2665,9 +2695,13 @@ or frees the value while the `liveWhenNull` field is set. Empty strings and null
 never count; a resource has at most 5 unique fields. In both storage modes a
 clash on a declared unique field fails with `RestApiUniqueViolationError` (409,
 code `REST_API_UNIQUE_VIOLATION`, `details.field` naming the field). On table
-storage that covers the index `unique: true` creates (`uq_<table>_<column>`); a
-clash on an index the schema does not declare stays the database's error (500
-over HTTP). See
+storage that covers the index `unique: true` creates (`uq_<table>_<column>`) and
+every `unique: true` entry of the resource's `indexes` (`uq_<table>_<columns>`
+unless it has a `name`). A clash on a key of several columns names them all in
+`details.fields`, with no `details.field` and no `source.pointer`. A clash on an
+index the schema does not declare stays the database's error (500 over HTTP). A
+bare `unique: true` spans every owner of an autofiltered resource; see
+[unique values within an owner](GUIDE/16-autofiltering.md#unique-values-within-an-owner). See
 [AnyAPI unique fields](GUIDE/21-schema-and-migrations.md#anyapi-unique-fields).
 
 #### Field Transformations
@@ -2850,17 +2884,14 @@ const article = await api.transaction(async transaction => {
     transaction
   });
   
-  // Create related comments
-  for (const commentData of comments) {
-    await api.resources.comments.post({
-      data: {
-        content: commentData.content,
-        article: article.id // the relationship name, not the article_id column
-      },
-      format: 'plain',
-      transaction
-    });
-  }
+  // Create related comments: one statement per chunk, however many there are
+  await api.resources.comments.postMany({
+    data: comments.map(commentData => ({
+      content: commentData.content,
+      article: article.id // the relationship name, not the article_id column
+    })),
+    transaction
+  });
   
   return article;
 });
@@ -2915,7 +2946,16 @@ Important boundaries:
 Generated migrations are drafts for review. By default, the diff preserves
 undeclared columns, indexes and foreign keys and reports them in `warnings`.
 Intentional removals require the corresponding boolean under `options`:
-`allowDropColumns`, `allowDropIndexes` or `allowDropForeignKeys`. Changing an
+`allowDropColumns`, `allowDropIndexes` or `allowDropForeignKeys`.
+
+Each step that checks the existing rows or makes writers wait is named in
+`warnings`. Before changing anything, the migration counts the existing rows that
+break a new unique index or foreign key, and refuses if there are any.
+`online: true` writes PostgreSQL's online forms: indexes built concurrently, and
+foreign keys and checks added `NOT VALID` and then validated. Single-precision
+float columns behind number fields are reported, and widened to double precision
+only with `widenFloatColumns: true` (on MySQL and MariaDB also when another change
+to the column restates it). Changing an
 explicitly named index or foreign key can still replace it; inspect `plan` and
 `warnings` before execution. A column drop cannot retain a dependent index or
 foreign key. Full snapshots reject generated columns and SQLite partial or

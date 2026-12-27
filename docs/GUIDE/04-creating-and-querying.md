@@ -15,8 +15,8 @@ database and before starting the HTTP server.
 ```javascript
 await api.addResource('countries', {
   schema: {
-    name: { type: 'string', required: true, max: 100, search: true },
-    code: { type: 'string', max: 2, nullable: true, unique: true, search: true },
+    name: { type: 'string', required: true, maxLength: 100, search: true },
+    code: { type: 'string', maxLength: 2, nullable: true, unique: true, search: true },
     population: { type: 'number', nullable: true }
   },
   searchSchema: {
@@ -115,8 +115,9 @@ console.log('Range:', range.data)
 
 The results are France, Germany, the two United countries, and France/Germany/
 United Kingdom respectively. Query returns an object with a `data` array, not a
-bare array. Pagination metadata is supplied for explicit pagination requests;
-it is not guaranteed on every collection. Multiple filter keys combine as
+bare array. A query without page options returns
+only the first page (`queryDefaultLimit` rows); `meta.pagination.hasMore` and
+`links.next` say whether more follow. Multiple filter keys combine as
 constraints. The selected operator and database collation determine string
 comparison behavior; avoid assuming all databases ignore case.
 

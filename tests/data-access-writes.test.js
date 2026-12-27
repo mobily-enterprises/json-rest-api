@@ -1,10 +1,13 @@
 import { after, before, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import {
+  CorsPlugin,
+  ExpressPlugin,
   RestApiBulkInsertIdsError,
   RestApiBulkWriteUnsupportedError,
   RestApiRecordsNotFoundError,
   RestApiResourceError,
+  RestApiUniqueViolationError,
   RestApiValidationError,
   createSystemContext
 } from '../index.js'
@@ -39,6 +42,8 @@ const scopeMismatch = field => error => Boolean(refusalOf(error, RestApiValidati
   .some(violation => violation.rule === 'autofilter_consistency' && violation.field.endsWith(field)))
 // The database's refusal of a duplicate key.
 const duplicate = error => causesOf(error).some(cause => ['23505', 'ER_DUP_ENTRY', 'SQLITE_CONSTRAINT_PRIMARYKEY', 'SQLITE_CONSTRAINT_UNIQUE'].includes(cause.code))
+// A clash on the labels' declared unique slug index, which names the field.
+const slugTaken = error => refusalOf(error, RestApiUniqueViolationError)?.details.field === 'slug'
 // AnyAPI resources have no lock version, and the canonical table's only unique key is the id.
 const noLockVersion = storageMode.isAnyApi() && 'AnyAPI resources have no lock version'
 const idKeysOnly = storageMode.isAnyApi() && 'AnyAPI storage has a unique key only on the id'
@@ -54,6 +59,12 @@ const newEntries = (count, { start = 100, account = 1 } = {}) => Array.from({ le
   access_group: 'g1',
   account
 }))
+
+// 200 more visible ws-a accounts, 10 to 209, so each row of a batch can link an account of its own.
+const RELATED_ACCOUNTS = 200
+const seedRelatedAccounts = fixture => fixture.seed('da_accounts', Array.from({ length: RELATED_ACCOUNTS }, (_, index) => ({
+  id: String(index + 10), name: `Related ${index + 10}`, workspace_id: 'ws-a', access_group: 'g1'
+})))
 
 describe(`Many-row writes (${storageMode.mode})`, () => {
   let fixture
@@ -116,6 +127,24 @@ describe(`Many-row writes (${storageMode.mode})`, () => {
       const chunked = await fixture.measure(() => entries.postMany({ data: newEntries(200), chunkSize: 50 }, workspaceA()))
       const inserts = chunked.sql.filter(sql => /^insert/i.test(sql))
       assert.equal(inserts.length, 4, 'chunkSize 50 splits 200 rows into 4 INSERTs')
+    })
+
+    it('checks 10 and 200 distinct related accounts with the same statements and policy runs', async () => {
+      const entries = fixture.api.resources.da_entries
+      const write = async count => {
+        await seedLedger(fixture)
+        await seedRelatedAccounts(fixture)
+        const context = { ...workspaceA(), policyCalls: [] }
+        const data = newEntries(count).map((entry, index) => ({ ...entry, account: index + 10 }))
+        const measured = await fixture.measure(() => entries.postMany({ data, returning: 'minimal' }, context))
+        const rows = await rowsById(fixture, 'da_entries', measured.result.data.map(item => item.id))
+        assert.deepEqual(rows.map(row => Number(row.account_id)), data.map(entry => entry.account), 'each row links its own account')
+        return { ...measured, policy: context.policyCalls }
+      }
+      const small = await write(10)
+      const large = await write(200)
+      assert.equal(large.statements, small.statements, `10 accounts: ${small.sql.join(' | ')}\n200 accounts: ${large.sql.join(' | ')}`)
+      assert.deepEqual(large.policy, small.policy)
     })
 
     it('rolls back the whole batch on one bad row and names its index', async () => {
@@ -230,7 +259,7 @@ describe(`Many-row writes (${storageMode.mode})`, () => {
           await assert.rejects(labels.postMany({
             data: [{ name: 'stolen', color: 'black', slug: 'b-urgent' }],
             onConflict: { keys: ['workspace_id', 'name'], action, ...(action === 'merge' ? { merge: ['color'] } : {}) }
-          }, workspaceA()), duplicate, action)
+          }, workspaceA()), slugTaken, action)
           const theirs = await fixture.knex('da_labels').where({ id: 2 }).first()
           assert.deepEqual([theirs.name, theirs.color, theirs.workspace_id], ['urgent', 'blue', 'ws-b'], action)
           assert.equal((await fixture.knex('da_labels').where({ name: 'stolen' })).length, 0, action)
@@ -262,10 +291,10 @@ describe(`Many-row writes (${storageMode.mode})`, () => {
         for (const action of ['ignore', 'merge']) {
           await assert.rejects(labels.postMany({ data: [{ name: 'stolen', color: 'black', slug: 'b-urgent' }], onConflict: bySlug(action) }, workspaceA()), error =>
             // Refused on the slug index the keys did not match: as a clash the write found first, or as the
-            // database's duplicate on that index where the driver's upsert reaches the insert (SQLite, MariaDB).
+            // duplicate on that index where the driver's upsert reaches the insert (SQLite, MariaDB).
             (cause(error) instanceof RestApiResourceError &&
               /clashes with a stored record on the unique index \(slug\) without matching it by the onConflict keys \(workspace_id, slug\)/.test(cause(error).message)) ||
-            (duplicate(error) && /slug/.test(cause(error).message)), action)
+            slugTaken(error), action)
         }
         const after = await fixture.knex('da_labels').orderBy('slug')
         assert.deepEqual(after.map(row => [row.slug, row.name, row.color, row.workspace_id]), [
@@ -367,6 +396,25 @@ describe(`Many-row writes (${storageMode.mode})`, () => {
       const rows = await rowsById(fixture, 'da_entries', [1, 2, 3])
       assert.deepEqual(rows.map(row => [Number(row.amount), row.status]), [[1000, 'open'], [1001, 'held'], [1002, 'open']])
       if (!noLockVersion) assert.deepEqual(rows.map(row => Number(row.lock_version)), [1, 1, 1])
+    })
+
+    it('relinks 10 and 200 rows to distinct accounts with the same statements and policy runs', async () => {
+      const entries = fixture.api.resources.da_entries
+      const relink = async count => {
+        await seedLedger(fixture, { entriesPerAccount: 200 })
+        await seedRelatedAccounts(fixture)
+        const context = { ...workspaceA(), policyCalls: [] }
+        const data = Array.from({ length: count }, (_, index) => ({ id: String(index + 1), account: index + 10 }))
+        const measured = await fixture.measure(() => entries.patchMany({ data, returning: 'minimal' }, context))
+        assert.equal(measured.result.data.length, count)
+        const rows = await rowsById(fixture, 'da_entries', data.map(entry => entry.id))
+        assert.deepEqual(rows.map(row => Number(row.account_id)), data.map(entry => entry.account), 'each row links its new account')
+        return { ...measured, policy: context.policyCalls }
+      }
+      const small = await relink(10)
+      const large = await relink(200)
+      assert.equal(large.statements, small.statements, `10 accounts: ${small.sql.join(' | ')}\n200 accounts: ${large.sql.join(' | ')}`)
+      assert.deepEqual(large.policy, small.policy)
     })
 
     it('finds only the caller rows and refuses or skips the rest', async () => {
@@ -841,6 +889,68 @@ describe(`One-record write statements (${storageMode.mode})`, () => {
   })
 })
 
+// CORS answers from the transport's request and response alone: installing it
+// changes no statement a write runs and copies no record a read returns.
+describe(`One-record statements with CORS installed (${storageMode.mode})`, () => {
+  const fixtures = {}
+  before(async () => {
+    for (const cors of [false, true]) {
+      fixtures[cors ? 'cors' : 'plain'] = await createDataAccessFixture({
+        extraPlugins: async api => {
+          await api.use(ExpressPlugin, { mountPath: '/api' })
+          if (cors) await api.use(CorsPlugin)
+        }
+      })
+    }
+  })
+  after(async () => { for (const fixture of Object.values(fixtures)) await fixture.close() })
+
+  // Deep copies taken while the work runs.
+  async function copies (work) {
+    const original = globalThis.structuredClone
+    let count = 0
+    globalThis.structuredClone = (value, options) => { count++; return original(value, options) }
+    try { await work() } finally { globalThis.structuredClone = original }
+    return count
+  }
+
+  async function costs (fixture, size) {
+    await seedLedger(fixture, { entriesPerAccount: size })
+    const entries = fixture.api.resources.da_entries
+    const statements = async work => kinds((await fixture.measure(work)).sql)
+    return {
+      patch: await statements(() => entries.patch({ id: '1', data: { amount: 11 }, returning: 'none' }, workspaceA())),
+      patchFull: await statements(() => entries.patch({ id: '1', data: { amount: 12 }, returning: 'full' }, workspaceA())),
+      post: await statements(() => entries.post({ data: newEntries(1)[0], returning: 'none' }, workspaceA())),
+      delete: await statements(() => entries.delete({ id: '2' }, workspaceA())),
+      getCopies: await copies(() => entries.get({ id: '1' }, workspaceA())),
+      queryCopies: await copies(() => entries.query({ queryParams: { page: { size: 100 } } }, workspaceA()))
+    }
+  }
+
+  it('runs the statements and takes the copies it would without CORS, at 3 and 300 rows per account', async () => {
+    for (const size of [3, 300]) {
+      const plain = await costs(fixtures.plain, size)
+      assert.deepEqual(await costs(fixtures.cors, size), plain, `${size} rows per account`)
+    }
+  })
+
+  // Registers a hook, so it runs last.
+  it('still reads and copies the record for a response hook of the app\'s own', async () => {
+    const fixture = fixtures.cors
+    await fixture.api.customize({
+      hooks: { 'transport:response': { functionName: 'data-access-response-reader', handler: () => {} } }
+    })
+    const plain = await costs(fixtures.plain, 3)
+    const observed = await costs(fixture, 3)
+    const updateAt = observed.patch.indexOf('update')
+    assert.equal(observed.patch[updateAt - 1], 'select', observed.patch.join(' | '))
+    assert.equal(observed.post.length, plain.post.length + 1, 'the post-write refresh')
+    assert.equal(observed.getCopies, plain.getCopies + 1)
+    assert.equal(observed.queryCopies, plain.queryCopies + 1)
+  })
+})
+
 // A fixture of its own: its hooks move or delete the row between a write's
 // read and its write, as a concurrent writer could.
 describe(`One-record writes beside a concurrent writer (${storageMode.mode})`, () => {
@@ -1068,8 +1178,8 @@ describe(`Links to targets the caller cannot see (${storageMode.mode})`, () => {
   it('checks the links of 1,205 rows with as many statements as the links of three', async () => {
     const checks = async () => {
       const context = { ...workspaceA(), policyCalls: [] }
-      const result = await fixture.api.resources.da_entries.queryAll({ pageSize: 2000, format: 'jsonapi' }, context)
-      return { rows: result.data.length, checks: context.policyCalls.filter(call => call.queryPurpose === 'relationship-identifiers').length }
+      const { result, statements, sql } = await fixture.measure(() => fixture.api.resources.da_entries.queryAll({ pageSize: 2000, format: 'jsonapi' }, context))
+      return { rows: result.data.length, statements, sql, checks: context.policyCalls.filter(call => call.queryPurpose === 'relationship-identifiers').length }
     }
     await seedLedger(fixture)
     const few = await checks()
@@ -1081,6 +1191,7 @@ describe(`Links to targets the caller cannot see (${storageMode.mode})`, () => {
     assert.equal(many.rows, few.rows + 1205)
     assert.ok(few.checks > 0)
     assert.equal(many.checks, few.checks)
+    assert.equal(many.statements, few.statements, `3 rows: ${few.sql.join(' | ')}\n1,208 rows: ${many.sql.join(' | ')}`)
   })
 
   it('keeps a hidden link in a many-row patch, row by row', async () => {
@@ -1403,7 +1514,10 @@ describe(`Many-row writes on AnyAPI's shared table (${storageMode.mode})`, stora
     assert.equal(large.statements, small.statements, `10 rows: ${small.sql.join(' | ')}\n200 rows: ${large.sql.join(' | ')}`)
     // MySQL reads the generated ids back, MariaDB returns them, the others return them.
     const insertIds = databaseClient === 'mysql2' && !/mariadb/i.test(fixture.api.knex.capabilities.dbInfo.version) ? ['select', 'insert', 'select'] : ['insert']
-    assert.deepEqual(kinds(small.sql), ['begin', ...insertIds, 'update', 'commit'], small.sql.join(' | '))
+    // On PostgreSQL the copy runs in a savepoint: a row number another open writer took as an
+    // id meets the unique index, and only the savepoint is undone (see copyRowIds).
+    const copyIds = databaseClient === 'pg' ? ['savepoint', 'update', 'release'] : ['update']
+    assert.deepEqual(kinds(small.sql), ['begin', ...insertIds, ...copyIds, 'commit'], small.sql.join(' | '))
 
     const rows = await canonicalRows('da_tags')
     assert.equal(rows.length, 210)
@@ -1625,12 +1739,13 @@ describe(`Many-row writes beside a concurrent commit (${storageMode.mode})`, { s
       upsert: (transaction, n) => fixture.api.resources.da_counters.postMany({
         data: [{ id: String(7000 + n), name: `gap ${n}` }], onConflict: { keys: ['id'], action: 'ignore' }, returning: 'none', transaction
       }),
-      stored: async () => (await fixture.api.resources.da_counters.query({})).data.map(record => record.name).filter(name => name.startsWith('gap ')).sort()
+      stored: async () => (await fixture.rows('da_counters')).map(row => row.name).filter(name => name.startsWith('gap ')).sort()
     }
   }
   const clearGapRows = async () => {
     await fixture.reset()
-    const counters = (await fixture.api.resources.da_counters.query({})).data.map(record => record.id).filter(id => Number(id) >= 7000)
+    // da_counters is not among the tables reset() empties; every row is read, not a capped page.
+    const counters = (await fixture.rows('da_counters')).map(row => String(row.id)).filter(id => Number(id) >= 7000)
     if (counters.length) await fixture.api.resources.da_counters.deleteMany({ ids: counters })
   }
 
@@ -2009,7 +2124,7 @@ describe(`Many-row refusals name the rule that refused (${storageMode.mode})`, (
       // A merge inserts its unmatched rows with a plain INSERT, which fails on the other index as a duplicate,
       // except on PostgreSQL, whose INSERT skips clashes on the keys and so takes the same check as ignore.
       const duplicate = error => {
-        assert.ok(causesOf(error).some(reason => ['ER_DUP_ENTRY', 'SQLITE_CONSTRAINT_UNIQUE'].includes(reason.code)), `expected a duplicate key, got ${error?.name}: ${error?.message}`)
+        assert.ok(slugTaken(error), `expected the slug's unique violation, got ${error?.name}: ${error?.message}`)
         return true
       }
       await assert.rejects(labels.postMany({ data: [{ name: 'stolen', color: 'black', slug: 'b-urgent' }], onConflict: bySlug('merge') }, workspaceA()), databaseClient === 'pg' ? clash : duplicate, 'merge')

@@ -7,6 +7,7 @@ import {
   COMPUTED_DEPENDENCIES_KEY,
 } from '../querying-writing/knex-constants.js'
 import { wrapUnexpectedError } from '../../../../lib/error-context.js'
+import { cutIncludedRows, includeCutsPerParent } from './knex-window-queries.js'
 import {
   loadIncludedParentMap,
   getIdColumnForScope,
@@ -85,7 +86,7 @@ export const loadHasMany = async (scope, deps) => {
         query: pivotQuery, scopes, scopeName: relDef.through, requestContext, db: knex, tableName: pivotTable
       })
       const targetIdColumn = getIdColumnForScope(scopes, targetScope)
-      const perParent = relDef.include?.strategy === 'window'
+      const perParent = includeCutsPerParent(targetScope, scopes, relDef.include, capabilities)
       const query = knex(targetTable)
       if (perParent) query.join(pivotState.query.as('pivot'), `${targetTable}.${targetIdColumn}`, `pivot.${otherKey}`)
       else query.whereIn(`${targetTable}.${targetIdColumn}`, knex.select(otherKey).from(pivotState.query.clone().as('include_candidates')))
@@ -93,7 +94,7 @@ export const loadHasMany = async (scope, deps) => {
         query, targetScope, parentColumn: perParent ? `pivot.${foreignKey}` : knex.raw('NULL'), includeConfig: relDef.include, fields
       }, { scopes, knex, requestContext, capabilities })
       const fieldSelectionInfo = limited.fieldSelectionInfo
-      const targetRecords = await limited.query
+      const { rows: targetRecords, metaFor } = cutIncludedRows(await limited.query, limited)
       const parentsByChild = perParent
         ? null
         : await loadIncludedParentMap({
@@ -147,7 +148,8 @@ export const loadHasMany = async (scope, deps) => {
           return { type: targetScope, id: String(childRecordId) }
         })
 
-        const relationshipObject = { data: relData }
+        const meta = metaFor(recordId)
+        const relationshipObject = meta ? { data: relData, meta } : { data: relData }
 
         // Add links if urlPrefix is configured
         if (scopeName) {
@@ -195,7 +197,7 @@ export const loadHasMany = async (scope, deps) => {
         query, targetScope, parentColumn: `${targetTable}.${foreignKeyColumn}`, includeConfig: relDef.include, fields
       }, { scopes, knex, requestContext, capabilities })
       const fieldSelectionInfo = limited.fieldSelectionInfo
-      const targetRecords = await limited.query
+      const { rows: targetRecords, metaFor } = cutIncludedRows(await limited.query, limited)
       for (const record of targetRecords) {
         for (const field of limited.temporaryFields) delete record[field]
       }
@@ -247,7 +249,8 @@ export const loadHasMany = async (scope, deps) => {
           return { type: targetScope, id: String(childRecordId) }
         })
 
-        const relationshipObject = { data: relData }
+        const meta = metaFor(recordId)
+        const relationshipObject = meta ? { data: relData, meta } : { data: relData }
 
         // Add links if urlPrefix is configured
         if (scopeName) {
@@ -344,12 +347,15 @@ export const loadReversePolymorphic = async (scope, deps) => {
 
     const typeColumn = translateColumnForScope(scopes, targetScope, typeField)
     const idColumn = translateColumnForScope(scopes, targetScope, idField)
-    const query = knex(targetTable).where(typeColumn, scopeName).modify(whereInIdentifiers, idColumn, parentIds)
+    // A text id field gets text: numbers against a text column make MySQL and MariaDB compare as numbers,
+    // which no (type, id) index serves.
+    const textIds = scopes[targetScope].vars.schemaInfo.schemaStructure?.[idField]?.type === 'string'
+    const query = knex(targetTable).where(typeColumn, scopeName).modify(whereInIdentifiers, idColumn, textIds ? parentIds.map(String) : parentIds)
     const limited = await prepareCollectionInclude({
       query, targetScope, parentColumn: `${targetTable}.${idColumn}`, includeConfig: relDef.include, fields
     }, { scopes, knex, requestContext, capabilities })
     const fieldSelectionInfo = limited.fieldSelectionInfo
-    const targetRecords = await limited.query
+    const { rows: targetRecords, metaFor } = cutIncludedRows(await limited.query, limited)
     for (const record of targetRecords) {
       for (const field of limited.temporaryFields) delete record[field]
     }
@@ -401,7 +407,8 @@ export const loadReversePolymorphic = async (scope, deps) => {
         return { type: targetScope, id: String(childRecordId) }
       })
 
-      const relationshipObject = { data: relData }
+      const meta = metaFor(recordId)
+      const relationshipObject = meta ? { data: relData, meta } : { data: relData }
 
       // Add links if urlPrefix is configured
       if (scopeName) {

@@ -19,7 +19,7 @@ import { resolveSearchOperator } from '../querying/knex-query-helpers.js'
 import { measuredFields, runAggregateQuery } from '../querying/aggregate-query.js'
 import { buildJsonApiResponse } from '../querying/knex-json-api-transformers-querying.js'
 import { deletePivotReferences } from '../writing/many-to-many-manipulations.js'
-import { nextIntegerLogicalId } from './canonical-storage-mapping.js'
+import { isLogicalIdClash, nextIntegerLogicalId, undoneAloneWhenRefused, writeGeneratedLogicalIds } from './canonical-storage-mapping.js'
 
 // Bound parameters one statement may carry, with headroom for predicates.
 const PLACEHOLDER_LIMITS = { sqlite: 32000, pg: 65000, mysql: 65000 }
@@ -205,26 +205,43 @@ export function createManyRowDataHelpers ({ api, getScopeStorageAdapter, scopes,
         handledQueryError(db, error)
       }
     } else {
-      copied = await rows()
+      const copy = () => rows()
         .whereNotExists(taken => taken.select(db.raw('1')).from({ taken: tableName })
           .whereRaw('?? = ??', [`taken.${tenantColumn}`, `${tableName}.${tenantColumn}`])
           .whereRaw('?? = ??', [`taken.${resourceColumn}`, `${tableName}.${resourceColumn}`])
           .where(`taken.${idColumn}`, textOf(db, `${tableName}.${CANONICAL_ROW_ID}`)))
         .update({ [idColumn]: textOf(db, CANONICAL_ROW_ID) })
+      // A row number another writer took as an id since this read meets the
+      // unique index: the statement is undone (on PostgreSQL its savepoint),
+      // and every row takes the second way.
+      try {
+        copied = await undoneAloneWhenRefused(db, copy)
+      } catch (error) {
+        if (!isLogicalIdClash(error)) throw error
+        handledQueryError(db, error)
+      }
     }
     const assigned = new Map()
     if (copied === rowIds.length) return assigned
     const pending = (await rows().whereNull(idColumn).orderBy(CANONICAL_ROW_ID).select(CANONICAL_ROW_ID)).map(row => row[CANONICAL_ROW_ID])
-    const next = BigInt(await nextIntegerLogicalId(db, rowsOf(storageAdapter, db), idColumn))
-    let sql = 'case ??'
-    const bindings = [CANONICAL_ROW_ID]
-    pending.forEach((rowId, index) => {
-      const id = String(next + BigInt(index))
-      assigned.set(String(rowId), id)
-      sql += ' when ? then ?'
-      bindings.push(rowId, id)
+    const resourceRows = () => rowsOf(storageAdapter, db)
+    const idsFrom = next => pending.map((rowId, index) => [rowId, String(next + BigInt(index))])
+    const next = await writeGeneratedLogicalIds(db, {
+      rows: resourceRows,
+      column: idColumn,
+      first: await nextIntegerLogicalId(db, resourceRows(), idColumn),
+      count: pending.length,
+      write: first => {
+        let sql = 'case ??'
+        const bindings = [CANONICAL_ROW_ID]
+        for (const [rowId, id] of idsFrom(first)) {
+          sql += ' when ? then ?'
+          bindings.push(rowId, id)
+        }
+        return resourceRows().whereIn(CANONICAL_ROW_ID, pending).update({ [idColumn]: db.raw(`${sql} end`, bindings) })
+      }
     })
-    await rowsOf(storageAdapter, db).whereIn(CANONICAL_ROW_ID, pending).update({ [idColumn]: db.raw(`${sql} end`, bindings) })
+    for (const [rowId, id] of idsFrom(next)) assigned.set(String(rowId), id)
     return assigned
   }
 

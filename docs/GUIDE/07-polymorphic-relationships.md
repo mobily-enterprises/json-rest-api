@@ -63,7 +63,11 @@ await api.resources.reviews.createKnexTable()
 ```
 
 Target name and review comment fields declare `indexed: true` for cross-table
-filtering. `reviewableName` explicitly maps each allowed target type to its
+filtering, which on table storage creates their index. `createKnexTable()`
+indexes `reviews` on `(reviewable_type, reviewable_id)`, the pair each reverse
+include and filter reads by; AnyAPI storage gives `reviewable_id` an indexed
+slot by default. The `contains` filters still read every row they
+search: no index serves a substring match. `reviewableName` explicitly maps each allowed target type to its
 search field. The two reverse `reviewComment` filters search only reviews of
 the corresponding parent type.
 

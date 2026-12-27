@@ -1,9 +1,10 @@
 import { after, before, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { createSystemContext } from '../index.js'
-import { createSystemLinkageApi, seedSystemLinkage } from './fixtures/api-configs.js'
+import { createSystemLinkageApi, seedMoreSystemLinkage, seedSystemLinkage } from './fixtures/api-configs.js'
 import { createTestDatabase, databaseClient } from './helpers/test-database.js'
 import { storageMode } from './helpers/storage-mode.js'
+import { measureStatements } from './helpers/measure-statements.js'
 
 // A response's to-one links are read for visibility, one read per linked type.
 // A link that a declared foreign key protects needs no read when its target
@@ -22,16 +23,7 @@ describe('Linkage reads of links a foreign key protects', storageMode.only('knex
   })
   after(async () => { await database?.close() })
 
-  const statementsOf = async run => {
-    let statements = 0
-    const count = () => { statements++ }
-    database.knex.on('query', count)
-    try {
-      return { result: await run(), statements }
-    } finally {
-      database.knex.off('query', count)
-    }
-  }
+  const statementsOf = run => measureStatements(database.knex, run)
   const links = document => [document.data].flat().map(resource => Object.fromEntries(
     Object.entries(resource.relationships || {}).map(([name, relationship]) => [name, relationship.data?.id ?? null])))
   const read = (fields, context) => statementsOf(() => api.resources.sl_things.query({ format: 'jsonapi', queryParams: { fields: { sl_things: fields }, sort: ['id'] } }, context))
@@ -79,5 +71,43 @@ describe('Linkage reads of links a foreign key protects', storageMode.only('knex
       assert.deepEqual(links(linked.result), [{ owner: '1' }])
       assert.equal(linked.statements - bare.statements, protectedReads)
     }
+  })
+})
+
+// The same link reads at 2 things as at 302 linking 300 targets of each kind of their own.
+describe('Linkage reads of protected and unprotected links at 302 rows', storageMode.only('knex', 'table storage only'), () => {
+  let database
+  let api
+  before(async () => {
+    database = await createTestDatabase()
+    api = await createSystemLinkageApi(database.knex)
+    await seedSystemLinkage(database.knex)
+  })
+  after(async () => { await database?.close() })
+
+  const statementsOf = run => measureStatements(database.knex, run)
+  const read = (fields, context) => statementsOf(() => api.resources.sl_things.query({
+    format: 'jsonapi', pageSizeLimit: 1000, queryParams: { fields: { sl_things: fields }, sort: ['id'], page: { size: 1000 } }
+  }, context))
+  const contexts = { team: () => ({ scopeValues: { teamId: 't1' } }), system: () => createSystemContext('linkage test') }
+  // The statements each link adds to the read of every thing, by link and context.
+  const linkReads = async () => {
+    const reads = {}
+    for (const [name, context] of Object.entries(contexts)) {
+      for (const field of ['owner', 'loose_owner', 'secret', 'hooked', 'teamed']) {
+        const bare = await read('title', context())
+        const linked = await read(`title,${field}`, context())
+        assert.equal(linked.result.data.length, bare.result.data.length)
+        reads[`${name}:${field}`] = linked.statements - bare.statements
+      }
+    }
+    return reads
+  }
+
+  it('adds as many link reads at 302 rows as at 2', async () => {
+    const small = await linkReads()
+    await seedMoreSystemLinkage(database.knex, 300)
+    const large = await linkReads()
+    assert.deepEqual(large, small)
   })
 })

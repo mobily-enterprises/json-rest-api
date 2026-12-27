@@ -26,7 +26,7 @@ await api.use(ExpressPlugin, { mountPath: '/api' })
 // Define publishers resource
 await api.addResource('publishers', {
   schema: {
-    name: { type: 'string', required: true, max: 255, search: true, indexed: true },
+    name: { type: 'string', required: true, maxLength: 255, search: true, indexed: true },
   },
   relationships: {
     // A publisher has many authors
@@ -41,8 +41,8 @@ await api.resources.publishers.createKnexTable()
 // Define authors resource, which belongs to a publisher
 await api.addResource('authors', {
   schema: {
-    name: { type: 'string', required: true, max: 100, search: true },
-    surname: { type: 'string', required: true, max: 100, search: true },
+    name: { type: 'string', required: true, maxLength: 100, search: true },
+    surname: { type: 'string', required: true, maxLength: 100, search: true },
     publisher_id: { type: 'id', belongsTo: 'publishers', as: 'publisher', nullable: true }
   },
   searchSchema: { // Adding search schema for authors

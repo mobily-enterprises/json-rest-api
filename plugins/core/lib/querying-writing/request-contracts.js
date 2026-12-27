@@ -81,8 +81,9 @@ const KNOWN_PAGE_SCHEMA = createSchema({
   size: { type: 'integer', min: 1 },
   limit: { type: 'integer', min: 1 },
   offset: { type: 'integer', min: 0 },
-  after: { type: 'string', min: 1 },
-  before: { type: 'string', min: 1 },
+  // pageParamsValidator refuses a blank cursor with its own message.
+  after: { type: 'string' },
+  before: { type: 'string' },
   cursor: { type: 'string' }
 })
 

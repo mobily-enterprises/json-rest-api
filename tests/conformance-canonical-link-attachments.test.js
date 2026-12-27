@@ -155,16 +155,53 @@ for (const direction of ['unpaired', 'forward', 'inverse']) {
         assert.deepEqual({ ...after[0], inverse_relationship: null, updated_at: before[0].updated_at }, before[0])
         assert.deepEqual(after.slice(1), before.slice(1))
       })
+
+      it('repairs a batch of legacy inverse markers in as many statements for 100 links as for 10', async () => {
+        // Links stored before the inverse was declared carry no marker, either way round.
+        const statementsFor = async count => {
+          seeding.changed()
+          await seeding.ensure()
+          seeding.changed()
+          const ids = Array.from({ length: count }, (_, i) => String(i + 2))
+          await seedCanonicalLinkRows(fixture.knex, ids.map((id, i) => ({ ...copy(id, i % 2 === 0), inverse_relationship: null })))
+          const before = (await rows()).length
+          const { statements } = await fixture.measure(() => add(ids))
+          assert.equal((await rows()).length, before)
+          assert.equal(Number((await fixture.knex('any_links').whereNull('inverse_relationship').count({ count: '*' }).first()).count), 0)
+          return statements
+        }
+        assert.equal(await statementsFor(100), await statementsFor(10))
+      })
+    }
+
+    // Native fixtures use binary equality unless a case explicitly changes its columns.
+    const caseInsensitiveIds = async () => {
+      await fixture.knex.raw('ALTER TABLE ?? MODIFY ?? VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NULL', ['any_records', 'logical_id'])
+      for (const column of ['left_id', 'right_id']) {
+        await fixture.knex.raw('ALTER TABLE ?? MODIFY ?? VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL', ['any_links', column])
+      }
     }
 
     if (databaseClient === 'mysql2') {
+      it('pairs a respelled stored link with its requested ID in as many statements for 99 new targets as for 10', async () => {
+        await caseInsensitiveIds()
+        const statementsFor = async count => {
+          seeding.changed()
+          await seeding.ensure()
+          seeding.changed()
+          await seed(targetType, [{ id: 'Alpha', name: 'Alphabetic target' }])
+          await seedCanonicalLinkRows(fixture.knex, [copy('ALPHA')])
+          const before = (await rows()).length
+          const { statements } = await fixture.measure(() => add(['alpha', ...Array.from({ length: count }, (_, i) => String(i + 2))]))
+          assert.equal((await rows()).length, before + count)
+          return statements
+        }
+        assert.equal(await statementsFor(99), await statementsFor(10))
+      })
+
       it('resolves different stored spellings through database equality after paging', async () => {
         seeding.changed()
-        // Native fixtures use binary equality unless a case explicitly changes its columns.
-        await fixture.knex.raw('ALTER TABLE ?? MODIFY ?? VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NULL', ['any_records', 'logical_id'])
-        for (const column of ['left_id', 'right_id']) {
-          await fixture.knex.raw('ALTER TABLE ?? MODIFY ?? VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL', ['any_links', column])
-        }
+        await caseInsensitiveIds()
         await seed(targetType, [{ id: 'Alpha', name: 'Alphabetic target' }])
         assert.ok(await fixture.knex('any_records').where({ resource: targetType, logical_id: 'alpha' }).first())
         await seedCanonicalLinkRows(fixture.knex, Array.from({ length: 205 }, (_, i) => copy(i % 2 ? 'ALPHA' : 'Alpha', i % 2 === 0)))

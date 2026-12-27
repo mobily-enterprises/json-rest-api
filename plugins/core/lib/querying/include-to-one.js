@@ -6,7 +6,9 @@ import {
   RELATIONSHIPS_KEY,
   RELATIONSHIP_METADATA_KEY,
   COMPUTED_DEPENDENCIES_KEY,
+  ROW_COUNT_KEY,
 } from '../querying-writing/knex-constants.js'
+import { highestRowPerParent } from './knex-window-queries.js'
 import { getOperationDiagnosticContext, wrapUnexpectedError } from '../../../../lib/error-context.js'
 import { getPolymorphicLinkage } from '../querying-writing/relationship-contracts.js'
 import {
@@ -305,24 +307,28 @@ export const loadHasOne = async (scope, deps) => {
     db: knex,
     tableName: targetTable
   })
-  // Ordered by target id, so the last row kept for a parent (below) is the highest on every plan.
-  query = scopedQueryState.query.orderBy(`${targetTable}.${storageAdapter.getIdColumn()}`)
+  // Several rows for a parent: the highest target id, read alone, with the parent's row count.
+  const idColumn = `${targetTable}.${storageAdapter.getIdColumn()}`
+  query = highestRowPerParent(scopedQueryState.query.orderBy(idColumn), {
+    db: knex, parentColumn: `${targetTable}.${foreignKeyColumn}`, orderColumn: idColumn, windowFunctions: capabilities?.windowFunctions, withCount: true
+  })
 
   const relatedRecords = await query
+  const duplicated = relatedRecords.some(related => Number(related[ROW_COUNT_KEY]) > 1)
+  for (const related of relatedRecords) delete related[ROW_COUNT_KEY]
   await loadRelationshipMetadata(scopes, relatedRecords, targetScope)
 
-  // Create a map of parent ID to related record (should be one-to-one)
+  // Create a map of parent ID to related record (one per parent)
   const relatedByParentId = Object.create(null)
   for (const related of relatedRecords) {
-    const parentId = getFieldValueForScope(scopes, targetScope, related, foreignKey)
-    if (relatedByParentId[parentId]) {
-      try {
-        await log.warn('[INCLUDE] Multiple records found for hasOne relationship', {
-          ...getOperationDiagnosticContext(requestContext || {}, { phase: 'include', scopeName, backend: knex.client?.config?.client }), includeName, foreignKey
-        })
-      } catch { /* Diagnostics must preserve the existing record selection. */ }
-    }
-    relatedByParentId[parentId] = related
+    relatedByParentId[getFieldValueForScope(scopes, targetScope, related, foreignKey)] = related
+  }
+  if (duplicated) {
+    try {
+      await log.warn('[INCLUDE] Multiple records found for hasOne relationship', {
+        ...getOperationDiagnosticContext(requestContext || {}, { phase: 'include', scopeName, backend: knex.client?.config?.client }), includeName, foreignKey
+      })
+    } catch { /* Diagnostics must preserve the existing record selection. */ }
   }
 
   const relatedRecordsToProcess = new Set()
@@ -368,7 +374,7 @@ export const loadHasOne = async (scope, deps) => {
     }
   }
 
-  // One nested load for every target, so nested collection limits span the whole set.
+  // One nested load for every target: one statement per nested relationship, whatever the number of targets.
   if (relatedRecordsToProcess.size > 0) {
     await deps.loadNestedIncludes(
       { records: [...relatedRecordsToProcess], scopeName: targetScope, includeTree: subIncludes, included, processedPaths, currentPath: `${currentPath}.${includeName}`, fields },

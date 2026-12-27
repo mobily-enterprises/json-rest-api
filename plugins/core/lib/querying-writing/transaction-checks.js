@@ -31,14 +31,23 @@ import { databaseFamily } from './database-capabilities.js'
 //   security policy or a policy's SQL may read: a set_config call, or a MySQL
 //   or MariaDB user variable assigned with := or INTO @;
 // - an INSERT or UPDATE of a table forgets every check whose statement names that
-//   table, its policy's subqueries included;
+//   table, its policy's subqueries included, except a check of one partition of a
+//   table shared by several resources (AnyAPI's any_records, partitioned by its
+//   resource column) that names the table only for its own rows, when the
+//   statement plainly writes rows of other partitions alone: every inserted row's
+//   value, or a top-level AND of the UPDATE's WHERE, binds the column to another
+//   value (see partitionValues);
 // - an UPDATE that sets a column any remembered check names (an ownership column
 //   such as workspace_id, an id) forgets everything, since another table's
-//   foreign key may cascade it;
+//   foreign key may cascade it, unless the only such checks are of a partition
+//   the UPDATE's rows are outside of, which read no other table;
+// - a SAVEPOINT, or its RELEASE, changes nothing: it changes no row, and the
+//   locks taken inside a released savepoint stay with the transaction;
 // - a DELETE (whose foreign key actions reach other tables), an upsert, a
-//   savepoint's rollback or release, several statements sent as one, a SET or
-//   RESET, any statement calling set_config or assigning a user variable, and
-//   any other statement forget everything.
+//   rollback to a savepoint (which undoes rows and locks checked since),
+//   several statements sent as one, a SET or RESET, any statement calling
+//   set_config or assigning a user variable, and any other statement forget
+//   everything.
 // It cannot see what the database does by itself: a trigger's writes, a cascade
 // from a key column no remembered check names, a policy that reads a table only
 // through a view or a function, or session state a function or procedure the
@@ -54,10 +63,11 @@ export const LOCK_STRENGTH = Object.freeze({ none: 0, keyShare: 1, share: 2, upd
 const MAX_REMEMBERED_ROWS = 10000
 
 /**
- * @typedef {{ key: string, words: Set<string> }} CheckScope
- * @typedef {{ words: Set<string>, rows: Map<string, number> }} RememberedCheck
+ * @typedef {{ table: string, column: string, value: unknown }} Partition
+ * @typedef {{ key: string, words: Set<string>, partition?: Partition }} CheckScope
+ * @typedef {{ words: Set<string>, rows: Map<string, number>, partition?: Partition }} RememberedCheck
  * @typedef {{
- *   scopeOf: (query: any, idPredicate: unknown, idColumn: string) => CheckScope | undefined,
+ *   scopeOf: (query: any, idPredicate: unknown, idColumn: string, partition?: Partition) => CheckScope | undefined,
  *   known: (scope: CheckScope, ids: Iterable<string>, strength: number) => Set<string>,
  *   started: () => number,
  *   remember: (scope: CheckScope, ids: Iterable<string>, strength: number, started: number) => void
@@ -113,16 +123,28 @@ function createTransactionChecks (transaction) {
       checks.delete(key)
     }
   }
-  /** @param {{ sql?: unknown }} query */
-  const onQuery = ({ sql }) => {
-    const statement = classifyStatement(String(sql ?? ''))
+  /** @param {{ sql?: unknown, bindings?: unknown }} query */
+  const onQuery = ({ sql, bindings }) => {
+    const text = String(sql ?? '')
+    const statement = classifyStatement(text)
     if (statement.reads) return
     writes += 1
     if (statement.table === undefined) return forgetAll()
-    const columns = statement.columns || []
-    if (columns.some(column => [...checks.values()].some(check => check.words.has(column)))) return forgetAll()
     const table = statement.table
-    forget(check => check.words.has(table))
+    /** @type {Map<string, Set<unknown> | undefined>} */
+    const written = new Map()
+    // A check of one partition of the table, which reads no other table, that
+    // the statement's rows are all outside of.
+    /** @param {RememberedCheck} check */
+    const otherPartition = ({ partition }) => {
+      if (partition?.table !== table) return false
+      if (!written.has(partition.column)) written.set(partition.column, partitionValues(text, Array.isArray(bindings) ? bindings : [], partition.column))
+      const values = written.get(partition.column)
+      return values !== undefined && !values.has(partition.value)
+    }
+    const columns = statement.columns || []
+    if (columns.some(column => [...checks.values()].some(check => check.words.has(column) && !otherPartition(check)))) return forgetAll()
+    forget(check => check.words.has(table) && !otherPartition(check))
   }
   transaction.on('query', onQuery)
   onTransactionFinished(transaction, () => {
@@ -149,7 +171,7 @@ function createTransactionChecks (transaction) {
       let check = checks.get(scope.key)
       for (const id of ids) {
         if (!check) {
-          check = { words: scope.words, rows: new Map() }
+          check = { words: scope.words, rows: new Map(), partition: scope.partition }
           checks.set(scope.key, check)
         }
         const held = check.rows.get(id)
@@ -172,13 +194,16 @@ const ROW_SET_GROUPINGS = new Set(['group', 'having', 'union'])
  * list, order and lock, compiled with its bindings. Undefined when the query is
  * not a plain filter of the rows by id (a limit, a grouping, a union, the id
  * predicate missing or repeated) or a binding has no exact text form; such a
- * check is not remembered.
+ * check is not remembered. `partition`, the shared table's partition the
+ * storage adapter scopes its rows to, is kept only when the query provably
+ * reads that partition's rows alone (see readsPartitionAlone).
  * @param {any} query
  * @param {unknown} idPredicate
  * @param {string} idColumn
+ * @param {Partition} [partition]
  * @returns {CheckScope | undefined}
  */
-function checkScope (query, idPredicate, idColumn) {
+function checkScope (query, idPredicate, idColumn, partition) {
   /** @type {Array<{ grouping?: string }> | undefined} */
   const statements = query?._statements
   if (!Array.isArray(statements) || statements.filter(statement => statement === idPredicate).length !== 1) return undefined
@@ -198,8 +223,41 @@ function checkScope (query, idPredicate, idColumn) {
   const words = new Set(String(sql).toLowerCase().match(/[a-z_][\w$]*/g) || [])
   words.add(idColumn.split('.').pop()?.toLowerCase() ?? idColumn)
   // JSON keeps each value whole, whatever characters the values hold.
-  return { key: JSON.stringify([sql, values]), words }
+  const scope = { key: JSON.stringify([sql, values]), words }
+  return partition && readsPartitionAlone(probe, partition) ? { ...scope, partition: { table: unqualified(partition.table), column: unqualified(partition.column), value: partition.value } } : scope
 }
+
+const PLAIN_WHERE = new Set(['whereBasic', 'whereIn', 'whereNull', 'whereBetween', 'whereRaw'])
+
+/**
+ * Whether `probe` (a check's query without its id list, select list and order)
+ * reads the rows of `partition` alone: it reads the partition's table directly,
+ * an AND of its conditions binds the partition column to the partition's value,
+ * and no condition is an OR or names another query or the table again (a
+ * subquery, a join, a wrapped group; a raw condition naming the table).
+ * @param {any} probe
+ * @param {Partition} partition
+ */
+function readsPartitionAlone (probe, partition) {
+  const table = unqualified(partition.table)
+  if (typeof probe._single?.table !== 'string' || unqualified(probe._single.table) !== table) return false
+  let pinned = false
+  for (const statement of probe._statements) {
+    if (statement.grouping !== 'where' || statement.bool !== 'and' || !PLAIN_WHERE.has(statement.type)) return false
+    if (statement.type === 'whereRaw') {
+      const raw = statement.value
+      if (typeof raw?.sql !== 'string' || !(raw.bindings || []).every(plainValue) || (raw.sql.toLowerCase().match(/[a-z_][\w$]*/g) || []).includes(table)) return false
+      continue
+    }
+    if (typeof statement.column !== 'string' || !plainValue(statement.value)) return false
+    if (statement.type === 'whereBasic' && !statement.not && !statement.asColumn && statement.operator === '=' &&
+      unqualified(statement.column) === unqualified(partition.column) && statement.value === partition.value) pinned = true
+  }
+  return pinned
+}
+
+/** @param {unknown} value */
+const plainValue = value => Array.isArray(value) ? value.every(plainValue) : bindingText(value) !== undefined
 
 /**
  * A binding's exact text, by type, or undefined when it has none.
@@ -240,6 +298,8 @@ const SET_CONFIG_CALL = /\bset_config["`]?\s*\(/i
 // looked for outside string literals and quoted names.
 const VARIABLE_ASSIGNMENT = /:=|\binto\s+@/i
 const QUOTED = /'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|`[^`]*`/gs
+// A savepoint taken or released (not rolled back to), by a plain or quoted name.
+const SAVEPOINT_OR_RELEASE = /^(?:savepoint|release(?:\s+savepoint)?)\s+(?:[\w$]+|"[^"]+"|`[^`]+`)\s*;?\s*$/i
 
 /** @param {string} name */
 const unqualified = name => (name.split('.').pop() || name).replace(/[`"\s]/g, '').toLowerCase()
@@ -257,7 +317,7 @@ export function classifyStatement (sql) {
   // Session state a policy may read, changed by any statement.
   if (SET_CONFIG_CALL.test(text) || VARIABLE_ASSIGNMENT.test(text.replace(QUOTED, "''"))) return FORGETS_ALL
   const head = /^[a-z]+/i.exec(text)?.[0].toLowerCase()
-  if (head === 'select') return READS
+  if (head === 'select' || SAVEPOINT_OR_RELEASE.test(text)) return READS
   if (head === 'with') return /\b(?:insert|update|delete|merge)\b/i.test(text) ? FORGETS_ALL : READS
   if (head === 'insert') {
     if (/\bon\s+duplicate\s+key\s+update\b|\bdo\s+update\b/i.test(text)) return FORGETS_ALL
@@ -306,4 +366,114 @@ function assignedColumns (text) {
     columns.push(unqualified(column))
   }
   return columns
+}
+
+const PLACEHOLDER = String.raw`(?:\?|\$\d+)`
+const INSERT_COLUMNS = new RegExp(String.raw`^insert\s+(?:ignore\s+)?into\s+${TABLE}\s*\(([^()]*)\)\s*`, 'i')
+const TUPLE = String.raw`\(\s*${PLACEHOLDER}(?:\s*,\s*${PLACEHOLDER})*\s*\)`
+const SELECTED = String.raw`${PLACEHOLDER}\s+as\s+(?:\`[^\`]*\`|"[^"]*"|[\w$]+)`
+const ROWS = String.raw`select\s+${SELECTED}(?:\s*,\s*${SELECTED})*`
+// Every inserted value a placeholder: a VALUES list, or SQLite's SELECT ... UNION ALL form.
+const INSERTED_ROWS = new RegExp(String.raw`^(?:values\s*${TUPLE}(?:\s*,\s*${TUPLE})*|${ROWS}(?:\s+union\s+all\s+${ROWS})*)(?:\s+(?:where\s+true\s+)?(?:returning|on\s+conflict)\b[^?$]*)?\s*$`, 'i')
+const PINNED = new RegExp(String.raw`^\s*${TABLE}\s*=\s*(${PLACEHOLDER})\s*$`, 'i')
+// The clause that ends an UPDATE's WHERE, at a given position.
+const AFTER_WHERE = /\s(?:returning|order\s+by|limit)\b/iy
+
+/**
+ * The placeholders of `sql` outside string literals and quoted names, in order,
+ * each with its position and the index of its binding.
+ * @param {string} sql
+ */
+function placeholdersOf (sql) {
+  const masked = sql.replace(QUOTED, match => ' '.repeat(match.length))
+  const numbered = /\$\d/.test(masked)
+  return [...masked.matchAll(numbered ? /\$(\d+)/g : /\?/g)].map((match, position) => ({
+    at: /** @type {number} */ (match.index),
+    binding: numbered ? Number(match[1]) - 1 : position
+  }))
+}
+
+/**
+ * The values of `column` in the rows an INSERT or UPDATE writes, read from its
+ * text and bindings, or undefined when the statement does not plainly say: an
+ * INSERT whose every value is a placeholder and which names the column; an
+ * UPDATE whose WHERE is an AND of conditions, one of which binds the column of
+ * its own table to a placeholder.
+ * @param {string} sql
+ * @param {unknown[]} bindings
+ * @param {string} column
+ * @returns {Set<unknown> | undefined}
+ */
+export function partitionValues (sql, bindings, column) {
+  const text = sql.trim()
+  const placeholders = placeholdersOf(text)
+  if (placeholders.some(({ binding }) => binding >= bindings.length)) return undefined
+  const insert = INSERT_COLUMNS.exec(text)
+  if (insert) {
+    const columns = /** @type {string} */ (insert[2]).split(',').map(unqualified)
+    const position = columns.indexOf(column)
+    if (position < 0 || !INSERTED_ROWS.test(text.slice(insert[0].length))) return undefined
+    if (!placeholders.length || placeholders.length % columns.length) return undefined
+    const values = new Set()
+    for (let row = 0; row < placeholders.length; row += columns.length) values.add(bindings[/** @type {{ binding: number }} */ (placeholders[row + position]).binding])
+    return values
+  }
+  const update = UPDATE_SET.exec(text)
+  if (!update) return undefined
+  // An UPDATE that moves rows between partitions writes both.
+  if (assignedColumns(text.slice(update[0].length))?.includes(column) ?? true) return undefined
+  const table = unqualified(/** @type {string} */ (update[1]))
+  const masked = text.replace(QUOTED, match => ' '.repeat(match.length))
+  // The WHERE starts at the first top-level clause after the SET list.
+  let depth = 0
+  let start = -1
+  for (let index = update[0].length; index < masked.length; index++) {
+    const char = masked[index]
+    if (char === '(') depth++
+    else if (char === ')') depth--
+    else if (depth === 0 && /\s/.test(/** @type {string} */ (char))) {
+      AFTER_SET.lastIndex = index
+      const clause = AFTER_SET.exec(masked)
+      if (!clause) continue
+      if (!/^\swhere$/i.test(clause[0])) return undefined
+      start = index + clause[0].length
+      break
+    }
+  }
+  if (start < 0) return undefined
+  /** @type {Array<[number, number]>} */
+  const conditions = []
+  let from = start
+  depth = 0
+  for (let index = start; index <= masked.length; index++) {
+    const char = masked[index]
+    if (char === '(') depth++
+    else if (char === ')') depth--
+    if (depth !== 0) continue
+    AFTER_WHERE.lastIndex = index
+    if (char === undefined || AFTER_WHERE.test(masked)) {
+      conditions.push([from, index])
+      break
+    }
+    const keyword = /\s(and|or)\s/iy
+    keyword.lastIndex = index
+    const joined = keyword.exec(masked)
+    if (!joined) continue
+    if (/** @type {string} */ (joined[1]).toLowerCase() === 'or') return undefined
+    conditions.push([from, index])
+    from = index + joined[0].length
+    index = from - 1
+  }
+  const values = new Set()
+  for (const [begin, end] of conditions) {
+    const pinned = PINNED.exec(text.slice(begin, end))
+    if (!pinned) continue
+    const name = /** @type {string} */ (pinned[1]).split('.').map(part => part.replace(/[`"\s]/g, '').toLowerCase())
+    if (name.at(-1) !== column || (name.length > 1 && name.at(-2) !== table)) continue
+    const at = begin + /** @type {number} */ (pinned.index) + pinned[0].lastIndexOf(/** @type {string} */ (pinned[2]))
+    const placeholder = placeholders.find(entry => entry.at === at)
+    if (!placeholder) return undefined
+    values.add(bindings[placeholder.binding])
+  }
+  return values.size ? values : undefined
 }

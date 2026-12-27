@@ -42,7 +42,7 @@ await api.use(ExpressPlugin, { mountPath: '/api' })
 
 await api.addResource('publishers', {
   schema: {
-    name: { type: 'string', required: true, max: 255, search: true }
+    name: { type: 'string', required: true, maxLength: 255, search: true }
   },
   relationships: {
     authors: { type: 'hasMany', target: 'authors', foreignKey: 'publisher_id' }
@@ -50,8 +50,8 @@ await api.addResource('publishers', {
 })
 await api.addResource('authors', {
   schema: {
-    name: { type: 'string', required: true, max: 100, search: true },
-    surname: { type: 'string', required: true, max: 100 },
+    name: { type: 'string', required: true, maxLength: 100, search: true },
+    surname: { type: 'string', required: true, maxLength: 100 },
     publisher_id: { type: 'id', belongsTo: 'publishers', as: 'publisher', nullable: true }
   },
   searchSchema: {
@@ -63,7 +63,11 @@ await api.resources.authors.createKnexTable()
 ```
 
 `searchSchema` declares accepted public filters; `actualField` maps a filter to
-a resource field. See [searching](GUIDE/04-creating-and-querying.md)
+a resource field. `createKnexTable()` indexes `authors.publisher_id`, the
+belongsTo column that the `authors` include reads by, so that include reads a
+publisher's own authors rather than the whole table. The `nameContains` filter
+(`LIKE '%x%'`) still reads every author: no index serves a contains match.
+See [searching](GUIDE/04-creating-and-querying.md)
 for more complex filters and [schema migrations](GUIDE/21-schema-and-migrations.md)
 for persistent databases.
 

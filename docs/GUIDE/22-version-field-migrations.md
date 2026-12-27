@@ -86,7 +86,12 @@ rolls back. The migration must not call public PATCH merely to populate tokens:
 that would run application write hooks and side effects.
 
 The repository's backfill example (source checkout: `examples/migrations/resource-versions.js`)
-implements this data phase in pages of 100 records. Copy it into the application
+implements this data phase in pages of 100 records, read in ID order. Each page
+costs one read and, when it holds NULL revisions, one UPDATE that writes all of
+them (`CASE id WHEN … THEN … END`), so a table of N rows takes about
+2 × N / 100 statements, never one per row. Every row it writes stays locked
+until the caller's one transaction commits, which is what makes the data phase
+all or nothing. Copy it into the application
 migration directory and import it locally; it is an example, not a new library
 export. Use an active raw Knex transaction for this one-off SQL migration.
 
@@ -200,10 +205,11 @@ delete transaction. These two rules are tested on SQLite, PostgreSQL and MariaDB
 
 ## Verification
 
-The executable example and allocation/restart workflow run six checks in each
+The executable example and allocation/restart workflow run seven checks in each
 storage mode on SQLite (`npm test` and `npm run test:anyapi`), on PostgreSQL and
 MariaDB (`npm run test:databases:proven`), and on MySQL in CI's MySQL job.
-Tests cover 103 rows across multiple pages, distinct initialization tokens,
+Tests cover 103 rows across multiple pages, the statements at 10 and 450 rows
+(one read and one UPDATE per page), distinct initialization tokens,
 preservation of existing tokens, retry, rollback after late invalid data,
 caller-owned rollback, filtered records, overlapping canonical tenants/resources,
 and post-migration conditional updates and creation. See

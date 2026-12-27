@@ -1,3 +1,5 @@
+> Historical record, superseded: its commands, counts, paths, test evidence and API names describe 2026-09 work, not the current project, and its relative links may point at pre-archive paths. Do not follow it; see `old/README.md`, and [tests/README.md](../tests/README.md) for how the current suite runs.
+
 # Fixing Plan
 
 Checklist-style plan for addressing the audit findings. Items marked as requiring approval change public behavior, public API, or dependencies.

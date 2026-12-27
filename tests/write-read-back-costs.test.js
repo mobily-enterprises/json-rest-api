@@ -107,6 +107,14 @@ describe(`Write read-back costs (${storageMode.mode})`, () => {
 
   it('allowed and refused writers get the same outcome with and without the refresh', async () => {
     const outcomes = {}
+    const titles = {
+      allowedFull: 'Allowed',
+      allowedMinimal: 'Allowed minimal',
+      hiddenProject: 'Hidden project',
+      unreadableAfterwardsMinimal: 'Group b task',
+      unreadableAfterwardsFull: 'Group b task full'
+    }
+    const written = Object.values(titles)
     for (const [name, fixture] of Object.entries(fixtures)) {
       const attempt = async (document, returning) => {
         try {
@@ -123,9 +131,18 @@ describe(`Write read-back costs (${storageMode.mode})`, () => {
         unreadableAfterwardsMinimal: await attempt(taskDocument(fixture, 'Group b task', { group: 'group-b' }), 'minimal'),
         unreadableAfterwardsFull: await attempt(taskDocument(fixture, 'Group b task full', { group: 'group-b' }), 'full')
       }
-      const stored = await fixture.api.resources.policy_tasks.query({ format: 'plain', queryParams: { page: { size: 100 } } }, admin)
-      outcomes[name].storedTitles = stored.data.map(task => task.title).filter(title => !/^Task \d+$|^Observed$/.test(title)).sort()
+      // Each title this test writes is read by its own filter, so earlier tests' rows cannot push it off a page.
+      outcomes[name].storedTitles = []
+      for (const title of written) {
+        const stored = await fixture.api.resources.policy_tasks.query({ format: 'plain', queryParams: { filters: { title } } }, admin)
+        if (stored.data.length) outcomes[name].storedTitles.push(title)
+      }
     }
+    // A write is stored exactly when it answered without an error.
+    const reported = outcome => Object.entries(outcome).filter(([key, value]) => key !== 'storedTitles' && !value.error).map(([key]) => titles[key])
+    assert.deepEqual(outcomes.plain.storedTitles, written.filter(title => reported(outcomes.plain).includes(title)), JSON.stringify(outcomes.plain))
+    assert.deepEqual(outcomes.plain.storedTitles.slice(0, 2), ['Allowed', 'Allowed minimal'])
+    assert.equal(outcomes.plain.storedTitles.includes('Hidden project'), false)
     assert.ok(outcomes.plain.hiddenProject.error, JSON.stringify(outcomes.plain))
     // A project the viewer cannot see is refused as one that does not exist.
     assert.deepEqual(outcomes.plain.hiddenProject.error.slice(0, 2), ['REST_API_RESOURCE', 'not_found'], JSON.stringify(outcomes.plain))

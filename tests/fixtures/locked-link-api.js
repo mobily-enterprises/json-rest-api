@@ -34,8 +34,8 @@ export async function createLockedLinkFixture ({ ownerIndex }) {
     await api.addResource(stages, {
       schema: {
         id: { type: 'id' },
-        workspace_id: { type: 'string', required: true, max: 40 },
-        name: { type: 'string', required: true, max: 60 }
+        workspace_id: { type: 'string', required: true },
+        name: { type: 'string', required: true }
       },
       autofilter: 'workspace',
       indexes: ownerIndex ? [{ columns: ['workspace_id', 'name'] }] : [],
@@ -44,8 +44,8 @@ export async function createLockedLinkFixture ({ ownerIndex }) {
     await api.addResource(tasks, {
       schema: {
         id: { type: 'id' },
-        workspace_id: { type: 'string', required: true, max: 40 },
-        name: { type: 'string', required: true, max: 60 },
+        workspace_id: { type: 'string', required: true },
+        name: { type: 'string', required: true },
         stage_id: { type: 'number', belongsTo: stages, as: 'stage' }
       },
       autofilter: 'workspace',

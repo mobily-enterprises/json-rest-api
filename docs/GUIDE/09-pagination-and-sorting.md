@@ -26,12 +26,12 @@ await api.addResource('countries', {
   }
 })
 await api.resources.countries.createKnexTable()
-for (const [name, code] of [
-  ['France', 'FR'], ['Germany', 'DE'], ['Austria', 'AT'],
-  ['Italy', 'IT'], ['United Kingdom', 'GB']
-]) {
-  await api.resources.countries.post({ data: { name, code }, returning: 'none' })
-}
+await api.resources.countries.postMany({
+  data: [
+    ['France', 'FR'], ['Germany', 'DE'], ['Austria', 'AT'],
+    ['Italy', 'IT'], ['United Kingdom', 'GB']
+  ].map(([name, code]) => ({ name, code }))
+})
 ```
 
 The resource default sorts by name. A query may override it using
@@ -52,7 +52,11 @@ sorts the matching rows. Other sort
 values keep the placement: nullable attributes, attributes with a setter,
 serializer or `nullOnEmpty`, relationship fields, query projections and AnyAPI
 attributes (a field added later leaves existing records' slots empty).
-PostgreSQL then reads only ascending sorts from a plain index. MySQL and
+PostgreSQL then reads only ascending sorts from a plain index; for a
+descending sort of a nullable column, declare the index in that direction
+with NULLs last and the ID following it, as
+`CREATE INDEX books_rank_desc ON books (rank DESC NULLS LAST, id DESC)`,
+which serves `['-rank']` and its `after` and `before` pages. MySQL and
 MariaDB put NULLs last in a descending order themselves, so they read a
 descending sort of such a column from a plain index, its `before` pages too;
 an ascending one sorts the matching rows on MariaDB, and on MySQL when the
@@ -74,8 +78,11 @@ console.log('Numbered metadata:', numbered.meta.pagination)
 console.log('Beyond the last page:', emptyPage.data)
 ```
 
-Omitted page options, or `page: {}`, use the capped default limit and omit
-pagination metadata. Here, the default result is Austria and France.
+Omitted page options, or `page: {}`, read the first cursor page at the
+default size, so a collection longer than the cap is never silently cut:
+`meta.pagination` carries `pageSize` and `hasMore` (with `cursor.next` when more
+rows follow) and `links.next` leads to the next page, all without a count. Here,
+the default result is Austria and France, with `hasMore: true`.
 `page: { number: 2, size: 2 }` selects Germany and Italy. With pagination counts
 enabled, metadata is:
 

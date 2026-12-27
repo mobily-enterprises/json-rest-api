@@ -175,7 +175,7 @@ describe('Temporal storage and response boundaries', () => {
     await assert.rejects(handleRecordReturnAfterWrite({
       context: { method: 'POST' },
       scopeName: 'events',
-      hasHooks: () => true,
+      hookNames: () => ['observer'],
       helpers: { dataGetMinimal: async () => { throw error } },
       log: { warn () {} }
     }), actual => actual === error)

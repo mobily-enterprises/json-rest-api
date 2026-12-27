@@ -1,3 +1,5 @@
+> Historical record, superseded: its commands, counts, paths and API names predate the 2.0 release and describe that code, not the current project, and its relative links may point at pre-archive paths. Do not follow it; see `old/README.md`, and [tests/README.md](../../tests/README.md) for how the current suite runs.
+
 # JSON:API Library Comparison
 
 This document compares json-rest-api with other JSON:API libraries in the Node.js ecosystem, highlighting key differences and advantages.

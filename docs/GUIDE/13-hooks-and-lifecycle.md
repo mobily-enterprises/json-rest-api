@@ -478,7 +478,9 @@ transaction with the subscriber's trusted context.
 A resource write checks the targets its payload links to with one scoped read
 per target type. The read selects the targets' ids alone; for a target resource
 with a `checkPermissions` hook it selects their minimal records, and the hook
-then runs for each target. The belongs-to and polymorphic targets the write
+then runs for each target: a write linking 1,000 targets runs it 1,000 times,
+so it should decide from the `minimalRecord` it is given rather than send a
+query of its own. The belongs-to and polymorphic targets the write
 stores are locked by that same read, under a shared lock (`FOR SHARE` on
 PostgreSQL, `LOCK IN SHARE MODE` on MySQL and MariaDB): writers that reference
 the same row do not wait for each other, while its deletion waits for them. On
@@ -516,8 +518,10 @@ then reads the parent in the caller's visible dataset, so a parent the caller
 cannot see answers not found before any target is read or locked. PATCH
 relationship then invokes a source-resource PATCH with `returning: 'none'`,
 followed by `finish` and `finishPatchRelationship`. POST/DELETE relationship
-invoke their own before-data and finish hooks. Reverse relationship mutations can run child PATCH lifecycles inside
-the parent's operation. Direct pivot/link changes do not synthesize
+invoke their own before-data and finish hooks. Reverse relationship mutations run one child PATCH lifecycle
+inside the parent's operation for each child they link or unlink: its hooks and
+permission checks run per child, and so does any query a child hook sends.
+Direct pivot/link changes do not synthesize
 pivot-resource hook calls.
 
 Many-row writes (`postMany`, `patchMany`, `patchWhereIds`, `patchWhere`,

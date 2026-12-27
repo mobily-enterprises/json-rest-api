@@ -100,6 +100,8 @@ const slotPoolFor = (fieldDef = {}) => {
 const belongsToColumns = index => [`rel_${index}_id`, `rel_${index}_type`]
 
 const isIndexedSlot = column => column.startsWith('indexed_')
+// The one length rule for indexed string slots, shared by the slot check and the polymorphic default.
+const exceedsIndexedString = (fieldDef, pool) => pool === 'string' && Number(fieldDef.maxLength) > INDEXED_STRING_LENGTH
 
 const slotColumnsOf = (pools, pool, indexed) => (indexed ? pools.indexed?.[pool] : pools[pool]) || []
 
@@ -295,11 +297,11 @@ export class AnyapiRegistry {
       }, descriptor.resource)
       const plan = await this.#withSlotPools(trx, pools => this.#planAllocation(descriptor, fields, pools))
 
-      for (const row of plan.fieldRows) {
-        await trx('any_field_configs').insert({ resource_config_id: resourceRow.id, ...row })
+      if (plan.fieldRows.length) {
+        await trx('any_field_configs').insert(plan.fieldRows.map(row => ({ resource_config_id: resourceRow.id, ...row })))
       }
-      for (const row of plan.relationshipRows) {
-        await trx('any_relationship_configs').insert({ resource_config_id: resourceRow.id, ...row })
+      if (plan.relationshipRows.length) {
+        await trx('any_relationship_configs').insert(plan.relationshipRows.map(row => ({ resource_config_id: resourceRow.id, ...row })))
       }
 
       const stored = descriptor.definition || { options: null, callbacks: [] }
@@ -351,7 +353,8 @@ export class AnyapiRegistry {
    * field config, the unique-key mappings that read it and its stored
    * declaration. The old slot is cleared and free. A field already in a slot
    * of the asked kind is left as it is. A write in flight finishes first: the
-   * move waits on the resource's config row, which every write locks.
+   * move waits on the resource's config row, which every write locks. It holds
+   * that row to the commit, so the resource's writes wait for the whole UPDATE.
    */
   async moveFieldSlot (params, options = {}) {
     return this.#changeResource(options, 'moveFieldSlot', () => {
@@ -923,6 +926,17 @@ export class AnyapiRegistry {
       throw new Error(`canonicalFieldsMap contains unknown fields: ${unknownFields}`)
     }
 
+    // Reverse polymorphic linkage filters the id field by parent ids, so it is indexed
+    // like a belongsTo slot unless it declares `indexed`. A stored one keeps its slot.
+    const polymorphicIds = new Set([...Object.values(storageSchema), ...Object.values(relationships || {})]
+      .map(definition => definition?.belongsToPolymorphic?.idField).filter(Boolean))
+    for (const entry of entries) {
+      if (entry.override || !polymorphicIds.has(entry.fieldName) || entry.fieldDef?.indexed !== undefined) continue
+      const previous = previousDescriptor?.fields?.[entry.fieldName]
+      if (previous?.slotType === slotPoolFor(entry.fieldDef)) entry.fieldDef = { ...entry.fieldDef, indexed: isIndexedSlot(previous.slot) }
+      else entry.indexedByDefault = true
+    }
+
     // Stored fields keep their slots, so declaration order never moves data.
     for (const entry of entries) {
       const previous = previousDescriptor?.fields?.[entry.fieldName]
@@ -939,7 +953,16 @@ export class AnyapiRegistry {
       entry.override = previous.slotType === 'belongsTo' ? { idSlot: columns[0], typeSlot: columns[1] } : { slotColumn: previous.slot }
     }
 
-    for (const { fieldName, fieldDef, override } of entries) {
+    // Fields indexed by default go last and take a plain slot when no indexed one is
+    // left or fits, so they never take a slot a field declaring `indexed: true` needs.
+    for (const entry of [...entries.filter(entry => !entry.indexedByDefault), ...entries.filter(entry => entry.indexedByDefault)]) {
+      const { fieldName, override } = entry
+      let { fieldDef } = entry
+      if (entry.indexedByDefault) {
+        const pool = slotPoolFor(fieldDef)
+        const fits = !exceedsIndexedString(fieldDef, pool)
+        fieldDef = { ...fieldDef, indexed: fits && slotColumnsOf(pools, pool, true).some(column => !used.has(column)) }
+      }
       const allocation = this.#assignFieldSlot({ ...fieldDef, fieldName }, used, override, pools)
       if (!allocation) continue
       fieldRows.push(this.#fieldRow(fieldName, fieldDef, allocation))
@@ -983,6 +1006,43 @@ export class AnyapiRegistry {
       .where({ resource_config_id: resourceRow.id })
       .select()
 
+    return this.#stateOf({ tenant, resource, resourceRow, fieldRows, relationshipRows, idProperty: options.idProperty })
+  }
+
+  /**
+   * The descriptors of every resource a tenant stored, read with one statement
+   * per registry table however many resources there are, and remembered in the
+   * cache.
+   * @returns {Promise<Array<Record<string, any>>>}
+   */
+  async listDescriptors (tenant) {
+    try {
+      const resourceRows = await this.knex('any_resource_configs').where({ tenant_id: tenant }).orderBy('id').select()
+      if (!resourceRows.length) return []
+      const configIds = () => this.knex('any_resource_configs').where({ tenant_id: tenant }).select('id')
+      const byConfig = rows => Map.groupBy(rows, row => String(row.resource_config_id))
+      const fieldRows = byConfig(await this.knex('any_field_configs').whereIn('resource_config_id', configIds()).select())
+      const relationshipRows = byConfig(await this.knex('any_relationship_configs').whereIn('resource_config_id', configIds()).select())
+      return resourceRows.map(resourceRow => {
+        const { descriptor } = this.#stateOf({
+          tenant,
+          resource: resourceRow.resource,
+          resourceRow,
+          fieldRows: fieldRows.get(String(resourceRow.id)) || [],
+          relationshipRows: relationshipRows.get(String(resourceRow.id)) || []
+        })
+        this.#rememberDescriptor(descriptor)
+        return clone(descriptor)
+      })
+    } catch (error) {
+      throw wrapUnexpectedError(error, {
+        message: `Failed to load the descriptors of tenant '${tenant}'`,
+        context: { tenant, phase: 'descriptor' }
+      })
+    }
+  }
+
+  #stateOf ({ tenant, resource, resourceRow, fieldRows, relationshipRows, idProperty }) {
     const slotState = this.#initializeSlotState()
     for (const row of fieldRows) {
       if (row.slot_type === 'belongsTo') {
@@ -1000,7 +1060,7 @@ export class AnyapiRegistry {
       slotState,
       fieldRows,
       relationshipRows,
-      idProperty: options.idProperty,
+      idProperty,
     })
 
     const canonicalFieldMap = {}
@@ -1194,8 +1254,8 @@ export class AnyapiRegistry {
   }
 
   #assertFitsSlot (fieldDef, pool, slotColumn) {
-    if (pool === 'string' && isIndexedSlot(slotColumn) && Number(fieldDef.max) > INDEXED_STRING_LENGTH) {
-      throw new Error(`Field '${fieldDef.fieldName}' allows ${fieldDef.max} characters, but indexed string slots hold at most ${INDEXED_STRING_LENGTH}`)
+    if (isIndexedSlot(slotColumn) && exceedsIndexedString(fieldDef, pool)) {
+      throw new Error(`Field '${fieldDef.fieldName}' allows ${fieldDef.maxLength} characters, but indexed string slots hold at most ${INDEXED_STRING_LENGTH}`)
     }
   }
 

@@ -1492,3 +1492,95 @@ export async function introspectKnexTableSnapshot (knex, { tableName = '', idCol
 
   throw new Error(`Unsupported dialect "${dialect}" for introspectKnexTableSnapshot.`)
 }
+
+/**
+ * The indexes of one table with their key columns in order. A column list ends
+ * before the first key part that is not a whole column (an expression, or a
+ * MySQL prefix). `valid` is false for an index the planner cannot use for every
+ * row: a partial one, or an invalid or still-building PostgreSQL one.
+ * @param {any} knex
+ * @param {string} tableName
+ * @returns {Promise<Array<{ name: string, valid: boolean, columns: string[] }>>}
+ */
+export async function listKnexIndexKeyColumns (knex, tableName) {
+  const dialect = detectDialect(knex)
+  const untilGap = columns => columns.includes(null) ? columns.slice(0, columns.indexOf(null)) : columns
+  if (dialect === 'sqlite') {
+    const indexes = []
+    for (const index of normalizeRows(await knex.raw('PRAGMA index_list(??)', [tableName]))) {
+      const columns = normalizeRows(await knex.raw('PRAGMA index_info(??)', [index.name])).sort((a, b) => a.seqno - b.seqno)
+      indexes.push({ name: index.name, valid: Number(index.partial) !== 1, columns: untilGap(columns.map(column => column.name ?? null)) })
+    }
+    return indexes
+  }
+  if (dialect === 'mysql2') {
+    const indexes = await listKnexMysqlIndexes(knex, await currentKnexMysqlSchema(knex), tableName)
+    return indexes.map(({ name, columns }) => ({
+      name, valid: true, columns: untilGap(columns.map(column => column.prefix === null ? column.name : null))
+    }))
+  }
+  const rows = normalizeRows(await knex.raw(`
+    select x.indexname as "indexName", i.indisvalid and i.indpred is null as valid, a.attname as "columnName"
+    from pg_indexes x
+    join pg_namespace n on n.nspname = x.schemaname
+    join pg_class c on c.relname = x.indexname and c.relnamespace = n.oid
+    join pg_index i on i.indexrelid = c.oid
+    cross join lateral unnest(i.indkey) with ordinality as k(num, position)
+    left join pg_attribute a on a.attrelid = i.indrelid and a.attnum = k.num
+    where x.schemaname = current_schema() and x.tablename = ? and k.position <= i.indnkeyatts
+    order by x.indexname, k.position`, [tableName]))
+  const byIndex = new Map()
+  for (const row of rows) {
+    if (!byIndex.has(row.indexName)) byIndex.set(row.indexName, { name: row.indexName, valid: row.valid === true, columns: [] })
+    byIndex.get(row.indexName).columns.push(row.columnName ?? null)
+  }
+  return [...byIndex.values()].map(index => ({ ...index, columns: untilGap(index.columns) }))
+}
+
+const BYTEWISE_COLLATIONS = new Set(['C', 'POSIX', 'ucs_basic'])
+
+/**
+ * The collation a text column compares with, and whether it orders by bytes (code
+ * points), the order a binary comparison gives: PostgreSQL `C`, `POSIX`,
+ * `ucs_basic` or the builtin provider, given on the column or as the database
+ * default; MySQL and MariaDB `*_bin` collations and binary types. An index on such a
+ * column serves a plain comparison and sort in that order. Resolves null when the
+ * column is not found. SQLite is not read: its default collation is BINARY.
+ * @param {any} knex
+ * @param {string} tableName
+ * @param {string} columnName
+ * @returns {Promise<{ collation: string, bytewise: boolean } | null>}
+ */
+export async function readKnexColumnCollation (knex, tableName, columnName) {
+  const dialect = detectDialect(knex)
+  if (dialect === 'sqlite') throw new Error('readKnexColumnCollation reads PostgreSQL, MySQL and MariaDB columns')
+  if (dialect === 'mysql2') {
+    const raw = normalizeRows(await knex.raw(`
+      select collation_name, data_type from information_schema.columns
+      where table_schema = database() and table_name = ? and column_name = ?`, [tableName, columnName]))[0]
+    if (!raw) return null
+    const row = Object.fromEntries(Object.entries(raw).map(([key, value]) => [key.toLowerCase(), value]))
+    const collation = row.collation_name ?? 'binary'
+    const binaryType = row.collation_name == null && /binary|blob/i.test(String(row.data_type))
+    return { collation, bytewise: binaryType || collation === 'binary' || /_bin$/i.test(collation) }
+  }
+  // datlocprovider exists from PostgreSQL 15; earlier servers use libc only.
+  const row = normalizeRows(await knex.raw(`
+    select co.collname as collation, co.collprovider as provider, d.datcollate as "databaseCollation",
+      to_jsonb(d) ->> 'datlocprovider' as "databaseProvider"
+    from pg_catalog.pg_attribute a
+    join pg_catalog.pg_class c on c.oid = a.attrelid
+    join pg_catalog.pg_namespace n on n.oid = c.relnamespace
+    join pg_catalog.pg_database d on d.datname = current_database()
+    left join pg_catalog.pg_collation co on co.oid = a.attcollation
+    where n.nspname = current_schema() and c.relname = ? and a.attname = ? and not a.attisdropped`, [tableName, columnName]))[0]
+  if (!row) return null
+  if (row.collation && row.collation !== 'default') {
+    return { collation: row.collation, bytewise: row.provider === 'b' || BYTEWISE_COLLATIONS.has(row.collation) }
+  }
+  const provider = row.databaseProvider ?? 'c'
+  return {
+    collation: `default (${row.databaseCollation})`,
+    bytewise: provider === 'b' || (provider === 'c' && BYTEWISE_COLLATIONS.has(row.databaseCollation))
+  }
+}

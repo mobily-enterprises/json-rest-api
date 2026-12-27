@@ -95,7 +95,10 @@ export interface DataAccessMethods<
   // Resolves to { query }: a builder is thenable, so it cannot be the promise's value.
   scopedQuery(params?: ScopedQueryParams, context?: Context): Promise<{ query: ReadOnlyQueryBuilder }>
   // The distinct non-null values of one stored field among the visible rows, ascending, after
-  // `after`, at most `limit`; one statement whose steps jump along the field's index.
+  // `after`, at most `limit`; one statement whose steps jump along an index led by the ownership
+  // columns and then the field, which table storage must declare (`indexes`) and AnyAPI takes
+  // from `indexed: true`. Without one, and on MySQL and MariaDB with a row policy or filter outside
+  // it or on AnyAPI storage, each step reads the owner's rows instead.
   distinctValues<Field extends Extract<keyof Fields, string>>(params: {
     field: Field
     // The last value of the previous page.
@@ -111,7 +114,8 @@ export interface DataAccessMethods<
     queryParams?: Omit<QueryParams, 'page'>
     // Rows per page (default 1000).
     pageSize?: number
-    // Throws RestApiRowLimitError past this many rows.
+    // Throws RestApiRowLimitError past this many rows. Unset means no limit: every
+    // matching row is held in memory, so set one on request paths.
     rowLimit?: number
   }, context?: Context): Promise<RecordsResult<Format, Fields, Type>>
   postMany<Format extends ResourceFormat = DefaultFormat, Returning extends ManyRowReturning = 'none'>(

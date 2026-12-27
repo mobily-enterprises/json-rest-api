@@ -1,9 +1,9 @@
 import { whereInIdentifiers } from './identifier-query.js'
-import { RELATIONSHIPS_KEY } from '../querying-writing/knex-constants.js'
+import { LINKAGE_READ_PAGE_SIZE, RELATIONSHIPS_KEY } from '../querying-writing/knex-constants.js'
 import { databaseIdentityExpression } from '../querying-writing/database-value-normalizers.js'
 import { getResourceFieldset, parseFieldset } from '../querying-writing/field-utils.js'
 import { linkageOf } from './query-constraint.js'
-import { includeLimitFor, limitRowsPerParent } from './knex-window-queries.js'
+import { highestRowPerParent, includeLimitFor, limitRowsPerParent } from './knex-window-queries.js'
 import { buildRelationshipUrl } from './url-helpers.js'
 import {
   getIdColumnForScope,
@@ -32,6 +32,29 @@ export const cappedLinkage = (linkage, limit, { context, scope, scopeName, id, r
       }
     }
   : { data: linkage }
+
+/**
+ * The rows of an uncapped list (getRelationship's, or one with include limit
+ * null), read in pages of LINKAGE_READ_PAGE_SIZE ordered by `orderColumn`,
+ * unique per row, so no statement returns more than a page plus the one row
+ * that tells another page follows. `cursorKey` names the selected value of
+ * `orderColumn` in each row.
+ * @param {import('knex').Knex.QueryBuilder} query
+ * @param {{ orderColumn: string, cursorKey: string }} order
+ * @returns {Promise<Array<Record<string, any>>>}
+ */
+export const readLinkagePages = async (query, { orderColumn, cursorKey }) => {
+  const rows = []
+  let after
+  while (true) {
+    const page = query.clone().orderBy(orderColumn).limit(LINKAGE_READ_PAGE_SIZE + 1)
+    if (after !== undefined) page.where(orderColumn, '>', after)
+    const batch = await page
+    rows.push(...batch.slice(0, LINKAGE_READ_PAGE_SIZE))
+    if (batch.length <= LINKAGE_READ_PAGE_SIZE) return rows
+    after = batch[LINKAGE_READ_PAGE_SIZE - 1][cursorKey]
+  }
+}
 
 /**
  * Loads relationship identifiers for all hasMany, hasOne and manyToMany relationships without fetching full related records.
@@ -86,12 +109,12 @@ export const loadRelationshipIdentifiers = async (records, scopeName, scopes, kn
   const only = requestContext?.[linkageOf]
   // Default to-many linkage reads limit + 1 rows per parent, first by id, in
   // the same one statement (a ROW_NUMBER window); getRelationship, which
-  // answers with the whole list, reads every row.
+  // answers with the whole list, reads every row, a page per statement.
   const capped = ({ query, columns, relDef, targetScopeName, parentColumn, orderColumn }) => {
     const limit = only === undefined && relDef.type !== 'hasOne' ? includeLimitFor(targetScopeName, scopes, relDef.include) : null
-    // Several rows for a hasOne parent: ordered by target id, so the last (highest) wins on every plan.
-    if (relDef.type === 'hasOne') return { query: query.orderBy(orderColumn), limit }
-    if (limit === null) return { query, limit }
+    // Several rows for a hasOne parent: the highest target id, read alone.
+    if (relDef.type === 'hasOne') return { query: highestRowPerParent(query, { db: knex, parentColumn, orderColumn, windowFunctions: capabilities?.windowFunctions }), limit }
+    if (limit === null) return { query, limit, paged: true }
     return { query: limitRowsPerParent(query, { db: knex, columns, parentColumn, orderColumn, limit: limit + 1, windowFunctions: capabilities?.windowFunctions }), limit }
   }
 
@@ -130,9 +153,11 @@ export const loadRelationshipIdentifiers = async (records, scopeName, scopes, kn
         tableName: targetTable,
         queryPurpose: 'relationship-identifiers'
       })
-      ;({ query, limit } = capped({ query: scopedQueryState.query, columns: ['id', foreignKeyColumn], relDef, targetScopeName: relDef.target, parentColumn: `${targetTable}.${foreignKeyColumn}`, orderColumn: `${targetTable}.${targetIdColumn}` }))
+      const orderColumn = `${targetTable}.${targetIdColumn}`
+      let paged
+      ;({ query, limit, paged } = capped({ query: scopedQueryState.query, columns: ['id', foreignKeyColumn], relDef, targetScopeName: relDef.target, parentColumn: `${targetTable}.${foreignKeyColumn}`, orderColumn }))
 
-      const results = await query
+      const results = paged ? await readLinkagePages(query, { orderColumn, cursorKey: 'id' }) : await query
 
       results.forEach(row => {
         const parentId = String(row[foreignKeyColumn])
@@ -174,9 +199,14 @@ export const loadRelationshipIdentifiers = async (records, scopeName, scopes, kn
       const pivotState = await applyScopeFiltersToIncludeQuery({
         query: scopedQueryState.query, scopes, scopeName: through, requestContext, db: knex, tableName: 'pivot', queryPurpose: 'relationship-identifiers'
       })
-      ;({ query, limit } = capped({ query: pivotState.query, columns: ['__parent_id', 'id'], relDef, targetScopeName, parentColumn: `pivot.${fk}`, orderColumn: `${targetTable}.${targetIdColumn}` }))
+      let paged
+      ;({ query, limit, paged } = capped({ query: pivotState.query, columns: ['__parent_id', 'id'], relDef, targetScopeName, parentColumn: `pivot.${fk}`, orderColumn: `${targetTable}.${targetIdColumn}` }))
 
-      const results = await query
+      // A target can be linked to several parents, so the pages follow the pivot rows.
+      const pivotRowColumn = `pivot.${getIdColumnForScope(scopes, through)}`
+      const results = paged
+        ? await readLinkagePages(query.select({ __pivot_row: databaseIdentityExpression(knex, pivotRowColumn) }), { orderColumn: pivotRowColumn, cursorKey: '__pivot_row' })
+        : await query
 
       results.forEach(row => {
         const parentId = String(row.__parent_id)
@@ -216,9 +246,11 @@ export const loadRelationshipIdentifiers = async (records, scopeName, scopes, kn
         tableName: targetTable,
         queryPurpose: 'relationship-identifiers'
       })
-      ;({ query, limit } = capped({ query: scopedQueryState.query, columns: ['id', idColumn], relDef, targetScopeName: targetScope, parentColumn: `${targetTable}.${idColumn}`, orderColumn: `${targetTable}.${targetIdColumn}` }))
+      const orderColumn = `${targetTable}.${targetIdColumn}`
+      let paged
+      ;({ query, limit, paged } = capped({ query: scopedQueryState.query, columns: ['id', idColumn], relDef, targetScopeName: targetScope, parentColumn: `${targetTable}.${idColumn}`, orderColumn }))
 
-      const results = await query
+      const results = paged ? await readLinkagePages(query, { orderColumn, cursorKey: 'id' }) : await query
 
       results.forEach(row => {
         const parentId = String(row[idColumn])
@@ -238,9 +270,9 @@ export const loadRelationshipIdentifiers = async (records, scopeName, scopes, kn
         const targetType = relDef.target || relName
 
         const linkage = (idsMap[id] || []).map(childId => ({ type: targetType, id: childId }))
-        // Several rows for a hasOne parent: the last one wins, as in the hasOne include and AnyAPI storage.
+        // Several rows for a hasOne parent: the highest target id, as in the hasOne include and AnyAPI storage.
         if (relDef.type === 'hasOne') {
-          record[RELATIONSHIPS_KEY][relName] = { data: linkage.at(-1) || null }
+          record[RELATIONSHIPS_KEY][relName] = { data: linkage[0] || null }
           return
         }
         record[RELATIONSHIPS_KEY][relName] = cappedLinkage(linkage, limit, {

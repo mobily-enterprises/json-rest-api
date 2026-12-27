@@ -63,11 +63,18 @@ for (const [strategy, limit] of [['standard', 20], ['window', 20], ['standard', 
       await seeding.ensure()
     })
     after(async () => { await fixture?.close() })
-    const expected = (parent, removed = []) => {
-      const visible = targets.filter(({ id }) => id !== '1' && !removed.includes(id)).map(({ id }) => id)
-      const belongs = id => parent === parents[0] || Number(id) >= 101
-      const candidates = strategy === 'window' ? visible.filter(belongs) : visible
-      return (limit === null ? candidates : candidates.slice(0, limit)).filter(belongs)
+    // Each parent's visible targets: 204 for the first, 104 for the second.
+    const visibleOf = (parent, removed = []) => targets
+      .filter(({ id }) => id !== '1' && !removed.includes(id) && (parent === parents[0] || Number(id) >= 101)).map(({ id }) => id)
+    // Both strategies cut each parent's list on its own where the database has window functions.
+    const expected = (parent, removed = []) => limit === null ? visibleOf(parent, removed) : visibleOf(parent, removed).slice(0, limit)
+    const cutMeta = parent => limit !== null && visibleOf(parent).length > limit ? { hasMore: true, limit } : undefined
+    // The parent/child pairs are read per 100 children, in pages of 101: each read is a full page or a
+    // batch's last, so the reads follow the pairs and children read, never the number of parents.
+    const assertMappingPages = (mappings, parentIds, children) => {
+      const pairs = parentIds.reduce((total, parent) => total + expected(parent).length, 0)
+      assert.equal(mappings.reduce((total, read) => total + read.rows, 0), pairs, JSON.stringify(mappings.map(read => read.rows)))
+      assert.equal(mappings.length, mappings.filter(read => read.rows === 101).length + Math.ceil(children / 100), JSON.stringify(mappings.map(read => read.rows)))
     }
     const measure = async operation => {
       const reads = []
@@ -90,6 +97,7 @@ for (const [strategy, limit] of [['standard', 20], ['window', 20], ['standard', 
             for (const row of rows) {
               const children = format === 'plain' ? row.groups : row.relationships.groups.data
               assert.deepEqual(children.map(child => child.id), expected(row.id))
+              assert.deepEqual(format === 'plain' ? row._relationshipMeta?.groups : row.relationships.groups.meta, cutMeta(row.id))
             }
             const selected = new Set(rows.flatMap(row => expected(row.id)))
             const count = selected.size
@@ -105,11 +113,12 @@ for (const [strategy, limit] of [['standard', 20], ['window', 20], ['standard', 
             }
             assert.ok(reads.every(read => read.rows <= (limit === null ? size : 40)), JSON.stringify(reads.map(read => read.rows)))
             assert.ok(!reads.some(read => /^select ["`]id["`], ["`]relationship["`]/.test(read.sql)), 'explicit includes must not prefetch complete linkage')
-            if (strategy === 'standard') {
-              const mappings = reads.filter(read => read.sql.includes('included_links'))
+            const mappings = reads.filter(read => read.sql.includes('included_links'))
+            // A per-parent cut reads each target with its parent: only an uncut set maps targets to parents afterwards.
+            if (limit !== null) assert.equal(mappings.length, 0)
+            else if (strategy === 'standard') {
               assert.ok(mappings.every(read => read.rows <= 101))
-              if (limit !== null) assert.equal(mappings.length, count ? 1 : 0)
-              else assert.ok(mappings.length >= 3 && mappings.length <= 5)
+              assertMappingPages(mappings, rows.map(row => row.id), count)
             }
           })
         }
@@ -122,7 +131,10 @@ for (const [strategy, limit] of [['standard', 20], ['window', 20], ['standard', 
       }, { hideRows: true }))
       const items = value.included.filter(row => row.type === 'items')
       assert.equal(items.length, 2)
-      for (const row of items) assert.deepEqual(row.relationships.groups.data.map(child => child.id), expected(row.id))
+      for (const row of items) {
+        assert.deepEqual(row.relationships.groups.data.map(child => child.id), expected(row.id))
+        assert.deepEqual(row.relationships.groups.meta, cutMeta(row.id))
+      }
       assert.ok(reads.every(read => read.rows <= (limit === null ? size : 40)), JSON.stringify(reads.map(read => read.rows)))
     })
 

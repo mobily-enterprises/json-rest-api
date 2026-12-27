@@ -318,19 +318,25 @@ function bucketSql ({ family, column, bucket, timezone, type }) {
   return { sql: `strftime('${format}', ${local})`, bindings }
 }
 
+/** @type {WeakMap<object, Set<string>>} the zone names each MySQL connection configuration's server converts */
+const knownZones = new WeakMap()
+
 // Zone names need the server's zone data: PostgreSQL has it; MySQL only with
-// loaded time zone tables (checked once per name); SQLite has none.
-async function checkNamedZones ({ db, family, plan }) {
+// loaded time zone tables, checked once per name and connection configuration
+// (a name it lacks is checked again, as the tables may be loaded since); SQLite has none.
+export async function checkNamedZones ({ db, family, plan }) {
   const names = [...new Set(plan.groups.filter(group => group.timezone?.kind === 'named').map(group => group.timezone.name))]
   for (const name of names) {
     if (family === 'sqlite') {
       invalid('groupBy', `SQLite has no time zone data: use 'UTC' or a fixed offset instead of '${name}'`)
     }
-    if (family === 'mysql') {
+    if (family === 'mysql' && !knownZones.get(db.client.config)?.has(name)) {
       const [rows] = await db.raw("select convert_tz('2000-01-01 00:00:00', '+00:00', ?) as converted", [name])
       if (rows?.[0]?.converted == null) {
         invalid('groupBy', `The MySQL server has no time zone data for '${name}': load its time zone tables or use a fixed offset`)
       }
+      if (!knownZones.has(db.client.config)) knownZones.set(db.client.config, new Set())
+      knownZones.get(db.client.config)?.add(name)
     }
   }
 }

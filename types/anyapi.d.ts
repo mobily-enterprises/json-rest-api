@@ -70,6 +70,7 @@ export class AnyapiRegistry {
   // Retired fields keep their slots and values and reject new writes.
   retireFields(params: { tenant: string; resource: string; fields: string[] }, options?: AnyapiTransactionOptions): Promise<Record<string, unknown>>
   // Moves a stored field into a free indexed or plain slot, values included, in one transaction.
+  // Every write to the resource waits until it commits, a time that grows with the resource's records.
   moveFieldSlot(params: AnyapiFieldSlotMove, options?: AnyapiTransactionOptions): Promise<Record<string, unknown>>
   invalidateDescriptor(tenant: string, resource: string): void
 }
@@ -82,7 +83,10 @@ export interface AnyapiFieldSlotMove {
   indexed: boolean
 }
 
-/** Change a stored field's `indexed` setting: run from a migration before registering the new declaration. */
+/**
+ * Change a stored field's `indexed` setting: run from a migration before registering the new declaration.
+ * Every write to the resource waits for the whole move, which grows with the resource's records.
+ */
 export function moveAnyApiFieldSlot(knex: Knex, params: AnyapiFieldSlotMove, options?: AnyapiTransactionOptions): Promise<Record<string, unknown>>
 
 /** Create or upgrade the canonical tables; counts only ever add slot columns. */

@@ -150,17 +150,16 @@ export class LocalStorage {
    * Ensure filename is unique
    */
   async ensureUnique (filename) {
-    const filepath = this.resolveStoragePath(filename)
-    if (!await this.fileExists(filepath)) return filename
+    if (!await this.fileExists(this.resolveStoragePath(filename))) return filename
     const ext = path.extname(filename)
     const base = path.basename(filename, ext)
-    let counter = 1
-    let newFilename
-    do {
-      newFilename = `${base}_${counter}${ext}`
-      counter++
-    } while (await this.fileExists(this.resolveStoragePath(newFilename)))
-    return newFilename
+    // The suffix shortens the base, so the name stays within maxFilenameLength.
+    const withSuffix = suffix => `${base.slice(0, Math.max(0, this.maxFilenameLength - ext.length - suffix.length))}${suffix}${ext}`
+    const first = withSuffix('_1')
+    if (!await this.fileExists(this.resolveStoragePath(first))) return first
+    // Probing _2, _3, ... would cost one check per stored copy; a random suffix costs none, and the
+    // exclusive open in upload() picks another one in the unlikely case it is taken.
+    return withSuffix(`_${crypto.randomBytes(4).toString('hex')}`)
   }
 
   /**

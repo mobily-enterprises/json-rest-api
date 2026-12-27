@@ -1,3 +1,5 @@
+> Historical record, superseded: its commands, counts, paths, test evidence and API names describe 2026-09 work, not the current project, and its relative links may point at pre-archive paths. Do not follow it; see `old/README.md`, and [tests/README.md](../tests/README.md) for how the current suite runs.
+
 # Unused surface audit
 
 Read-only implementation review, 12 September 2026. This report records a bounded cleanup assessment, not an authorization to remove every feature unused by the current consumer. Runtime files, package metadata and consumers were not edited by this audit. No tests were run for these findings. Other agents may apply the recommendations separately.

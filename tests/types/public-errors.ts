@@ -9,7 +9,8 @@ const stale: RestApiResourceError = new RestApiVersionConflictError({ resourceTy
 const taken: RestApiResourceError = new RestApiUniqueViolationError({ resourceType: 'contacts', resourceId: '7', field: 'email', value: 'ann@example.com' })
 const takenCode: 'REST_API_UNIQUE_VIOLATION' = new RestApiUniqueViolationError().code
 const takenField: string | undefined = new RestApiUniqueViolationError({ field: 'email' }).details.field
-void [taken, takenCode, takenField]
+const takenFields: string[] | undefined = new RestApiUniqueViolationError({ resourceType: 'memberships', fields: ['workspace_id', 'user_id'] }).details.fields
+void [taken, takenCode, takenField, takenFields]
 const http: RestApiResourceError = new RestApiPreconditionFailedError({ resourceId: 1 })
 const wrapped = new RestApiWriteError('Write failed', { cause: stale, transactionOutcome: 'rolledBack' })
 const validation = new RestApiValidationError('Invalid', { violations: [{ field: 'name', rule: 'required', message: 'Required' }] })

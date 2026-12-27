@@ -31,14 +31,52 @@ for (const counts of [true, false]) {
     const query = page => items.query({ queryParams: { sort: ['id'], fields: { items: 'name' }, ...(page ? { page } : {}) } })
     const countQueries = () => queries.filter(sql => /\bcount\s*\(/i.test(sql)).length
 
-    it('uses the default limit without pagination metadata or a count', async () => {
+    it('marks the capped default page and links the rows past it, without a count', async () => {
       for (const page of [undefined, {}]) {
         const result = await query(page)
         assert.deepEqual(result.data.map(row => row.id), ['1', '2'])
-        assert.equal(result.meta?.pagination, undefined)
-        assert.equal(result.links?.next, undefined)
+        assert.deepEqual(result.meta?.pagination, { pageSize: 2, hasMore: true, cursor: { next: 'id:2' } })
+        assert.deepEqual(fromLink(result.links.next).page, { after: 'id:2', size: 2 })
+        assert.doesNotMatch(decodeURIComponent(result.links.self), /page\[/)
       }
       assert.equal(countQueries(), 0)
+    })
+
+    it('says no more rows follow a default page that holds exactly every row', async () => {
+      await fixture.reset()
+      const ids = []
+      for (const name of ['First', 'Second']) ids.push((await fixture.seed('items', { name })).id)
+      for (const format of ['jsonapi', 'plain']) {
+        const result = await items.query({ format, queryParams: { sort: ['id'] } })
+        assert.deepEqual(result.data.map(row => row.id), ids)
+        assert.deepEqual(result.meta.pagination, { pageSize: 2, hasMore: false })
+        assert.equal(result.links.next, undefined)
+      }
+    })
+
+    it('reads the default page in one statement at 7 and at 300 rows, and its links reach every row', async () => {
+      const unpaged = () => fixture.measure(() => items.query({ format: 'plain', queryParams: { sort: ['id'] } }))
+      const small = await unpaged()
+      await items.postMany({
+        returning: 'minimal',
+        document: { data: Array.from({ length: 293 }, (_, index) => ({ type: 'items', id: String(index + 8), attributes: { name: `Item ${index + 8}` } })) }
+      })
+      const large = await unpaged()
+      assert.equal(small.statements, 1)
+      assert.equal(large.statements, small.statements)
+      for (const { result } of [small, large]) {
+        assert.equal(result.data.length, 2)
+        assert.equal(result.meta.pagination.hasMore, true)
+      }
+      const seen = large.result.data.map(row => row.id)
+      let next = large.result.links.next
+      while (next) {
+        const result = await items.query({ queryParams: fromLink(next) })
+        seen.push(...result.data.map(row => row.id))
+        next = result.links.next
+      }
+      assert.equal(new Set(seen).size, 300)
+      assert.equal(seen.length, 300)
     })
 
     it('caps cursor pages and follows their links without issuing counts', async () => {

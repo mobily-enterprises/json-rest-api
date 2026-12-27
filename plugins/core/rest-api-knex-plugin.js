@@ -12,7 +12,7 @@ import { createStorageAdapterLookup } from './lib/storage/storage-adapter.js'
 import { assertWritableKnexColumns } from './lib/storage/storage-mapping.js'
 import { assertFieldNameMap } from './lib/querying-writing/field-utils.js'
 import { assertTableUniqueOptions } from './lib/anyapi/unique-declaration.js'
-import { asUniqueViolationError, givenUniqueValue, violatedUniqueField } from './lib/storage/unique-violation.js'
+import { asUniqueViolationError, givenUniqueValue, violatedUniqueKey } from './lib/storage/unique-violation.js'
 
 const UNIQUE_WRITE_METHODS = ['post', 'put', 'patch', 'postMany', 'patchMany', 'patchWhereIds', 'patchWhere']
 
@@ -46,8 +46,9 @@ export const RestApiKnexPlugin = {
     api.knex.helpers.getStorageAdapter = getScopeStorageAdapter
     helpers.getStorageAdapter = getScopeStorageAdapter
 
-    // A write that broke the index of a declared unique field fails with
-    // RestApiUniqueViolationError naming the field, as on AnyAPI storage.
+    // A write that broke a declared unique key (a unique field's index or a
+    // unique entry of `indexes`) fails with RestApiUniqueViolationError naming
+    // its field, or its fields when it has several, as on AnyAPI storage.
     const reportUniqueViolations = scope => {
       for (const name of UNIQUE_WRITE_METHODS) {
         const method = scope[name]
@@ -56,9 +57,12 @@ export const RestApiKnexPlugin = {
           try {
             return await method.call(this, params, context)
           } catch (error) {
-            const field = violatedUniqueField(error, scope.vars.schemaInfo, getScopeStorageAdapter(scope.name))
-            if (field === undefined) throw error
-            throw asUniqueViolationError(error, { resourceType: scope.name, resourceId: params?.id, field, value: givenUniqueValue(params, field).value })
+            const fields = violatedUniqueKey(error, scope.vars.schemaInfo, getScopeStorageAdapter(scope.name))
+            if (fields === undefined) throw error
+            const violation = { resourceType: scope.name, resourceId: params?.id }
+            throw asUniqueViolationError(error, fields.length === 1
+              ? { ...violation, field: fields[0], value: givenUniqueValue(params, fields[0]).value }
+              : { ...violation, fields })
           }
         }
       }
@@ -81,6 +85,7 @@ export const RestApiKnexPlugin = {
       return {
         structure: filteredSchema,
         storage: vars.schemaInfo?.storage,
+        relationships: vars.schemaInfo?.schemaRelationships || {},
         indexes: vars.schemaInfo?.indexes || [],
         foreignKeys: vars.schemaInfo?.foreignKeys || [],
         checkConstraints: vars.schemaInfo?.checkConstraints || []

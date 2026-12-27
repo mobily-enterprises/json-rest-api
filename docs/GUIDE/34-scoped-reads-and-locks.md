@@ -58,7 +58,9 @@ await api.addResource('jobs', {
     lock_version: { type: 'integer', defaultTo: 0 }
   },
   autofilter: 'workspace',
-  lockVersionField: 'lock_version'
+  lockVersionField: 'lock_version',
+  // The ownership column, then the claim's equality, then its sort.
+  indexes: [{ columns: ['workspace_id', 'state', 'priority'] }]
 })
 await api.resources.categories.createKnexTable()
 await api.resources.jobs.createKnexTable()
@@ -130,7 +132,7 @@ to 1. Locks need a transaction, so the last call fails with
 
 ```javascript
 const nightly = createSystemContext('nightly job report')
-const everyOwner = await api.resources.jobs.queryAll({ format: 'plain' }, nightly)
+const everyOwner = await api.resources.jobs.queryAll({ format: 'plain', rowLimit: 1000 }, nightly)
 let forged
 try {
   await api.resources.jobs.query({ format: 'plain' }, { system: true })
@@ -138,7 +140,8 @@ try {
 console.log(everyOwner.data.length, forged.code)
 ```
 
-The system context reads all four jobs. A context that only claims
+The system context reads all four jobs; `rowLimit` makes the read fail rather
+than load a table that has outgrown a report into memory. A context that only claims
 `system: true` fails with `REST_API_SYSTEM_CONTEXT_FORGED`.
 
 ## Shared rows
@@ -303,10 +306,9 @@ send larger work to a background job.
 
 ## Window includes
 
-An include normally applies one limit to all included targets. With the
-window strategy a to-many relationship includes up to `limit` related rows
-per parent, ordered by `orderBy`, which is how to read "the newest snapshot of
-each booking" in one query:
+A limited to-many include lists up to `limit` related rows per parent, ordered
+by `orderBy`, in one query, which is how to read "the newest snapshot of each
+booking". The window strategy insists on it:
 
 ```js
 await api.addResource('bookings', {
@@ -328,7 +330,11 @@ The strategy is part of the relationship definition, not of the query. The
 included rows pass the target's ownership filters, row policy and permission
 check before the window is applied. The database must support window functions
 (`api.knex.capabilities.windowFunctions`); SQLite 3.25+, PostgreSQL, MySQL 8
-and MariaDB 10.2+ do. AnyAPI storage applies the same rule.
+and MariaDB 10.2+ do. Without them a window include is refused, while the
+default strategy applies one limit to all included targets. A list the limit
+cut carries `meta: { hasMore: true, limit }` (plain records: `_relationshipMeta`);
+under one limit over all targets, every parent's list is marked once the set
+was cut. AnyAPI storage applies the same rules.
 
 ## Row locks
 
@@ -820,14 +826,37 @@ getters, setters or a storage serializer. AnyAPI storage refuses it.
 ## System contexts
 
 Some work legitimately spans every owner: nightly reports, imports, cleanup
-jobs. Give it a system context instead of a context with forged scope values:
+jobs. Give it a system context instead of a context with forged scope values.
+One write under a system context would cover every owner's rows in one
+transaction that holds all their locks until it commits, so a job uses the
+system context to find its units of work and then runs each under that owner's
+context, one transaction each:
 
 ```js
 import { createSystemContext, isSystemContext } from 'json-rest-api'
 
-const context = createSystemContext('close the month for every workspace', { jobId })
-await api.resources.entries.patchWhere({ filters: { status: 'open' }, data: { status: 'closed' } }, context)
+const finder = createSystemContext('close the month: find workspaces with open entries', { jobId })
+const workspaceIds = []
+for (let number = 1, hasMore = true; hasMore; number++) {
+  const { data, meta } = await api.resources.entries.aggregate({
+    groupBy: ['workspace_id'],
+    measures: { open: { count: '*' } },
+    queryParams: { filters: { status: 'open' }, page: { size: 100, number } }
+  }, finder)
+  workspaceIds.push(...data.map(group => group.workspace_id))
+  hasMore = meta.page.hasMore
+}
+for (const workspaceId of workspaceIds) {
+  await api.resources.entries.patchWhere({
+    filters: { status: 'open' }, data: { status: 'closed' }
+  }, { session: { workspaceId } })
+}
 ```
+
+The groups are paged (at most `queryMaxLimit` per page), so the job reads every
+page before it writes: closing a workspace's entries would otherwise remove its
+group and shift the pages after it. Each `patchWhere` owns its transaction and
+changes one workspace's rows in the same few statements however many there are.
 
 `createSystemContext(reason, values)` returns a context marked with a private
 symbol. Object spread keeps the marker, so contexts the library derives from it
@@ -858,15 +887,8 @@ With a system context:
   parent whose revision the write advances, are still read (and on SQLite every
   link is);
 - `aggregate` may group by, and count distinct, a hidden ownership field, so a
-  job can find its units of work, then run each under a context for that owner:
-
-  ```js
-  const { data } = await api.resources.entries.aggregate({
-    groupBy: ['workspace_id'],
-    measures: { rows: { count: '*' } },
-    queryParams: { filters: { status: 'open' } }
-  }, createSystemContext('find workspaces with open entries'))
-  ```
+  job can find its units of work, then run each under a context for that owner,
+  as the example above does.
 
 A context with `system: true` but no marker throws
 `REST_API_SYSTEM_CONTEXT_FORGED`. Create system contexts only in server code

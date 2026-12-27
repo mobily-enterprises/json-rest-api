@@ -42,7 +42,6 @@ export default async function queryMethod ({
   scope,
   scopes,
   runHooks,
-  hasHooks,
   hookNames,
   scopeName,
   api
@@ -114,7 +113,7 @@ export default async function queryMethod ({
 
   context.record = normalizeRecordAttributes(context.record, scopes)
 
-  snapshotReadRecord(context, scopes, hasHooks, 'query')
+  snapshotReadRecord(context, scopes, hookNames, 'query')
 
   await runHooks('enrichRecord')
 

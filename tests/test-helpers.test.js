@@ -125,3 +125,32 @@ describe('Storage-mode gates', () => {
     assert.deepEqual(storageMode.only?.(other, 'pins its storage'), { skip: `pins its storage; runs in the ${other} invocation` })
   })
 })
+
+describe('AnyAPI link table helpers', () => {
+  it('count and clean the links a link table stands for, stored under its key or its inverse\'s', async () => {
+    const { ensureAnyApiSchema } = await import('../plugins/core/lib/anyapi/schema-utils.js')
+    const database = await testDatabase.createTestDatabase()
+    const { knex } = database
+    try {
+      await ensureAnyApiSchema(knex)
+      storageMode.registerLink(knex, 'helper_owner_targets', 'owners', 'targets', 'helpers:owners:targets', 'helpers:targets:owners', 'helpers')
+      const link = (relationship, inverse, tenant = 'helpers') => ({
+        tenant_id: tenant, relationship, inverse_relationship: inverse, left_resource: 'owners', left_id: '1', right_resource: 'targets', right_id: '1'
+      })
+      await knex('any_links').insert([
+        link('helpers:owners:targets', 'helpers:targets:owners'),
+        // Stored under the inverse key, as an edge the inverse side wrote, and with no marker.
+        link('helpers:targets:owners', 'helpers:owners:targets'),
+        link('helpers:targets:owners', null),
+        link('helpers:other', null),
+        link('helpers:owners:targets', null, 'other_tenant')
+      ])
+      assert.equal(await testUtils.countRecords(knex, 'helper_owner_targets', { storage: 'anyapi' }), 3)
+      await testUtils.cleanTables(knex, ['helper_owner_targets'], { storage: 'anyapi' })
+      assert.equal(await testUtils.countRecords(knex, 'helper_owner_targets', { storage: 'anyapi' }), 0)
+      assert.equal(Number((await knex('any_links').count({ count: '*' }).first()).count), 2)
+    } finally {
+      try { await database.close() } finally { storageMode.clearRegistry(knex) }
+    }
+  })
+})

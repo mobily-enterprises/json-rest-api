@@ -1,5 +1,5 @@
 import { RestApiResourceError } from '../../../../lib/rest-api-errors.js'
-import { ROW_NUMBER_KEY, DEFAULT_QUERY_LIMIT, DEFAULT_MAX_QUERY_LIMIT, DEFAULT_MAX_INCLUDE_LIMIT } from '../querying-writing/knex-constants.js'
+import { ROW_NUMBER_KEY, ROW_COUNT_KEY, DEFAULT_QUERY_LIMIT, DEFAULT_MAX_QUERY_LIMIT, DEFAULT_MAX_INCLUDE_LIMIT } from '../querying-writing/knex-constants.js'
 import { prepareReferenceSortColumns } from './knex-query-helpers.js'
 import { buildEffectiveSortList, parseSortEntry, resolveSortField } from './query-field-sort-helpers.js'
 import { applyDatabaseReadOptions, databaseIdentityExpression } from '../querying-writing/database-value-normalizers.js'
@@ -43,6 +43,72 @@ export function limitRowsPerParent (query, { db, columns, parentColumn, orderCol
     .where(`_limited_per_parent.${ROW_NUMBER_KEY}`, '<=', limit).orderBy(`_limited_per_parent.${ROW_NUMBER_KEY}`))
 }
 
+/**
+ * Whether an include of the relationship is cut per parent, so its read must name
+ * each row's parent: the window strategy always (it refuses a database without
+ * window functions), and any limited include on a database with them. Otherwise
+ * one limit applies to the whole included set.
+ * @param {string} scopeName - The relationship's target resource
+ * @param {Record<string, any>} scopes
+ * @param {{ strategy?: string, limit?: number | null | false }} [includeConfig]
+ * @param {{ windowFunctions?: boolean }} [capabilities]
+ * @returns {boolean}
+ */
+export function includeCutsPerParent (scopeName, scopes, includeConfig = {}, capabilities) {
+  return includeConfig?.strategy === 'window' ||
+    (capabilities?.windowFunctions !== false && includeLimitFor(scopeName, scopes, includeConfig) !== null)
+}
+
+/**
+ * Keeps the rows an include read by applyIncludeQueryConfig lists and tells
+ * which parents' lists were cut. A per-parent read carries each row's place and
+ * its parent's visible count; a read over every parent reads one row past the
+ * limit, and when it was cut, any parent's list may be incomplete.
+ * @param {Array<Record<string, any>>} rows - The include read's rows, temporary columns still on them
+ * @param {{ parentColumn: string, cut: { limit: number | null, perParent: boolean, rowNumberColumn: string, countColumn: string } }} limited
+ * @returns {{ rows: Array<Record<string, any>>, metaFor: (parentId: any) => ({ hasMore: true, limit: number } | undefined) }}
+ */
+export function cutIncludedRows (rows, { parentColumn, cut }) {
+  const { limit, perParent, rowNumberColumn, countColumn } = cut
+  const complete = { rows, metaFor: () => undefined }
+  if (limit === null) return complete
+  if (!perParent) return rows.length > limit ? { rows: rows.slice(0, limit), metaFor: () => ({ hasMore: true, limit }) } : complete
+  const cutParents = new Set()
+  const kept = []
+  for (const row of rows) {
+    if (Number(row[countColumn]) > limit) cutParents.add(String(row[parentColumn]))
+    // A limit of 0 still reads each parent's first row, to count its list.
+    if (Number(row[rowNumberColumn]) <= limit) kept.push(row)
+  }
+  return { rows: kept, metaFor: parentId => cutParents.has(String(parentId)) ? { hasMore: true, limit } : undefined }
+}
+
+/**
+ * Narrows `query` to each parent's row with the highest `orderColumn`, in one
+ * statement: how a hasOne with several children per parent lists the highest.
+ * With window functions it is ranked by ROW_NUMBER; without, it is the MAX per
+ * parent. With `withCount` each row also carries `ROW_COUNT_KEY`, how many of
+ * the parent's rows `query` finds, which callers drop. `query` keeps its own
+ * selection and order.
+ * @param {any} query - A filtered SELECT whose rows name their parent
+ * @param {{ db: any, parentColumn: string, orderColumn: string, windowFunctions?: boolean, withCount?: boolean }} options
+ */
+export function highestRowPerParent (query, { db, parentColumn, orderColumn, windowFunctions, withCount = false }) {
+  const alias = '_highest_per_parent'
+  const parent = '__$jsonrestapi_parent$__'
+  const highest = '__$jsonrestapi_highest$__'
+  const rows = query.clone().clearSelect().clearOrder()
+  const perParent = windowFunctions === false
+    ? rows.select({ [parent]: parentColumn }).max({ [highest]: orderColumn }).count({ [ROW_COUNT_KEY]: '*' }).groupBy(parentColumn)
+    : db.select(parent, highest, ROW_COUNT_KEY).from(rows.select(
+      { [parent]: parentColumn, [highest]: orderColumn },
+      db.raw('COUNT(*) OVER (PARTITION BY ??) as ??', [parentColumn, ROW_COUNT_KEY]),
+      db.raw('ROW_NUMBER() OVER (PARTITION BY ?? ORDER BY ?? DESC) as ??', [parentColumn, orderColumn, ROW_NUMBER_KEY])
+    ).as('_ranked_per_parent')).where(ROW_NUMBER_KEY, 1)
+  query.join(perParent.as(alias), join => join.on(orderColumn, `${alias}.${highest}`).andOn(parentColumn, `${alias}.${parent}`))
+  return withCount ? query.select({ [ROW_COUNT_KEY]: `${alias}.${ROW_COUNT_KEY}` }) : query
+}
+
 // Apply ordering and limits after target/pivot visibility has constrained the query.
 export async function applyIncludeQueryConfig ({ query, scopeName, tableName, parentColumn, includeConfig = {}, context = {}, capabilities, queryFieldRuntimeByField = new Map() }, dependencies) {
   const { scopes, knex, getStorageAdapter } = dependencies
@@ -70,6 +136,7 @@ export async function applyIncludeQueryConfig ({ query, scopeName, tableName, pa
   }
   const parentResultColumn = uniqueName('__jra_include_parent')
   const rowNumberColumn = uniqueName(ROW_NUMBER_KEY)
+  const countColumn = uniqueName('__jra_include_count')
   query.select({ [parentResultColumn]: typeof parentColumn === 'string' ? databaseIdentityExpression(db, parentColumn) : parentColumn })
   const ordering = fields.map(({ field, sqlDirection }) => {
     const runtime = queryFieldRuntimeByField.get(field)
@@ -87,18 +154,24 @@ export async function applyIncludeQueryConfig ({ query, scopeName, tableName, pa
   const orderBindings = ordering.flatMap(order => order.bindings)
   const limit = includeLimitFor(scopeName, scopes, includeConfig)
 
-  if (includeConfig.strategy === 'window' && limit !== null) {
+  // Each parent's list is cut on its own, and its visible count, from the same window, tells whether it was.
+  const perParent = limit !== null && includeCutsPerParent(scopeName, scopes, includeConfig, capabilities)
+
+  if (perParent) {
     if (capabilities?.windowFunctions === false) throw new RestApiResourceError('Per-parent include limits require window function support', { subtype: 'unsupported_operation' })
     query.select(db.raw(`ROW_NUMBER() OVER (PARTITION BY ?? ORDER BY ${orderSql}) as ??`, [parentColumn, ...orderBindings, rowNumberColumn]))
-    query = db.select('*').from(query.as('_windowed')).where(rowNumberColumn, '<=', limit)
+    query.select(db.raw('COUNT(*) OVER (PARTITION BY ??) as ??', [parentColumn, countColumn]))
+    query = db.select('*').from(query.as('_windowed')).where(rowNumberColumn, '<=', Math.max(limit, 1))
       .orderBy(parentResultColumn).orderBy(rowNumberColumn)
   } else {
     query.orderByRaw(orderSql, orderBindings)
-    if (limit !== null) query.limit(limit)
+    // One row past the limit tells a cut set.
+    if (limit !== null) query.limit(limit + 1)
   }
   return {
     query: applyDatabaseReadOptions(query),
     parentColumn: parentResultColumn,
-    temporaryFields: [parentResultColumn, rowNumberColumn, ...[...references.values()].map(reference => reference.resultColumn)]
+    cut: { limit, perParent, rowNumberColumn, countColumn },
+    temporaryFields: [parentResultColumn, rowNumberColumn, countColumn, ...[...references.values()].map(reference => reference.resultColumn)]
   }
 }

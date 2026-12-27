@@ -99,8 +99,12 @@ every response must contain exactly the expected visible records and includes.
 
 Four sequential write scenarios check owned and managed commit/rollback,
 persisted values and exact completion-hook counts. SQL is attributed to each
-operation with `AsyncLocalStorage`; fixed per-operation query ceilings and zero
-runtime metadata lookups are enforced. SQL attribution failures fail the run.
+operation with `AsyncLocalStorage`; zero runtime metadata lookups are enforced.
+Before the workload, each read scenario must cost the same statements for a page
+of 5 of 10 rows as for a page of the configured size of the configured rows
+(reported as `sizeComparison`), so per-row work fails the run at any size; fixed
+per-operation query ceilings remain a backstop. SQL attribution failures fail
+the run.
 
 To save one JSON report directly:
 

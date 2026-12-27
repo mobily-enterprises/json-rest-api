@@ -578,7 +578,9 @@ links directly instead of reconstructing or dropping these typed parameters.
 Collection includes now honor the same limits and ordering on both backends.
 AnyAPI previously ignored these settings. `strategy: 'window'` limits visible
 children per parent, including reverse polymorphic collections; `standard` (the
-default) limits the global target set. Under a global many-to-many limit, a shared
+default) limits the global target set (after 3.7.1 it too limits each parent on
+a database with window functions, and a cut list carries
+`meta: { hasMore: true, limit }`). Under a global many-to-many limit, a shared
 target counts once and remains linked to each of its selected parents. Duplicate
 links do not consume slots, and selecting query projections no longer switches
 away from per-parent limits. `orderBy` uses mapped target fields, relationship
@@ -724,7 +726,8 @@ replacement walks removed children in database ID order, reading at most 101
 identifiers at a time and unlinking them before any additions. Keep child hooks
 independent of a database's former incidental row order. Hooks and permissions
 still run for each changed child, and the enclosing transaction owns rollback;
-this does not turn child writes into a bulk SQL update.
+this does not turn child writes into a bulk SQL update: each changed child
+costs its own UPDATE, and an unlinked child also its scoped read.
 
 Canonical many-to-many attachment also pages existing physical links: at most
 100 requested target IDs and 101 returned edge rows per query. Pre-existing
@@ -1375,14 +1378,23 @@ its two `../../plugins/core/lib/...` imports to
 `json-rest-api/plugins/core/lib/...`, and import it locally; it is an example,
 not a library export. Its named
 `migrateAnyApiTemporalFields(transaction, moves)` function implements steps 3–4
-in batches of 100 records. It requires an explicit source/target mapping and a
+in batches of 100 records: for each move, one read and one UPDATE per batch
+(`CASE id WHEN … THEN … END`), so N records take about 2 × N / 100 statements
+per move, never one per record. Every record it writes stays locked until the
+caller's one transaction commits. It requires an explicit source/target mapping and a
 conversion callback for each field. It checks the persisted field type and source
 mapping, rejects occupied targets (including unassigned slots containing data),
 validates converted strings against the declared temporal precision, and leaves
-old slots and unrelated metadata intact. Nulls are copied without invoking the
-callback. Soft-deleted records are included. Its
+old slots and unrelated metadata intact. Nulls stay null in the empty target
+without invoking the callback. Soft-deleted records are included. Its
 `clearAnyApiTemporalSourceSlots(transaction, results)` function implements step 7
 with the results the migration returned, and refuses a slot a field took again.
+It clears at most 100 records per `UPDATE`, in logical ID order; each cleared
+record stays locked until the transaction commits, so run it, like the copy,
+while writers are stopped. Other records are not locked: on a 2-CPU test machine,
+clearing 100,000 records took about 38 s on PostgreSQL and MariaDB, and a new
+record of the resource was written meanwhile without waiting. The occupied-target check reads every record of the
+resource once per move, since `string_N` slots are not indexed.
 
 For example, **only if the original application stored dates at UTC midnight
 and times as UTC-anchored timestamps or bare time strings**, the conversion can be:
@@ -1509,13 +1521,22 @@ and published from their stored definitions.
 
 `ensureAnyApiSchema` also adds indexed slot columns (`indexed_string_N` and so on),
 indexes on `(tenant_id, resource, slot)` for them and for every belongs-to slot,
-and `(tenant_id, left_id)` and `(tenant_id, right_id)` indexes on `any_links`. On
-an existing table the plugin builds them at start-up without blocking writes, but
-the build reads the whole table: for a large one, run `ensureAnyApiSchema` in a
-migration before deploying. On AnyAPI, `indexed: true` now places fields. A new
-field declaring it takes an indexed slot, and registration fails when none is
-free, when the field is an `object` or `array`, or when a string field's `max`
-exceeds 255. Existing fields stay in their slots. From 3.5.0 a declaration that
+`(tenant_id, left_id, relationship)` and `(tenant_id, right_id,
+inverse_relationship)` on `any_links` (before 3.7.1 `(tenant_id, left_id)` and
+`(tenant_id, right_id)`, which existing tables keep), and `(tenant_id, resource,
+id)` on `any_records` for pages in `id` order (on PostgreSQL, or a new table; see
+[AnyAPI indexed fields](21-schema-and-migrations.md#anyapi-indexed-fields)). On
+an existing table the plugin builds them at start-up, in place on MySQL and
+concurrently on PostgreSQL, so writes continue. A PostgreSQL build inside a
+transaction (including a migration that runs in one) or from a pool with a
+single connection runs without `CONCURRENTLY`, and SQLite always builds under
+its write lock: those builds block writes for their whole length. Every build
+reads the whole table: for a large one, run `ensureAnyApiSchema` in a migration
+before deploying, and give that migration `config = { transaction: false }` on
+PostgreSQL to keep the build concurrent. On AnyAPI, `indexed: true` now places
+fields. A new field declaring it takes an indexed slot, and registration fails when none is
+free, when the field is an `object` or `array`, or when a string field's
+`maxLength` exceeds 255. Existing fields stay in their slots. From 3.5.0 a declaration that
 adds or drops `indexed` on a stored field is refused (rule `indexed_change`), and
 `moveAnyApiFieldSlot` (3.6.0) moves the field; see
 [AnyAPI indexed fields](21-schema-and-migrations.md#anyapi-indexed-fields).
@@ -2039,7 +2060,7 @@ The existing page options keep their meanings in both storage modes:
 
 | Query page | Behavior |
 | --- | --- |
-| Omitted or `{}` | Apply the resource's capped default limit; omit pagination metadata |
+| Omitted or `{}` | Apply the resource's capped default limit; omit pagination metadata (after 3.7.1 it reads the first cursor page: `meta.pagination` carries `pageSize` and `hasMore`, and `links.next` follows when more rows match) |
 | `{ number: 2, size: 25 }` | Offset page 2, using the capped size for the offset and links |
 | `{ number: 2 }` | Offset page 2 with the resource's default size |
 | `{ size: 25 }` | First cursor page |
@@ -3898,8 +3919,11 @@ deterministic and free of external side effects. Computed database reads must
 borrow `context.transaction` and preserve the caller's authorization context.
 Normalized request headers are copied; native request/reply objects and
 application callbacks are still owned by the actual request. Do not use native
-response methods while rendering the speculative view. Transaction conflicts
-currently retain native error handling (HTTP 500), with no automatic retry.
+response methods while rendering the speculative view. A strong-tag write that
+loses a transaction conflict (serialization failure, deadlock or busy database)
+answers 412 as described above, with no automatic retry: read again before
+resubmitting. An `If-Match: *` write that SQLite refuses because its snapshot
+predates another connection's commit starts once more from the committed state.
 
 See the [API reference](../API.md) for conditional request options and
 [version-field migrations](22-version-field-migrations.md) for database preparation.

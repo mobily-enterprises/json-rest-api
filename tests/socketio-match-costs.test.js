@@ -1,0 +1,182 @@
+import { describe, it, before, after, beforeEach } from 'node:test'
+import assert from 'node:assert/strict'
+import { createConformanceFixture } from './fixtures/conformance.js'
+import { createWebSocketApi, closeWebSocketApi } from './fixtures/api-configs.js'
+import { createJsonApiDocument } from './helpers/test-utils.js'
+import { storageMode } from './helpers/storage-mode.js'
+import { closeSockets, connectSocket, installSocketBarrier, drainSocketEvents } from './helpers/socketio.js'
+
+// The statements subscription matching adds to writes, on every database the native runner selects.
+describe(`Socket.IO subscription match costs (${storageMode.mode})`, () => {
+  let fixture, api, server
+
+  before(async () => {
+    fixture = await createConformanceFixture({
+      createApi: async (knex, options) => {
+        const result = await createWebSocketApi(knex, options)
+        server = result.server
+        return result.api
+      },
+      apiOptions: {
+        socketio: { auth: { authenticate: ({ socket }) => ({ userId: socket.handshake.auth.user, roles: ['user'] }) } }
+      },
+      tables: {
+        bookAuthors: 'basic_book_authors', books: 'basic_books', authors: 'basic_authors', publishers: 'basic_publishers', countries: 'basic_countries'
+      }
+    })
+    api = fixture.api
+    installSocketBarrier(api.io)
+  })
+
+  after(async () => {
+    closeSockets()
+    try { await closeWebSocketApi(api, server) } finally { await fixture.close() }
+  })
+
+  beforeEach(async () => {
+    closeSockets()
+    await fixture.reset()
+  })
+
+  const connectAs = user => connectSocket(server, { auth: { user } })
+  const subscribe = async (socket, resource, filters) => {
+    const response = await socket.timeout(5000).emitWithAck('subscribe', { resource, filters })
+    assert.ok(response.success, JSON.stringify(response))
+    return response.data.subscriptionId
+  }
+  const listen = socket => {
+    const events = []
+    socket.on('subscription.update', event => events.push(event))
+    return events
+  }
+  const seedBooks = async (count, title) => {
+    const country = await api.resources.countries.post({ document: createJsonApiDocument('countries', { name: 'Cost Country', code: 'CC' }), format: 'jsonapi' })
+    const created = await api.resources.books.postMany({
+      data: Array.from({ length: count }, () => ({ title, country: country.data.id })), returning: 'minimal'
+    })
+    return created.data.map(item => String(item.id))
+  }
+
+  it('each distinct subscription adds two statements to a write, whatever the resource links', async () => {
+    const [id, ...others] = await seedBooks(3, 'Cost')
+    const ids = [id, ...others]
+    const writes = {
+      patch: () => api.resources.books.patch({ id, document: { data: { type: 'books', id, attributes: { title: 'Cost' } } }, format: 'jsonapi' }),
+      patchWhereIds: () => api.resources.books.patchWhereIds({ ids, data: { title: 'Cost' } })
+    }
+    const measureWrites = async () => {
+      const counted = {}
+      for (const [name, write] of Object.entries(writes)) counted[name] = await fixture.measure(write)
+      return counted
+    }
+    // The first writes may read metadata once; the baseline is a repeat.
+    await measureWrites()
+    const base = await measureWrites()
+    const added = (counted, name) => counted[name].statements - base[name].statements
+
+    // One subscriber, then 50 subscribers of distinct users with the same filters, then one more filter set.
+    const sockets = [await connectAs('user-0')]
+    const events = [listen(sockets[0])]
+    await subscribe(sockets[0], 'books', { title: 'Cost' })
+    const one = await measureWrites()
+    for (let index = 1; index < 50; index++) {
+      const socket = await connectAs(`user-${index}`)
+      sockets.push(socket)
+      events.push(listen(socket))
+      await subscribe(socket, 'books', { title: 'Cost' })
+    }
+    const fifty = await measureWrites()
+    await subscribe(sockets[0], 'books', { title: 'Other' })
+    const fiftyOne = await measureWrites()
+
+    for (const name of Object.keys(writes)) {
+      assert.equal(added(one, name), 2, `${name}: one subscription; its statements:\n${one[name].sql.join('\n')}`)
+      assert.equal(added(fifty, name), 2 * 50, `${name}: 50 distinct subscribers`)
+      assert.equal(added(fiftyOne, name), 2 * 51, `${name}: 51 distinct subscriptions`)
+    }
+    for (const socket of sockets) await drainSocketEvents(socket)
+    // Each of the three rounds sends user-0 one patch notification plus one per patchWhereIds row.
+    assert.equal(events[0].length, 3 * (1 + ids.length))
+    for (const received of events.slice(1)) assert.equal(received.length, 2 * (1 + ids.length))
+  })
+
+  it('a many-row write adds the same statements at 3 and at 300 rows', async () => {
+    const socket = await connectAs('user-0')
+    const events = listen(socket)
+    const added = {}
+    for (const count of [3, 300]) {
+      await fixture.reset()
+      const ids = await seedBooks(count, 'Batch')
+      const write = () => api.resources.books.patchMany({ data: ids.map(id => ({ id, title: 'Batch' })) })
+      await fixture.measure(write)
+      const base = await fixture.measure(write)
+      const subscriptionId = await subscribe(socket, 'books', { title: 'Batch' })
+      const subscribed = await fixture.measure(write)
+      await drainSocketEvents(socket)
+      assert.equal(events.length, count, `${count} rows notify once each`)
+      events.length = 0
+      assert.equal((await socket.timeout(5000).emitWithAck('unsubscribe', { subscriptionId })).success, true)
+      added[count] = subscribed.statements - base.statements
+    }
+    assert.deepEqual(added, { 3: 2, 300: 2 })
+  })
+
+  it('a write costs the same statements with 1 and 50 identical subscriptions', async () => {
+    const socket = await connectAs('test-user')
+    const [id] = await seedBooks(1, 'Cost')
+    const notifications = listen(socket)
+    const subscribeTimes = async count => {
+      for (let index = 0; index < count; index++) await subscribe(socket, 'books', { title: 'Cost' })
+    }
+    // A single patch and a many-row patch that keep the book in the filter.
+    const writes = async () => {
+      const counted = {}
+      for (const [name, write] of [
+        ['patch', () => api.resources.books.patch({ id, document: { data: { type: 'books', id, attributes: { title: 'Cost' } } }, format: 'jsonapi' })],
+        ['patchWhereIds', () => api.resources.books.patchWhereIds({ ids: [id], data: { title: 'Cost' } })]
+      ]) counted[name] = (await fixture.measure(write)).statements
+      await drainSocketEvents(socket)
+      const delivered = new Set(notifications.map(item => item.subscriptionId)).size
+      const total = notifications.length
+      notifications.length = 0
+      return { counted, delivered, total }
+    }
+
+    await subscribeTimes(1)
+    const one = await writes()
+    await subscribeTimes(49)
+    const fifty = await writes()
+    assert.deepEqual([one.delivered, one.total], [1, 2])
+    assert.deepEqual([fifty.delivered, fifty.total], [50, 100], 'every subscription is still notified of each write')
+    assert.deepEqual(fifty.counted, one.counted)
+  })
+
+  it('an upsert that merges a row costs the same statements with 1 and 50 identical subscriptions', async () => {
+    const socket = await connectAs('test-user')
+    // Books, which have no unique field: MySQL and MariaDB refuse an AnyAPI upsert of a resource with one, such as countries.
+    const country = (await api.resources.countries.post({ document: createJsonApiDocument('countries', { name: 'Cost Country', code: 'CC' }), format: 'jsonapi' })).data.id
+    const created = await api.resources.books.postMany({ data: [{ title: 'Cost', country }], returning: 'minimal' })
+    const id = String(created.data[0].id)
+    const notifications = listen(socket)
+    const subscribeTimes = async count => {
+      for (let index = 0; index < count; index++) await subscribe(socket, 'books', { title: 'Cost' })
+    }
+    const upsert = async () => {
+      const { statements } = await fixture.measure(() =>
+        api.resources.books.postMany({ data: [{ id, title: 'Cost', country }], onConflict: { keys: ['id'], action: 'merge' } }))
+      await drainSocketEvents(socket)
+      const delivered = new Set(notifications.map(item => item.subscriptionId)).size
+      notifications.length = 0
+      return { statements, delivered }
+    }
+
+    // The first upsert also reads the unique indexes that cover its conflict keys.
+    await upsert()
+    await subscribeTimes(1)
+    const one = await upsert()
+    await subscribeTimes(49)
+    const fifty = await upsert()
+    assert.deepEqual([one.delivered, fifty.delivered], [1, 50], 'every subscription is notified of the merge')
+    assert.equal(fifty.statements, one.statements)
+  })
+})

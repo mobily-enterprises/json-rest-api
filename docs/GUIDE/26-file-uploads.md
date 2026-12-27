@@ -238,6 +238,10 @@ for an inner `.php` segment, or as downloads, as shown above.
 Filename generation is not a reservation. Uploads reserve their destination
 with exclusive creation and select another name if a concurrent upload has
 claimed it. Existing files, directories and symlinks are occupied names.
+An occupied `original` or custom name gets `_1` before its extension
+(`avatar_1.png`), and when that is taken too, an underscore and eight random
+hex digits (`avatar_3f9c01ab.png`), so choosing a name costs the same however
+many copies are stored.
 Concurrent uploads therefore cannot overwrite one another, including with
 `original` or custom names. Availability/permission errors propagate instead
 of being treated as evidence that a filename is unused.

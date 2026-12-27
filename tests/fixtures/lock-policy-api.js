@@ -2,6 +2,7 @@ import { JsonRestApi } from '../../lib/runtime/json-rest-api.js'
 import { AutoFilterPlugin, RestApiPlugin, RowPolicyPlugin, readOnlyQueryBuilder } from '../../index.js'
 import { createTestDatabase } from '../helpers/test-database.js'
 import { cleanTables } from '../helpers/test-utils.js'
+import { measureStatements } from '../helpers/measure-statements.js'
 import { useStoragePlugin } from './api-configs.js'
 
 // Projects a caller sees through two other tables, the way a row policy
@@ -91,8 +92,8 @@ export async function createLockPolicyApi (knex) {
   await api.addResource('lp_members', {
     schema: {
       id: { type: 'id' },
-      workspace_id: { type: 'string', required: true, max: 40 },
-      user_id: { type: 'string', required: true, max: 40 }
+      workspace_id: { type: 'string', required: true },
+      user_id: { type: 'string', required: true }
     },
     autofilter: 'workspace',
     indexes: [{ columns: ['workspace_id', 'user_id'], unique: true }],
@@ -101,7 +102,7 @@ export async function createLockPolicyApi (knex) {
   await api.addResource('lp_grants', {
     schema: {
       id: { type: 'id' },
-      user_id: { type: 'string', required: true, max: 40 },
+      user_id: { type: 'string', required: true },
       project_id: { type: 'integer', required: true }
     },
     indexes: [{ columns: ['user_id', 'project_id'] }],
@@ -110,8 +111,8 @@ export async function createLockPolicyApi (knex) {
   await api.addResource('lp_projects', {
     schema: {
       id: { type: 'id' },
-      name: { type: 'string', required: true, max: 40, search: true },
-      workspace_id: { type: 'string', required: true, max: 40 }
+      name: { type: 'string', required: true, search: true },
+      workspace_id: { type: 'string', required: true }
     },
     autofilter: 'workspace',
     rowPolicy: 'membershipAndGrant',
@@ -125,8 +126,8 @@ export async function createLockPolicyApi (knex) {
   await api.addResource('lp_tasks', {
     schema: {
       id: { type: 'id' },
-      name: { type: 'string', required: true, max: 40, search: true },
-      workspace_id: { type: 'string', required: true, max: 40 },
+      name: { type: 'string', required: true, search: true },
+      workspace_id: { type: 'string', required: true },
       project_id: { type: 'id', nullable: true, belongsTo: 'lp_projects', as: 'project' }
     },
     autofilter: 'workspace',
@@ -160,16 +161,7 @@ export async function createLockPolicyFixture ({ databaseOptions } = {}) {
         await knex('lp_tasks').insert({ id: 1, name: 'T1', workspace_id: 'ws-a', project_id: 1 })
       },
       // Statements the work runs, from the driver's query events.
-      async measure (work) {
-        const statements = []
-        const record = query => statements.push(query.sql)
-        knex.on('query', record)
-        try {
-          return { result: await work(), sql: statements }
-        } finally {
-          knex.removeListener('query', record)
-        }
-      },
+      measure: work => measureStatements(knex, work),
       close: () => database.close()
     }
   } catch (error) {

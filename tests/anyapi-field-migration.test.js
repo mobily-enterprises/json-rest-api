@@ -128,6 +128,61 @@ migrationCase('migrating a field converts records past the first batch of 500', 
   assert.deepEqual(rows.filter(row => row.attributes.dialCode !== Number(row.attributes.phone)), [])
 })
 
+// One migrateField over a fresh resource of `count` records: the statements it sent, its values checked.
+const measuredMigration = async (knex, count) => {
+  await emptyAnyApiTables(knex)
+  const api = await server(knex)
+  await api.resources.items.postMany({
+    document: { data: Array.from({ length: count }, (_, index) => ({ type: 'items', attributes: { name: `n${index}`, phone: String(index) } })) },
+    returning: 'none'
+  })
+  const statements = []
+  const record = query => statements.push(query)
+  knex.on('query', record)
+  try {
+    await api.resources.items.migrateField({ from: 'phone', to: { name: 'dialCode', type: 'number', nullable: true } })
+  } finally { knex.off('query', record) }
+  const rows = (await api.resources.items.queryAll({ pageSize: 200 })).data
+  assert.equal(rows.length, count)
+  assert.deepEqual(rows.filter(row => row.attributes.dialCode !== Number(row.attributes.phone)), [])
+  return statements
+}
+
+// The plan of a captured statement: whether it sorts, and whether it seeks the resource's rows by index.
+const pagePlan = async (knex, { sql, bindings }) => {
+  if (databaseClient === 'pg') {
+    await knex.raw('analyze any_records')
+    const text = await knex.transaction(async trx => {
+      // A small table favours a sequential scan; the question is whether an index serves the page.
+      await trx.raw('set local enable_seqscan = off')
+      return (await trx.raw(`explain ${sql.replace(/\$\d+/g, '?')}`, bindings)).rows.map(row => row['QUERY PLAN']).join('\n')
+    })
+    return { text, sorts: /\bSort\b/.test(text), seeks: /Index Cond: [^\n]*tenant_id[^\n]*resource/.test(text) }
+  }
+  if (databaseClient === 'mysql2') {
+    await knex.raw('analyze table any_records')
+    const [rows] = await knex.raw(`explain ${sql}`, bindings)
+    const text = JSON.stringify(rows)
+    return { text, sorts: rows.some(row => /filesort/i.test(String(row.Extra))), seeks: rows.some(row => /tenant/.test(String(row.key))) }
+  }
+  const text = (await knex.raw(`explain query plan ${sql}`, bindings)).map(row => row.detail).join('\n')
+  return { text, sorts: /TEMP B-TREE/.test(text), seeks: /USING (COVERING )?INDEX \S+ \(tenant_id=\? AND resource=\?/.test(text) }
+}
+
+migrationCase('migrating a field writes each batch of 500 records in one statement, its page read through an index', async (knex) => {
+  const small = await measuredMigration(knex, 20)
+  const large = await measuredMigration(knex, 1200)
+  // Each batch past the first adds its page read and its write.
+  assert.equal(large.length - small.length, 2 * (Math.ceil(1200 / 500) - 1), `20 records: ${small.length} statements, 1200: ${large.length}`)
+
+  // A later page continues after the last record read, seeking the resource's rows in order without sorting them.
+  const pages = large.filter(query => /^select/i.test(query.sql) && /any_records/.test(query.sql) && /limit/i.test(query.sql) && query.sql.includes('>'))
+  assert.ok(pages.length > 0, 'the migration reads its later pages after the last record read')
+  const plan = await pagePlan(knex, pages[0])
+  assert.equal(plan.sorts, false, plan.text)
+  assert.equal(plan.seeks, true, plan.text)
+})
+
 migrationCase('a value the new field rejects rolls the whole migration back', async (knex) => {
   const api = await server(knex)
   await post(api, { name: 'Ann', phone: '100' })

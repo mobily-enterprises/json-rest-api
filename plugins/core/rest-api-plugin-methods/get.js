@@ -152,7 +152,7 @@ export default async function getMethod ({
   await runHooks('checkDataPermissions')
   await runHooks('checkDataPermissionsGet')
 
-  snapshotReadRecord(context, scopes, hasHooks, 'get')
+  snapshotReadRecord(context, scopes, hookNames, 'get')
 
   await runHooks('enrichRecord')
 

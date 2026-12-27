@@ -139,8 +139,16 @@ export interface ResourceConversionScope {
   vars: { schemaInfo: ResourceConversionSchema }
 }
 
+export interface StoragePartition {
+  table: string
+  column: string
+  value: unknown
+}
+
 export interface StorageAdapter {
   isCanonical(): boolean
+  // The partition of a shared table that holds this resource's rows, if it shares one.
+  getPartition?(): StoragePartition | undefined
   getTableName(): string
   getIdColumn(): string
   translateColumn(field: string): string
@@ -170,6 +178,7 @@ export interface BaseStorageAdapterOptions {
   toStorageRow?: StorageAdapter['toStorageRow']
   getFieldValue?: StorageAdapter['getFieldValue']
   isCanonical?: boolean
+  partition?: StoragePartition
 }
 
 export interface StorageHookParams {

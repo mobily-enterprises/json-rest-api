@@ -33,8 +33,8 @@ await api.use(RestApiKnexPlugin, { knex })
 await api.use(ExpressPlugin, { mountPath: '/api' })
 await api.addResource('items', {
   schema: {
-    name: { type: 'string', required: true, max: 100 },
-    description: { type: 'string', max: 500 }
+    name: { type: 'string', required: true, maxLength: 100 },
+    description: { type: 'string', maxLength: 500 }
   }
 })
 await api.resources.items.createKnexTable()

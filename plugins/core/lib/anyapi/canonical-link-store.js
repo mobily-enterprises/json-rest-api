@@ -1,5 +1,5 @@
 import { whereInIdentifiers } from '../querying/identifier-query.js'
-import { applyScopeFiltersToIncludeQuery, filterVisibleIdentifiers } from '../querying/include-query-helpers.js'
+import { applyScopeFiltersToIncludeQuery } from '../querying/include-query-helpers.js'
 import { RestApiResourceError } from '../../../../lib/rest-api-errors.js'
 import { lockRelationshipTargets } from '../writing/relationship-processor.js'
 import {
@@ -271,11 +271,27 @@ export function createCanonicalLinkStore ({ api, getDescriptor, getScopeStorageA
         'case when ?? = ? and ?? = ? and ?? = ? then 1 else 0 end as ??',
         ['relationship', relationshipKey, 'left_resource', descriptor.resource, 'left_id', leftId, 'owner_left']
       )).orderBy('id').forUpdate()
+    // The target a stored row of this parent's links names, in the row's own spelling.
+    const targetExpression = db.raw('case when ?? = ? and ?? = ? and ?? = ? then ?? else ?? end', [
+      'relationship', relationshipKey, 'left_resource', descriptor.resource, 'left_id', leftId, 'right_id', 'left_id'
+    ])
+    // Pairs each requested ID with the first stored link equal to it under the ID
+    // column's collation, in one statement however many IDs there are.
+    const pairRespelled = async unmatched => {
+      const requestedIds = db.raw(`(${unmatched.map(() => 'select ? as requested_id').join(' union all ')}) as requested`, unmatched)
+      const pairs = await buildLinkMutationQuery(options, (query, column) => query.whereIn(column, unmatched))
+        .join(requestedIds, join => join.on(db.raw('?? = ?', ['requested.requested_id', targetExpression])))
+        .groupBy('requested.requested_id')
+        .select('requested.requested_id', db.raw('min(??) as ??', [`${LINKS_TABLE}.id`, 'link_id']))
+      return pairs.map(pair => [pair.requested_id, String(pair.link_id)])
+    }
     for (let offset = 0; offset < ids.length; offset += RELATIONSHIP_WRITE_BATCH_SIZE) {
       const batch = ids.slice(offset, offset + RELATIONSHIP_WRITE_BATCH_SIZE)
       const requested = new Set(batch)
       const existingById = new Map()
-      let respelled = false
+      // The first stored row of each spelling that matched no requested ID as
+      // written: under the column's collation it is another spelling of one.
+      const respelled = new Map()
       let afterId
       // Duplicate stored edges must not turn a bounded target batch into an unbounded read.
       while (true) {
@@ -284,27 +300,32 @@ export function createCanonicalLinkStore ({ api, getDescriptor, getScopeStorageA
         const rows = await query
         for (const row of rows) {
           const targetId = normalizeId(row.owner_left ? row.right_id : row.left_id)
-          if (!requested.has(targetId)) respelled = true
-          else if (!existingById.has(targetId)) existingById.set(targetId, row)
+          if (!requested.has(targetId)) {
+            if (!respelled.has(targetId)) respelled.set(targetId, row)
+          } else if (!existingById.has(targetId)) existingById.set(targetId, row)
         }
         if (rows.length <= RELATIONSHIP_READ_BATCH_SIZE) break
         afterId = rows.at(-1).id
       }
+      const unmatched = batch.filter(id => !existingById.has(id))
+      if (respelled.size && unmatched.length) {
+        const byLinkId = new Map([...respelled.values()].map(row => [String(row.id), row]))
+        for (const [requestedId, linkId] of await pairRespelled(unmatched)) {
+          if (byLinkId.has(linkId)) existingById.set(normalizeId(requestedId), byLinkId.get(linkId))
+        }
+      }
+      // Links stored before their inverse was declared get its marker, in one
+      // statement per marker.
+      const repairs = new Map()
       const inserts = []
       for (const rightId of batch) {
-        let existing = existingById.get(rightId)
-        // Only a stored link that matched no requested ID as written can hold
-        // another spelling of one under the column's collation.
-        if (!existing && respelled) {
-          existing = await readLinks([rightId]).first()
-        }
+        const existing = existingById.get(rightId)
         if (existing) {
           const inverseKey = existing.owner_left ? inverseRelationshipKey : relationshipKey
           if (!existing.inverse_relationship && inverseKey) {
-            await db(LINKS_TABLE).where({ id: existing.id }).update({
-              inverse_relationship: inverseKey, updated_at: db.fn.now()
-            })
             existing.inverse_relationship = inverseKey
+            if (!repairs.has(inverseKey)) repairs.set(inverseKey, [])
+            repairs.get(inverseKey).push(existing.id)
           }
           continue
         }
@@ -319,6 +340,9 @@ export function createCanonicalLinkStore ({ api, getDescriptor, getScopeStorageA
         })
         if (!canonical) continue
         inserts.push({ ...canonical, payload: null, created_at: db.fn.now(), updated_at: db.fn.now() })
+      }
+      for (const [inverseKey, linkIds] of repairs) {
+        await db(LINKS_TABLE).whereIn('id', linkIds).update({ inverse_relationship: inverseKey, updated_at: db.fn.now() })
       }
       if (inserts.length) await db(LINKS_TABLE).insert(inserts)
     }
@@ -408,23 +432,21 @@ export function createCanonicalLinkStore ({ api, getDescriptor, getScopeStorageA
         context
       })
     },
-    // Only links to targets `context` can see. Visibility is one read after the
-    // link pages, so those keep their own bounded statements.
+    // Only links to targets `context` can see, kept in the link pages' own
+    // statements as the relationship reader's are, so hidden links are never read.
     fetchManyToManyRows: async ({ scopeName, relName, parentIds, context }) => {
       const info = getManyToManyInfo(scopeName, relName)
-      if (!info) return []
+      if (!info || !parentIds.some(id => normalizeId(id) !== null)) return []
       const db = context.db || context.transaction || api.knex.instance
-      const rows = await fetchLinksForParents({
+      const visibleTargets = await buildVisibleLinkTargets({ ...info, parentIds: null, db, context })
+      return fetchLinksForParents({
         descriptor: info.descriptor,
         relationshipKey: info.relationshipKey,
         targetResource: info.relInfo.target,
         parentIds,
         db,
+        visibleTargets,
       })
-      if (!rows.length) return rows
-      const identifiers = [...new Set(rows.map(row => String(row.childId)))].map(id => ({ type: info.relInfo.target, id }))
-      const visible = new Set((await filterVisibleIdentifiers({ identifiers, scopes: api.resources, knex: db, context })).map(({ id }) => id))
-      return rows.filter(row => visible.has(String(row.childId)))
     },
   }
 

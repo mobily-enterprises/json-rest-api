@@ -72,6 +72,8 @@ for (const connector of ['express', 'fastify']) {
         assert.deepEqual(body.data.map(row => row.id), ['100', '200'])
         const expected = relationship === 'groups' ? ['102', '101'] : ['103', '202']
         assert.deepEqual(body.data.map(row => row.relationships[relationship].data.map(child => child.id)), expected.map(id => [id]))
+        // Each parent has two visible children, so the limit of one cuts every list, and the response says so.
+        assert.deepEqual(body.data.map(row => row.relationships[relationship].meta), [{ hasMore: true, limit: 1 }, { hasMore: true, limit: 1 }])
         assert.equal(body.included.length, 2)
         for (const row of body.included) {
           assert.ok(row.attributes.name.startsWith('Visible'))
@@ -188,14 +190,12 @@ for (const include of configurations) {
       for (const [type, relationship, target] of [['groups', 'items', 'items'], ['groups', 'mentions', 'items'], ['items', 'groups', 'groups']]) {
         for (const format of ['jsonapi', 'plain']) {
           it(`orders and limits visible ${type}.${relationship} using ${include.strategy} (${format})`, async () => {
-            let expected = relationship === 'groups'
+            // Both strategies cut each parent's list on its own where the database has window functions.
+            const expected = relationship === 'groups'
               ? (include.limit === 1 ? { 100: ['102'], 200: ['101'] } : { 100: ['101', '102'], 200: ['103', '101'] })
               : (include.limit === 1 ? { 100: ['103'], 200: ['202'] } : { 100: ['102', '103'], 200: ['203', '202'] })
-            if (include.strategy === 'standard') {
-              expected = relationship === 'groups'
-                ? (include.limit === 1 ? { 100: ['102'], 200: [] } : { 100: ['101'], 200: ['103', '101'] })
-                : (include.limit === 1 ? { 100: ['103'], 200: [] } : { 100: ['102'], 200: ['203'] })
-            }
+            // Every parent has two visible children: a limit of one cuts each list and says so; hidden rows count for nothing.
+            const cut = include.limit === 1 ? { hasMore: true, limit: 1 } : undefined
             const result = await fixture.api.resources[type].query({
               format,
               queryParams: {
@@ -208,6 +208,7 @@ for (const include of configurations) {
             for (const row of result.data) {
               const children = format === 'jsonapi' ? row.relationships[relationship].data : row[relationship]
               assert.deepEqual(children.map(child => child.id), expected[row.id])
+              assert.deepEqual(format === 'jsonapi' ? row.relationships[relationship].meta : row._relationshipMeta?.[relationship], cut)
               if (format === 'plain') for (const child of children) assert.ok(child.name.startsWith('Visible'))
             }
             if (format === 'jsonapi') {
@@ -229,6 +230,8 @@ for (const include of configurations) {
           await adapter.buildBaseQuery({ transaction }).where(adapter.getIdColumn(), '103').update({ [adapter.translateColumn('name')]: 'Hidden changed' })
           const result = await fixture.api.resources.groups.get({ id: '100', transaction, queryParams: { include: ['items'] } }, viewer)
           assert.deepEqual(result.data.relationships.items.data.map(row => row.id), ['102'])
+          // The only visible child is listed, so the list is complete.
+          assert.equal(result.data.relationships.items.meta, undefined)
           assert.equal(transaction.isCompleted(), false)
         } finally { await transaction.rollback() }
         assert.equal((await fixture.api.resources.items.get({ id: '103' })).data.attributes.name, 'Visible A')
@@ -250,6 +253,8 @@ for (const include of configurations) {
         }
         const result = await fixture.api.resources.items.get({ id: '100', queryParams: { include: ['groups'] } }, viewer)
         assert.deepEqual(result.data.relationships.groups.data.map(row => row.id), include.limit === 1 ? ['102'] : ['101', '102'])
+        // A repeated link is one child: two visible children, cut only by a limit of one.
+        assert.deepEqual(result.data.relationships.groups.meta, include.limit === 1 ? { hasMore: true, limit: 1 } : undefined)
       })
     })
   }

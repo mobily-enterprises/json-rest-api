@@ -7,6 +7,7 @@ import { createConformanceFixture } from './fixtures/conformance.js'
 import { createRowPolicyApi, seedPolicyConformanceApi } from './fixtures/api-configs.js'
 import { connectorClient } from './helpers/http.js'
 import { storageMode } from './helpers/storage-mode.js'
+import { databaseClient } from './helpers/test-database.js'
 
 const tables = { pivots: 'row_policy_project_tasks', tasks: 'row_policy_tasks', projects: 'row_policy_projects', broken: 'row_policy_broken' }
 const resource = (title, id) => ({ type: 'policy_tasks', ...(id === undefined ? {} : { id }), attributes: { title, access_group: 'group-a' } })
@@ -70,6 +71,40 @@ for (const connector of ['express', 'fastify']) {
     })
     after(async () => {
       try { if (connector === 'fastify') await app?.close() } finally { await fixture?.close() }
+    })
+
+    it('writes 10 and 500 rows in the same statements, and 1,000 in one more write per 500-row chunk', async () => {
+      // A chunk's writes: its INSERT, UPDATE or DELETE, and on AnyAPI the logical id each insert sets.
+      const isWrite = statement => /^(insert|update|delete) /i.test(statement)
+      const outline = sql => sql.map(statement => statement.slice(0, 80)).join(' | ')
+      const costs = {}
+      for (const size of [10, 500, 1000]) {
+        const ids = []
+        for (const method of ['POST', 'PATCH', 'DELETE']) {
+          const body = method === 'POST'
+            ? { data: Array.from({ length: size }, (_, index) => resource(`Bulk ${index}`)) }
+            : { data: ids.map(id => method === 'PATCH' ? resource('Bulk updated', id) : { type: 'policy_tasks', id }) }
+          const { result: response, statements, sql } = await fixture.measure(() => send(method, body))
+          assert.equal(response.status, method === 'POST' ? 201 : 200, JSON.stringify(response.body).slice(0, 500))
+          assert.equal(response.body.data.length, size)
+          if (method === 'POST') ids.push(...response.body.data.map(row => row.id))
+          costs[method] ??= {}
+          costs[method][size] = { statements, writes: sql.filter(isWrite).length, sql }
+        }
+        assert.deepEqual(await titles(), original)
+      }
+      // On MySQL and MariaDB a patch or delete also reads the chunk's listed rows with a locking read
+      // before it writes them (patch-many.js, delete-many.js), one read per chunk.
+      const chunkReads = method => method !== 'POST' && databaseClient === 'mysql2' ? 1 : 0
+      // On PostgreSQL an AnyAPI chunk's insert gives its rows their ids inside a savepoint
+      // (copyRowIds), so an id another writer took undoes only that step: a SAVEPOINT and its RELEASE per chunk.
+      const chunkSavepoints = method => method === 'POST' && databaseClient === 'pg' && storageMode.isAnyApi() ? 2 : 0
+      for (const [method, { 10: few, 500: chunk, 1000: chunks }] of Object.entries(costs)) {
+        assert.equal(chunk.statements, few.statements, `${method}: 10 rows ${outline(few.sql)}\n500 rows ${outline(chunk.sql)}`)
+        assert.ok(chunk.writes > 0, method)
+        assert.equal(chunks.writes, 2 * chunk.writes, `${method}: writes for 500 and 1,000 rows`)
+        assert.equal(chunks.statements, chunk.statements + chunk.writes + chunkReads(method) + chunkSavepoints(method), `${method}: 500 rows ${outline(chunk.sql)}\n1,000 rows ${outline(chunks.sql)}`)
+      }
     })
 
     for (const method of ['POST', 'PATCH', 'DELETE']) {

@@ -5,6 +5,7 @@ import {
   RestApiBulkWriteUnsupportedError,
   RestApiLockOutsideTransactionError,
   RestApiRecordsNotFoundError,
+  RestApiRowLimitError,
   RestApiValidationError,
   createSystemContext
 } from '../index.js'
@@ -429,6 +430,25 @@ describe(`Row locks and claims (${storageMode.mode})`, tableOnly, () => {
     const byCodes = codes => fixture.api.transaction(transaction => fixture.api.resources.da_entries.lockWhere({ filters: { codes }, limit: 2, after: '1', transaction }, workspaceA()))
     assert.deepEqual((await byCodes(['E2'])).data.map(record => record.code), ['E2'])
     await assert.rejects(byCodes(['E2', 'E3']), isA(RestApiBulkWriteUnsupportedError))
+  })
+
+  it('lockWhere without a limit refuses 1,001 matching rows rather than lock the first 1,000 as all of them', async () => {
+    // Account 1 is ws-a's visible account: 1,001 open entries the filters select.
+    await seedLedger(fixture, { entriesPerAccount: 1001 })
+    const entries = fixture.api.resources.da_entries
+    await fixture.api.transaction(async transaction => {
+      await assert.rejects(entries.lockWhere({ filters: { status: 'open' }, transaction }, workspaceA()), error => {
+        const failure = refusalOf(error, RestApiRowLimitError)
+        assert.ok(failure, String(error))
+        assert.equal(failure.message, "lockWhere on 'da_entries' matched more than 1000 rows; narrow the filters")
+        assert.deepEqual(failure.details, { resourceType: 'da_entries', rowLimit: 1000, operation: 'lockWhere' })
+        return true
+      })
+    })
+    await fixture.api.transaction(async transaction => {
+      const locked = await entries.lockWhere({ filters: { status: 'open' }, sort: ['code'], limit: 1000, transaction }, workspaceA())
+      assert.equal(locked.data.length, 1000)
+    })
   })
 
   it('lockWhere with after locks the rows committed since the transaction first read', { skip: !serverDatabase && 'needs a second connection' }, async () => {

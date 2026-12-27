@@ -2,7 +2,7 @@ import { after, before, beforeEach, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { createSystemContext } from '../index.js'
 import { RestApiResourceError } from '../lib/rest-api-errors.js'
-import { LOCK_STRENGTH, classifyStatement, lockStrength, transactionChecks } from '../plugins/core/lib/querying-writing/transaction-checks.js'
+import { LOCK_STRENGTH, classifyStatement, lockStrength, partitionValues, transactionChecks } from '../plugins/core/lib/querying-writing/transaction-checks.js'
 import { createConformanceFixture } from './fixtures/conformance.js'
 import { createTransactionCheckApi } from './fixtures/api-configs.js'
 import { databaseClient } from './helpers/test-database.js'
@@ -70,8 +70,7 @@ describe(`Checks remembered in a transaction (${storageMode.mode})`, () => {
       try {
         await post(note(id), w1(), { transaction })
         const again = peopleReads(await statementsOf(fixture, () => post(note(id), w1(), { transaction })))
-        // Canonical storage keeps every resource in one table, so the first note's insert forgets the check.
-        if (!canonical) assert.deepEqual(again, [], 'the second link is answered by the first check')
+        assert.deepEqual(again, [], 'the second link is answered by the first check')
         await change(transaction)
         await post(note(id), w1(), { transaction })
       } finally {
@@ -102,13 +101,69 @@ describe(`Checks remembered in a transaction (${storageMode.mode})`, () => {
     })).length
     const one = await reads(1, true)
     assert.ok(one >= 1)
-    // Canonical storage keeps every resource in one table, so each note's insert forgets the checks before it.
-    assert.equal(await reads(20, true), canonical ? 20 * one : one)
+    // On canonical storage too: a note's insert into the table every resource shares writes no person.
+    assert.equal(await reads(20, true), one)
+    assert.equal(await reads(300, true), one)
     // Without a shared transaction each write checks the people again, as before.
     const alone = await reads(1, false)
     assert.equal(alone, one)
     assert.equal(await reads(20, false), 20 * alone)
-    assert.equal(await fixture.count('tc_notes'), 42)
+    assert.equal(await fixture.count('tc_notes'), 342)
+  })
+
+  it('on canonical storage, forgets a check only for a write that may reach its resource\'s rows', { skip: !canonical && 'only canonical storage keeps several resources in one table' }, async () => {
+    await fixture.api.transaction(async transaction => {
+      const checks = transactionChecks(transaction)
+      const adapter = people()
+      const notes = fixture.api.knex.helpers.getStorageAdapter('tc_notes')
+      const table = adapter.getTableName()
+      const { canonical: columns, tenant } = fixture.api.resources.tc_notes.vars.schemaInfo.descriptor
+      const scopeOf = query => checks.scopeOf(query, query._statements.at(-1), adapter.getIdColumn(), adapter.getPartition())
+      const plain = () => scopeOf(adapter.buildBaseQuery({ transaction }).whereIn(adapter.getIdColumn(), ['1']))
+      // A policy subquery reading the same table may read any resource's rows.
+      const nested = () => scopeOf(adapter.buildBaseQuery({ transaction })
+        .whereNotIn(adapter.getIdColumn(), transaction(table).where(columns.resourceColumn, 'tc_blocked').select(adapter.getIdColumn()))
+        .whereIn(adapter.getIdColumn(), ['1']))
+      const either = () => scopeOf(adapter.buildBaseQuery({ transaction }).orWhere(adapter.getIdColumn(), 'none').whereIn(adapter.getIdColumn(), ['1']))
+      const kept = (scope, label) => assert.deepEqual([...checks.known(scope, ['1'], LOCK_STRENGTH.none)], ['1'], label)
+      const forgotten = (scope, label) => assert.deepEqual([...checks.known(scope, ['1'], LOCK_STRENGTH.none)], [], label)
+      const remember = scope => checks.remember(scope, ['1'], LOCK_STRENGTH.none, checks.started())
+      const noteRow = id => ({ ...notes.toStorageRow({ title: 'Raw', workspace: 'w1' }), [columns.tenantColumn]: tenant, [columns.resourceColumn]: 'tc_notes', [notes.getIdColumn()]: id })
+      const scopes = { plain: plain(), nested: nested(), either: either() }
+      assert.ok(scopes.plain.partition && !scopes.nested.partition && !scopes.either.partition)
+      // Another resource's rows, inserted one or several at a time or updated by a WHERE that pins them.
+      remember(scopes.plain)
+      await post(note(1), w1(), { transaction })
+      await transaction(table).insert([noteRow('raw-1'), noteRow('raw-2')])
+      await notes.buildBaseQuery({ transaction }).where(notes.getIdColumn(), 'raw-1').update(notes.toStorageRow({ title: 'Changed' }))
+      kept(scopes.plain, 'writes of notes alone keep the people check')
+      remember(scopes.nested)
+      remember(scopes.either)
+      await transaction(table).insert(noteRow('raw-5'))
+      kept(scopes.plain, 'an insert of a note keeps the people check')
+      forgotten(scopes.nested, 'a check reading the table twice is forgotten')
+      forgotten(scopes.either, 'a check whose rows an OR may widen is forgotten')
+
+      // A WHERE that an OR widens, or that never pins the resource, may reach people.
+      remember(scopes.plain)
+      await transaction(table).where(columns.resourceColumn, 'tc_notes').orWhere(notes.getIdColumn(), 'none').update(notes.toStorageRow({ title: 'Wide' }))
+      forgotten(scopes.plain, 'an UPDATE whose WHERE has an OR')
+      remember(scopes.plain)
+      await transaction(table).where(notes.getIdColumn(), 'raw-2').update(notes.toStorageRow({ title: 'Unpinned' }))
+      forgotten(scopes.plain, 'an UPDATE whose WHERE does not pin the resource')
+      // A write of the same resource forgets it.
+      remember(scopes.plain)
+      await fixture.api.resources.tc_people.post({ document: { data: { type: 'tc_people', id: '9', attributes: { name: 'Person 9', workspace: 'w1' } } }, transaction }, system())
+      forgotten(scopes.plain, 'an insert of a person')
+      remember(scopes.plain)
+      await setPerson(transaction, 9, { name: 'Nine' })
+      forgotten(scopes.plain, 'an update of a person')
+      // An insert of rows of several resources may reach people.
+      remember(scopes.plain)
+      await transaction(table).insert([noteRow('raw-3'), { ...noteRow('raw-4'), [columns.resourceColumn]: 'tc_people' }])
+      forgotten(scopes.plain, 'an insert whose rows include a person')
+      throw new Error('roll back')
+    }).catch(error => { if (error.message !== 'roll back') throw error })
   })
 
   it('refuses a person the transaction deleted after checking them', async () => {
@@ -144,11 +199,12 @@ describe(`Checks remembered in a transaction (${storageMode.mode})`, () => {
     await refusedAfter(1, transaction => transaction.raw('select @tc_hidden_person := ?', [1]), transaction => transaction.raw('set @tc_hidden_person = null'))
   })
 
-  it('keeps its checks across a plain SELECT the transaction sends', { skip: canonical && 'each note insert forgets the checks in canonical storage' }, async () => {
+  it('keeps its checks across a plain SELECT and a released savepoint the transaction sends', async () => {
     await fixture.api.transaction(async transaction => {
       await post(note(1), w1(), { transaction })
-      await transaction('tc_people').count({ total: '*' })
+      await people().buildBaseQuery({ transaction }).count({ total: '*' })
       await transaction.raw('select 1')
+      await transaction.transaction(savepoint => savepoint.raw('select 1'))
       assert.deepEqual(peopleReads(await statementsOf(fixture, () => post(note(1), w1(), { transaction }))), [])
     })
     assert.equal(await fixture.count('tc_notes'), 2)
@@ -318,9 +374,13 @@ describe('What a statement a transaction sends may change', () => {
     ['update people p set name = ?', forgetsAll],
     ['update people set (name, workspace) = (?, ?)', forgetsAll],
     ['delete from "people" where "id" = ?', forgetsAll],
-    ['SAVEPOINT trx2;', forgetsAll],
+    ['SAVEPOINT trx2;', { reads: true }],
+    ['savepoint jra_savepoint_7', { reads: true }],
     ['ROLLBACK TO SAVEPOINT trx2', forgetsAll],
-    ['RELEASE SAVEPOINT trx2', forgetsAll],
+    ['rollback to jra_savepoint_7', forgetsAll],
+    ['RELEASE SAVEPOINT trx2', { reads: true }],
+    ['release "trx2";', { reads: true }],
+    ['savepoint a; delete from people', forgetsAll],
     ['truncate people', forgetsAll],
     ['select 1; delete from people', forgetsAll],
     ['/* note */ delete from people', forgetsAll],
@@ -328,5 +388,34 @@ describe('What a statement a transaction sends may change', () => {
   ]
   for (const [sql, effect] of cases) {
     it(sql, () => { assert.deepEqual({ ...classifyStatement(sql) }, effect) })
+  }
+})
+
+describe('Which partition values the rows a statement writes hold', () => {
+  // [sql, bindings, the resource values written, or undefined when the statement does not plainly say]
+  const cases = [
+    ['insert into `any_records` (`resource`, `logical_id`) values (?, ?)', ['notes', '1'], ['notes']],
+    ['insert into "any_records" ("logical_id", "resource") values ($1, $2), ($3, $4) returning "id"', ['1', 'notes', '2', 'people'], ['notes', 'people']],
+    ['insert into `any_records` (`resource`, `logical_id`) select ? as `resource`, ? as `logical_id` union all select ? as `resource`, ? as `logical_id`', ['a', '1', 'a', '2'], ['a']],
+    ['insert into "any_records" ("resource", "str_1") values ($1, DEFAULT)', ['notes'], undefined],
+    ['insert into "any_records" ("resource", "str_1") values ($1, lower($2))', ['notes', 'X'], undefined],
+    ['insert into any_records (logical_id) values (?)', ['1'], undefined],
+    ['insert into any_records (resource) select resource from other_records', [], undefined],
+    ['update `any_records` set `str_1` = ? where `logical_id` = ? and `resource` = ? and `tenant_id` = ?', ['x', '1', 'notes', 't'], ['notes']],
+    ['update "any_records" set "str_1" = $1 where "any_records"."resource" = $2 and "id" in (select "id" from "any_records" where "resource" = $3)', ['x', 'notes', 'people'], ['notes']],
+    ["update any_records set str_1 = 'a or b and resource = c' where resource = ? and (str_2 = ? or str_3 = ?)", ['notes', 'x', 'y'], ['notes']],
+    ['update any_records set str_1 = ? where resource = ? or logical_id = ?', ['x', 'notes', '1'], undefined],
+    ['update any_records set str_1 = ? where logical_id = ?', ['x', '1'], undefined],
+    ['update any_records set str_1 = ?', ['x'], undefined],
+    ['update any_records set str_1 = ? where other.resource = ?', ['x', 'notes'], undefined],
+    ['update any_records set str_1 = ? from other where any_records.resource = ?', ['x', 'notes'], undefined],
+    ['update any_records set resource = ? where resource = ?', ['people', 'notes'], undefined],
+    ['update any_records set str_1 = ? where resource = ?', ['x'], undefined]
+  ]
+  for (const [sql, bindings, values] of cases) {
+    it(sql, () => {
+      const written = partitionValues(sql, bindings, 'resource')
+      assert.deepEqual(written && [...written], values)
+    })
   }
 })

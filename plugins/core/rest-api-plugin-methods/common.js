@@ -695,6 +695,18 @@ const STORED_ROW_EVENTS = {
 // The library's refusal of a write to a shared row, which reads the row's owner
 // on a resource with shared owners, outside a system context.
 const SHARED_ROW_REFUSALS = new Set(['autofilter-shared-row-patch', 'autofilter-shared-row-delete'])
+// The library's own hooks that never see a record: CORS answers from the
+// transport's request and response alone.
+const RECORD_BLIND_HOOKS = { 'transport:response': new Set(['cors-headers']) }
+/**
+ * The names of the hooks of `event` that can see a record.
+ * @param {(event: string) => string[]} hookNames
+ * @param {string} event
+ */
+const recordHookNames = (hookNames, event) => {
+  const blind = RECORD_BLIND_HOOKS[/** @type {keyof typeof RECORD_BLIND_HOOKS} */ (event)]
+  return blind ? hookNames(event).filter(name => !blind.has(name)) : hookNames(event)
+}
 
 /**
  * What a single patch or delete reads before its UPDATE or DELETE:
@@ -713,7 +725,7 @@ export function storedRowRead ({ context, params, api, scopeName, helpers, hookN
   const { schemaInfo } = context
   const refusesShared = !isSystemContext(context) && (schemaInfo.autofilter?.filters || []).some((/** @type {any} */ filter) => filter.shared)
   const hooked = STORED_ROW_EVENTS[/** @type {'patch' | 'delete'} */ (context.method)]
-    .some(event => hookNames(event).some(name => refusesShared || !SHARED_ROW_REFUSALS.has(name)))
+    .some(event => recordHookNames(hookNames, event).some(name => refusesShared || !SHARED_ROW_REFUSALS.has(name)))
   if (usesRow || hooked || params[writePrecondition] || schemaInfo.versionField || inverseVersionTypes(api, scopeName, schemaInfo).size ||
     typeof /** @type {any} */ (helpers).dataScopedQuery !== 'function') return 'row'
   return databaseFamily(context.db) === 'mysql' ? 'id' : 'none'
@@ -739,9 +751,9 @@ export async function recordScope ({ context, helpers, scopeName, runHooks }) {
  * Refreshes post-write state and prepares POST/PATCH/PUT responses before commit.
  * Runs finish hooks once and normalizes their result; borrows the write transaction.
  * The refreshed minimalRecord is read only when a later hook can see it.
- * @param {Pick<LifecycleArguments, 'scopeName' | 'api' | 'scopes' | 'runHooks' | 'hasHooks' | 'helpers'> & { context: CompletedWriteContext }} options
+ * @param {Pick<LifecycleArguments, 'scopeName' | 'api' | 'scopes' | 'runHooks' | 'hookNames' | 'helpers'> & { context: CompletedWriteContext }} options
  */
-export async function handleRecordReturnAfterWrite ({ context, scopeName, api, scopes, runHooks, hasHooks, helpers }) {
+export async function handleRecordReturnAfterWrite ({ context, scopeName, api, scopes, runHooks, hookNames, helpers }) {
   const hookSuffix = getMethodHookSuffix(context.method)
   if (context.minimalRecord) context.originalMinimalRecord = context.minimalRecord
 
@@ -752,7 +764,7 @@ export async function handleRecordReturnAfterWrite ({ context, scopeName, api, s
   // A created record is the transaction's own, which a plain read sees.
   const locked = context.method === 'patch' || (context.method === 'put' && !context.isCreate)
   // A full response reads the record again through get; only hooks see the refresh.
-  if (['finish', `finish${hookSuffix}`, 'afterCommit', 'afterRollback', 'transport:response'].some(event => hasHooks(event))) {
+  if (['finish', `finish${hookSuffix}`, 'afterCommit', 'afterRollback', 'transport:response'].some(event => recordHookNames(hookNames, event).length)) {
     try {
       context.minimalRecord = await helpers.dataGetMinimal({ scopeName, context, runHooks, locked })
     } catch (error) {
@@ -817,14 +829,14 @@ const READ_SNAPSHOT_EVENTS = {
  * included resource.
  * @param {ReadContext} context
  * @param {Record<string, LifecycleResource>} scopes
- * @param {LifecycleArguments['hasHooks']} hasHooks
+ * @param {LifecycleArguments['hookNames']} hookNames
  * @param {'get' | 'query'} method
  */
-export function snapshotReadRecord (context, scopes, hasHooks, method) {
+export function snapshotReadRecord (context, scopes, hookNames, method) {
   if (!context.record) return
   const includedScopes = new Set((context.record.included || []).map(entry => scopes[entry.type]))
-  if (READ_SNAPSHOT_EVENTS[method].some(event => hasHooks(event)) ||
-      [...includedScopes].some(scope => hasHooks('enrichAttributes', scope))) {
+  if (READ_SNAPSHOT_EVENTS[method].some(event => recordHookNames(hookNames, event).length) ||
+      [...includedScopes].some(scope => hookNames('enrichAttributes', scope).length)) {
     context.originalRecord = structuredClone(context.record)
   }
 }

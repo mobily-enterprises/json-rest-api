@@ -114,28 +114,42 @@ describe(`Large nested collection ID lists (${storageMode.mode})`, () => {
   beforeEach(async () => { await fixture.reset() })
   after(async () => { await fixture?.close() })
   // Time-limit exception: measured up to 23.4 s (SQLite AnyAPI on a 2-CPU test machine; 22.7 s on MariaDB AnyAPI); it seeds and reads 33,000 rows, the realistic size this proves.
-  it('loads all parents through nested hasMany, hasOne, polymorphic and pivot queries', { timeout: 60000 }, async () => {
+  // Groups 1..count, each with one child, all mentioned by the root; each special group is also mentioned by an
+  // item of its own and holds its child as a member.
+  async function seedNested (count, special) {
+    await fixture.reset()
     await seed(fixture, 'groups', [{ id: rootId, name: 'Parent' }])
-    for (let offset = 0; offset < size; offset += 200) {
-      const ids = Array.from({ length: Math.min(200, size - offset) }, (_, index) => String(offset + index + 1))
+    for (let offset = 0; offset < count; offset += 200) {
+      const ids = Array.from({ length: Math.min(200, count - offset) }, (_, index) => String(offset + index + 1))
       await seed(fixture, 'groups', ids.map(id => ({ id, name: `Group ${id}` })))
       await seed(fixture, 'items', ids.map(id => ({ id, name: `Child ${id}`, groupId: id, subjectType: 'groups', subjectId: rootId, active: true, score: 0 })))
     }
-    const special = ['1', '100', '101', '200', '33000']
-    await seed(fixture, 'items', special.map((id, index) => ({ id: String(size + index + 1), name: `Mention ${id}`, groupId: null, subjectType: 'groups', subjectId: id, active: true, score: 0 })))
+    await seed(fixture, 'items', special.map((id, index) => ({ id: String(count + index + 1), name: `Mention ${id}`, groupId: null, subjectType: 'groups', subjectId: id, active: true, score: 0 })))
     await analyzeSeededTables(fixture.knex)
     for (const id of special) await fixture.api.resources.items.postRelationship({ id, relationshipName: 'groups', relationshipData: [{ type: 'groups', id }], returning: 'none' })
-    const result = await fixture.api.resources.groups.get({ id: rootId, queryParams: { include: ['mentions.group.items', 'mentions.group.firstItem', 'mentions.group.mentions', 'mentions.group.members'] } })
-    assert.equal(result.data.relationships.mentions.data.length, size)
+  }
+
+  async function readNested (count, special) {
+    const { result, statements } = await fixture.measure(() => fixture.api.resources.groups.get({ id: rootId, queryParams: { include: ['mentions.group.items', 'mentions.group.firstItem', 'mentions.group.mentions', 'mentions.group.members'] } }))
+    assert.equal(result.data.relationships.mentions.data.length, count)
     const groups = result.included.filter(row => row.type === 'groups')
-    assert.equal(groups.length, size)
-    assert.equal(result.included.filter(row => row.type === 'items').length, size + special.length)
+    assert.equal(groups.length, count)
+    assert.equal(result.included.filter(row => row.type === 'items').length, count + special.length)
     for (const group of groups) {
       assert.deepEqual(group.relationships.items.data, [{ type: 'items', id: group.id }])
       assert.deepEqual(group.relationships.firstItem.data, { type: 'items', id: group.id })
       const index = special.indexOf(group.id)
-      assert.deepEqual(group.relationships.mentions.data, index < 0 ? [] : [{ type: 'items', id: String(size + index + 1) }])
+      assert.deepEqual(group.relationships.mentions.data, index < 0 ? [] : [{ type: 'items', id: String(count + index + 1) }])
       assert.deepEqual(group.relationships.members.data, index < 0 ? [] : [{ type: 'items', id: group.id }])
     }
+    return statements
+  }
+
+  it('loads all parents through nested hasMany, hasOne, polymorphic and pivot queries, in the statements 50 parents take', { timeout: 60000 }, async () => {
+    await seedNested(50, ['1', '50'])
+    const small = await readNested(50, ['1', '50'])
+    await seedNested(size, ['1', '100', '101', '200', '33000'])
+    const large = await readNested(size, ['1', '100', '101', '200', '33000'])
+    assert.equal(large, small, `${small} statements at 50 parents, ${large} at ${size}`)
   })
 })

@@ -187,6 +187,10 @@ await api.addResource('personal_notes', {
 
 Omitting `rowPolicy`, or setting it to `false`, leaves that resource unrestricted by this plugin.
 
+Every read of the resource runs its policy's filter, so index the columns a policy
+filters by (`workspace_id` and `owner_id` above), as for
+[autofilter fields](16-autofiltering.md#indexes); the plugin creates no index.
+
 ## The policy contract
 
 A policy receives one object:
@@ -309,14 +313,23 @@ A row policy cannot see the row an upsert merges into, so `postMany` refuses
 
 Treat `queryPurpose` as diagnostic context, not as permission to weaken a policy. A policy should normally add the same visibility predicate for every purpose. If an advanced policy uses a purpose-specific SQL shape, each branch must enforce equivalent visibility and must be tested independently; never skip a predicate for counts, includes, identifiers, or relationship validation.
 
-Relationship identifier visibility is selected in batches of at most 100 unique
-IDs per target resource type. Target query permissions and filtering hooks run
-for each batch, with the caller's authorization and transaction context. Always
-attach the complete predicate to the supplied builder; a request-level
-"already applied" flag must not skip later queries. Keep ordering, pagination
-and include limits in their operation/resource settings. Visibility hooks add
-row predicates and retain the query's selected ID and mandatory constraints.
-Their invocation count is not a per-request or per-record contract.
+Relationship identifier visibility is part of the statement that reads the
+linkage, with the target's query permissions and filtering hooks applied to it.
+Default linkage, cut at the include limit, takes one statement per relationship
+for the parents a read returns. Three reads are batched instead. An uncapped
+to-many list (every `getRelationship`, and default linkage with `limit: null`)
+is read 1,000 identifiers a statement, in pages by a key unique per row. On
+AnyAPI an uncapped many-to-many list reads its link rows per 100 parents, 101
+rows a statement. In both storage modes, a many-to-many collection include that
+is not cut per parent (it has no limit, or the database has no window
+functions) maps its targets back to their parents per 100 targets, 101 pairs a
+statement. The hooks run for each statement, with the caller's
+authorization and transaction context. Always attach the complete predicate to
+the supplied builder; a request-level "already applied" flag must not skip
+later queries. Keep ordering, pagination and include limits in their
+operation/resource settings. Visibility hooks add row predicates and retain the
+query's selected ID and mandatory constraints. Their invocation count is not a
+per-request or per-record contract.
 
 Regular and polymorphic belongs-to includes load each target type's records
 in one query, however many there are, with target permission and filtering
@@ -335,11 +348,14 @@ it selects complete minimal records instead, and the hook receives each
 target's ID and minimal record, once per distinct identifier. Link writers do
 not run target response GET hooks. See the [migration steps](33-migrating-to-v2.md#relationship-target-validation).
 
-Large collection and relationship-metadata reads keep their selection in one
-SQL query. PostgreSQL uses an array predicate and SQLite uses a JSON1 ID
-subquery; their policies and projections still run before the original sort
-and limit. Apply predicates using the supplied query/context rather than
-assuming the internal ID constraint is always a Knex `whereIn` value array.
+A long ID list in a collection, include or linkage read is bound in one
+statement rather than split: PostgreSQL uses an array predicate and SQLite a
+JSON1 ID subquery; their policies and projections still run before the original
+sort and limit. The batched reads above are the exception. A to-many
+`getRelationship` lists the whole membership in one response, without paging,
+however many statements read it.
+Apply predicates using the supplied query/context rather than assuming the
+internal ID constraint is always a Knex `whereIn` value array.
 
 The identifier selection uses `DISTINCT` so predicate joins do not multiply its
 returned ID rows. The library retains the input linkage order and occurrences
@@ -415,12 +431,15 @@ applied to canonical links either.
 
 Both storage backends apply include ordering and limits after target visibility.
 `include: { strategy: 'window', limit: 2, orderBy: ['name'] }` selects up to two
-visible children for each parent. The default/`standard` strategy applies a global
-limit to the included target set; a shared many-to-many child counts once and
+visible children for each parent. The default/`standard` strategy does the same
+on a database with window functions; without them it applies a global limit to
+the included target set, where a shared many-to-many child counts once and
 remains linked to every selected parent it belongs to. Duplicate physical links
-do not consume extra slots. Sparse fields and SQL query projections retain the
-configured strategy. Reverse polymorphic collections follow the same rules.
-Included linkage lists the selected subset; use the relationship/related endpoint
+do not consume extra slots, and hidden children never count toward a limit.
+Sparse fields and SQL query projections retain the configured strategy. Reverse
+polymorphic collections follow the same rules. Included linkage lists the
+selected subset, and a list the limit cut carries `meta: { hasMore: true, limit }`
+(plain records: `_relationshipMeta`); use the relationship/related endpoint
 to read or paginate the full visible membership.
 
 Filtering the parent resource does not automatically define child visibility. Put `rowPolicy` on every child resource that has its own visibility rule.

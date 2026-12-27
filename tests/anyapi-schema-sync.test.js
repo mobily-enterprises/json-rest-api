@@ -9,6 +9,7 @@ import { storageMode } from './helpers/storage-mode.js'
 import { createAnyApiFieldEvolutionApi, emptyAnyApiTables } from './fixtures/api-configs.js'
 import { AnyapiRegistry } from '../plugins/core/lib/anyapi/anyapi-registry.js'
 import { ensureAnyApiSchema } from '../plugins/core/lib/anyapi/schema-utils.js'
+import { listKnexTableIndexes } from '../plugins/core/lib/dbIntrospection.js'
 import { moveAnyApiFieldSlot } from '../index.js'
 
 const tenant = 'field_evolution'
@@ -115,6 +116,23 @@ syncCase('an upgrade refuses metadata whose fields already share a slot', async 
   const config = await knex('any_resource_configs').where({ tenant_id: tenant, resource: 'items' }).first()
   await knex('any_field_configs').insert({ resource_config_id: config.id, field_name: 'copy', slot_type: 'string', slot_index: 1, slot_column: 'string_1' })
   await assert.rejects(ensureAnyApiSchema(knex), /slot metadata repair required.*string_1/)
+}, { ownDatabase: {} })
+
+syncCase('an upgrade restores the slot index, rebuilding one an interrupted build left invalid', async (knex) => {
+  await server(knex, { fields: { note } })
+  const index = 'any_field_configs_resource_slot_unique'
+  await knex.schema.alterTable('any_field_configs', table => table.dropUnique(['resource_config_id', 'slot_column'], index))
+  if (databaseClient === 'pg') {
+    // A concurrent build that fails (here on the two fields of one resource) leaves an invalid index of that name.
+    await assert.rejects(knex.raw('create unique index concurrently ?? on any_field_configs (resource_config_id)', [index]))
+    assert.equal((await listKnexTableIndexes(knex, 'any_field_configs')).get(index)?.valid, false)
+  }
+  await ensureAnyApiSchema(knex)
+  assert.equal((await listKnexTableIndexes(knex, 'any_field_configs')).get(index)?.valid, true)
+  const config = await knex('any_resource_configs').where({ tenant_id: tenant, resource: 'items' }).first()
+  const field = slot => ({ resource_config_id: config.id, field_name: `copy_${slot}`, slot_type: 'string', slot_index: 1, slot_column: slot })
+  await assert.rejects(knex('any_field_configs').insert(field('string_1')), /unique|duplicate/i)
+  await knex('any_field_configs').insert(field('string_9'))
 }, { ownDatabase: {} })
 
 for (const populated of [false, true]) {
@@ -232,6 +250,32 @@ syncCase('a declared field holding a number JSON cannot store is hidden when the
   assert.equal(Object.hasOwn(read.data.attributes, 'ceiling'), false)
 })
 
+// Releases before 3.8 accepted min and max on a string and stored them as declared, though nothing checked them.
+syncCase('a stored string bound an earlier release ignored is dropped with a warning when the definition loads', async (knex) => {
+  const first = await server(knex, { fields: { note } })
+  await first.resources.items.addKnexFields({ fields: { extra: { type: 'string', nullable: true } } })
+  const row = await knex('any_resource_configs').where({ tenant_id: tenant, resource: 'items' }).first()
+  const stored = JSON.parse(row.definition_json)
+  stored.options.schema.note = { ...stored.options.schema.note, max: 5 }
+  stored.runtime.schema.extra = { ...stored.runtime.schema.extra, min: 3 }
+  await knex('any_resource_configs').where({ id: row.id }).update({ definition_json: JSON.stringify(stored) })
+
+  for (const declare of [false, true]) {
+    const warnings = []
+    const loader = await server(knex, { declare, ...(declare ? { fields: { note } } : {}), logger: { warn: (...args) => warnings.push(args) } })
+    const items = declare ? loader.resources.items : await loader.anyapi.loadResource('items')
+    // Loading reports the declaration's bounds, publishing those of fields added at run time.
+    const bounds = warnings.filter(([message]) => /drops stored bounds/.test(String(message))).flatMap(([, details]) => details.bounds)
+    assert.deepEqual([...new Set(bounds)].sort(), declare ? ['extra.min'] : ['extra.min', 'note.max'], `declare: ${declare}`)
+    // As before, neither bound limits a value.
+    const created = await post(loader, { name: `Value ${declare}`, note: 'longer than five', extra: 'x' })
+    assert.deepEqual([created.data.attributes.note, created.data.attributes.extra], ['longer than five', 'x'])
+    assert.equal(Object.hasOwn(items.vars.schemaInfo.schemaStructure.extra, 'min'), false)
+  }
+  // A declaration in code is still refused.
+  await assert.rejects(server(knex, { fields: { note: { ...note, max: 5 } } }), /declares max, .* declare maxLength: 5 instead/)
+})
+
 syncCase('another server reloads a runtime field with its search schema', async (knex) => {
   const changes = []
   const first = await server(knex, { pluginOptions: { onSchemaChanged: change => changes.push(change) } })
@@ -323,6 +367,33 @@ syncCase('a listed sortable alias sorts by the slot of the field it names', asyn
     } while (after && seen.length < 4)
     assert.deepEqual(seen, expected, sort)
   }
+})
+
+syncCase('loading every stored resource takes as many statements for 30 resources as for 3', async (knex) => {
+  const statementsFor = async extraResources => {
+    const tenantId = `stored_${extraResources}`
+    await server(knex, { tenantId, extraResources })
+    const empty = await server(knex, { tenantId, declare: false })
+    const statements = await countQueries(knex, /./, () => empty.anyapi.loadResources())
+    assert.equal(Object.keys(empty.resources).length, extraResources + 2)
+    return statements
+  }
+  assert.equal(await statementsFor(30), await statementsFor(3))
+})
+
+syncCase('adding fields stores their configuration in as many statements for 18 fields as for 2', async (knex) => {
+  const statementsFor = async count => {
+    const api = await server(knex, { tenantId: `fields_${count}` })
+    // Half strings, half numbers: enough of each pool's free slots for 18.
+    const fields = Object.fromEntries(Array.from({ length: count }, (_, index) => [`added${index}`, { type: index % 2 ? 'number' : 'string', nullable: true }]))
+    fields.ownerId = { type: 'id', belongsTo: 'groups', as: 'owner', nullable: true }
+    const statements = await countQueries(knex, /./, () => api.resources.items.addKnexFields({ fields }))
+    const stored = new Set((await knex('any_field_configs').join('any_resource_configs', 'any_resource_configs.id', 'any_field_configs.resource_config_id')
+      .where({ tenant_id: `fields_${count}`, resource: 'items' }).select('field_name')).map(row => row.field_name))
+    assert.deepEqual(Object.keys(fields).filter(name => !stored.has(name)), [])
+    return statements
+  }
+  assert.equal(await statementsFor(18), await statementsFor(2))
 })
 
 syncCase('a server with no declarations loads stored resources on demand', async (knex) => {

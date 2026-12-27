@@ -156,6 +156,7 @@ const baseAdapter = ({
   toStorageRow = passthrough,
   getFieldValue = (record, fieldName) => record?.[fieldName],
   isCanonical = false,
+  partition,
 }) => {
   /** @type {StorageAdapter['buildBaseQuery']} */
   const buildBaseQuery = ({ transaction, tableAlias } = {}) => {
@@ -165,6 +166,7 @@ const baseAdapter = ({
 
   return {
     isCanonical: () => isCanonical,
+    getPartition: () => partition,
     getTableName: () => tableName,
     getIdColumn: () => idColumn,
     translateColumn,
@@ -364,6 +366,8 @@ const createCanonicalAdapter = ({ knex, schemaInfo, descriptor }) => {
     toStorageRow,
     getFieldValue,
     isCanonical: true,
+    // The resource's rows of the table every resource shares (see transaction-checks.js).
+    partition: { table: canonical.tableName, column: canonical.resourceColumn, value: descriptor.resource },
   })
 }
 

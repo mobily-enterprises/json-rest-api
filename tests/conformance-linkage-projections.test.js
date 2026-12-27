@@ -114,6 +114,29 @@ describe(`Reverse linkage row width (${storageMode.mode})`, () => {
     })
   }
 
+  it('lists the linkage of 2 parents with 20 children and of 50 parents with 205 in the same statements', async () => {
+    const page = async (parents, children) => {
+      await fixture.reset()
+      await seedStorageAdapterRecords(fixture.knex, fixture.api.resources.groups.vars.schemaInfo, Array.from({ length: parents }, (_, index) => ({ id: String(index + 1), name: `Group ${index + 1}` })))
+      const owner = index => String(index % parents + 1)
+      const items = Array.from({ length: children }, (_, index) => ({
+        id: String(index + 1), name: `Item ${index + 1}`, payload, groupId: owner(index), singleGroupId: index < parents ? owner(index) : null, subjectType: 'groups', subjectId: owner(index)
+      }))
+      for (let offset = 0; offset < children; offset += 100) await seedStorageAdapterRecords(fixture.knex, fixture.api.resources.items.vars.schemaInfo, items.slice(offset, offset + 100))
+      const { result, statements, sql } = await fixture.measure(() => fixture.api.resources.groups.query({ format: 'jsonapi', queryParams: { sort: ['id'], page: { size: 50 } } }))
+      assert.equal(result.data.length, parents)
+      for (const group of result.data) {
+        const own = items.filter(item => item.groupId === group.id).map(item => item.id).sort()
+        for (const name of ['items', 'mentions']) assert.deepEqual(group.relationships[name].data.map(row => row.id).sort(), own, `${group.id} ${name}`)
+        assert.equal(group.relationships.firstItem.data.id, String(Number(group.id)))
+      }
+      return { statements, sql }
+    }
+    const few = await page(2, 20)
+    const many = await page(50, 205)
+    assert.equal(many.statements, few.statements, `2 parents: ${few.sql.join(' | ')}\n50 parents: ${many.sql.join(' | ')}`)
+  })
+
   it('propagates a linkage filter failure without returning partial results', async () => {
     const failure = new Error('Linkage filter failed')
     await assert.rejects(read('get', 'jsonapi', undefined, { linkageFailure: failure }), error => causesOf(error).includes(failure))

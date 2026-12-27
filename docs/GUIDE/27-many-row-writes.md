@@ -396,8 +396,10 @@ the locks the transaction decides on before its first upsert, as before its
 first plain read.
 
 Two transactions that upsert the same new key at the same time can still fail
-with a unique-key error (PostgreSQL 23505) or a deadlock (MySQL 1213); retry the
-batch. On MySQL and MariaDB a deleted row's key stays in the index until InnoDB
+with a unique-key error or a deadlock (MySQL 1213); retry the batch. When the key
+is a declared unique field or a unique entry of `indexes`, the error is
+`RestApiUniqueViolationError` (409); otherwise it is the driver's (PostgreSQL
+23505). On MySQL and MariaDB a deleted row's key stays in the index until InnoDB
 purges it, shortly after the delete commits, and an INSERT of that key in the
 meantime checks the deleted entry with a shared lock on it and the gap before
 it: upserts that re-create keys deleted moments before can still wait for each

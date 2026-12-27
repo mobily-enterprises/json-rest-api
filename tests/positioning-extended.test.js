@@ -3,7 +3,9 @@ import assert from 'node:assert/strict'
 import { createTestDatabase } from './helpers/test-database.js'
 import { storageMode } from './helpers/storage-mode.js'
 import { cleanTables } from './helpers/test-utils.js'
-import { createPositioningApi } from './fixtures/api-configs.js'
+import { generateNKeysBetween } from 'fractional-indexing'
+import { createPositioningApi, seedStorageAdapterRecords } from './fixtures/api-configs.js'
+import { measureStatements } from './helpers/measure-statements.js'
 import { PositioningPlugin } from '../plugins/core/rest-api-positioning-plugin.js'
 
 let database, knex
@@ -689,6 +691,37 @@ describe('Extended Positioning Plugin Tests', { timeout: 30000 }, () => {
       assert.equal(middleIndex, 50)
       assert(updatedTasks[49].position < middleTask.position)
       assert(middleTask.position < updatedTasks[51].position)
+    })
+
+    it('inserts, moves and regroups in a group of 500 in the statements each takes in a group of 10', async () => {
+      const statements = {}
+      for (const size of [10, 500]) {
+        await cleanTables(knex, ['positioning_categories', 'positioning_tasks'])
+        const category = await api.resources.categories.post({ format: 'plain', data: { name: 'Group' } })
+        const other = await api.resources.categories.post({ format: 'plain', data: { name: 'Other group' } })
+        const ids = Array.from({ length: size }, (_, index) => String(100000 + index))
+        const keys = generateNKeysBetween(null, null, size)
+        const records = ids.map((id, index) => ({ id, title: `Task ${index}`, category_id: category.id, position: keys[index] }))
+        for (let start = 0; start < size; start += 500) {
+          await seedStorageAdapterRecords(knex, api.resources.tasks.vars.schemaInfo, records.slice(start, start + 500))
+        }
+        // The first positioned write of a table also reads the position column's collation, once. It
+        // follows the seed, so the ids the database generates stay clear of the seeded ones.
+        await api.resources.tasks.post({ format: 'plain', data: { title: 'Elsewhere', category: other.id } })
+        const count = async write => (await measureStatements(knex, write)).statements
+        const tasks = api.resources.tasks
+        statements[size] = {
+          append: await count(() => tasks.post({ format: 'plain', data: { title: 'Appended', category: category.id } })),
+          middle: await count(() => tasks.post({ format: 'plain', data: { title: 'Middle', category: category.id, beforeId: ids[size / 2] } })),
+          first: await count(() => tasks.post({ format: 'plain', data: { title: 'First', category: category.id, beforeId: 'FIRST' } })),
+          move: await count(() => tasks.patch({ id: ids[1], format: 'plain', data: { beforeId: ids[size - 2] } })),
+          regroup: await count(() => tasks.patch({ id: ids[2], format: 'plain', data: { category: other.id } }))
+        }
+        const { data: placed } = await tasks.query({ queryParams: { filters: { category: category.id }, sort: ['position'], page: { size: 20 } } })
+        assert.deepEqual(placed.slice(0, 2).map(task => task.title), ['First', 'Task 0'])
+      }
+      for (const count of Object.values(statements[10])) assert.ok(count > 0)
+      assert.deepEqual(statements[500], statements[10], 'A positioned write reads no more for a larger group')
     })
 
     it('should keep moves sent together consistent', async () => {

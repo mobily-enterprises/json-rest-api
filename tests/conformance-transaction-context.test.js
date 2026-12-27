@@ -134,10 +134,10 @@ describe(`Reused write context transaction ownership (${storageMode.mode})`, () 
           if (context.transaction && !context.transaction.isCompleted()) await context.transaction.rollback()
         }
         assert.equal(await fixture.count('items'), 2)
-        const rows = (await fixture.api.resources.items.query({ format: 'plain' })).data
-        assert.equal(rows.find(row => row.id === item.id).name, 'Original')
-        assert.equal(rows.find(row => row.id === item.id).group.id, group.id)
-        assert.equal(rows.find(row => row.id === other.id).group, undefined)
+        const kept = await fixture.api.resources.items.get({ id: item.id, format: 'plain' })
+        assert.equal(kept.name, 'Original')
+        assert.equal(kept.group.id, group.id)
+        assert.equal((await fixture.api.resources.items.get({ id: other.id, format: 'plain' })).group, undefined)
       })
     }
   }

@@ -7,6 +7,7 @@ Browsers on other origins need preflight answers and `Access-Control-*` headers 
 - Main: `plugins/core/rest-api-cors-plugin.js`
 - `plugins/core/connectors/lib/transport-http-helpers.js`
 - `plugins/core/connectors/lib/connector-core.js`
+- `plugins/core/rest-api-plugin-methods/common.js`
 
 ## Public contract
 
@@ -20,6 +21,7 @@ Browsers on other origins need preflight answers and `Access-Control-*` headers 
   - for an allowed origin, `Access-Control-Allow-Origin` is `*` in wildcard mode, otherwise the echoed request `Origin`; `Access-Control-Allow-Credentials: true` when credentials are on; `Access-Control-Expose-Headers` when non-empty.
 - A request without `Origin` is only "allowed" in pure wildcard mode. A `'*'` candidate allows no origin while credentials are on (also when set later in `vars.cors`), and `Origin: null` matches only a literal `'null'` string or the bare wildcard policy (`'*'` without credentials, answered `*`), never a `'*'` array entry, a RegExp or a predicate.
 - Disallowed origins on non-OPTIONS requests are not blocked; they simply receive no allow headers.
+- The `transport:response` hook (`cors-headers`) never sees a record, so installing the plugin adds no row read: a single patch or delete still runs as one scoped statement, a write reads no refreshed `minimalRecord` for it, and reads make no copy of their records for it (`RECORD_BLIND_HOOKS` in `common.js`).
 
 ## Implementation map
 

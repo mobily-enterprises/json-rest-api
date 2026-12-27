@@ -230,7 +230,10 @@ for (const direction of ['unpaired', 'forward', 'inverse']) {
     it('bounds physical rows for one parent and preserves both stored orientations', async () => {
       const { value, reads } = await measured(() => fetch(['100000']))
       assert.equal(reads.length, 3)
-      assert.ok(reads.every(read => read.rows <= 101 && read.bindings <= 11), JSON.stringify(reads))
+      assert.ok(reads.every(read => read.rows <= 101), JSON.stringify(reads))
+      // The first page binds what the page of a parent with one link binds; each later page adds only the last link's id.
+      const oneLink = (await measured(() => fetch(['100001']))).reads
+      assert.deepEqual(reads.map(read => read.bindings), [0, 1, 1].map(added => oneLink[0].bindings + added), JSON.stringify({ reads, oneLink }))
       assert.equal(value.length, size)
       assert.deepEqual(value.map(row => row.childId).sort(), Array.from({ length: size }, (_, i) => String(i + 1)).sort())
       assert.ok(value.every(row => row.parentId === '100000' && row.childType === targetType))
@@ -312,12 +315,31 @@ for (const direction of ['unpaired', 'forward', 'inverse']) {
       assert.deepEqual(await fixture.api.anyapi.links.fetchManyToManyRows({ scopeName: ownerType, relName: relationship, parentIds: ['100000'], context: { hideAll: true } }), [])
     })
 
+    it('reads a parent\'s visible links in as many statements, rows and bindings past 1,000 hidden links as past 10', async () => {
+      const readsPast = async hidden => {
+        changesSeed()
+        await seeding.ensure()
+        changesSeed()
+        const ids = Array.from({ length: hidden }, (_, i) => String(300000 + i))
+        await seed(targetType, ids.map(id => ({ id, name: `Hidden ${id}` })))
+        await seedCanonicalLinkRows(fixture.knex, ids.map(id => linkRow(id, '100001')))
+        const { result: { value, reads }, statements } = await fixture.measure(() => measured(() => fixture.api.anyapi.links.fetchManyToManyRows({
+          scopeName: ownerType, relName: relationship, parentIds: ['100001'], context: { hideRows: true }
+        })))
+        assert.deepEqual(value.map(row => row.childId), ['1'])
+        const total = key => reads.reduce((sum, read) => sum + read[key], 0)
+        return { statements, rows: total('rows'), bindings: total('bindings') }
+      }
+      assert.deepEqual(await readsPast(1000), await readsPast(10))
+    })
+
     it('deduplicates repeated parents and avoids a query for an empty parent list', async () => {
       assert.deepEqual(await measured(() => fetch([])), { value: [], reads: [] })
       const { value, reads } = await measured(() => fetch(Array.from({ length: 33000 }, () => '100000')))
       assert.equal(value.length, size)
       assert.equal(reads.length, 3)
-      assert.ok(reads.every(read => read.bindings <= 11))
+      // 33,000 copies of one parent bind what the parent alone binds.
+      assert.deepEqual(reads.map(read => read.bindings), (await measured(() => fetch(['100000']))).reads.map(read => read.bindings))
     })
 
     it('uses pending links without completing the borrowed transaction', async () => {

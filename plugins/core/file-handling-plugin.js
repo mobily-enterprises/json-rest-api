@@ -3,6 +3,7 @@
 import { RestApiBulkWriteUnsupportedError, RestApiValidationError } from '../../lib/rest-api-errors.js'
 import { getOperationDiagnosticContext, wrapUnexpectedError } from '../../lib/error-context.js'
 import { createEnhancedLogger } from '../../lib/enhanced-logger.js'
+import { refusedFileRuleMessage } from './lib/querying-writing/field-types.js'
 import { randomUUID } from 'node:crypto'
 
 /** The value a file field holds from parsing until its upload in beforeDataCall. */
@@ -112,7 +113,7 @@ export const FileHandlingPlugin = {
         const where = `file field '${fieldName}' in resource '${context.scopeName}'`
         const refused = REFUSED_FILE_OPTIONS.find(option => fieldConfig[option] !== undefined)
         if (refused) {
-          throw new Error(`File field '${fieldName}' in resource '${context.scopeName}' cannot declare ${refused}, a string-field rule no file field enforces: use accepts and maxSize for the upload, and enum, length or validator for its stored URL.`)
+          throw new Error(refusedFileRuleMessage(fieldName, `resource '${context.scopeName}'`, refused))
         }
         if (fieldConfig.maxSize !== undefined) {
           try {

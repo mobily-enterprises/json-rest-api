@@ -37,10 +37,10 @@ export async function createLockedInListFixture () {
     await api.addResource('il_revisions', {
       schema: {
         id: { type: 'id' },
-        workspace_id: { type: 'string', required: true, max: 40 },
+        workspace_id: { type: 'string', required: true },
         record_id: { type: 'integer', required: true },
         revision_number: { type: 'integer', required: true },
-        name: { type: 'string', required: true, max: 60 }
+        name: { type: 'string', required: true }
       },
       searchSchema: {
         records: { type: 'array', actualField: 'record_id', filterOperator: 'in' },
@@ -53,8 +53,8 @@ export async function createLockedInListFixture () {
     await api.addResource('il_stages', {
       schema: {
         id: { type: 'id' },
-        workspace_id: { type: 'string', required: true, max: 40 },
-        name: { type: 'string', required: true, max: 60 }
+        workspace_id: { type: 'string', required: true },
+        name: { type: 'string', required: true }
       },
       autofilter: 'workspace',
       tableName: 'il_stages'
@@ -62,8 +62,8 @@ export async function createLockedInListFixture () {
     await api.addResource('il_tasks', {
       schema: {
         id: { type: 'id' },
-        workspace_id: { type: 'string', required: true, max: 40 },
-        name: { type: 'string', required: true, max: 60 },
+        workspace_id: { type: 'string', required: true },
+        name: { type: 'string', required: true },
         stage_id: { type: 'number', belongsTo: 'il_stages', as: 'stage' }
       },
       autofilter: 'workspace',

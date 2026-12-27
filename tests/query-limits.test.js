@@ -68,6 +68,11 @@ describe('Query Limits and Include Limits', () => {
 
       // Should apply queryDefaultLimit of 10
       assert.equal(publisherBooks.length, 10, 'Should include only 10 books by default')
+      // The cut list says so, in both formats.
+      assert.deepEqual(result.data[0].relationships.books.meta, { hasMore: true, limit: 10 })
+      const plain = await api.resources.publishers.query({ queryParams: { include: ['books'] }, format: 'plain' })
+      assert.equal(plain.data[0].books.length, 10)
+      assert.deepEqual(plain.data[0]._relationshipMeta, { books: { hasMore: true, limit: 10 } })
     })
   })
 
@@ -122,6 +127,7 @@ describe('Query Limits and Include Limits', () => {
 
       const authorBooks = result.included.filter(r => r.type === 'books')
       assert.equal(authorBooks.length, 3, 'Should respect explicit limit of 3')
+      assert.deepEqual(result.data[0].relationships.books.meta, { hasMore: true, limit: 3 })
     })
   })
 
@@ -186,11 +192,18 @@ describe('Query Limits and Include Limits', () => {
         format: 'jsonapi'
       })
 
-      // Without window strategy, the default strategy will limit total reviews
+      // The default strategy cuts each book's reviews on its own where the database has window functions
       const totalReviews = result.included.filter(r => r.type === 'reviews')
-
-      // Should apply queryDefaultLimit of 10 to total reviews
-      assert.equal(totalReviews.length, 10, 'Should limit total reviews to default of 10')
+      assert.equal(totalReviews.length, 30, 'Should include the default of 10 reviews for each of the 3 books')
+      for (const book of result.data) {
+        assert.equal(book.relationships.reviews.data.length, 10)
+        assert.deepEqual(book.relationships.reviews.meta, { hasMore: true, limit: 10 })
+      }
+      const plain = await api.resources.books.query({ queryParams: { include: ['reviews'] }, format: 'plain' })
+      for (const book of plain.data) {
+        assert.equal(book.reviews.length, 10)
+        assert.deepEqual(book._relationshipMeta.reviews, { hasMore: true, limit: 10 })
+      }
     })
   })
 
@@ -253,6 +266,9 @@ describe('Query Limits and Include Limits', () => {
       assert(totalBooks > 10, 'Total books should exceed 10 with window strategy')
       // Publisher 1 has 8 books, Publishers 2 and 3 are limited to 10 each
       assert.equal(totalBooks, 28, 'Should have 28 total books (8 + 10 + 10)')
+      // Publisher 1's 8 books are all listed; the others' lists were cut and say so.
+      assert.deepEqual(result.data.map(publisher => [publisher.attributes.name, publisher.relationships.books.meta]).sort(),
+        [['Publisher 1', undefined], ['Publisher 2', { hasMore: true, limit: 10 }], ['Publisher 3', { hasMore: true, limit: 10 }]])
     })
   })
 
@@ -326,6 +342,7 @@ describe('Query Limits and Include Limits', () => {
           `Author ${author.id} should have exactly 3 book relationships (configured limit)`)
         assert.equal(authorBooks.length, 3,
           `Author ${author.id} should have exactly 3 books in included array`)
+        assert.deepEqual(author.relationships.books.meta, { hasMore: true, limit: 3 })
       }
     })
   })

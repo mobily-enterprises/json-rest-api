@@ -160,7 +160,7 @@ await api.customize({ hooks: {
 ```
 
 This illustrates hook registration and access to the internal JSON:API input.
-For field validation, prefer declaring schema constraints such as `max: 20`;
+For field validation, prefer declaring schema constraints such as `maxLength: 20`;
 use a typed validation error when a custom validation hook is necessary. A real
 hook may depend on several inputs or request context. See the
 [hook guide](13-hooks-and-lifecycle.md) for lifecycle stages.
@@ -272,10 +272,17 @@ JSON.stringify/JSON.parse getter/setter pair can serialize twice. Custom seriali
 must follow the [storage contract](33-migrating-to-v2.md).
 
 Async setters/getters/computations are awaited. Declare dependencies instead of
-relying on field declaration order, and keep remote work and database calls in
-computed fields bounded: a collection can invoke a callback for many records.
-Use the supplied transaction/context for related operations where appropriate.
-Do not assume a setter has fetched the existing PATCH record.
+relying on field declaration order. A setter, getter or `compute` runs once per
+record, for primary and included records alike, so a database or remote call
+inside one runs once per record: a page of 100 records with includes of a few
+hundred targets makes hundreds of calls for one response. Derive data from
+other rows with a [query projection](15-query-projections.md) (a correlated
+subquery), a relationship include, or an `enrichRecord` hook that reads it once
+for the whole response document (see
+[hooks and lifecycle](13-hooks-and-lifecycle.md)), and keep callbacks to the
+values they receive. A callback that must still read uses the supplied
+transaction/context. Do not assume a setter has fetched the existing PATCH
+record.
 
 Callback failures reject the operation. On a full write response, an enrichment
 failure can cause the owned write transaction to roll back. Use the

@@ -6,6 +6,7 @@ import { storageMode } from './helpers/storage-mode.js'
 import { RestApiResourceError, RestApiValidationError } from '../lib/rest-api-errors.js'
 import { databaseClient } from './helpers/test-database.js'
 import { createSystemContext } from '../lib/system-context.js'
+import { checkNamedZones } from '../plugins/core/lib/querying/aggregate-query.js'
 
 const tables = { customers: 'aggregate_customers', sales: 'aggregate_sales' }
 const customers = [
@@ -50,6 +51,28 @@ const byKeys = keys => (left, right) => {
   }
   return 0
 }
+
+// The zone check against a stand-in MySQL connection: the MariaDB test servers
+// load no time zone tables, so the database runs reach only the refusal.
+it('checks a MySQL zone name once per connection configuration, and a missing one on every call', async () => {
+  const probes = []
+  const connection = zones => ({
+    client: { config: {} },
+    raw: async (sql, [name]) => { probes.push(name); return [[{ converted: zones.includes(name) ? '1999-12-31 15:00:00' : null }]] }
+  })
+  const plan = name => ({ groups: [{ field: 'closedAt', bucket: 'day', timezone: { kind: 'named', name } }] })
+  const server = connection(['America/Anchorage'])
+  for (let call = 0; call < 50; call++) await checkNamedZones({ db: server, family: 'mysql', plan: plan('America/Anchorage') })
+  assert.deepEqual(probes, ['America/Anchorage'])
+  // Another connection configuration is another server.
+  await checkNamedZones({ db: connection(['America/Anchorage']), family: 'mysql', plan: plan('America/Anchorage') })
+  assert.equal(probes.length, 2)
+  // A name the server lacks is asked again: its zone tables may be loaded since.
+  for (let call = 0; call < 2; call++) {
+    await assert.rejects(checkNamedZones({ db: server, family: 'mysql', plan: plan('Atlantis/Central') }), error => error instanceof RestApiValidationError && /no time zone data for 'Atlantis\/Central'/.test(error.message))
+  }
+  assert.deepEqual(probes.slice(2), ['Atlantis/Central', 'Atlantis/Central'])
+})
 
 describe(`Resource aggregates (${storageMode.mode})`, () => {
   let fixture
@@ -416,6 +439,9 @@ describe(`Resource aggregates (${storageMode.mode})`, () => {
           await assert.rejects(buckets(named), error => cause(error) instanceof RestApiValidationError && /no time zone data/.test(cause(error).message))
         } else {
           assert.deepEqual(pairs(await buckets(named), 'day'), west)
+          // The server's zone data is checked once per name and connection configuration, not on every call.
+          const probes = await statementsDuring(() => buckets(named), /convert_tz\('2000-01-01 00:00:00'/)
+          assert.deepEqual(probes.map(probe => probe.sql), [])
         }
       }
 

@@ -132,8 +132,14 @@ to-one relationship. A JSON:API linkage read represents it as `data: null`.
 
 The same omission boundary applies to declared many-to-many collections and
 reverse has-one relationships: replacing membership does not delete target
-records. Reverse changes can invoke child PATCH lifecycles and fail when the
-child cannot be detached. Ordinary through-row metadata and canonical links
+records. Reverse changes run one child PATCH lifecycle, hooks and permission
+checks included, for each child they link or unlink, and fail when a child
+cannot be detached. Each child costs its own UPDATE, and an unlinked child also
+its scoped read, so clearing 1,000 books sends about 2,000 statements in one
+transaction; the parent's checks and the membership reads are shared. Change a
+large collection in bounded requests, or with a
+[many-row write](27-many-row-writes.md) on the child resource where its
+per-record hooks need not run. Ordinary through-row metadata and canonical links
 have different storage behavior; see [many-to-many relationships](08-many-to-many.md).
 
 ## PATCH selects the relationship to replace

@@ -126,8 +126,8 @@ const CONNECTOR_FILES = [
   'tests/http-connectors-parity.test.js', 'tests/conformance-bulk-authorization.test.js', 'tests/conformance-related-permissions.test.js',
   'tests/fastify-plugin.test.js', 'tests/connectors-query-parser.test.js', 'tests/multipart-detectors.test.js',
   'tests/multipart-uploads.test.js', 'tests/file-handling.test.js', 'tests/cors.test.js', 'tests/cors-transport.test.js',
-  'tests/socketio.test.js', 'tests/socketio-contract.test.js', 'tests/conformance-socketio-authorization.test.js',
-  'tests/conformance-include-permissions.test.js', 'tests/conformance-search-authorization.test.js',
+  'tests/socketio.test.js', 'tests/socketio-contract.test.js', 'tests/socketio-match-costs.test.js',
+  'tests/conformance-socketio-authorization.test.js', 'tests/conformance-include-permissions.test.js', 'tests/conformance-search-authorization.test.js',
   'tests/conformance-reference-sorting.test.js', 'tests/conformance-include-limits.test.js', 'tests/anyapi-descriptor-failures.test.js',
   'tests/conformance-field-callback-failures.test.js', 'tests/conformance-relationship-metadata.test.js',
   'tests/conformance-schema-enrichment.test.js', 'tests/http-connector-diagnostics.test.js', 'tests/conformance-http-validators.test.js',
@@ -190,7 +190,10 @@ export const SELECTIONS = {
       anyapi: ['tests/conformance-temporal.test.js', 'tests/temporal-boundaries.test.js', 'tests/field-getters.test.js', 'tests/field-setters.test.js', 'tests/computed-fields.test.js']
     }
   },
-  socketio: { storage: BOTH, files: ['tests/socketio.test.js', 'tests/socketio-contract.test.js', 'tests/conformance-socketio-authorization.test.js'] },
+  socketio: {
+    storage: BOTH,
+    files: ['tests/socketio.test.js', 'tests/socketio-contract.test.js', 'tests/socketio-match-costs.test.js', 'tests/conformance-socketio-authorization.test.js']
+  },
   queries: {
     storage: BOTH,
     files: [

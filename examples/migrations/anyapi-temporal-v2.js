@@ -3,6 +3,7 @@ import { applyDatabaseReadOptions, normalizeValueForDatabaseStorage } from '../.
 
 // One-off migration example. Stop writers, back up, and choose conversions before calling.
 // The caller owns the transaction; native timestamp precision DDL is a separate step.
+// Each move reads its records in batches of 100 and writes each batch's values in one UPDATE.
 export async function migrateAnyApiTemporalFields (transaction, moves) {
   if (!transaction?.isTransaction) throw new Error('A caller-owned Knex transaction is required')
   if (!Array.isArray(moves)) throw new Error('Expected an explicit list of temporal field moves')
@@ -27,6 +28,7 @@ export async function migrateAnyApiTemporalFields (transaction, moves) {
       throw new Error(`Duplicate move or occupied target '${resource}.${to}'`)
     }
     const scope = { tenant_id: tenant, resource }
+    // The target is a plain slot, so when it is empty this reads every record of the resource, once per move.
     if (await transaction('any_records').where(scope).whereNotNull(to).first('id')) {
       throw new Error(`Target '${resource}.${to}' already contains data`)
     }
@@ -43,21 +45,28 @@ export async function migrateAnyApiTemporalFields (transaction, moves) {
       const rows = await applyDatabaseReadOptions(transaction('any_records')
         .where(scope).where('id', '>', lastId).select('id', 'logical_id', from).orderBy('id').limit(100))
       if (rows.length === 0) break
+      // The target is empty (checked above), so a NULL source needs no write.
+      const ids = []
+      let sql = 'case ??'
+      const bindings = ['id']
       for (const row of rows) {
-        let value = null
-        if (row[from] !== null) {
-          value = await convert(row[from], { tenant: scope.tenant_id, resource: scope.resource, field, id: row.logical_id })
-          if (typeof value !== 'string') throw new Error(`Conversion must return a string for '${scope.resource}.${field}'`)
-          value = normalizeValueForDatabaseStorage(value, definition.type, {
-            textStorage: true,
-            temporalPrecision: definition.temporalPrecision,
-            fieldName: field,
-            resourceType: scope.resource
-          })
-        }
-        await transaction('any_records').where({ ...scope, id: row.id }).update({ [to]: value })
-        count++
+        if (row[from] === null) continue
+        let value = await convert(row[from], { tenant: scope.tenant_id, resource: scope.resource, field, id: row.logical_id })
+        if (typeof value !== 'string') throw new Error(`Conversion must return a string for '${scope.resource}.${field}'`)
+        value = normalizeValueForDatabaseStorage(value, definition.type, {
+          textStorage: true,
+          temporalPrecision: definition.temporalPrecision,
+          fieldName: field,
+          resourceType: scope.resource
+        })
+        ids.push(row.id)
+        sql += ' when ? then ?'
+        bindings.push(row.id, value)
       }
+      if (ids.length) {
+        await transaction('any_records').where(scope).whereIn('id', ids).update({ [to]: transaction.raw(`${sql} else ?? end`, [...bindings, to]) })
+      }
+      count += rows.length
       lastId = rows.at(-1).id
     }
     await transaction('any_field_configs').where({ id: metadata.id }).update({
@@ -72,6 +81,8 @@ export async function migrateAnyApiTemporalFields (transaction, moves) {
 
 // Once the copies are verified, empty the old date slots, in a caller-owned
 // transaction. A field added later takes the first free slot and must find it empty.
+// Each UPDATE clears at most 100 records, found in logical_id order through the
+// (tenant_id, resource, logical_id) unique index; its row locks last until the caller commits.
 export async function clearAnyApiTemporalSourceSlots (transaction, results) {
   if (!transaction?.isTransaction) throw new Error('A caller-owned Knex transaction is required')
   if (!Array.isArray(results)) throw new Error('Expected the results migrateAnyApiTemporalFields returned')
@@ -81,6 +92,14 @@ export async function clearAnyApiTemporalSourceSlots (transaction, results) {
     if (!config || await transaction('any_field_configs').where({ resource_config_id: config.id, slot_column: from }).first('id')) {
       throw new Error(`Slot '${resource}.${from}' is mapped to a field again; inspect metadata before clearing it`)
     }
-    await transaction('any_records').where({ tenant_id: tenant, resource }).whereNotNull(from).update({ [from]: null })
+    for (let last = null; ;) {
+      const query = transaction('any_records').where({ tenant_id: tenant, resource }).whereNotNull(from)
+        .select('id', 'logical_id').orderBy('logical_id').limit(100)
+      if (last !== null) query.where('logical_id', '>', last)
+      const rows = await query
+      if (rows.length) await transaction('any_records').whereIn('id', rows.map(row => row.id)).update({ [from]: null })
+      if (rows.length < 100) break
+      last = rows.at(-1).logical_id
+    }
   }
 }

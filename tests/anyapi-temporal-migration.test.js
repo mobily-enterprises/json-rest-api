@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { createTestDatabase, databaseClient } from './helpers/test-database.js'
 import { cleanTables } from './helpers/test-utils.js'
 import { storageMode } from './helpers/storage-mode.js'
+import { measureStatements } from './helpers/measure-statements.js'
 import { createAnyApiTemporalMigrationApi, seedLegacyAnyApiTemporalData } from './fixtures/api-configs.js'
 import { clearAnyApiTemporalSourceSlots, migrateAnyApiTemporalFields } from '../examples/migrations/anyapi-temporal-v2.js'
 import { applyDatabaseReadOptions, normalizeDateValue } from '../plugins/core/lib/querying-writing/database-value-normalizers.js'
@@ -251,6 +252,46 @@ describe(`Existing AnyAPI temporal migration (${databaseClient}, canonical stora
     assert.equal(rows.filter(row => row.string_8 === '2024-03-01').length, 202)
     assert.equal(rows.filter(row => row.string_8 === null).length, 1)
     assert.equal(rows.find(row => row.logical_id === '205').string_10, '12:34:56.123000')
+  })
+
+  // Each move writes a batch of 100 records in one UPDATE, so the statements grow
+  // with batches, never with records.
+  it('writes each batch of copied values in one statement, at a few rows and past several batches', async () => {
+    const measured = []
+    for (const count of [20, 205]) {
+      await cleanTables(db, ['any_links', 'any_records'], { storage: 'knex' })
+      await seedLegacyAnyApiTemporalData(db, { count })
+      const { result, sql } = await measureStatements(db, migrate)
+      assert.deepEqual(result.map(entry => entry.rows), [count, count])
+      measured.push({ count, recordUpdates: sql.filter(text => /^update [`"]?any_records/i.test(text)).length, statements: sql.length })
+    }
+    // Two moves: one UPDATE per batch each, 20 records being one batch and 205 three.
+    assert.deepEqual(measured.map(({ count, recordUpdates }) => ({ count, recordUpdates })), [{ count: 20, recordUpdates: 2 }, { count: 205, recordUpdates: 6 }])
+    // Each move reads and writes once more for each further batch.
+    assert.equal(measured[1].statements - measured[0].statements, 2 * 2 * 2)
+  })
+
+  it('clears the old slots in statements of at most 100 records, leaving other tenants alone', async () => {
+    // The UPDATEs of any_records the clear sends, and the slots it leaves, at `count` records a tenant.
+    const clear = async (count) => {
+      await cleanTables(db, ['any_links', 'any_records'], { storage: 'knex' })
+      await seedLegacyAnyApiTemporalData(db, { count })
+      const results = await migrate()
+      const updates = []
+      const record = query => { if (/^update\b/i.test(query.sql) && /any_records/.test(query.sql)) updates.push(query.sql) }
+      db.on('query', record)
+      try { await db.transaction(trx => clearAnyApiTemporalSourceSlots(trx, results)) } finally { db.off('query', record) }
+      const left = await db('any_records').where({ tenant_id: 'migration_a', resource: 'events' })
+        .where(builder => builder.whereNotNull('date_1').orWhereNotNull('date_2')).count('* as count').first()
+      assert.equal(Number(left.count), 0)
+      // migration_b was not migrated: its source slots keep every value.
+      const kept = await db('any_records').where({ tenant_id: 'migration_b', resource: 'events' }).whereNotNull('date_1').count('* as count').first()
+      assert.equal(Number(kept.count), count - (count >= 4 ? 1 : 0))
+      return updates.length
+    }
+    // Record 4 holds no value. Each of the two slots clears its 3 or 204 values in chunks of 100.
+    assert.equal(await clear(4), 2)
+    assert.equal(await clear(205), 2 * Math.ceil(204 / 100))
   })
 
   it('preserves microseconds already present in the old slot without driver Date conversion', async () => {

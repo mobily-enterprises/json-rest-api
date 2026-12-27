@@ -647,7 +647,11 @@ describe('dbTablesOperations.generateKnexMigrationDiff', () => {
       dialect: 'better-sqlite3'
     })
 
-    assert.deepEqual(diff.warnings, [])
+    // The unique index and the foreign key are checked against the rows already in the table.
+    assert.deepEqual(diff.warnings.map(warning => /^(?:Unique index|Foreign key) '([^']+)'.*existing rows/.exec(warning)?.[1]), [
+      'uq_memberships_workspace_user',
+      'fk_memberships_workspace_user'
+    ], diff.warnings.join('\n'))
     assert.deepEqual(diff.plan.dropCheckConstraints, [])
     assert.deepEqual(diff.plan.addColumns.map((column) => column.name), ['note_count', 'role'])
     assert.deepEqual(diff.plan.addIndexes.map((index) => index.name), ['uq_memberships_workspace_user'])
@@ -727,8 +731,9 @@ describe('dbTablesOperations.generateKnexMigrationDiff', () => {
 
     assert.deepEqual(diff.plan.addIndexes.map((index) => index.name), ['idx_articles_body'])
     assert.deepEqual(diff.plan.dropIndexes.map((index) => index.name), ['idx_articles_body'])
-    assert.ok(diff.migration.includes("table.dropIndex(['body'], 'idx_articles_body');"))
-    assert.ok(diff.migration.includes("table.index(['body'], 'idx_articles_body', { \"indexType\": 'FULLTEXT' });"))
+    // MySQL commits each statement: the drop and the add share one, so the table is never without the index.
+    assert.ok(diff.migration.includes("await knex.raw('alter table ?? drop index ??, add fulltext index ?? (??)', ['articles', 'idx_articles_body', 'idx_articles_body', 'body']);"), diff.migration)
+    assert.ok(!diff.migration.includes('table.dropIndex('), diff.migration)
   })
 
   it('warns about destructive column changes and skipped drops by default', async () => {

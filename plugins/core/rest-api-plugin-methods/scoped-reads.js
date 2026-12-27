@@ -246,7 +246,7 @@ async function finishLockedRead ({ document, context, scope, scopes, scopeName, 
       await runHooks('checkDataPermissionsGet', recordContext)
     }
   }
-  snapshotReadRecord(context, scopes, hasHooks, 'query')
+  snapshotReadRecord(context, scopes, hookNames, 'query')
   await runHooks('enrichRecord')
   const computedFields = scope.vars.schemaInfo?.computed || {}
   const requestedComputedFields = getRequestedComputedFields(scopeName, getResourceFieldset(context.queryParams.fields, scopeName), computedFields)

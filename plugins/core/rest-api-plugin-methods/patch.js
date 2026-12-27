@@ -195,7 +195,7 @@ export default async function patchMethod ({
       api,
       scopes,
       runHooks,
-      hasHooks,
+      hookNames,
       helpers
     })
 

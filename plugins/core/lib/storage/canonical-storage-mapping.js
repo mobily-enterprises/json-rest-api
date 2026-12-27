@@ -4,6 +4,7 @@ import { getPolymorphicLinkage } from '../querying-writing/relationship-contract
 import { INDEXED_STRING_LENGTH } from '../anyapi/schema-utils.js'
 import { RestApiValidationError } from '../../../../lib/rest-api-errors.js'
 import { databaseFamily } from '../querying-writing/database-capabilities.js'
+import { handledQueryError } from '../../../../lib/error-context.js'
 
 /** @import { CanonicalDescriptor, StorageRow, StorageSchemaInfo, StorageWriteOptions } from './storage-types.js' */
 
@@ -84,6 +85,101 @@ export async function nextIntegerLogicalId (db, rows, column) {
     .orderByRaw(`${length}(??) desc, ?? desc`, [column, column])
     .first(column)
   return String(BigInt(largest?.[column] ?? 0) + 1n)
+}
+
+let savepointCount = 0
+// The savepoint each transaction runs now, which the next one waits for.
+/** @type {WeakMap<object, Promise<void>>} */
+const savepointTurns = new WeakMap()
+
+/**
+ * Runs `run` in a savepoint of the transaction `db`, sent on `db` itself: undone
+ * alone when `run` fails, released when it succeeds. Not through
+ * db.transaction(), which waits for every nested transaction the caller has open
+ * on `db`: a write sent on `db` from inside one would wait for itself. One
+ * savepoint at a time per transaction, since a release also ends every
+ * savepoint taken after it.
+ * @template T
+ * @param {any} db
+ * @param {() => Promise<T>} run
+ * @returns {Promise<T>}
+ */
+async function inSavepoint (db, run) {
+  const previous = savepointTurns.get(db)
+  /** @type {() => void} */
+  let finish = () => {}
+  const turn = new Promise(resolve => { finish = () => resolve(undefined) })
+  savepointTurns.set(db, turn)
+  try {
+    await previous
+    const name = `jra_savepoint_${++savepointCount}`
+    await db.raw(`savepoint ${name}`)
+    let result
+    try {
+      result = await run()
+    } catch (error) {
+      await db.raw(`rollback to savepoint ${name}`)
+      throw error
+    }
+    await db.raw(`release savepoint ${name}`)
+    return result
+  } finally {
+    finish()
+    if (savepointTurns.get(db) === turn) savepointTurns.delete(db)
+  }
+}
+
+/**
+ * Runs a write whose refusal the caller handles, so that a refusal undoes the
+ * write alone: on a PostgreSQL transaction, which a refused statement would
+ * abort whole, in a savepoint (inSavepoint); MySQL, MariaDB and SQLite undo
+ * the refused statement by themselves.
+ * @template T
+ * @param {any} db
+ * @param {() => Promise<T>} run
+ * @returns {Promise<T>}
+ */
+export const undoneAloneWhenRefused = (db, run) => databaseFamily(db) === 'pg' && db.isTransaction ? inSavepoint(db, run) : run()
+
+/**
+ * Whether a write was refused for an id its resource already holds
+ * (any_records_tenant_resource_logical_id_unique).
+ * @param {any} error
+ */
+export const isLogicalIdClash = error => {
+  const text = `${error?.constraint ?? ''} ${error?.message ?? ''}`
+  return text.includes('any_records_tenant_resource_logical_id_unique') ||
+    text.includes('UNIQUE constraint failed: any_records.tenant_id, any_records.resource, any_records.logical_id')
+}
+
+/**
+ * Gives new rows the generated ids `first` .. `first + count - 1` through
+ * `write`. Another writer can take those ids after they were read and before
+ * its write commits; the unique index refuses the later write, which then
+ * takes the ids past both the clash and the resource's largest integer id as
+ * read now. A snapshot (REPEATABLE READ) misses ids committed since it began,
+ * so the ids may rise past one refusal at a time, with no fixed number of
+ * tries: each refusal is an id another row holds, so the tries end. A refused
+ * try leaves the transaction usable (undoneAloneWhenRefused). Returns the
+ * first id given.
+ * @param {any} db
+ * @param {{ rows: () => import('knex').Knex.QueryBuilder, column: string, first: string, count?: number, write: (first: bigint) => Promise<unknown> }} request
+ * @returns {Promise<bigint>}
+ */
+export async function writeGeneratedLogicalIds (db, { rows, column, first, count = 1, write }) {
+  let next = BigInt(first)
+  for (;;) {
+    try {
+      await undoneAloneWhenRefused(db, () => write(next))
+      return next
+    } catch (error) {
+      if (!isLogicalIdClash(error)) throw error
+      handledQueryError(db, error)
+      const past = BigInt(await nextIntegerLogicalId(db, rows(), column))
+      const shifted = next + BigInt(count)
+      next = past > shifted ? past : shifted
+    }
+  }
 }
 
 /** @param {StorageRow | null} [row] @param {Partial<CanonicalDescriptor>} [descriptor] @returns {string | null} */

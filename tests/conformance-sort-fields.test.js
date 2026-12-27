@@ -130,7 +130,9 @@ for (const strategy of ['standard', 'window']) {
       after(async () => fixture?.close())
       it('uses logical fields and the resource ID tie-breaker with sparse child output', async () => {
         const result = await fixture.api.resources.groups.query({ queryParams: { include: ['items'], fields: { items: 'note' } } })
-        assert.deepEqual(result.data.map(row => row.relationships.items.data.map(item => item.id)), strategy === 'window' ? [['2', '1'], ['5', '4']] : [['2'], ['5']])
+        // Both strategies cut each group's list on its own: the first group's three children to two, which it says.
+        assert.deepEqual(result.data.map(row => row.relationships.items.data.map(item => item.id)), [['2', '1'], ['5', '4']])
+        assert.deepEqual(result.data.map(row => row.relationships.items.meta), [{ hasMore: true, limit: 2 }, undefined])
         for (const row of result.included) assert.deepEqual(Object.keys(row.attributes), ['note'])
       })
     })

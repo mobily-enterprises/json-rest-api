@@ -214,6 +214,82 @@ for (const relationshipName of ['items', 'mentions']) {
   })
 }
 
+// Each child a reverse membership change writes runs its own PATCH, hooks and
+// permission checks included: one UPDATE of the child and, to clear its link,
+// the scoped read of the child that PATCH checks it with. Every other statement
+// (the parent's read and lock, membership pages, the targets' check and lock,
+// the cleared parent's visibility) serves all the children, and grows only with
+// pages of 100. A child PATCH hook makes each child, added ones too, read its
+// row first, and runs once per child around that child's own write.
+for (const [relationshipName, hooked] of [['items', false], ['mentions', false], ['items', true]]) {
+  describe(`Reverse membership statements per child, ${relationshipName}${hooked ? ', with child PATCH hooks' : ''}`, () => {
+    let fixture
+    const trace = []
+    const parent = '100000'
+    const parentFields = relationshipName === 'items' ? { groupId: parent } : { subjectType: 'groups', subjectId: parent }
+    // Above every limit and flag the statements bind, so a binding names a child only when it is one.
+    const childIds = count => Array.from({ length: count }, (_, index) => String(1001 + index))
+    before(async () => {
+      fixture = await createConformanceFixture({
+        createApi: createIdConformanceApi,
+        tables: { memberships: 'conformance_memberships', items: 'conformance_items', groups: 'conformance_groups' },
+        apiOptions: { polymorphicTargets: ['groups', 'items'] }
+      })
+      if (hooked) {
+        const hooks = {}
+        for (const phase of ['before', 'after']) {
+          hooks[`${phase}DataCallPatch`] = { functionName: `reverse-statements-${phase}`, handler: ({ context, scopeName }) => { if (scopeName === 'items') trace.push(`${phase}:${context.id}`) } }
+        }
+        await fixture.api.customize({ hooks })
+      }
+    })
+    after(async () => { await fixture?.close() })
+    const statements = async (count, method) => {
+      await fixture.reset()
+      trace.length = 0
+      const { groups, items } = fixture.api.resources
+      await seedStorageAdapterRecords(fixture.knex, groups.vars.schemaInfo, [{ id: parent, name: 'Parent' }])
+      const rows = childIds(count).map(id => ({ id, name: `Child ${id}`, ...(method === 'postRelationship' ? {} : parentFields) }))
+      for (let offset = 0; offset < rows.length; offset += 100) await seedStorageAdapterRecords(fixture.knex, items.vars.schemaInfo, rows.slice(offset, offset + 100))
+      const ids = new Set(childIds(count))
+      const queries = []
+      const capture = ({ sql, bindings }) => queries.push({ sql, bindings: bindings || [] })
+      fixture.knex.on('query', capture)
+      try {
+        await groups[method]({ id: parent, relationshipName, relationshipData: method === 'patchRelationship' ? [] : [...ids].map(id => ({ type: 'items', id })) })
+      } finally { fixture.knex.off('query', capture) }
+      const perChild = new Map()
+      let shared = 0
+      for (const { sql, bindings } of queries) {
+        const named = new Set(bindings.map(String).filter(value => ids.has(value)))
+        // A membership page starts after the last child of the page before it.
+        if (named.size !== 1 || / order by /i.test(sql)) {
+          shared++
+          continue
+        }
+        const [id] = named
+        perChild.set(id, [...(perChild.get(id) || []), sql.trimStart().split(/\s/)[0].toLowerCase()])
+      }
+      return { perChild, shared, trace: [...trace] }
+    }
+
+    // An added child reads nothing first, except its id on MySQL and MariaDB (see storedRowRead).
+    const added = hooked || databaseClient === 'mysql2' ? ['select', 'update'] : ['update']
+    for (const [method, own] of [['patchRelationship', ['select', 'update']], ['deleteRelationship', ['select', 'update']], ['postRelationship', added]]) {
+      it(`${method} runs each child's own read and write, and shares the rest at 10 and 300 children`, async () => {
+        const small = await statements(10, method)
+        const large = await statements(300, method)
+        for (const [count, { perChild, trace: hooks }] of [[10, small], [300, large]]) {
+          assert.equal(perChild.size, count)
+          assert.deepEqual(new Set([...perChild.values()].map(kinds => kinds.join(' '))), new Set([own.join(' ')]))
+          if (hooked) assert.deepEqual(hooks, childIds(count).flatMap(id => [`before:${id}`, `after:${id}`]))
+        }
+        assert.ok(large.shared <= small.shared + 2 * Math.ceil(300 / 100), `shared statements: ${small.shared} at 10 children, ${large.shared} at 300`)
+      })
+    }
+  })
+}
+
 describe('Reverse membership database identity equality', storageMode.only('knex', 'Pins table storage: pivot rows compared by database identity'), () => {
   let fixture
   const writes = []

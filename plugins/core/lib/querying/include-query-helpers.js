@@ -245,7 +245,7 @@ export const filterVisibleIdentifiers = async ({ identifiers, scopes, knex, cont
     // In a transaction, the transaction's own earlier check of these rows in this
     // scope answers, when nothing sent since could have changed it.
     const checks = transactionChecks(context.transaction)
-    const checkScope = checks?.scopeOf(state.query, idPredicate, idColumn)
+    const checkScope = checks?.scopeOf(state.query, idPredicate, idColumn, adapter.getPartition?.())
     const strength = lockedRead ? LOCK_STRENGTH.share : LOCK_STRENGTH.none
     // A check `locked` asks for reads the rows as last committed. Elsewhere it
     // reads them plainly, which on PostgreSQL under READ COMMITTED sees them,

@@ -24,6 +24,7 @@ import { inverseVersionsChanged } from './lib/writing/resource-version.js'
 
 const DEFAULT_TENANT = 'default'
 const MIGRATION_BATCH_SIZE = 500
+const MIGRATION_STATEMENT_BYTES = 4 * 1024 * 1024
 // Methods that read a published schema; schema checks wrap these.
 const REQUEST_METHODS = [
   'query', 'aggregate', 'scopedQuery', 'distinctValues', 'get', 'post', 'put', 'patch', 'delete',
@@ -132,6 +133,10 @@ export const RestApiAnyapiKnexPlugin = {
       fromStorage: storageLoaded.has(scopeName)
     })
 
+    const warnDroppedBounds = (scopeName, bounds) => log.warn(`AnyAPI resource '${scopeName}' drops stored bounds its field types never check; an earlier release stored them and ignored them`, {
+      tenant: tenantId, scopeName, bounds
+    })
+
     const compileOptions = async (scopeName, scopeOptions) => {
       const compiled = { scopeOptions, vars: { idProperty: api.resources[scopeName].vars.idProperty } }
       await compileSchemas(compiled, { context: { scopeName }, runHooks: (name, context) => api.runHooks(name, context) })
@@ -143,7 +148,8 @@ export const RestApiAnyapiKnexPlugin = {
     const publish = async (scopeName, descriptor, { compiled } = {}) => {
       const scope = api.resources[scopeName]
       if (publishedVersion(scopeName) > descriptor.schemaVersion) return
-      const { options: scopeOptions, hidden, hiddenFilters: composedFilters } = composeOptions(scopeName, descriptor)
+      const { options: scopeOptions, hidden, hiddenFilters: composedFilters, droppedBounds } = composeOptions(scopeName, descriptor)
+      if (droppedBounds.length) await warnDroppedBounds(scopeName, droppedBounds)
       // A load from storage already removed the filters it hid from the declaration.
       const hiddenFilters = [...new Set([...(storageLoaded.get(scopeName) || []), ...composedFilters])]
       if (hidden.length || hiddenFilters.length) {
@@ -282,22 +288,27 @@ export const RestApiAnyapiKnexPlugin = {
       }
     }
 
+    // The descriptors loadResources read for the whole tenant, used by each resource's load.
+    const preloaded = new Map()
+    const storedDescriptor = name => preloaded.has(name) ? structuredClone(preloaded.get(name)) : registry.getDescriptor(tenantId, name)
+
     const loadResource = async (name, chain = new Set()) => {
       if (typeof name !== 'string' || !name) throw new TypeError('loadResource requires a resource name')
       if (Object.hasOwn(api.resources, name)) return api.resources[name]
       if (chain.has(name)) return null
       if (!loading.has(name)) {
         const load = (async () => {
-          const descriptor = await registry.getDescriptor(tenantId, name)
+          const descriptor = await storedDescriptor(name)
           if (!descriptor) return null
           if (!descriptor.definition?.options) {
             throw new Error(`AnyAPI resource '${name}' has no stored definition; declare it in code or register it again with this version`)
           }
-          const { options: declaration, hiddenFilters } = composeResourceOptions({
+          const { options: declaration, hiddenFilters, droppedBounds } = composeResourceOptions({
             declaration: descriptor.definition.options,
             stored: { callbacks: descriptor.definition.callbacks },
             fromStorage: true
           })
+          if (droppedBounds.length) await warnDroppedBounds(name, droppedBounds)
           // Fields other servers added at run time relate to resources too; publish adds them later.
           const { options: published } = composeResourceOptions({
             declaration: descriptor.definition.options,
@@ -329,7 +340,10 @@ export const RestApiAnyapiKnexPlugin = {
 
     api.anyapi.loadResource = name => loadResource(name)
     api.anyapi.loadResources = async () => {
-      for (const { resource } of await registry.listResources(tenantId)) await loadResource(resource)
+      for (const descriptor of await registry.listDescriptors(tenantId)) preloaded.set(descriptor.resource, descriptor)
+      try {
+        for (const name of [...preloaded.keys()]) await loadResource(name)
+      } finally { preloaded.clear() }
       return api.resources
     }
     api.anyapi.getSchemaVersion = resource => registry.getSchemaVersion(tenantId, resource)
@@ -399,7 +413,7 @@ export const RestApiAnyapiKnexPlugin = {
       let descriptor
       let changed = false
       if (storageLoaded.has(scopeName)) {
-        descriptor = await registry.getDescriptor(tenantId, scopeName)
+        descriptor = await storedDescriptor(scopeName)
         if (!descriptor) throw new Error(`Descriptor not found for resource '${scopeName}'`)
       } else {
         const { schemaStructure, computed, schemaRelationships, idProperty } = scope.vars.schemaInfo
@@ -525,23 +539,43 @@ export const RestApiAnyapiKnexPlugin = {
       await publishChange(scopeName, { fields })
     })
 
+    // A page's rows split so that each UPDATE stays well inside MySQL's default
+    // max_allowed_packet, whatever the values; always at least one row.
+    const byStatementBytes = (page) => {
+      const parts = [[]]
+      let bytes = 0
+      for (const entry of page) {
+        const size = typeof entry.stored === 'string' ? Buffer.byteLength(entry.stored) : 16
+        if (parts.at(-1).length && bytes + size > MIGRATION_STATEMENT_BYTES) {
+          parts.push([])
+          bytes = 0
+        }
+        parts.at(-1).push(entry)
+        bytes += size
+      }
+      return parts
+    }
+
+    // Pages follow the (tenant, resource, logical id) unique index, so each one
+    // seeks its rows in order. Each page is written with one UPDATE.
     const copyFieldValues = async ({ transaction, descriptor, schemaInfo, from, fromDefinition, to, transform }) => {
       const { canonical } = descriptor
       const source = descriptor.fields[from].slot
       const target = descriptor.fields[to].slot
       const idColumn = canonical.logicalIdColumn
+      const unique = Boolean(schemaInfo.schemaStructure[to]?.unique)
       for (let lastId = null; ;) {
         const query = transaction(canonical.tableName)
           .where(canonical.tenantColumn, tenantId)
           .where(canonical.resourceColumn, descriptor.resource)
-          .orderBy('id')
+          .orderBy(idColumn)
           .limit(MIGRATION_BATCH_SIZE)
           .select('id', idColumn, source)
-        if (lastId !== null) query.where('id', '>', lastId)
+        if (lastId !== null) query.where(idColumn, '>', lastId)
         const rows = await applyDatabaseReadOptions(query)
         if (!rows.length) return
+        const page = []
         for (const row of rows) {
-          lastId = row.id
           const value = normalizeStoredFieldValue(row[source], fromDefinition, { fieldName: from, resourceType: descriptor.resource })
           const next = transform ? await transform(value, { id: String(row[idColumn]) }) : value
           const rejected = reason => {
@@ -559,13 +593,36 @@ export const RestApiAnyapiKnexPlugin = {
             if (error?.type === 'rest_api_validation') throw rejected(error.message)
             throw error
           }
+          page.push({ row, stored: stored[target] ?? null, value: validatedObject[to] ?? null })
+        }
+        const writeRow = async ({ row, stored, value }) => {
           try {
-            await transaction(canonical.tableName).where('id', row.id).update({ [target]: stored[target] ?? null })
+            await transaction(canonical.tableName).where('id', row.id).update({ [target]: stored })
           } catch (error) {
             if (!violatedUniqueKey(error)) throw error
-            throw new RestApiUniqueViolationError({ resourceType: descriptor.resource, resourceId: String(row[idColumn]), field: to, value: validatedObject[to] ?? null })
+            throw new RestApiUniqueViolationError({ resourceType: descriptor.resource, resourceId: String(row[idColumn]), field: to, value })
           }
         }
+        const writePart = (db, part) => db(canonical.tableName).whereIn('id', part.map(({ row }) => row.id)).update({
+          [target]: db.raw(`case ?? ${part.map(() => 'when ? then ?').join(' ')} else ?? end`, ['id', ...part.flatMap(({ row, stored }) => [row.id, stored]), target])
+        })
+        for (const part of byStatementBytes(page)) {
+          if (!unique) {
+            await writePart(transaction, part)
+            continue
+          }
+          // A unique field's statement runs in a savepoint: on a shared value
+          // its rows are written again one by one, to name the record that shares it.
+          try {
+            await transaction.transaction(savepoint => writePart(savepoint, part))
+          } catch (error) {
+            if (!violatedUniqueKey(error)) throw error
+            for (const entry of part) await writeRow(entry)
+            throw error
+          }
+        }
+        if (rows.length < MIGRATION_BATCH_SIZE) return
+        lastId = rows.at(-1)[idColumn]
       }
     }
 

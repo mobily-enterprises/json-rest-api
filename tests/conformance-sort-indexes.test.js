@@ -29,6 +29,10 @@ describe(`Indexed ordering and null placement (${storageMode.mode})`, () => {
     if (!storageMode.isAnyApi()) {
       await fixture.knex.schema.alterTable(adapter.getTableName(), table => table.index([adapter.translateColumn('name'), idColumn], 'sort_conformance_name'))
     }
+    // The index form guide 09 names for a descending sort of a nullable column on PostgreSQL.
+    if (!storageMode.isAnyApi() && databaseClient === 'pg') {
+      await fixture.knex.raw('CREATE INDEX ?? ON ?? (?? DESC NULLS LAST, ?? DESC)', ['sort_conformance_rank_desc', adapter.getTableName(), rankColumn, idColumn])
+    }
     // Every test only reads, so the rows are seeded once.
     await seedStorageAdapterRecords(fixture.knex, fixture.api.resources.items.vars.schemaInfo, rows)
   })
@@ -171,17 +175,19 @@ describe(`Indexed ordering and null placement (${storageMode.mode})`, () => {
     return statements.find(statement => / order by /i.test(statement.sql))
   }
 
-  for (const { subject, sort, filters, index, tableOnly, notPg } of [
+  for (const { subject, sort, filters, index, tableOnly, notPg, pgOnly } of [
     { subject: 'the ID', sort: ['-id'], index: storageMode.isAnyApi() ? 'any_records_tenant_resource_logical_id_unique' : 'PRIMARY' },
     { subject: 'the ID within an indexed filter', sort: ['-id'], filters: { name: 'Item 07' }, index: 'sort_conformance_name', tableOnly: true },
     { subject: 'a required indexed attribute', sort: ['-name', '-id'], index: 'sort_conformance_name', tableOnly: true },
     { subject: 'a required indexed attribute with its ID implied', sort: ['-name'], index: 'sort_conformance_name', tableOnly: true },
     // NULLs last is MySQL's and MariaDB's own descending placement, so they need no
     // IS NULL term; PostgreSQL reads it only from an index declared DESC NULLS LAST.
-    { subject: 'a nullable indexed attribute', sort: ['-rank'], index: 'sort_conformance_rank', notPg: true }
+    { subject: 'a nullable indexed attribute', sort: ['-rank'], index: 'sort_conformance_rank', notPg: true },
+    { subject: 'a nullable attribute whose index is declared DESC NULLS LAST', sort: ['-rank'], index: 'sort_conformance_rank_desc', tableOnly: true, pgOnly: true }
   ]) {
     const skip = (tableOnly && storageMode.isAnyApi() && 'AnyAPI attribute slots keep their null placement') ||
-      (notPg && databaseClient === 'pg' && 'PostgreSQL places NULLs last descending only from an index declared so')
+      (notPg && databaseClient === 'pg' && 'PostgreSQL places NULLs last descending only from an index declared so') ||
+      (pgOnly && databaseClient !== 'pg' && 'the DESC NULLS LAST index is PostgreSQL\'s form; npm run test:databases:pg runs it')
     it(`reads descending pages on ${subject} from an index`, { skip }, async () => {
       const boundary = createCursor(expectedOrder(sort).filter(row => !filters || row.name === filters.name)[1], sortFields(sort))
       for (const page of [{ size: 5 }, { size: 5, after: boundary }, { size: 5, before: boundary }]) {

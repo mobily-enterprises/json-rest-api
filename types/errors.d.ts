@@ -65,11 +65,12 @@ export class RestApiVersionConflictError extends RestApiResourceError {
 }
 
 export class RestApiUniqueViolationError extends RestApiResourceError {
-  constructor(options?: ResourceErrorOptions & { field?: string; value?: unknown })
+  constructor(options?: ResourceErrorOptions & { field?: string; fields?: string[]; value?: unknown })
   code: 'REST_API_UNIQUE_VIOLATION'
   type: 'rest_api_unique_violation'
   subtype: 'conflict'
-  details: ResourceErrorOptions & { field?: string; value?: unknown }
+  /** `fields` names every field of a key of several; `field` and `value` the one field of any other key. */
+  details: ResourceErrorOptions & { field?: string; fields?: string[]; value?: unknown }
 }
 
 export class RestApiPreconditionFailedError extends RestApiResourceError {

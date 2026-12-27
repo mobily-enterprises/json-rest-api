@@ -41,6 +41,30 @@ describe(`Version backfill example (${storageMode.mode})`, () => {
     assert.equal(patchCalls, 0)
   })
 
+  // A page of 100 rows costs one read and at most one UPDATE, so the statements
+  // grow with pages, never with rows.
+  it('writes each page of missing versions in one statement, at a few rows and past several pages', async () => {
+    const kinds = sql => ({ reads: sql.filter(text => /^select/i.test(text)).length, updates: sql.filter(text => /^update/i.test(text)).length })
+    const measured = []
+    const expected = []
+    for (const size of [10, 450]) {
+      await fixture.reset()
+      await fixture.api.resources.items.postMany({ data: Array.from({ length: size }, (_, index) => ({ name: `Row ${index}` })) })
+      const first = await fixture.measure(migrate)
+      assert.deepEqual(first.result, { scanned: size, initialized: size })
+      assert.equal(new Set((await rows()).map(row => row[plan.versionColumn])).size, size)
+      const retry = await fixture.measure(migrate)
+      assert.deepEqual(retry.result, { scanned: size, initialized: 0 })
+      measured.push({ size, first: kinds(first.sql), retry: kinds(retry.sql), statements: first.statements })
+      const pages = Math.ceil(size / 100)
+      expected.push({ size, first: { reads: pages + 1, updates: pages }, retry: { reads: pages + 1, updates: 0 } })
+    }
+    assert.deepEqual(measured.map(({ statements, ...kinds }) => kinds), expected)
+    // 10 rows are one page and 450 rows five: two more statements for each page.
+    assert.equal(measured[1].statements - measured[0].statements, 2 * 4)
+    assert.equal(patchCalls, 0)
+  })
+
   it('rolls back earlier backfills when a later existing value is malformed', async () => {
     await fixture.seed('items', { name: 'First' })
     await fixture.seed('items', { name: 'Invalid', revision: '' })

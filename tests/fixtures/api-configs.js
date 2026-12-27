@@ -221,7 +221,7 @@ export async function createXid8Api (knex) {
 // `searchSchema`'s fields, as resource `name`; registration refuses xid8 off Knex storage on PostgreSQL.
 export function addXid8Messages (api, { name = 'xid8_messages', searchSchema = {} } = {}) {
   return api.addResource(name, {
-    schema: { id: { type: 'id' }, body: { type: 'string', required: true, max: 40 }, changed: { type: 'xid8', nullable: true } },
+    schema: { id: { type: 'id' }, body: { type: 'string', required: true }, changed: { type: 'xid8', nullable: true } },
     searchSchema: {
       changedSince: { type: 'xid8', actualField: 'changed', filterOperator: '>=' },
       changedBefore: { type: 'xid8', actualField: 'changed', filterOperator: '<' },
@@ -516,8 +516,8 @@ export async function createManagedTransactionApi (knex, options = {}) {
   return createIdConformanceApi(knex, options)
 }
 
-export async function createIdConformanceApi (knex, { storage = storageMode.mode, idType = 'integer', idColumnType, generatedIds = false, mappedIds = true, idCaseInsensitive = false, app, connector, bulk = false, membershipPolicy, manyToManyInclude, referenceCollation, collectionInclude, reversePolymorphicInclude = collectionInclude, polymorphicTargets = ['groups'], resourcePolicy, includeProjection = false, projectionSelect, inverseMembership = false, pivotCaseInsensitive = false, fieldCallback, relationshipSetter, computedDependencies = ['name'], queryMaxLimit, versioned = [] } = {}) {
-  const api = new JsonRestApi({ name: 'id-conformance' })
+export async function createIdConformanceApi (knex, { storage = storageMode.mode, idType = 'integer', idColumnType, generatedIds = false, mappedIds = true, idCaseInsensitive = false, app, connector, bulk = false, membershipPolicy, manyToManyInclude, referenceCollation, collectionInclude, reversePolymorphicInclude = collectionInclude, polymorphicTargets = ['groups'], resourcePolicy, includeProjection = false, projectionSelect, inverseMembership = false, pivotCaseInsensitive = false, fieldCallback, relationshipSetter, computedDependencies = ['name'], queryMaxLimit, versioned = [], uniqueMembership = false, logging } = {}) {
+  const api = new JsonRestApi({ name: 'id-conformance', logger: logging?.logger })
   await api.use(RestApiPlugin, { format: 'jsonapi', returning: 'full', ...(queryMaxLimit === undefined ? {} : { queryMaxLimit }) })
   await useStoragePlugin(api, knex, { storage, tenantId: 'conformance' })
   let referenceColumnType
@@ -620,6 +620,8 @@ export async function createIdConformanceApi (knex, { storage = storageMode.mode
   await api.addResource('memberships', {
     tableName: 'conformance_memberships',
     ...(membershipPolicy ? { rowPolicy: membershipPolicy } : {}),
+    // A store that keeps each (item, group) edge once; other suites keep duplicate edges on purpose.
+    ...(uniqueMembership ? { indexes: [{ unique: true, columns: ['itemId', 'groupId'] }] } : {}),
     schema: {
       id: { type: 'id' },
       itemId: { type: idType, required: true, belongsTo: 'items', as: 'item', storage: { column: 'item_key' } },
@@ -777,7 +779,7 @@ export async function createLogicalIdProfilesApi (knex) {
     idProperty: 'user_id',
     schema: {
       id: { type: 'id', required: true, storage: { column: 'user_id' } },
-      name: { type: 'string', required: true, max: 64 }
+      name: { type: 'string', required: true }
     }
   })
   await api.resources.profiles.createKnexTable()
@@ -811,7 +813,7 @@ export async function createPutCreateParityApi (knex, { storage = storageMode.mo
 export async function createAnyApiFieldEvolutionApi (knex, {
   fields = {}, canonicalFieldsMap, searchSchema, sortableFields, createTable = true, tenantId = 'field_evolution',
   pluginOptions, declare = true, logger, includeExpress = false, codeOnlyResource = false,
-  groupRelationships, related = false
+  groupRelationships, related = false, extraResources = 0
 } = {}) {
   const api = new JsonRestApi({ name: 'field-evolution', logger })
   await api.use(RestApiPlugin, { format: 'jsonapi', returning: 'full' })
@@ -858,6 +860,10 @@ export async function createAnyApiFieldEvolutionApi (knex, {
       relationships: { subject: { belongsToPolymorphic: { types: ['items', 'groups'], typeField: 'subject_type', idField: 'subject_id' } } }
     })
   }
+  // Plain resources `extra_1` .. `extra_<n>`, for costs that follow the number of stored resources.
+  for (let index = 1; index <= extraResources; index++) {
+    await api.addResource(`extra_${index}`, { schema: { id: { type: 'id' }, name: { type: 'string', required: true } } })
+  }
   if (createTable) await api.resources.items.createKnexTable()
   return api
 }
@@ -902,24 +908,63 @@ const UNIQUE_FIELD_RESOURCES = {
   }
 }
 
+export const DECLARED_UNIQUE_TABLES = { badges: 'declared_unique_badges', holders: 'declared_unique_holders', badgeHolders: 'declared_unique_badge_holders', projects: 'declared_unique_projects' }
+
 // Badges with two declared unique fields, `code` and `number` (stored in `badge_number`), and an undeclared `label`,
-// in either storage mode; `app` mounts the Express connector under /api.
+// in either storage mode; `app` mounts the Express connector under /api. Holders hold badges through a pivot whose
+// (holder, badge) pair is a declared unique index on table storage. Projects belong to the context's workspace
+// (`scopeValues.workspaceId`), their name unique within it: an index on table storage, a scoped key on AnyAPI.
 export async function createDeclaredUniqueApi (knex, { storage = storageMode.mode, app } = {}) {
   const api = new JsonRestApi({ name: 'declared-unique' })
   await api.use(RestApiPlugin, { format: 'jsonapi', returning: 'full' })
   await useStoragePlugin(api, knex, { storage, tenantId: 'declared_unique' })
+  await api.use(AutoFilterPlugin, {
+    resolvers: { workspace: ({ context }) => context.scopeValues?.workspaceId },
+    presets: { workspace: { filters: [{ field: 'workspace_id', resolver: 'workspace' }] } }
+  })
   if (app) await api.use(ExpressPlugin, { mountPath: '/api' })
   await api.addResource('badges', {
     schema: {
       id: { type: 'id' },
-      code: { type: 'string', required: true, max: 20, unique: true },
+      code: { type: 'string', required: true, unique: true },
       number: { type: 'integer', nullable: true, unique: true, storage: { column: 'badge_number' } },
-      label: { type: 'string', nullable: true, max: 40 }
+      label: { type: 'string', nullable: true }
     },
     tableName: 'declared_unique_badges'
   })
   await api.resources.badges.createKnexTable()
   mapTable(knex, api, 'declared_unique_badges', 'badges')
+  await api.addResource('holders', {
+    schema: { id: { type: 'id' }, name: { type: 'string', required: true } },
+    relationships: { badges: { type: 'manyToMany', target: 'badges', through: 'badge_holders', foreignKey: 'holder_id', otherKey: 'badge_id' } },
+    tableName: DECLARED_UNIQUE_TABLES.holders
+  })
+  await api.resources.holders.createKnexTable()
+  mapTable(knex, api, DECLARED_UNIQUE_TABLES.holders, 'holders')
+  await api.addResource('badge_holders', {
+    schema: {
+      id: { type: 'id' },
+      holder_id: { type: 'id', required: true, belongsTo: 'holders', as: 'holder' },
+      badge_id: { type: 'id', required: true, belongsTo: 'badges', as: 'badge' }
+    },
+    indexes: [{ columns: ['holder_id', 'badge_id'], unique: true }],
+    tableName: DECLARED_UNIQUE_TABLES.badgeHolders
+  })
+  await api.resources.badge_holders.createKnexTable()
+  mapTable(knex, api, DECLARED_UNIQUE_TABLES.badgeHolders, 'badge_holders')
+  const anyapi = storage === 'anyapi'
+  await api.addResource('projects', {
+    schema: {
+      id: { type: 'id' },
+      workspace_id: { type: 'string', required: true },
+      name: { type: 'string', required: true, ...(anyapi ? { unique: { scope: ['workspace_id'] } } : {}) }
+    },
+    autofilter: 'workspace',
+    ...(anyapi ? {} : { indexes: [{ columns: ['workspace_id', 'name'], unique: true }] }),
+    tableName: DECLARED_UNIQUE_TABLES.projects
+  })
+  await api.resources.projects.createKnexTable()
+  mapTable(knex, api, DECLARED_UNIQUE_TABLES.projects, 'projects')
   if (app) api.http.express.mount(app)
   return api
 }
@@ -1260,8 +1305,8 @@ export async function createBasicApi (knex, pluginOptions = {}) {
     await api.addResource('countries', {
       schema: {
         id: { type: 'id' },
-        name: { type: 'string', required: true, max: 100, search: true },
-        code: { type: 'string', max: 2, unique: true },
+        name: { type: 'string', required: true, search: true },
+        code: { type: 'string', unique: true },
         ...pluginOptions.countryFields
       },
       relationships: {
@@ -1277,7 +1322,7 @@ export async function createBasicApi (knex, pluginOptions = {}) {
     await api.addResource('publishers', {
       schema: {
         id: { type: 'id' },
-        name: { type: 'string', required: true, max: 200 },
+        name: { type: 'string', required: true },
         country_id: { type: 'number', nullable: true, belongsTo: 'countries', as: 'country' }
       },
       relationships: {
@@ -1293,7 +1338,7 @@ export async function createBasicApi (knex, pluginOptions = {}) {
     await api.addResource('authors', {
       schema: {
         id: { type: 'id' },
-        name: { type: 'string', required: true, max: 200 },
+        name: { type: 'string', required: true },
         publisher_id: { type: 'number', nullable: true, belongsTo: 'publishers', as: 'publisher' }
       },
       relationships: {
@@ -1308,7 +1353,7 @@ export async function createBasicApi (knex, pluginOptions = {}) {
     await api.addResource('books', {
       schema: {
         id: { type: 'id' },
-        title: { type: 'string', required: true, max: 300, search: true },
+        title: { type: 'string', required: true, search: true },
         country_id: { type: 'number', required: true, belongsTo: 'countries', as: 'country', search: true },
         publisher_id: { type: 'number', nullable: true, belongsTo: 'publishers', as: 'publisher', search: true }
       },
@@ -1382,7 +1427,7 @@ export async function createReturnRecordApi (knex, pluginOptions = {}) {
     await api.addResource('global_items', {
       schema: {
         id: { type: 'id' },
-        name: { type: 'string', required: true, max: 100 },
+        name: { type: 'string', required: true },
         format: { type: 'string' },
         returning: { type: 'string' },
         queryParams: { type: 'string' },
@@ -1396,7 +1441,7 @@ export async function createReturnRecordApi (knex, pluginOptions = {}) {
     await api.addResource('scope_items', {
       schema: {
         id: { type: 'id' },
-        name: { type: 'string', required: true, max: 100 },
+        name: { type: 'string', required: true },
         format: { type: 'string' },
         returning: { type: 'string' },
         queryParams: { type: 'string' },
@@ -1442,7 +1487,7 @@ export async function seedFixtureIsolationApis ({ first, second, third }) {
  * Creates a small API that uses logical camelCase belongsTo fields with default snake_case storage mapping.
  * This reproduces the full JSON:API linkage path where storage column names differ from logical field names.
  */
-export async function createCamelCaseBelongsToApi (knex, pluginOptions = {}) {
+export async function createCamelCaseBelongsToApi (knex, { storage = storageMode.mode, ...pluginOptions } = {}) {
   const apiName = pluginOptions.apiName || 'camelcase-belongsto-test-api'
   const tablePrefix = pluginOptions.tablePrefix || 'camel_fk'
 
@@ -1456,26 +1501,28 @@ export async function createCamelCaseBelongsToApi (knex, pluginOptions = {}) {
     ...(pluginOptions['rest-api'] || {})
   })
 
-  await api.use(RestApiKnexPlugin, { knex })
+  await useStoragePlugin(api, knex, { storage, tenantId: 'camel_fk' })
 
   await api.addResource('countries', {
     schema: {
       id: { type: 'id' },
-      name: { type: 'string', required: true, max: 100 }
+      name: { type: 'string', required: true }
     },
     tableName: `${tablePrefix}_countries`
   })
-  await api.resources.countries.createKnexTable()
 
   await api.addResource('publishers', {
     schema: {
       id: { type: 'id' },
-      name: { type: 'string', required: true, max: 200 },
+      name: { type: 'string', required: true },
       countryId: { type: 'number', nullable: true, belongsTo: 'countries', as: 'country' }
     },
     tableName: `${tablePrefix}_publishers`
   })
-  await api.resources.publishers.createKnexTable()
+  for (const resource of ['countries', 'publishers']) {
+    if (storage === 'knex') await api.resources[resource].createKnexTable()
+    mapTable(knex, api, `${tablePrefix}_${resource}`, resource)
+  }
 
   return api
 }
@@ -1492,18 +1539,18 @@ export async function createLinkCheckApi (knex, { storage = storageMode.mode, ow
     policies: { notArchived: ({ query, column }) => { query.where(column('archived'), false); return true } }
   })
   await api.addResource('lc_owners', {
-    schema: { id: { type: 'id' }, name: { type: 'string', max: 40 }, profile: { type: 'object', nullable: true } },
+    schema: { id: { type: 'id' }, name: { type: 'string' }, profile: { type: 'object', nullable: true } },
     ...(ownerPermission ? { hooks: { checkPermissions: { functionName: 'lc-owner-permission', handler: ownerPermission } } } : {})
   })
   await api.addResource('lc_tags', {
-    schema: { id: { type: 'id' }, name: { type: 'string', max: 40 }, archived: { type: 'boolean', defaultTo: false } },
+    schema: { id: { type: 'id' }, name: { type: 'string' }, archived: { type: 'boolean', defaultTo: false } },
     rowPolicy: 'notArchived'
   })
   const foreignKey = (column, table) => ({ name: `lc_items_${column}_fk`, columns: [column], referencedTableName: table, referencedColumns: ['id'] })
   await api.addResource('lc_items', {
     schema: {
       id: { type: 'id' },
-      title: { type: 'string', max: 40 },
+      title: { type: 'string' },
       owner_id: { type: 'id', nullable: true, belongsTo: 'lc_owners', as: 'owner' },
       tag_id: { type: 'id', nullable: true, belongsTo: 'lc_tags', as: 'tag' }
     },
@@ -1533,13 +1580,13 @@ export async function createSystemLinkageApi (knex, { onHookedLinkRead = () => {
     resolvers: { team: ({ context }) => context.scopeValues?.teamId },
     presets: { team: { filters: [{ field: 'team_id', resolver: 'team' }] } }
   })
-  await api.addResource('sl_owners', { schema: { id: { type: 'id' }, name: { type: 'string', max: 40 } } })
+  await api.addResource('sl_owners', { schema: { id: { type: 'id' }, name: { type: 'string' } } })
   await api.addResource('sl_secrets', {
-    schema: { id: { type: 'id' }, name: { type: 'string', max: 40 }, archived: { type: 'boolean', defaultTo: false } },
+    schema: { id: { type: 'id' }, name: { type: 'string' }, archived: { type: 'boolean', defaultTo: false } },
     rowPolicy: 'notArchived'
   })
   await api.addResource('sl_hooked', {
-    schema: { id: { type: 'id' }, name: { type: 'string', max: 40 } },
+    schema: { id: { type: 'id' }, name: { type: 'string' } },
     hooks: {
       knexQueryFiltering: {
         functionName: 'sl-hooked-filter',
@@ -1548,14 +1595,14 @@ export async function createSystemLinkageApi (knex, { onHookedLinkRead = () => {
     }
   })
   await api.addResource('sl_teamed', {
-    schema: { id: { type: 'id' }, name: { type: 'string', max: 40 }, team_id: { type: 'string', max: 20 } },
+    schema: { id: { type: 'id' }, name: { type: 'string' }, team_id: { type: 'string' } },
     autofilter: 'team'
   })
   const link = (target, as) => ({ type: 'id', nullable: true, belongsTo: target, as, references: { table: target } })
   await api.addResource('sl_things', {
     schema: {
       id: { type: 'id' },
-      title: { type: 'string', max: 40 },
+      title: { type: 'string' },
       owner_id: link('sl_owners', 'owner'),
       loose_owner_id: { type: 'id', nullable: true, belongsTo: 'sl_owners', as: 'loose_owner' },
       secret_id: link('sl_secrets', 'secret'),
@@ -1579,6 +1626,19 @@ export async function seedSystemLinkage (knex) {
     { id: 1, title: 'first', owner_id: 1, loose_owner_id: 1, secret_id: 1, hooked_id: 1, teamed_id: 1 },
     { id: 2, title: 'second', owner_id: 1, loose_owner_id: 99, secret_id: 2, hooked_id: null, teamed_id: 2 }
   ])
+}
+
+// `count` more things from id 101, each linking targets of its own: every other one an archived secret and the
+// other team's row.
+export async function seedMoreSystemLinkage (knex, count) {
+  for (let offset = 0; offset < count; offset += 100) {
+    const ids = Array.from({ length: Math.min(100, count - offset) }, (_, index) => 101 + offset + index)
+    await knex('sl_owners').insert(ids.map(id => ({ id, name: `owner ${id}` })))
+    await knex('sl_secrets').insert(ids.map(id => ({ id, name: `secret ${id}`, archived: id % 2 === 0 })))
+    await knex('sl_hooked').insert(ids.map(id => ({ id, name: `hooked ${id}` })))
+    await knex('sl_teamed').insert(ids.map(id => ({ id, name: `teamed ${id}`, team_id: id % 2 ? 't1' : 't2' })))
+    await knex('sl_things').insert(ids.map(id => ({ id, title: `thing ${id}`, owner_id: id, loose_owner_id: id, secret_id: id, hooked_id: id, teamed_id: id })))
+  }
 }
 
 export const FORCE_INDEX_OWNER_INDEX = 'fi_paths_owner'
@@ -1611,7 +1671,7 @@ export async function createForceIndexApi (knex) {
   await api.addResource('fi_paths', {
     schema: {
       id: { type: 'id' },
-      workspace_id: { type: 'string', required: true, max: 40 },
+      workspace_id: { type: 'string', required: true },
       unit_id: { type: 'integer', required: true },
       depth: { type: 'integer', required: true }
     },
@@ -1620,7 +1680,7 @@ export async function createForceIndexApi (knex) {
     tableName: 'fi_paths'
   })
   await api.addResource('fi_units', {
-    schema: { id: { type: 'id' }, workspace_id: { type: 'string', required: true, max: 40 }, name: { type: 'string', required: true, max: 40 } },
+    schema: { id: { type: 'id' }, workspace_id: { type: 'string', required: true }, name: { type: 'string', required: true } },
     autofilter: 'workspace',
     rowPolicy: 'pathed',
     indexes: [{ columns: ['workspace_id', 'name'] }],
@@ -1679,14 +1739,14 @@ export async function createTransactionCheckApi (knex, { storage = storageMode.m
     }
   })
   await api.addResource('tc_people', {
-    schema: { id: { type: 'id' }, name: { type: 'string', max: 40 }, workspace: { type: 'string', max: 10 }, archived: { type: 'boolean', defaultTo: false } },
+    schema: { id: { type: 'id' }, name: { type: 'string' }, workspace: { type: 'string' }, archived: { type: 'boolean', defaultTo: false } },
     rowPolicy: 'workspacePeople'
   })
   await api.addResource('tc_notes', {
     schema: {
       id: { type: 'id' },
-      title: { type: 'string', max: 40 },
-      workspace: { type: 'string', max: 10 },
+      title: { type: 'string' },
+      workspace: { type: 'string' },
       author_id: { type: 'id', nullable: true, belongsTo: 'tc_people', as: 'author' },
       editor_id: { type: 'id', nullable: true, belongsTo: 'tc_people', as: 'editor' }
     },
@@ -1880,9 +1940,9 @@ export async function createCrossTableFilterApi (knex, { storage = storageMode.m
   return api
 }
 
-export async function createIncludeTraversalApi (knex) {
+export async function createIncludeTraversalApi (knex, { queryMaxLimit } = {}) {
   const api = new JsonRestApi({ name: 'include-traversal' })
-  await api.use(RestApiPlugin, { format: 'jsonapi', includeDepthLimit: 5 })
+  await api.use(RestApiPlugin, { format: 'jsonapi', includeDepthLimit: 5, ...(queryMaxLimit === undefined ? {} : { queryMaxLimit }) })
   await useStoragePlugin(api, knex)
   const definitions = {
     countries: {},
@@ -1927,26 +1987,21 @@ export async function createIncludeTraversalApi (knex) {
   return api
 }
 
+// `count` branches, each type written in one postMany through the public API.
 export async function seedIncludeTraversalApi (api, { count = 2 } = {}) {
-  const post = async (type, name, relationships = {}) => {
-    const result = await api.resources[type].post({
-      format: 'jsonapi',
-      document: { data: { type, attributes: { name }, relationships } }
-    })
-    return { type, id: result.data.id }
-  }
-  const branches = []
-  for (let i = 1; i <= count; i++) {
-    const country = await post('countries', `Country ${i}`)
-    const publisher = await post('publishers', `Publisher ${i}`, { country: { data: country } })
-    const writer = await post('writers', `Writer ${i}`, { publisher: { data: publisher } })
-    const profile = await post('profiles', `Profile ${i}`, { writer: { data: writer }, country: { data: country } })
-    const book = await post('books', `Book ${i}`, { publisher: { data: publisher } })
-    const subject = i === 1 ? writer : book
-    const comment = await post('comments', `Comment ${i}`, { subject: { data: subject }, reviewer: { data: writer } })
-    branches.push({ country, publisher, writer, profile, book, comment })
-  }
-  return branches
+  const indexes = Array.from({ length: count }, (_, index) => index + 1)
+  const names = { countries: 'Country', publishers: 'Publisher', writers: 'Writer', profiles: 'Profile', books: 'Book', comments: 'Comment' }
+  const postAll = async (type, relationshipsFor) => (await api.resources[type].postMany({
+    returning: 'minimal',
+    document: { data: indexes.map(i => ({ type, attributes: { name: `${names[type]} ${i}` }, relationships: relationshipsFor(i - 1) })) }
+  })).data.map(({ id }) => ({ type, id: String(id) }))
+  const countries = await postAll('countries', () => ({}))
+  const publishers = await postAll('publishers', i => ({ country: { data: countries[i] } }))
+  const writers = await postAll('writers', i => ({ publisher: { data: publishers[i] } }))
+  const profiles = await postAll('profiles', i => ({ writer: { data: writers[i] }, country: { data: countries[i] } }))
+  const books = await postAll('books', i => ({ publisher: { data: publishers[i] } }))
+  const comments = await postAll('comments', i => ({ subject: { data: i === 0 ? writers[i] : books[i] }, reviewer: { data: writers[i] } }))
+  return indexes.map((_, i) => ({ country: countries[i], publisher: publishers[i], writer: writers[i], profile: profiles[i], book: books[i], comment: comments[i] }))
 }
 
 // Countries, publishers, authors, books, their pivot and reviews, with a window limit of 5 on an author's books,
@@ -1957,7 +2012,7 @@ export async function createNestedIncludesApi (knex) {
   await useStoragePlugin(api, knex, { tenantId: 'nested_includes' })
   const definitions = {
     countries: {
-      schema: { name: { type: 'string', required: true }, code: { type: 'string', max: 2 } }
+      schema: { name: { type: 'string', required: true }, code: { type: 'string' } }
     },
     publishers: {
       schema: {
@@ -2152,7 +2207,7 @@ export async function createIdNormalizationApi (knex, pluginOptions = {}) {
       await api.addResource('countries', {
         schema: {
           id: { type: 'string', required: true },
-          name: { type: 'string', required: true, max: 100 }
+          name: { type: 'string', required: true }
         },
         tableName: `${tablePrefix}_countries`,
         ...(pluginOptions.countryResourceOptions || {})
@@ -2167,7 +2222,7 @@ export async function createIdNormalizationApi (knex, pluginOptions = {}) {
       await api.addResource('publishers', {
         schema: {
           id: { type: 'string', required: true },
-          name: { type: 'string', required: true, max: 100 },
+          name: { type: 'string', required: true },
           country_id: { type: 'string', nullable: true, belongsTo: 'countries', as: 'country' }
         },
         relationships: {
@@ -2187,7 +2242,7 @@ export async function createIdNormalizationApi (knex, pluginOptions = {}) {
       await api.addResource('tags', {
         schema: {
           id: { type: 'string', required: true },
-          name: { type: 'string', required: true, max: 100 }
+          name: { type: 'string', required: true }
         },
         tableName: `${tablePrefix}_tags`,
         ...(pluginOptions.tagResourceOptions || {})
@@ -2275,11 +2330,11 @@ export async function createExtendedApi (knex) {
     await api.addResource('countries', {
       schema: {
         id: { type: 'id' },
-        name: { type: 'string', required: true, max: 100 },
-        code: { type: 'string', max: 2, unique: true },
-        capital: { type: 'string', max: 100 },
+        name: { type: 'string', required: true },
+        code: { type: 'string', unique: true },
+        capital: { type: 'string' },
         population: { type: 'number' },
-        currency: { type: 'string', max: 3 }
+        currency: { type: 'string' }
       },
       relationships: {
         publishers: { type: 'hasMany', target: 'publishers', foreignKey: 'country_id' },
@@ -2295,10 +2350,10 @@ export async function createExtendedApi (knex) {
     await api.addResource('publishers', {
       schema: {
         id: { type: 'id' },
-        name: { type: 'string', required: true, max: 200 },
+        name: { type: 'string', required: true },
         country_id: { type: 'number', nullable: true, belongsTo: 'countries', as: 'country' },
         founded_year: { type: 'number' },
-        website: { type: 'string', max: 255 },
+        website: { type: 'string' },
         active: { type: 'boolean', defaultTo: true }
       },
       relationships: {
@@ -2318,9 +2373,9 @@ export async function createExtendedApi (knex) {
     await api.addResource('authors', {
       schema: {
         id: { type: 'id' },
-        name: { type: 'string', required: true, max: 200 },
+        name: { type: 'string', required: true },
         birth_date: { type: 'date' },
-        biography: { type: 'string', max: 5000 },
+        biography: { type: 'string' },
         nationality_id: { type: 'number', belongsTo: 'countries', as: 'nationality' }
       },
       relationships: {
@@ -2340,12 +2395,12 @@ export async function createExtendedApi (knex) {
     await api.addResource('books', {
       schema: {
         id: { type: 'id' },
-        title: { type: 'string', required: true, max: 300, search: true },
-        isbn: { type: 'string', max: 13 },
+        title: { type: 'string', required: true, search: true },
+        isbn: { type: 'string' },
         pages: { type: 'number' },
         price: { type: 'number', search: true },
         published_date: { type: 'date' },
-        language: { type: 'string', max: 2, defaultTo: 'en', search: true },
+        language: { type: 'string', defaultTo: 'en', search: true },
         country_id: { type: 'number', required: true, belongsTo: 'countries', as: 'country', search: true },
         publisher_id: { type: 'number', belongsTo: 'publishers', as: 'publisher', search: true }
       },
@@ -2368,7 +2423,7 @@ export async function createExtendedApi (knex) {
         id: { type: 'id' },
         book_id: { type: 'number', required: true, belongsTo: 'books', as: 'book' },
         author_id: { type: 'number', required: true, belongsTo: 'authors', as: 'author' },
-        contribution_type: { type: 'string', max: 50 },
+        contribution_type: { type: 'string' },
         order: { type: 'number' }
       },
       tableName: 'ext_book_authors'
@@ -2388,9 +2443,9 @@ export async function createExtendedApi (knex) {
       schema: {
         id: { type: 'id' },
         rating: { type: 'number', required: true, min: 1, max: 5 },
-        title: { type: 'string', max: 200 },
-        content: { type: 'string', required: true, max: 5000 },
-        reviewer_name: { type: 'string', required: true, max: 100 },
+        title: { type: 'string' },
+        content: { type: 'string', required: true },
+        reviewer_name: { type: 'string', required: true },
         review_date: { type: 'dateTime', temporalPrecision: 3, defaultTo: () => new Date().toISOString() },
         helpful_count: { type: 'number', defaultTo: 0 },
         reviewable_type: { type: 'string', required: true },
@@ -2466,8 +2521,8 @@ export async function createPaginationApi (knex, options = {}) {
     await api.addResource('countries', {
       schema: {
         id: { type: 'id' },
-        name: { type: 'string', required: true, max: 100 },
-        code: { type: 'string', max: 2, unique: true }
+        name: { type: 'string', required: true },
+        code: { type: 'string', unique: true }
       },
       relationships: {
         publishers: { type: 'hasMany', target: 'publishers', foreignKey: 'country_id' },
@@ -2482,7 +2537,7 @@ export async function createPaginationApi (knex, options = {}) {
     await api.addResource('publishers', {
       schema: {
         id: { type: 'id' },
-        name: { type: 'string', required: true, max: 200 },
+        name: { type: 'string', required: true },
         country_id: { type: 'number', nullable: true, belongsTo: 'countries', as: 'country' }
       },
       relationships: {
@@ -2497,7 +2552,7 @@ export async function createPaginationApi (knex, options = {}) {
     await api.addResource('books', {
       schema: {
         id: { type: 'id' },
-        title: { type: 'string', required: true, max: 300, search: true },
+        title: { type: 'string', required: true, search: true },
         country_id: { type: 'number', required: true, belongsTo: 'countries', as: 'country', search: true },
         publisher_id: { type: 'number', belongsTo: 'publishers', as: 'publisher', search: true }
       },
@@ -2642,7 +2697,7 @@ export async function createComputedFieldsApi (knex, pluginOptions = {}) {
     await api.addResource('products', {
       schema: {
         id: { type: 'id' },
-        name: { type: 'string', required: true, max: 255 },
+        name: { type: 'string', required: true },
         price: { type: 'number', required: true, min: 0 },
         cost: { type: 'number', required: true, min: 0, normallyHidden: true },
         internal_notes: { type: 'string', normallyHidden: true },
@@ -2691,7 +2746,7 @@ export async function createComputedFieldsApi (knex, pluginOptions = {}) {
         product_id: { type: 'number', required: true, belongsTo: 'products', as: 'product' },
         reviewer_name: { type: 'string', required: true },
         rating: { type: 'number', required: true, min: 1, max: 5 },
-        comment: { type: 'string', max: 1000 },
+        comment: { type: 'string' },
         helpful_votes: { type: 'number', defaultTo: 0 },
         total_votes: { type: 'number', defaultTo: 0 },
         spam_score: { type: 'number', defaultTo: 0, normallyHidden: true },
@@ -2994,8 +3049,8 @@ async function buildProjectedFieldsApi (knex, pluginOptions, tenantId) {
   await api.addResource('authors', {
     schema: {
       id: { type: 'id' },
-      first_name: { type: 'string', required: true, max: 100 },
-      last_name: { type: 'string', required: true, max: 100 }
+      first_name: { type: 'string', required: true },
+      last_name: { type: 'string', required: true }
     },
     queryFields: {
       full_name: {
@@ -3029,7 +3084,7 @@ async function buildProjectedFieldsApi (knex, pluginOptions, tenantId) {
   await api.addResource('books', {
     schema: {
       id: { type: 'id' },
-      title: { type: 'string', required: true, max: 200 },
+      title: { type: 'string', required: true },
       author_id: { type: 'id', required: true, belongsTo: 'authors', as: 'author' }
     },
     tableName: 'projected_books'
@@ -3159,7 +3214,6 @@ async function buildFieldSettersApi (knex, pluginOptions, tenantId) {
       password: {
         type: 'string',
         required: true,
-        min: 8,
         setter: async (value) => {
           // Simulate async password hashing
           await new Promise(resolve => setImmediate(resolve))
@@ -3368,7 +3422,7 @@ async function buildAutoFilterApi (knex, pluginOptions, tenantId) {
   await api.addResource('workspace_reports', {
     schema: {
       id: { type: 'id' },
-      title: { type: 'string', required: true, max: 200 },
+      title: { type: 'string', required: true },
       workspace_id: { type: 'string', required: true }
     },
     autofilter: 'workspace',
@@ -3380,7 +3434,7 @@ async function buildAutoFilterApi (knex, pluginOptions, tenantId) {
   await api.addResource('user_notes', {
     schema: {
       id: { type: 'id' },
-      body: { type: 'string', required: true, max: 500 },
+      body: { type: 'string', required: true },
       user_id: { type: 'number', required: true }
     },
     autofilter: 'user',
@@ -3392,8 +3446,8 @@ async function buildAutoFilterApi (knex, pluginOptions, tenantId) {
   await api.addResource('projects', {
     schema: {
       id: { type: 'id' },
-      name: { type: 'string', required: true, max: 200 },
-      description: { type: 'string', max: 1000 },
+      name: { type: 'string', required: true },
+      description: { type: 'string' },
       status: { type: 'string', defaultTo: 'active' },
       workspace_id: { type: 'string', required: true },
       user_id: { type: 'number', required: true }
@@ -3410,7 +3464,7 @@ async function buildAutoFilterApi (knex, pluginOptions, tenantId) {
   await api.addResource('tasks', {
     schema: {
       id: { type: 'id' },
-      title: { type: 'string', required: true, max: 200 },
+      title: { type: 'string', required: true },
       completed: { type: 'boolean', defaultTo: false },
       project_id: { type: 'number', belongsTo: 'projects', as: 'project' },
       workspace_id: { type: 'string', required: true },
@@ -3425,7 +3479,7 @@ async function buildAutoFilterApi (knex, pluginOptions, tenantId) {
   await api.addResource('optional_tasks', {
     schema: {
       id: { type: 'id' },
-      title: { type: 'string', required: true, max: 200 },
+      title: { type: 'string', required: true },
       project_id: { type: 'number', belongsTo: 'projects', as: 'project', nullable: true }
     },
     autofilter: {
@@ -3466,7 +3520,7 @@ export async function createAutoFilterPivotApi (knex, { name, pivotAutofilter, p
     presets: { public: { filters: [] }, workspace: { filters: [{ field: 'workspace_id', resolver: 'workspace' }] } }
   })
   const linked = (otherKey, foreignKey, target) => ({
-    schema: { id: { type: 'id' }, name: { type: 'string', required: true, max: 100 }, workspace_id: { type: 'string', required: true } },
+    schema: { id: { type: 'id' }, name: { type: 'string', required: true }, workspace_id: { type: 'string', required: true } },
     relationships: { [target]: { type: 'manyToMany', through: 'af_team_members', foreignKey, otherKey } },
     autofilter: 'workspace'
   })
@@ -3509,7 +3563,7 @@ export async function createRowPolicyPivotApi (knex, { name, pivotRowPolicy, piv
     }
   })
   const linked = (otherKey, foreignKey, target) => ({
-    schema: { id: { type: 'id' }, name: { type: 'string', required: true, max: 100 } },
+    schema: { id: { type: 'id' }, name: { type: 'string', required: true } },
     relationships: { [target]: { type: 'manyToMany', through: 'rp_team_members', foreignKey, otherKey } }
   })
   const pivot = {
@@ -3604,7 +3658,7 @@ async function buildRowPolicyApi (knex, pluginOptions, tenantId) {
   await api.addResource('policy_projects', {
     schema: {
       id: { type: 'id', ...(pluginOptions.searchIds ? { search: true } : {}) },
-      name: { type: 'string', required: true, max: 200 },
+      name: { type: 'string', required: true },
       access_group: { type: 'string', required: true },
       workspace_id: { type: 'string', required: true }
     },
@@ -3633,7 +3687,7 @@ async function buildRowPolicyApi (knex, pluginOptions, tenantId) {
   await api.addResource('policy_tasks', {
     schema: {
       id: { type: 'id' },
-      title: { type: 'string', required: true, max: 200, search: true },
+      title: { type: 'string', required: true, search: true },
       access_group: { type: 'string', required: true },
       workspace_id: { type: 'string', required: true },
       project_id: {
@@ -3818,7 +3872,7 @@ export async function createPositioningApi (knex, pluginOptions = {}) {
   await api.addResource('categories', {
     schema: {
       id: { type: 'id' },
-      name: { type: 'string', required: true, max: 100 }
+      name: { type: 'string', required: true }
     },
     tableName: `${tablePrefix}_categories`
   })
@@ -3829,9 +3883,9 @@ export async function createPositioningApi (knex, pluginOptions = {}) {
   await api.addResource('tasks', {
     schema: {
       id: { type: 'id' },
-      title: { type: 'string', required: true, max: 200 },
+      title: { type: 'string', required: true },
       category_id: { type: 'number', nullable: true, belongsTo: 'categories', as: 'category', search: true },
-      position: { type: 'string', max: 255, nullable: true, ...pluginOptions.positionFieldOptions },
+      position: { type: 'string', nullable: true, ...pluginOptions.positionFieldOptions },
       beforeId: { type: 'string', virtual: true }, // Virtual field for positioning
       deleted_at: { type: 'dateTime', nullable: true, search: true }, // For soft delete tests
       version: { type: 'number', defaultTo: 1, search: true } // For versioning tests
@@ -3845,7 +3899,7 @@ export async function createPositioningApi (knex, pluginOptions = {}) {
   await api.addResource('projects', {
     schema: {
       id: { type: 'id' },
-      name: { type: 'string', required: true, max: 100 }
+      name: { type: 'string', required: true }
     },
     tableName: `${tablePrefix}_projects`
   })
@@ -3856,11 +3910,11 @@ export async function createPositioningApi (knex, pluginOptions = {}) {
   await api.addResource('items', {
     schema: {
       id: { type: 'id' },
-      name: { type: 'string', required: true, max: 200 },
+      name: { type: 'string', required: true },
       project_id: { type: 'number', nullable: true, belongsTo: 'projects', as: 'project', search: true },
       status: { type: 'string', defaultTo: 'active', nullable: true, search: true },
-      position: { type: 'string', max: 255, nullable: true },
-      sort_order: { type: 'string', max: 255, nullable: true }, // Alternative position field
+      position: { type: 'string', nullable: true },
+      sort_order: { type: 'string', nullable: true }, // Alternative position field
       beforeId: { type: 'string', virtual: true },
       priority: { type: 'string', defaultTo: 'medium', search: true } // For multi-filter tests
     },
@@ -3896,8 +3950,8 @@ export async function createCustomIdPropertyApi (knex, pluginOptions = {}) {
   await api.addResource('countries', {
     schema: {
       // NO id: { type: 'id' } - this is key!
-      name: { type: 'string', required: true, max: 100, search: true },
-      code: { type: 'string', max: 2, unique: true }
+      name: { type: 'string', required: true, search: true },
+      code: { type: 'string', unique: true }
     },
     relationships: {
       publishers: { type: 'hasMany', target: 'publishers', foreignKey: 'country_id' },
@@ -3912,7 +3966,7 @@ export async function createCustomIdPropertyApi (knex, pluginOptions = {}) {
   // Publishers table with custom idProperty
   await api.addResource('publishers', {
     schema: {
-      name: { type: 'string', required: true, max: 200 },
+      name: { type: 'string', required: true },
       country_id: { type: 'number', nullable: true, belongsTo: 'countries', as: 'country' }
     },
     relationships: {
@@ -3932,8 +3986,8 @@ export async function createCustomIdPropertyApi (knex, pluginOptions = {}) {
   // Authors table with custom idProperty
   await api.addResource('authors', {
     schema: {
-      name: { type: 'string', required: true, max: 200 },
-      biography: { type: 'string', max: 5000 },
+      name: { type: 'string', required: true },
+      biography: { type: 'string' },
       country_id: { type: 'number', nullable: true, belongsTo: 'countries', as: 'country' }
     },
     relationships: {
@@ -3953,8 +4007,8 @@ export async function createCustomIdPropertyApi (knex, pluginOptions = {}) {
   // Books table with custom idProperty
   await api.addResource('books', {
     schema: {
-      title: { type: 'string', required: true, max: 300, search: true },
-      isbn: { type: 'string', max: 13 },
+      title: { type: 'string', required: true, search: true },
+      isbn: { type: 'string' },
       pages: { type: 'number' },
       published_date: { type: 'date' },
       country_id: { type: 'number', required: true, belongsTo: 'countries', as: 'country', search: true },
@@ -3979,7 +4033,7 @@ export async function createCustomIdPropertyApi (knex, pluginOptions = {}) {
     schema: {
       book_id: { type: 'number', required: true, belongsTo: 'books', as: 'book' },
       author_id: { type: 'number', required: true, belongsTo: 'authors', as: 'author' },
-      contribution_type: { type: 'string', max: 50 },
+      contribution_type: { type: 'string' },
       order: { type: 'number' }
     },
     tableName: `${tablePrefix}_book_authors`,
@@ -3992,9 +4046,9 @@ export async function createCustomIdPropertyApi (knex, pluginOptions = {}) {
   await api.addResource('reviews', {
     schema: {
       rating: { type: 'number', required: true, min: 1, max: 5 },
-      title: { type: 'string', max: 200 },
-      content: { type: 'string', required: true, max: 5000 },
-      reviewer_name: { type: 'string', required: true, max: 100 },
+      title: { type: 'string' },
+      content: { type: 'string', required: true },
+      reviewer_name: { type: 'string', required: true },
       review_date: { type: 'dateTime', temporalPrecision: 3, defaultTo: () => new Date().toISOString() },
       reviewable_type: { type: 'string', required: true, search: true },
       reviewable_id: { type: 'number', required: true }
@@ -4055,12 +4109,12 @@ export async function createCursorPaginationApi (knex) {
   await api.addResource('products', {
     schema: {
       id: { type: 'id' },
-      name: { type: 'string', required: true, max: 200, search: true },
-      category: { type: 'string', required: true, max: 100, search: true, indexed: true },
-      brand: { type: 'string', required: true, max: 100, search: true, indexed: true },
+      name: { type: 'string', required: true, search: true },
+      category: { type: 'string', required: true, search: true, indexed: true },
+      brand: { type: 'string', required: true, search: true, indexed: true },
       price: { type: 'number', required: true },
-      sku: { type: 'string', required: true, max: 50, unique: true },
-      status: { type: 'string', max: 50, defaultTo: 'active' },
+      sku: { type: 'string', required: true, unique: true },
+      status: { type: 'string', defaultTo: 'active' },
       createdAt: { type: 'dateTime', temporalPrecision: 3, defaultTo: () => new Date().toISOString() }
     },
     tableName: 'cursor_products'
@@ -4072,10 +4126,10 @@ export async function createCursorPaginationApi (knex) {
   await api.addResource('items', {
     schema: {
       item_id: { type: 'id' },
-      code: { type: 'string', required: true, max: 10, unique: true },
-      name: { type: 'string', required: true, max: 200 },
-      category: { type: 'string', required: true, max: 100 },
-      type: { type: 'string', required: true, max: 50 }
+      code: { type: 'string', required: true, unique: true },
+      name: { type: 'string', required: true },
+      category: { type: 'string', required: true },
+      type: { type: 'string', required: true }
     },
     idProperty: 'item_id',
     tableName: 'cursor_items'

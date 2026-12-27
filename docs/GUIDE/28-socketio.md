@@ -225,11 +225,14 @@ These queries run normal query permissions, hooks, filters, row policies and
 autofilters. They use subscriber context, never the writer's context. Query
 failures are logged and count as nonmatches; a successful match before or after
 is sufficient. Applications should account for these additional queries and
-ensure query hooks can run inside the write transaction. Subscriptions with
-equal filters, auth and subscription context share one query before and one
-after each write, so many clients subscribed alike cost what one does; a
-context holding anything but plain data (a function, a class instance) gives
-its subscription a query of its own.
+ensure query hooks can run inside the write transaction. Each query reads only
+the matching ids: no relationship linkage, getters or computed fields.
+Subscriptions with equal filters, auth and subscription context share one query
+before and one after each write, so many clients subscribed alike cost what one
+does; a context holding anything but plain data (a function, a class instance)
+gives its subscription a query of its own. Subscribers who are different users
+have different auth, so 50 users subscribed to a resource add up to 100 queries
+to each single write of it.
 
 [Many-row writes](27-many-row-writes.md) run the same eligibility check for all
 their rows at once: one query per distinct subscription for each 1,000 changed

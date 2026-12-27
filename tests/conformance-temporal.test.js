@@ -177,6 +177,8 @@ describe(`Shared temporal conformance (${storageMode.mode})`, () => {
             ...(created ? { id: created.id } : {}), format, returning, [format === 'plain' ? 'data' : 'document']: input(format, values)
           })
           const records = await events.query({ format: 'jsonapi', queryParams: { page: { size: 3 } } })
+          // name takes no filter, so the lookup reads the page and must have read every row.
+          assert.equal(records.meta.pagination.hasMore, false)
           const id = created?.id || records.data.find(row => row.attributes.name === values.name)?.id
           assert.equal(typeof id, 'string')
           if (returning === 'none') assert.equal(result, undefined)

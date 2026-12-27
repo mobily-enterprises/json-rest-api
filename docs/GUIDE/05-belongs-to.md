@@ -16,13 +16,13 @@ blocks below in order before the server starts. Start with a fresh database.
 ```javascript
 await api.addResource('countries', {
   schema: {
-    name: { type: 'string', required: true, max: 100 },
-    code: { type: 'string', max: 2, unique: true, indexed: true }
+    name: { type: 'string', required: true, maxLength: 100 },
+    code: { type: 'string', maxLength: 2, unique: true, indexed: true }
   }
 })
 await api.addResource('publishers', {
   schema: {
-    name: { type: 'string', required: true, max: 255 },
+    name: { type: 'string', required: true, maxLength: 255 },
     country_id: { type: 'id', belongsTo: 'countries', as: 'country', nullable: true }
   },
   searchSchema: {
@@ -130,6 +130,10 @@ The declared `country` filter selects two French publishers, `countryCode`
 selects UK Books Ltd., and null selects Global Publishing. `actualField` maps
 these public filter names to the ID field or the related resource's code.
 Cross-table filtering requires the related code field to declare `indexed: true`.
+On table storage that declaration also creates the field's index, and
+`createKnexTable()` indexes each `belongsTo` column such as `country_id`, so the
+join and the filter both read through an index (see
+[indexes the library's reads need](21-schema-and-migrations.md#indexes-the-librarys-reads-need)).
 Each path segment names a resource, so a resource that reaches the next one
 through two relationships or foreign keys (say `author_id` and `editor_id`,
 both `belongsTo: 'people'`) cannot use `people.name`: the filter is refused as

@@ -130,22 +130,7 @@ export async function cleanTables (knex, tableNames, { storage = storageMode.mod
 
     for (const table of tableNames) {
       const linkInfo = storageMode.getLinkInfo(knex, table)
-      if (linkInfo) {
-        const tenantId = linkInfo.tenantId || storageMode.defaultTenant
-        const relationshipKey = linkInfo.relationshipKey ||
-          `${tenantId}:${linkInfo.ownerResource}:${linkInfo.relationshipName}`
-        await knex('any_links')
-          .where({ tenant_id: tenantId })
-          .andWhere((builder) => {
-            builder.where('relationship', relationshipKey)
-              .orWhere('inverse_relationship', relationshipKey)
-            if (linkInfo.inverseRelationshipKey) {
-              builder.orWhere('relationship', linkInfo.inverseRelationshipKey)
-                .orWhere('inverse_relationship', linkInfo.inverseRelationshipKey)
-            }
-          })
-          .delete()
-      }
+      if (linkInfo) await anyApiLinkRows(knex, table).delete()
       if (await knex.schema.hasTable(table)) {
         await knex(table).delete()
       } else if (!storageMode.getResourceForTable(knex, table) && !linkInfo) {
@@ -160,6 +145,24 @@ export async function cleanTables (knex, tableNames, { storage = storageMode.mod
 }
 
 /**
+ * The AnyAPI links a registered link table stands for: its tenant's rows stored
+ * under its relationship key or its inverse's, either way round. cleanTables,
+ * countRecords and tests that read links directly share this one predicate.
+ * @returns {import('knex').Knex.QueryBuilder}
+ */
+export function anyApiLinkRows (knex, tableName) {
+  const linkInfo = storageMode.getLinkInfo(knex, tableName)
+  if (!linkInfo) throw new Error(`'${tableName}' is not a registered AnyAPI link table`)
+  const tenantId = linkInfo.tenantId || storageMode.defaultTenant
+  const keys = [
+    linkInfo.relationshipKey || `${tenantId}:${linkInfo.ownerResource}:${linkInfo.relationshipName}`,
+    linkInfo.inverseRelationshipKey
+  ].filter(Boolean)
+  return knex('any_links').where({ tenant_id: tenantId })
+    .andWhere(builder => builder.whereIn('relationship', keys).orWhereIn('inverse_relationship', keys))
+}
+
+/**
  * Counts records in a table
  */
 export async function countRecords (knex, tableName, { storage = storageMode.mode } = {}) {
@@ -168,16 +171,7 @@ export async function countRecords (knex, tableName, { storage = storageMode.mod
     const linkInfo = storageMode.getLinkInfo(knex, tableName)
     const tenantId = storageMode.getTenantForTable(knex, tableName)
     if (linkInfo) {
-      const relationshipKey = linkInfo.relationshipKey ||
-        `${tenantId}:${linkInfo.ownerResource}:${linkInfo.relationshipName}`
-      const result = await knex('any_links')
-        .where({ tenant_id: tenantId })
-        .andWhere((builder) => {
-          builder.where('relationship', relationshipKey)
-            .orWhere('inverse_relationship', relationshipKey)
-        })
-        .count('* as count')
-        .first()
+      const result = await anyApiLinkRows(knex, tableName).count('* as count').first()
       return parseInt(result?.count ?? 0, 10)
     }
     if (resource) {

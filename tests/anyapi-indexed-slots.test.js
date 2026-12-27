@@ -1,9 +1,9 @@
 import { after, before, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { createTestDatabase, databaseClient } from './helpers/test-database.js'
-import { createJsonApiDocument, createRelationship, resourceIdentifier } from './helpers/test-utils.js'
+import { createJsonApiDocument, createRelationship, createToManyRelationship, resourceIdentifier } from './helpers/test-utils.js'
 import { storageMode } from './helpers/storage-mode.js'
-import { createAnyApiFieldEvolutionApi, emptyAnyApiTables } from './fixtures/api-configs.js'
+import { createAnyApiFieldEvolutionApi, emptyAnyApiTables, seedCanonicalLinkRows, seedStorageAdapterRecords } from './fixtures/api-configs.js'
 import { AnyapiRegistry } from '../plugins/core/lib/anyapi/anyapi-registry.js'
 import { ensureAnyApiSchema } from '../plugins/core/lib/anyapi/schema-utils.js'
 import { listKnexTableIndexes } from '../plugins/core/lib/dbIntrospection.js'
@@ -13,6 +13,8 @@ const native = databaseClient !== 'better-sqlite3'
 const upTo = (count, name) => Array.from({ length: count }, (_, index) => `${name}_${index + 1}`)
 const DEFAULT_INDEXED = [...upTo(20, 'indexed_string'), ...upTo(10, 'indexed_number'), ...upTo(5, 'indexed_date')]
 const RELATIONSHIP_SLOTS = [1, 2, 3, 4, 5].map(index => `rel_${index}_id`)
+const LINK_INDEXES = ['any_links_tenant_left_id_relationship_idx', 'any_links_tenant_right_id_inverse_relationship_idx']
+const ID_ORDER_INDEX = 'any_records_tenant_resource_id_idx'
 
 // A layoutCase owns a database, because it changes the table layout or needs a pool of
 // several connections. The other cases share one database, emptied before each.
@@ -80,9 +82,14 @@ const explain = async (knex, { sql, bindings }) => {
 const stripIndexedLayout = async (knex) => {
   const names = await recordIndexNames(knex)
   await knex.schema.alterTable('any_records', table => names.forEach(name => table.dropIndex([], name)))
+  await knex.schema.alterTable('any_records', (table) => {
+    table.dropIndex([], ID_ORDER_INDEX)
+    table.index(['tenant_id', 'resource'])
+  })
   await knex.schema.alterTable('any_links', (table) => {
-    table.dropIndex([], 'any_links_tenant_left_id_idx')
-    table.dropIndex([], 'any_links_tenant_right_id_idx')
+    LINK_INDEXES.forEach(name => table.dropIndex([], name))
+    table.index(['relationship'])
+    table.index(['inverse_relationship'])
   })
   const columns = Object.keys(await knex('any_records').columnInfo()).filter(column => column.startsWith('indexed_'))
   await knex.schema.alterTable('any_records', table => table.dropColumns(...columns))
@@ -95,7 +102,14 @@ layoutCase('new tables carry indexed slots and tenant-scoped indexes', async (kn
   assert.equal(Number(columns.indexed_string_1.maxLength), 255)
   assert.deepEqual((await recordIndexNames(knex)).sort(), [...DEFAULT_INDEXED, ...RELATIONSHIP_SLOTS].map(column => `any_records_${column}_idx`).sort())
   const links = await listKnexTableIndexes(knex, 'any_links')
-  assert.ok(links.has('any_links_tenant_left_id_idx') && links.has('any_links_tenant_right_id_idx'))
+  for (const name of LINK_INDEXES) assert.ok(links.has(name), name)
+  // Nor the id-only indexes they lead, nor unscoped relationship ones.
+  for (const name of ['any_links_tenant_left_id_idx', 'any_links_tenant_right_id_idx', 'any_links_relationship_index', 'any_links_inverse_relationship_index']) {
+    assert.equal(links.has(name), false, name)
+  }
+  const records = await listKnexTableIndexes(knex, 'any_records')
+  assert.ok(records.has(ID_ORDER_INDEX))
+  assert.equal(records.has('any_records_tenant_id_resource_index'), false)
 
   await ensureAnyApiSchema(knex, { indexedSlots: { string: 21, boolean: 1 } })
   const indexes = await recordIndexNames(knex)
@@ -174,9 +188,9 @@ layoutCase('indexed pools refuse what they cannot hold', async (knex) => {
   await assert.rejects(register(strings(21)), /No available indexed string slots remaining; add them with ensureAnyApiSchema/)
   await assert.rejects(register({ done: { type: 'boolean', indexed: true } }), /No available indexed boolean slots remaining/)
   await assert.rejects(register({ tags: { type: 'array', indexed: true } }), /json slots cannot be indexed/)
-  await assert.rejects(register({ code: { type: 'string', indexed: true, max: 300 } }), /allows 300 characters, but indexed string slots hold at most 255/)
-  await assert.rejects(register({ code: { type: 'string', max: 300 } }).then(() => registry.registerResource({
-    tenant, resource: 'items', schema: { id: { type: 'id' }, code: { type: 'string', max: 300 } }, canonicalFieldMap: { code: 'indexed_string_2' }
+  await assert.rejects(register({ code: { type: 'string', indexed: true, maxLength: 300 } }), /allows 300 characters, but indexed string slots hold at most 255/)
+  await assert.rejects(register({ code: { type: 'string', maxLength: 300 } }).then(() => registry.registerResource({
+    tenant, resource: 'items', schema: { id: { type: 'id' }, code: { type: 'string', maxLength: 300 } }, canonicalFieldMap: { code: 'indexed_string_2' }
   })), /allows 300 characters/)
   assert.deepEqual(await slotsOf(knex), { code: 'string_1' })
 
@@ -231,6 +245,114 @@ sharedCase('filters on indexed fields and parent ids use their indexes', async (
   }
 })
 
+sharedCase('link reads seek the relationship and the record ids', async (knex) => {
+  const api = await server(knex, { related: true })
+  const tags = []
+  for (let index = 0; index < 3; index++) tags.push((await api.resources.tags.post({ document: createJsonApiDocument('tags', { name: `Tag ${index}` }) })).data.id)
+  const items = []
+  for (let index = 0; index < 3; index++) {
+    items.push((await post(api, { name: `Item ${index}` }, { tags: createToManyRelationship(tags.slice(index).map(id => resourceIdentifier('tags', id))) })).data.id)
+  }
+  // Other relationships, both ways round, hold links of these same record ids, and this
+  // relationship links other records: an index without both keys reads all of these.
+  // Planners assume columns independent, so the relationship's share stays small.
+  const key = `${tenant}:items:tags`
+  const ids = [...items, ...Array.from({ length: 47 }, (_, index) => String(100000 + index))]
+  const links = []
+  for (let relationship = 0; relationship < 60; relationship++) {
+    for (const id of ids) {
+      links.push({ tenant_id: tenant, relationship: `${tenant}:items:other${relationship}`, inverse_relationship: `${tenant}:tags:other${relationship}`, left_resource: 'items', left_id: id, right_resource: 'tags', right_id: tags[0] })
+      links.push({ tenant_id: tenant, relationship: `${tenant}:tags:back${relationship}`, inverse_relationship: `${tenant}:items:back${relationship}`, left_resource: 'tags', left_id: tags[0], right_resource: 'items', right_id: id })
+    }
+  }
+  for (let id = 200000; id < 200100; id++) {
+    links.push({ tenant_id: tenant, relationship: key, inverse_relationship: null, left_resource: 'items', left_id: String(id), right_resource: 'tags', right_id: tags[0] })
+    links.push({ tenant_id: tenant, relationship: `${tenant}:tags:items`, inverse_relationship: key, left_resource: 'tags', left_id: tags[0], right_resource: 'items', right_id: String(id) })
+  }
+  await seedCanonicalLinkRows(knex, links)
+  await knex.raw(databaseClient === 'mysql2' ? 'analyze table any_links' : 'analyze any_links')
+
+  let page
+  let one
+  const statements = await capture(knex, async () => {
+    page = await api.resources.items.query({ queryParams: { include: ['tags'] } })
+    one = await api.resources.items.get({ id: items[0], queryParams: { include: ['tags'] } })
+  })
+  assert.deepEqual(page.data.map(item => item.relationships.tags.data.length), [3, 2, 1])
+  assert.deepEqual(one.data.relationships.tags.data.map(tag => tag.id).sort(), [...tags].sort())
+  const reads = statements.filter(({ sql }) => /^\s*select\b/i.test(sql) && /any_links/.test(sql))
+  assert.ok(reads.length > 0, 'No statement reads any_links')
+  // Each read takes a relationship's links forward and back, for the parents it names.
+  for (const statement of reads) {
+    const plan = await explain(knex, statement)
+    for (const name of LINK_INDEXES) assert.match(plan, new RegExp(name), `${statement.sql}\n${plan}`)
+  }
+})
+
+sharedCase('pages of one resource in id order read its rows in index order', async (knex) => {
+  // The resource holds ten pages: at 150 rows, sorting them all cost PostgreSQL within its 1% tie
+  // margin of the index scan (39.74 against 40.07), so small changes in the table's statistics chose the plan.
+  const rows = []
+  for (const resource of ['pages', 'others', 'more']) {
+    for (let index = 0; index < 1000; index++) rows.push({ tenant_id: tenant, resource, logical_id: String(index) })
+  }
+  for (let offset = 0; offset < rows.length; offset += 250) await knex('any_records').insert(rows.slice(offset, offset + 250))
+  await knex.raw(databaseClient === 'mysql2' ? 'analyze table any_records' : 'analyze any_records')
+  // The keyset the field migrations and the migration examples page by.
+  const statement = knex('any_records').where({ tenant_id: tenant, resource: 'pages' }).where('id', '>', 0)
+    .select('id', 'logical_id').orderBy('id').limit(100).toSQL()
+  assert.equal((await knex.raw(statement.sql, statement.bindings).then(result => result.rows ?? (databaseClient === 'mysql2' ? result[0] : result))).length, 100)
+  if (databaseClient === 'mysql2') {
+    const [[plan]] = await knex.raw(`explain ${statement.sql}`, statement.bindings)
+    assert.doesNotMatch(String(plan.Extra), /filesort/, JSON.stringify(plan))
+  } else {
+    const plan = await explain(knex, statement)
+    assert.doesNotMatch(plan, databaseClient === 'pg' ? /\bSort\b/ : /TEMP B-TREE/, plan)
+    if (databaseClient === 'pg') assert.match(plan, new RegExp(ID_ORDER_INDEX), plan)
+  }
+})
+
+sharedCase('reverse polymorphic linkage seeks the indexed id slot', async (knex) => {
+  const api = await server(knex, { related: true, groupRelationships: { notes: { type: 'hasMany', target: 'notes', via: 'subject' } } })
+  const slot = (await slotsOf(knex, 'notes')).subject_id
+  assert.match(slot, /^indexed_string_\d+$/)
+  // 30 groups of 10 notes each: a page of 2 groups names 20 of the 300 notes.
+  const groups = []
+  for (let index = 0; index < 30; index++) groups.push((await api.resources.groups.post({ document: createJsonApiDocument('groups', { name: `Group ${index}` }) })).data.id)
+  await seedStorageAdapterRecords(knex, api.resources.notes.vars.schemaInfo, groups.flatMap((group, index) => Array.from({ length: 10 }, (_, note) => ({
+    id: `n${index}-${note}`, body: `Note ${note}`, subject_type: 'groups', subject_id: group
+  }))))
+  await knex.raw(databaseClient === 'mysql2' ? 'analyze table any_records' : 'analyze any_records')
+
+  let result
+  const statements = await capture(knex, async () => { result = await api.resources.groups.query({ queryParams: { page: { size: 2 } } }) })
+  assert.deepEqual(result.data.map(group => group.relationships.notes.data.length), [10, 10])
+  const statement = statements.find(({ sql }) => /any_records/.test(sql) && sql.includes(slot))
+  assert.ok(statement, `No statement filters ${slot}`)
+  assert.match(await explain(knex, statement), new RegExp(`any_records_${slot}_idx`))
+})
+
+sharedCase('a polymorphic id field is indexed unless stored or declared otherwise', async (knex) => {
+  const registry = new AnyapiRegistry({ knex })
+  const schema = { id: { type: 'id' }, subject_type: { type: 'string', nullable: true }, subject_id: { type: 'id', nullable: true } }
+  const relationships = { subject: { belongsToPolymorphic: { types: ['groups'], typeField: 'subject_type', idField: 'subject_id' } } }
+  const register = (resource, extra = {}) => registry.registerResource({ tenant, resource, relationships, ...extra, schema: { ...schema, ...extra.schema } })
+
+  assert.match((await register('new_notes')).fields.subject_id.slot, /^indexed_string_\d+$/)
+  assert.match((await register('new_notes')).fields.subject_id.slot, /^indexed_string_\d+$/)
+  assert.match((await register('plain_notes', { schema: { subject_id: { type: 'id', nullable: true, indexed: false } } })).fields.subject_id.slot, /^string_\d+$/)
+  // An id longer than an indexed slot holds takes a plain slot, as before this default.
+  assert.match((await register('long_notes', { schema: { subject_id: { type: 'string', nullable: true, maxLength: 300 } } })).fields.subject_id.slot, /^string_\d+$/)
+  // A field stored in a plain slot, as before this default, keeps it.
+  await register('old_notes', { canonicalFieldMap: { subject_type: 'string_1', subject_id: 'string_2' } })
+  assert.equal((await new AnyapiRegistry({ knex }).registerResource({ tenant, resource: 'old_notes', schema, relationships })).fields.subject_id.slot, 'string_2')
+  // Fields that declare indexed come first, and the default yields when none is left.
+  const strings = Object.fromEntries(Array.from({ length: 20 }, (_, index) => [`code${index}`, { type: 'string', indexed: true }]))
+  const full = await register('full_notes', { schema: strings })
+  assert.equal(full.fields.code19.slot, 'indexed_string_20')
+  assert.match(full.fields.subject_id.slot, /^string_\d+$/)
+})
+
 layoutCase('existing tables gain indexed slots and indexes without losing data', async (knex) => {
   const api = await server(knex, { fields: { note: { type: 'string', nullable: true } } })
   const created = await post(api, { name: 'Kept', note: 'old' })
@@ -246,7 +368,10 @@ layoutCase('existing tables gain indexed slots and indexes without losing data',
   assert.deepEqual(columns.filter(column => column.startsWith('indexed_')).sort(), [...DEFAULT_INDEXED].sort())
   const indexes = await listKnexTableIndexes(knex, 'any_records')
   for (const column of [...DEFAULT_INDEXED, ...RELATIONSHIP_SLOTS]) assert.equal(indexes.get(`any_records_${column}_idx`)?.valid, true, column)
-  assert.ok((await listKnexTableIndexes(knex, 'any_links')).has('any_links_tenant_left_id_idx'))
+  // Elsewhere the older (tenant_id, resource) index already ends in the row id.
+  assert.equal(indexes.get(ID_ORDER_INDEX)?.valid ?? false, databaseClient === 'pg')
+  const links = await listKnexTableIndexes(knex, 'any_links')
+  for (const name of LINK_INDEXES) assert.equal(links.get(name)?.valid, true, name)
 
   if (databaseClient === 'pg') {
     // A failed concurrent build leaves an invalid index; the next start rebuilds it.

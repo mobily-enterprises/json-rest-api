@@ -1,7 +1,7 @@
 import { after, before, beforeEach, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { createConformanceFixture } from './fixtures/conformance.js'
-import { createIdConformanceApi } from './fixtures/api-configs.js'
+import { createIdConformanceApi, seedStorageAdapterRecords } from './fixtures/api-configs.js'
 import { storageMode } from './helpers/storage-mode.js'
 import { holdManagedTransaction } from './helpers/transaction-completion.js'
 
@@ -51,33 +51,48 @@ describe(`Relationship write checks per type, not per target (${storageMode.mode
     })
   }
   for (const [method, write] of Object.entries(manyToManyWrites)) {
-    it(`${method} adds many-to-many links beside existing ones in as many statements for 6 targets as for 2`, async () => {
+    it(`${method} adds many-to-many links beside existing ones in as many statements for 6 and 40 targets as for 2, and per 100-target batch past that`, async () => {
+      // Groups 9 to 207, beside the 8 seeded through the API: a 205-target write spans three 100-target batches.
+      for (let from = 9; from <= 207; from += 100) {
+        await seedStorageAdapterRecords(fixture.knex, fixture.api.resources.groups.vars.schemaInfo, range(from, Math.min(from + 99, 207)).map(id => ({ id: String(id), name: `Group ${id}` })))
+      }
       const counts = []
-      for (const added of [range(3, 4), range(3, 8)]) {
+      const sql = []
+      for (const added of [range(3, 4), range(3, 8), range(3, 42), range(3, 207)]) {
         await fixture.api.resources.items.patchRelationship({ id: '1', relationshipName: 'groups', relationshipData: [groups(1), groups(2)] })
-        counts.push(await statements(() => write(added)))
+        const measured = await fixture.measure(() => write(added))
+        counts.push(measured.statements)
+        sql.push(measured.sql)
         assert.deepEqual(await linkedGroups('1'), [1, 2, ...added].map(String).sort())
       }
       assert.equal(counts[1], counts[0], `statements for 2 and 6 added targets: ${counts}`)
+      assert.equal(counts[2], counts[0], `statements for 2 and 40 added targets: ${counts}`)
+      // At 205 added targets only the batch's existing-link read and link insert repeat, once per 100 targets.
+      const linkBatch = statement => /^(select .* from|insert into) ["`]?(conformance_memberships|any_links)["`]? /i.test(statement)
+      const targets = method === 'postRelationship' ? 205 : 207
+      const perBatch = sql[0].filter(linkBatch).length
+      assert.ok(perBatch > 0, sql[0].join(' | '))
+      assert.equal(sql[3].filter(linkBatch).length, perBatch * Math.ceil(targets / 100), sql[3].join(' | '))
+      assert.equal(sql[3].filter(statement => !linkBatch(statement)).length, sql[0].filter(statement => !linkBatch(statement)).length, `2 targets: ${sql[0].join(' | ')}\n205 targets: ${sql[3].join(' | ')}`)
     })
   }
 
   it('checks and locks the parent of a has-many write once, however many children it links', async () => {
     const perChild = async operation => {
       const counts = []
-      for (const children of [range(1, 2), range(1, 4)]) {
+      for (const children of [range(1, 2), range(1, 40)]) {
         await fixture.reset()
         await fixture.seed('groups', { name: 'Parent' })
-        for (const id of range(1, 4)) await fixture.seed('items', { name: `Item ${id}` })
+        for (const id of range(1, 40)) await fixture.seed('items', { name: `Item ${id}` })
         counts.push(await statements(() => operation(children)))
       }
-      return (counts[1] - counts[0]) / 2
+      return (counts[1] - counts[0]) / 38
     }
     const linking = await perChild(children => fixture.api.resources.groups.postRelationship({
       id: '1', relationshipName: 'items', relationshipData: children.map(items)
     }))
     const members = await fixture.api.resources.groups.getRelationship({ id: '1', relationshipName: 'items' })
-    assert.deepEqual(members.data.map(row => row.id).sort(), range(1, 4).map(String))
+    assert.deepEqual(members.data.map(row => row.id).sort(), range(1, 40).map(String).sort())
     // Each child is patched; patching those children's names in one transaction is the floor.
     const patching = await perChild(async children => {
       const unit = await holdManagedTransaction(fixture.api)

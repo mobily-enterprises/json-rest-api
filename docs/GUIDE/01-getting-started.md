@@ -44,8 +44,8 @@ try {
   await api.use(RestApiKnexPlugin, { knex })
   await api.addResource('countries', {
     schema: {
-      name: { type: 'string', required: true, max: 100, search: true },
-      code: { type: 'string', max: 2, unique: true, search: true }
+      name: { type: 'string', required: true, maxLength: 100, search: true },
+      code: { type: 'string', maxLength: 2, unique: true, search: true }
     }
   })
   await api.resources.countries.createKnexTable()
@@ -248,7 +248,8 @@ mutating compiled resource metadata after registration.
 | `normalizeId` | Built-in normalizer | Canonical resource identifiers |
 
 Counts do not turn cursor pagination into numbered pagination. Omitted or empty
-page options use the default collection cap without pagination metadata.
+page options read the first cursor page at the default size; its
+`meta.pagination.hasMore` and `links.next` say whether more rows follow.
 `sortableFields` and `defaultSort` control resource sorting; see
 [pagination and ordering](09-pagination-and-sorting.md) for their contracts.
 

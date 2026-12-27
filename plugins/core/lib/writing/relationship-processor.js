@@ -110,7 +110,7 @@ export const lockRelationshipTargets = async (api, transaction, identifiers, { e
     const query = adapter.buildBaseQuery({ transaction }).modify(whereInIdentifiers, idColumn, group.map(target => target.value))
     // The transaction's own earlier lock of these rows, at this strength or a
     // stronger one, answers when nothing sent since could have changed it.
-    const checkScope = checks?.scopeOf(query, query._statements.at(-1), idColumn)
+    const checkScope = checks?.scopeOf(query, query._statements.at(-1), idColumn, adapter.getPartition?.())
     const strength = lockStrength(lock, transaction)
     const requested = group.map(target => String(target.value))
     const known = checkScope ? checks.known(checkScope, requested, strength) : new Set()

@@ -2,6 +2,7 @@ import { createConformanceApi } from './api-configs.js'
 import { cleanTables, countRecords, createJsonApiDocument } from '../helpers/test-utils.js'
 import { storageMode } from '../helpers/storage-mode.js'
 import { createTestDatabase } from '../helpers/test-database.js'
+import { measureStatements } from '../helpers/measure-statements.js'
 
 export async function createConformanceFixture ({
   storage = storageMode.mode,
@@ -64,17 +65,7 @@ export async function createConformanceFixture ({
       },
       count: type => countRecords(knex, tables[type], { storage }),
       // Statements the work runs, from the driver's query events.
-      async measure (work) {
-        const statements = []
-        const record = query => statements.push(query.sql)
-        knex.on('query', record)
-        try {
-          const result = await work()
-          return { result, statements: statements.length, sql: statements }
-        } finally {
-          knex.removeListener('query', record)
-        }
-      },
+      measure: work => measureStatements(knex, work),
       async close () {
         try { await database.close() } finally { storageMode.clearRegistry(knex) }
       }

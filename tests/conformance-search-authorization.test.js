@@ -334,6 +334,74 @@ for (const hiddenBy of ['policy', 'workspace']) {
   })
 }
 
+// Visibility is applied per target row in masked reference sorts and at each hop of a joined search
+// filter: a page and its count cost the same statements for 7 items as for 200.
+describe(`Search and reference sort costs at 7 and 200 items (${storageMode.mode})`, () => {
+  let fixture
+  before(async () => { fixture = await createConformanceFixture({ createApi: createSearchPolicyApi, tables }) })
+  after(async () => { await fixture?.close() })
+
+  // Teams 5 and 10 are hidden by the policy; of the 20 groups, those with id % 4 === 1 are hidden by the
+  // policy and those with id % 4 === 2 by the workspace. Item i is in group (i - 1) % 20 + 1; note i is
+  // about group i % 20 + 1 when i is even, and about item i otherwise.
+  const team = id => ({ id: String(id), name: `Team ${id}`, visible: id % 5 !== 0 })
+  const group = id => ({ id: String(id), name: `Group ${id}`, team: team((id - 1) % 10 + 1), visible: id % 4 !== 1 && id % 4 !== 2 })
+  const itemOf = id => ({ id: String(id), name: `Item ${id}`, group: group((id - 1) % 20 + 1) })
+  const noteOf = id => id % 2 === 0 ? { id: String(id), type: 'groups', subject: group(id % 20 + 1) } : { id: String(id), type: 'items', subject: itemOf(id) }
+  const range = count => Array.from({ length: count }, (_, index) => index + 1)
+  const seedItems = async size => {
+    await fixture.reset()
+    const insert = async (type, records) => {
+      for (let offset = 0; offset < records.length; offset += 100) {
+        await seedStorageAdapterRecords(fixture.knex, fixture.api.resources[type].vars.schemaInfo, records.slice(offset, offset + 100))
+      }
+    }
+    const owned = (record, visible, policyHidden = true) => ({
+      ...record, note: null, access_group: visible || !policyHidden ? 'group-a' : 'group-b', workspace_id: visible || policyHidden ? 'workspace-a' : 'workspace-b'
+    })
+    await insert('teams', range(10).map(id => owned({ id: String(id), name: `Team ${id}`, parent_id: null }, team(id).visible)))
+    await insert('groups', range(20).map(id => owned({ id: String(id), name: `Group ${id}`, team_id: String((id - 1) % 10 + 1) }, group(id).visible, id % 4 === 1)))
+    await insert('items', range(size).map(id => owned({ id: String(id), name: `Item ${id}`, group_id: itemOf(id).group.id }, true)))
+    await insert('notes', range(size).map(id => owned({ id: String(id), name: `Note ${id}`, subject_type: noteOf(id).type, subject_id: noteOf(id).subject.id }, true)))
+  }
+
+  // Every item is visible; a group subject only when its group is.
+  const visibleSubject = note => note.type === 'items' || note.subject.visible
+  const reads = [
+    ['items sorted by masked group_id', 'items', { sort: ['group_id'] }, () => true],
+    ['items sorted by group then group_id', 'items', { sort: ['group', 'group_id'] }, () => true],
+    ['items whose group is named', 'items', { filters: { groupName: 'Group 3' } }, item => item.group.visible && item.group.name === 'Group 3'],
+    ['items through a group to a team', 'items', { filters: { teamName: 'Team 3' } }, item => item.group.visible && item.group.team.visible && item.group.team.name === 'Team 3'],
+    ['items with a visible group', 'items', { filters: { groupRefNot: null } }, item => item.group.visible],
+    ['items by name, group id or group name', 'items', { filters: { eitherJoinedReference: 'Group 4' } }, item => item.group.visible && item.group.name === 'Group 4'],
+    ['notes whose subject is named', 'notes', { filters: { subjectName: 'Group 3' } }, note => note.type === 'groups' && note.subject.visible && note.subject.name === 'Group 3'],
+    ['notes through a subject to a team', 'notes', { filters: { subjectTeam: 'Team 3' } }, note => {
+      const subjectGroup = note.type === 'groups' ? note.subject : note.subject.group
+      return visibleSubject(note) && subjectGroup.visible && subjectGroup.team.visible && subjectGroup.team.name === 'Team 3'
+    }]
+  ]
+
+  it('pages and counts each read in the same statements at both sizes', async () => {
+    const costs = {}
+    for (const size of [7, 200]) {
+      await seedItems(size)
+      for (const [label, type, params, matches] of reads) {
+        const { result, statements, sql } = await fixture.measure(() => fixture.api.resources[type].query({ queryParams: { sort: ['id'], ...params, page: { number: 1, size: 5 } } }, viewer))
+        const expected = range(size).map(type === 'items' ? itemOf : noteOf).filter(matches)
+        assert.equal(result.meta.pagination.total, expected.length, `${label} at ${size}`)
+        assert.equal(result.data.length, Math.min(5, expected.length), `${label} at ${size}`)
+        const byId = fixture.idOrder === 'lexical' ? (a, b) => a.id.localeCompare(b.id) : (a, b) => Number(a.id) - Number(b.id)
+        if (!params.sort) assert.deepEqual(result.data.map(row => row.id), expected.sort(byId).slice(0, 5).map(row => row.id), `${label} at ${size}`)
+        costs[label] ??= []
+        costs[label].push({ statements, sql })
+      }
+    }
+    for (const [label, [few, many]] of Object.entries(costs)) {
+      assert.equal(many.statements, few.statements, `${label}: 7 items ${few.sql.join(' | ')}\n200 items ${many.sql.join(' | ')}`)
+    }
+  })
+})
+
 for (const connector of ['express', 'fastify']) {
   describe(`Search HTTP authorization through ${connector} (${storageMode.mode})`, () => {
     let fixture, app, hiddenGroupId

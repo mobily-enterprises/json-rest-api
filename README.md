@@ -51,8 +51,8 @@ await api.use(ExpressPlugin, { mountPath: '/api' }); // Express connector
 // Define an authors resource
 await api.addResource('authors', {
   schema: {
-    name: { type: 'string', required: true, max: 100, search: true },
-    surname: { type: 'string', required: true, max: 100, search: true },
+    name: { type: 'string', required: true, maxLength: 100, search: true },
+    surname: { type: 'string', required: true, maxLength: 100, search: true },
   },
 });
 await api.resources.authors.createKnexTable();

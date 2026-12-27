@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { createIncludeTraversalApi, seedIncludeTraversalApi } from './fixtures/api-configs.js'
 import { cleanTables, validateJsonApiStructure } from './helpers/test-utils.js'
 import { createTestDatabase } from './helpers/test-database.js'
+import { measureStatements } from './helpers/measure-statements.js'
 
 let database
 let knex
@@ -13,7 +14,7 @@ describe('Include traversal across paths, parents and resource types', () => {
   before(async () => {
     database = await createTestDatabase()
     knex = database.knex
-    api = await createIncludeTraversalApi(knex)
+    api = await createIncludeTraversalApi(knex, { queryMaxLimit: 200 })
   })
   after(async () => { await database?.close() })
   beforeEach(async () => {
@@ -57,20 +58,20 @@ describe('Include traversal across paths, parents and resource types', () => {
     }
   })
 
+  // 200 writers on one page: past the default page (20) and the 100-identifier list.
   it('loads the children of every hasOne resource in one batch, whatever the page size', async () => {
     const statementsFor = async count => {
       await cleanTables(knex, ['comments', 'profiles', 'books', 'writers', 'publishers', 'countries'].map(name => `traversal_${name}`))
       await seedIncludeTraversalApi(api, { count })
-      const statements = []
-      const listener = ({ sql }) => statements.push(sql)
-      knex.on('query', listener)
-      try {
-        const response = await query('writers', ['profile.country'])
-        assert.equal(included(response, 'countries').length, count)
-      } finally { knex.removeListener('query', listener) }
-      return statements.length
+      const { result: response, statements } = await measureStatements(knex, () => api.resources.writers.query({ format: 'jsonapi', queryParams: { include: ['profile.country'], page: { size: count } } }))
+      assert.equal(response.data.length, count)
+      assert.equal(included(response, 'profiles').length, count)
+      assert.equal(included(response, 'countries').length, count)
+      return statements
     }
-    assert.equal(await statementsFor(8), await statementsFor(2))
+    const small = await statementsFor(2)
+    const large = await statementsFor(200)
+    assert.equal(large, small, `${small} statements at 2 writers, ${large} at 200`)
   })
 
   it('never publishes empty linkage for to-many or hasOne relationships an included resource did not load', async () => {

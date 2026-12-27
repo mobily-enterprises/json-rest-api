@@ -10,7 +10,7 @@ import { calculatePaginationMeta, generatePaginationLinks, generateCursorPaginat
 import { getUrlPrefix, buildJsonApiLink, buildCollectionUrl } from '../querying/url-helpers.js'
 import { applyFieldSelectionToQuery, buildFieldSelection } from '../querying-writing/knex-field-helpers.js'
 import { applyDatabaseReadOptions } from '../querying-writing/database-value-normalizers.js'
-import { translateCanonicalAttributesForStorage, getCanonicalResourceId, getCanonicalResourceIdColumn, nextIntegerLogicalId, translateCanonicalRecordFromStorage } from '../storage/canonical-storage-mapping.js'
+import { translateCanonicalAttributesForStorage, getCanonicalResourceId, getCanonicalResourceIdColumn, nextIntegerLogicalId, translateCanonicalRecordFromStorage, writeGeneratedLogicalIds } from '../storage/canonical-storage-mapping.js'
 import { unwrapQueryBuilderState, withQueryFilteringContext } from '../querying/query-builder-utils.js'
 import { applyInsertReturning, databaseFamily } from '../querying-writing/database-capabilities.js'
 import { serializeJsonApiQuery } from '../querying-writing/connectors-query-parser.js'
@@ -196,15 +196,24 @@ export function createCanonicalDataHelpers ({
     // found in one read, so a run of chosen IDs costs no more than one.
     // Plain reads, not subqueries of the update: on MySQL/MariaDB a locking
     // read there would lock the index gap and block concurrent inserts. The
-    // unique index still refuses an ID a client takes in between.
+    // unique index refuses an ID another writer takes in between, and the
+    // write then takes the next one (writeGeneratedLogicalIds).
     const resourceRows = () => context.db(canonical.tableName)
       .where({ [canonical.tenantColumn]: descriptor.tenant, [canonical.resourceColumn]: descriptor.resource })
     let generatedLogicalId = String(insertedRowId)
     if (await resourceRows().where(logicalIdColumn, generatedLogicalId).first('id')) {
       generatedLogicalId = await nextIntegerLogicalId(context.db, resourceRows(), logicalIdColumn)
     }
-    await context.db(canonical.tableName).where({ id: insertedRowId }).update({ [logicalIdColumn]: generatedLogicalId })
-    return generatedLogicalId
+    // The resource and tenant, which the row has, tell the transaction's checks of other resources that it is not theirs.
+    const given = await writeGeneratedLogicalIds(context.db, {
+      rows: resourceRows,
+      column: logicalIdColumn,
+      first: generatedLogicalId,
+      write: id => context.db(canonical.tableName)
+        .where({ id: insertedRowId, [canonical.tenantColumn]: descriptor.tenant, [canonical.resourceColumn]: descriptor.resource })
+        .update({ [logicalIdColumn]: String(id) })
+    })
+    return String(given)
   }
 
   /** @type {CanonicalDataWriteHelpers['dataPut']} */
@@ -375,7 +384,7 @@ export function createCanonicalDataHelpers ({
       query.clearSelect().distinct(`${canonical.tableName}.${logicalIdColumn}`)
       // A check of ids alone, in a transaction, is answered as the ordinary dataGetMinimal answers it.
       const checks = idsOnly ? transactionChecks(context.db) : undefined
-      const checkScope = checks?.scopeOf(query, idPredicate, logicalIdColumn)
+      const checkScope = checks?.scopeOf(query, idPredicate, logicalIdColumn, storageAdapter.getPartition?.())
       const strength = lockStrength(lock, context.db)
       if (checks && checkScope) {
         const requested = [...new Set((ids || []).map(String))]

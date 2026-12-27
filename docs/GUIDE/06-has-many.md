@@ -64,7 +64,11 @@ const unassigned = await api.resources.authors.post({
 Link children through the public `publisher` alias in `data`, not the
 foreign-key field name. Declaring the inverse `belongsTo` also gives authors
 a public relationship representation. Cross-table filter targets explicitly
-declare `indexed: true`.
+declare `indexed: true`, which on table storage creates their index;
+`createKnexTable()` also indexes `authors.publisher_id`, which the `authors`
+include and linkage read by. The `contains` filters here still read every row
+of the joined table: an index serves equality and prefix matches, not a
+substring match.
 
 ### On AnyAPI storage
 
@@ -123,7 +127,12 @@ list that was cut says so. In JSON:API the relationship object carries
 
 A plain record lists the same identifiers and names each cut relationship in
 `_relationshipMeta`, for example `_relationshipMeta: { authors: { hasMore: true, limit: 2 } }`;
-the key is absent when every list is whole. `getRelationship` (the relationship
+the key is absent when every list is whole. An included relationship follows the
+same rule on a database with window functions: up to its include limit per
+parent, and a cut list carries the same `meta` (plain: `_relationshipMeta`).
+Without them one limit covers every parent's included children together, and
+once it cut the set every parent's list is marked (see
+[window includes](34-scoped-reads-and-locks.md#window-includes)). `getRelationship` (the relationship
 endpoint) always returns every identifier, and `getRelated` pages the children.
 
 ## Page related records and select fields

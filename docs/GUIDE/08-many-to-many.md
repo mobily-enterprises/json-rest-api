@@ -44,7 +44,8 @@ await api.addResource('book_authors', {
     author_id: { type: 'id', belongsTo: 'authors', as: 'author', required: true },
     contribution: { type: 'string', nullable: true }
   },
-  searchSchema: { book: { type: 'id', actualField: 'book_id' } }
+  searchSchema: { book: { type: 'id', actualField: 'book_id' } },
+  indexes: [{ columns: ['book_id', 'author_id'], unique: true }]
 })
 await api.resources.books.createKnexTable()
 await api.resources.authors.createKnexTable()
@@ -131,14 +132,9 @@ const colorOfMagic = await api.resources.books.post({
 const contribution = await api.resources.book_authors.post({
   data: { book: colorOfMagic.id, author: terry.id, contribution: 'primary' }
 })
-const omensPivots = await api.resources.book_authors.query({
-  queryParams: { filters: { book: goodOmens.id } }
+await api.resources.book_authors.patchWhere({
+  filters: { book: goodOmens.id }, data: { contribution: 'co-author' }
 })
-for (const pivot of omensPivots.data) {
-  await api.resources.book_authors.patch({
-    id: pivot.id, data: { contribution: 'co-author' }, returning: 'none'
-  })
-}
 const updatedPivots = await api.resources.book_authors.query({
   queryParams: { filters: { book: goodOmens.id } }
 })
@@ -147,12 +143,18 @@ console.log('Updated contributions:', updatedPivots.data)
 ```
 
 The pivot is a resource: use its public relationship aliases `book` and `author`
-in `data`. Its declared `book` filter finds the two Good Omens connection
-records. Updating their attributes changes contribution metadata without
-replacing membership. Query the pivot resource to retrieve these attributes;
+in `data`. Its declared `book` filter selects the two Good Omens connection
+records, and `patchWhere` updates every record it selects in the same few
+statements however many authors the book has; a loop of single `patch` calls
+over a `query` would cost a full write per record and stop at the query's page (see
+[many-row writes](27-many-row-writes.md)). Updating their attributes changes
+contribution metadata without replacing membership. Query the pivot resource to retrieve these attributes;
 a book's author include does not automatically attach pivot attributes to authors.
-Direct pivot creation should not duplicate membership already created through
-`authors`. Define the uniqueness constraints your persistent schema requires.
+Link writes through `authors` leave out the pairs already linked, but a direct
+pivot `post` is an ordinary create. The pivot's unique index on
+`(book_id, author_id)` keeps one record per pair: a second pivot for a linked
+pair fails with `RestApiUniqueViolationError` (409), `details.fields` naming
+`book_id` and `author_id`.
 
 ## Remove membership without deleting an author
 

@@ -1,8 +1,11 @@
 import { createHash } from 'node:crypto'
 import { calculatePosition, getInitialPosition, isValidPosition } from './lib/fractional-positioning.js'
 import { createStorageAdapter } from './lib/storage/storage-adapter.js'
-import { hasKnexTableIndex } from './lib/dbIntrospection.js'
+import { listKnexIndexKeyColumns, readKnexColumnCollation } from './lib/dbIntrospection.js'
+import { ensureIndexes } from './lib/anyapi/schema-utils.js'
+import { getStorageColumn } from './lib/storage/storage-mapping.js'
 import { applyDatabaseReadOptions, databaseIdentityExpression } from './lib/querying-writing/database-value-normalizers.js'
+import { databaseFamily } from './lib/querying-writing/database-capabilities.js'
 import { RestApiBulkWriteUnsupportedError, RestApiValidationError } from '../../lib/rest-api-errors.js'
 import { errorMessage, getOperationDiagnosticContext, isRestApiError } from '../../lib/error-context.js'
 import { createEnhancedLogger } from '../../lib/enhanced-logger.js'
@@ -19,12 +22,18 @@ async function createLockTable (knex) {
   }
 }
 
-function positionExpression (knex, column) {
+// Keys compare bytewise. On a column whose collation already orders that way the
+// plain column is compared, so an index on (groups..., position) serves the
+// neighbour reads; an expression would make each of them scan and sort the group.
+function positionExpression (knex, column, bytewise) {
   const client = knex.client.config.client
+  if (bytewise) return column
   if (client === 'pg' || client === 'postgresql') return knex.raw('?? COLLATE "C"', [column])
   if (client === 'mysql2' || client === 'mysql') return knex.raw('BINARY ??', [column])
   return knex.raw('?? COLLATE BINARY', [column])
 }
+
+const startsWith = (columns, prefix) => prefix.every((column, index) => columns[index] === column)
 
 export const PositioningPlugin = {
   name: 'positioning',
@@ -80,29 +89,78 @@ export const PositioningPlugin = {
       filterFields(schemaInfo)
     })
 
+    // The neighbour reads filter by the group fields and order by position.
+    const indexFields = schemaInfo => [...new Set([...filterFields(schemaInfo).map(({ field }) => field), config.field])]
+    const indexName = tableName => `idx_${tableName}_positioning`
+
+    // Declared with the table, so createKnexTable and generated migrations build it
+    // on a new table, where no rows wait on the build.
+    addHook('schema:compiled', 'declare-position-index', {}, ({ context }) => {
+      const { scopeName, schemaInfo } = context
+      if (!config.autoIndex || api.anyapi || config.excludeResources.includes(scopeName)) return
+      if (!schemaInfo.schemaStructure?.[config.field]) return
+      let fields
+      // validate-position-field reports an unknown group field once the resource is added.
+      try { fields = indexFields(schemaInfo) } catch { return }
+      const columns = fields.map(field => getStorageColumn(schemaInfo, field))
+      const declaredColumns = index => (index.columns || []).map(column => schemaInfo.schemaStructure[column] ? getStorageColumn(schemaInfo, column) : column)
+      const name = indexName(schemaInfo.tableName)
+      if (schemaInfo.indexes.some(index => index.name === name || startsWith(declaredColumns(index), columns))) return
+      schemaInfo.indexes.push({ name, columns: fields })
+    })
+
+    // A table that exists already gets the index here, built without blocking its
+    // writes: concurrently on PostgreSQL, in place on MySQL and MariaDB.
     addHook('resource:added', 'add-position-index', { afterFunction: 'validate-position-field' }, async ({ context }) => {
       if (!enabled(context.scopeName) || !config.autoIndex) return
       const adapter = adapterFor(context.scopeName)
       if (adapter.isCanonical()) return
       const tableName = adapter.getTableName()
       if (!await knex.schema.hasTable(tableName)) return
-      const columns = [...new Set([
-        ...filterFields(scopes[context.scopeName].vars.schemaInfo).map(({ field }) => adapter.translateColumn(field)),
-        adapter.translateColumn(config.field)
-      ])]
-      try {
-        const name = `idx_${tableName}_positioning`
-        if (!await hasKnexTableIndex(knex, tableName, name)) {
-          await knex.schema.table(tableName, table => table.index(columns, name))
-        }
-      } catch (error) {
+      const columns = indexFields(scopes[context.scopeName].vars.schemaInfo).map(field => adapter.translateColumn(field))
+      const name = indexName(tableName)
+      const warn = async (message, error) => {
         try {
-          await log.warn(`Could not create positioning index for ${context.scopeName}: ${errorMessage(error)}`, {
-            ...getOperationDiagnosticContext(context, { phase: 'positionIndex', method: 'addResource', backend: knex.client.config.client }), error
+          await log.warn(message, {
+            ...getOperationDiagnosticContext(context, { phase: 'positionIndex', method: 'addResource', backend: knex.client.config.client }), ...(error === undefined ? {} : { error })
           })
         } catch { /* Index creation is best-effort, including its diagnostics. */ }
       }
+      const failed = error => warn(`Could not create positioning index for ${context.scopeName}: ${errorMessage(error)}`, error)
+      let indexes
+      try {
+        indexes = await listKnexIndexKeyColumns(knex, tableName)
+      } catch (error) {
+        return failed(error)
+      }
+      if (indexes.some(index => index.valid && startsWith(index.columns, columns))) return
+      const named = indexes.find(index => index.name === name)
+      if (named?.valid) {
+        return warn(`Positioning index ${name} on ${tableName} has columns (${named.columns.join(', ')}), but positioning reads ${context.scopeName} by (${columns.join(', ')}); replace it through a reviewed migration`)
+      }
+      try {
+        await ensureIndexes(knex, tableName, [{ name, columns }], { online: true })
+      } catch (error) {
+        await failed(error)
+      }
     })
+
+    // Whether each position column orders bytewise, read once per column.
+    const bytewiseColumns = new Map()
+    async function comparesBytewise (db, scopeName, tableName, column) {
+      if (databaseFamily(knex) === 'sqlite') return false
+      const key = `${tableName}.${column}`
+      if (bytewiseColumns.has(key)) return bytewiseColumns.get(key)
+      const collation = await readKnexColumnCollation(db, tableName, column)
+      const bytewise = collation?.bytewise === true
+      bytewiseColumns.set(key, bytewise)
+      if (collation && !bytewise) {
+        try {
+          await log.warn(`Positioning compares ${tableName}.${column} bytewise, but its collation is ${collation.collation}, so no index on the column serves the neighbour reads of ${scopeName}: each positioned write reads and sorts its whole group. Give the column a bytewise collation (PostgreSQL "C", MySQL utf8mb4_bin)`)
+        } catch { /* The warning is advisory. */ }
+      }
+      return bytewise
+    }
 
     addHook('beforeProcessing', 'lock-position-resource', { batch: true }, async ({ context, scopeName }) => {
       if (!enabled(scopeName)) return
@@ -140,7 +198,6 @@ export const PositioningPlugin = {
       const transaction = context.transaction
       const idColumn = adapter.getIdColumn()
       const positionColumn = adapter.translateColumn(config.field)
-      const position = positionExpression(knex, positionColumn)
       const isCreate = context.method === 'post' || context.isCreate === true
       const fields = filterFields(schemaInfo)
       const columns = Object.fromEntries([config.field, ...fields.map(({ field }) => field)].map(field => {
@@ -170,6 +227,7 @@ export const PositioningPlugin = {
         beforeId = null
       }
 
+      const position = positionExpression(knex, positionColumn, await comparesBytewise(transaction, scopeName, adapter.getTableName(), positionColumn))
       const base = adapter.buildBaseQuery({ transaction }).forUpdate()
       for (const [column, value] of conditions) {
         if (value === null) base.whereNull(column)
@@ -199,7 +257,7 @@ export const PositioningPlugin = {
       }
       const newPosition = calculatePosition(neighbor?.position, target?.position)
       const definition = schemaInfo.schemaStructure[config.field]
-      const maximum = Math.min(definition.max ?? Infinity, definition.maxLength || 255)
+      const maximum = definition.maxLength || 255
       if (newPosition.length > maximum) {
         throw new RestApiValidationError('Position key exceeds the field length; rebalance the list before retrying', { fields: [config.field] })
       }

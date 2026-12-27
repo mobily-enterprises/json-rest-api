@@ -217,6 +217,38 @@ await api.resources.memberships.createKnexTable()
 
 This is the same table metadata used by migration generation and diffing.
 
+### Indexes the library's reads need
+
+`createKnexTable()` and `generateKnexMigration()` also index the columns the
+library itself filters and joins by, as AnyAPI does with its indexed and
+belongsTo slots:
+
+| Declaration | Index | Serves |
+| --- | --- | --- |
+| a field with `indexed: true` | `idx_<table>_<column>` | cross-table filters that name the field |
+| a `belongsTo` or `references` field, a top-level `foreignKeys` entry | `idx_<table>_<columns>` | hasMany and many-to-many includes, default linkage, related reads and cascading deletes (`WHERE <fk> IN (...)`) |
+| a `belongsToPolymorphic` relationship | `idx_<table>_<typeField>_<idField>` | reverse polymorphic includes and filters (`WHERE type = ? AND id IN (...)`) |
+
+A column gets none when a declared index (`unique: true`, `index: true` or an
+`indexes` entry) already starts with it, when it is the primary key, when the
+field declares `index: false`, or when no plain index can hold it (JSON, blob
+and file columns, and strings longer than 768 characters). Names longer than
+63 characters end in a hash of the full name. Because an index serves only the
+operators it can order, an equality, `in` or prefix filter uses one; a
+`contains` filter (`LIKE '%x%'`) reads every row of the table however its
+column is indexed, so on large tables prefer a prefix match or a full-text index.
+
+For a table an earlier version created, `generateKnexMigrationDiff()` proposes
+each missing lookup index as an added index, and never drops or rebuilds an
+index for it: any index that starts with the same columns, whatever its name,
+counts as present. Building an index reads the whole table, and on PostgreSQL
+the ordinary build makes writes wait for all of it; on a large table generate
+the diff with `online: true`, which builds it concurrently (see
+[locks and existing rows](#locks-and-existing-rows)), run the step at a quiet
+time, or create it by hand first with `CREATE INDEX CONCURRENTLY` (PostgreSQL)
+or `ALGORITHM=INPLACE, LOCK=NONE` (MySQL and MariaDB) under any name, and the
+diff then proposes nothing.
+
 ## Field-Only Helpers
 
 Two helpers only operate on columns:
@@ -261,6 +293,21 @@ owner rather than assuming the failed alteration has already been undone.
 An incompatible enum or failed not-null change rolls back the whole field batch.
 The column reader does not impose the full resource snapshot's single-column-ID
 restriction and preserves unrelated indexes.
+
+On PostgreSQL the helper compares each field with its live column and alters only
+what differs, so the time it holds the table's ACCESS EXCLUSIVE lock (which
+makes reads and writes wait until the batch commits) does not grow with the rows
+unless the change needs it:
+
+- a change of default only sets the default and reads no rows;
+- making a column not-null reads every row to check it;
+- a type change, an enum change and widening a single-precision `real` behind a
+  `number` field to `double precision` may rewrite the table, and an enum change
+  checks every row against the new values.
+
+Run those on a large table when a pause is acceptable. On MySQL and MariaDB a
+default-only change is instant; a type or nullability change may copy the table
+while writes wait.
 
 SQLite uses Knex's transactional table rebuild. Changing an enum's allowed
 values, adding an enum to an existing string, or removing an enum throws before
@@ -444,10 +491,22 @@ validation; without `transform`, that validation casts the old value directly. A
 value it rejects names the record and rolls everything back. The new field must be
 a plain stored attribute: add fields with callbacks with `addKnexFields` and
 backfill them. Values are written directly, so setters, hooks and record versions
-do not run. Records are converted one by one, which suits per-tenant tables
-better than very large ones. Other servers keep accepting writes to the old field
-until the migration commits, and those writes do not reach the new field, so run
-it while nothing writes the field.
+do not run. Records are read 500 at a time in logical ID order, through the
+`(tenant_id, resource, logical_id)` unique index, and each batch is written with
+one `UPDATE`, so the statements grow with the batches, not the records.
+
+The whole copy is still one transaction, and it locks as one: the resource's
+configuration row is locked from the allocation to the commit, and every write
+to the resource locks that row too, so every write to the resource, not only to
+the old field, waits until the migration commits; other resources are not held
+up. Every record the copy wrote stays locked until then as well. On a 2-CPU test
+machine, converting 100,000 records of one resource in a 200,000-row
+`any_records` took about 33 s on PostgreSQL and 50 s on MariaDB, and a write to
+that resource issued meanwhile waited for nearly all of it, while a write to
+another resource did not wait.
+A write that waited then commits with the definition it started with, so a value
+it writes to the old field lands in the retired field and does not reach the new
+one: run the migration while nothing writes the field.
 
 Both methods bump `schema_version` and call `onSchemaChanged` once after commit.
 `AnyapiRegistry.retireFields({ tenant, resource, fields }, { transaction })` is the
@@ -556,7 +615,7 @@ work to each write to `any_records`, whatever the resource, so reserve indexed
 slots for fields that large resources filter or sort on.
 
 Indexed string slots are `VARCHAR(255)`, so MySQL can index them whole. A field
-whose `max` is larger cannot take one, and longer values fail validation with a
+whose `maxLength` is larger cannot take one, and longer values fail validation with a
 `storage_range` violation on every database. Lengths count characters, not bytes.
 
 Slots never move on their own, so whether a field is indexed is fixed when it is
@@ -582,6 +641,13 @@ when a stored value is longer than an indexed string slot holds, and for a
 relationship field. A write in flight finishes first: the move waits on the
 resource's configuration row, which every write locks.
 
+The move then holds that row until it commits, so every write to the resource
+waits for the whole move, which takes time in proportion to the resource's
+records (one index entry added and one value cleared per record, and its unique
+keys recomputed); writes to other resources are not held up. On a 2-CPU test
+machine a move over 100,000 records took about 30 s on PostgreSQL and on
+MariaDB, and a write to the resource waited for all of it.
+
 **Stop every server that writes the resource before the move.** A server whose
 cached definition predates it still writes, and reads, the old slot, which the
 move has emptied: whatever it writes there is lost. So: stop those servers, run
@@ -598,17 +664,34 @@ await api.resources.contacts.migrateField({
 })
 ```
 
-Belongs-to slots are always indexed by parent ID, and `any_links` by each side's
-record ID, so child lookups, includes and many-to-many reads stay inside one
-tenant's rows.
+Belongs-to slots are always indexed by parent ID. A polymorphic relationship's
+`idField` takes an indexed slot too, unless it declares `indexed` or no indexed
+slot of its type is left after the fields that declare `indexed: true`; one
+stored by an earlier release keeps its plain slot until `moveAnyApiFieldSlot`
+moves it. `any_links` is indexed by each side's record ID and relationship
+(record deletes use the same indexes), and `any_records` by
+`(tenant_id, resource, id)` for pages of one resource in `id` order (on MySQL and
+SQLite, a table an earlier release created serves those from its
+`(tenant_id, resource)` index). So child lookups, reverse polymorphic linkage, includes and many-to-many
+reads stay inside the parents' own rows.
 
 `ensureAnyApiSchema` adds missing slot columns and indexes to existing tables too.
 MySQL builds indexes in place and PostgreSQL concurrently, so writes continue; on
 PostgreSQL one server builds at a time and the others start without waiting. A
-PostgreSQL pool with a single connection builds without `CONCURRENTLY`, which
-blocks writes. Either way the build reads the whole table, so for a large
+PostgreSQL pool with a single connection, or a call inside a transaction (a
+Knex migration runs in one unless it exports `config = { transaction: false }`),
+builds without `CONCURRENTLY`, which blocks writes; SQLite builds under its
+write lock. Either way the build reads the whole table, so for a large
 `any_records` run `ensureAnyApiSchema` from a migration before deploying. An
 interrupted concurrent build leaves an invalid index, which the next run rebuilds.
+The same holds for the `(tenant_id, resource, logical_id)` unique index when a
+table lacks it. Records can share a logical ID only while that index is missing,
+so before building it `ensureAnyApiSchema` counts them and, if any do, refuses,
+naming the first few `tenant_id`, `resource` and `logical_id` values; it changes
+no record, since which one keeps the ID is the application's choice. On a 2-CPU
+test machine, restoring it on 200,000 rows took about 1 s on PostgreSQL and 3 s
+on MariaDB; a write meanwhile waited about 0.15 s and 1 s (the in-place build's
+short metadata locks at its start and end).
 
 ### AnyAPI unique fields
 
@@ -881,6 +964,10 @@ A resource declared with `timestamps: true` diffs with the `created_at` and
 undeclared nor dropped. The lower-level `generateKnexMigrationDiff(tableName,
 snapshot, schema, options)` takes the same `timestamps` option. When one of them
 is missing, the diff warns instead of adding a not-null column to existing rows.
+Give that function the resource's `relationships` beside its `structure`: the
+lookup index on a polymorphic relationship's `(type, id)` pair comes from them.
+Without them the diff does not know that index, and with `allowDropIndexes: true`
+it drops the one `createKnexTable()` built. The resource method passes them.
 
 Enable only the removals you have reviewed. These flags cover every omitted item
 of that kind in this table, so review each planned removal. A changed definition
@@ -894,6 +981,64 @@ backfill warning, even when an application hook or function default would supply
 values for future writes. Bigint-to-integer changes on native databases warn
 about overflow. Generation does not inspect existing row values to prove either
 change will succeed.
+
+### Locks and existing rows
+
+Every step that checks the rows already in the table, or makes writers wait
+while it works, adds a warning naming it:
+
+- **Unique indexes and foreign keys:** each new one is checked against the
+  existing rows. The generated migration first counts the values more than one
+  row holds (grouped by the index's columns) and the rows whose key has no
+  parent row. If there are any, it refuses before changing anything, naming
+  each constraint and its count, for example: `Existing rows of 'memberships'
+  break constraints this migration adds; correct them and run it again: unique
+  index 'uq_memberships_workspace_user': 2 values of (workspace_id, user_id)
+  held by more than one row`. A constraint over columns the same migration
+  adds is not counted first; the database refuses it.
+- **PostgreSQL:** `CREATE INDEX` makes writes wait for the whole build, and an
+  added unique index or check makes reads and writes wait while it reads the
+  table. An added foreign key makes writes to both tables wait while it is
+  checked. Setting NOT NULL reads every row, and a type change may rewrite the
+  table. A change of default only sets the default and reads no rows.
+- **MySQL and MariaDB:** secondary and unique indexes are built in place while
+  writes continue. Adding a foreign key or a check copies the table while
+  writes wait, and so may a MODIFY that changes a type or nullability.
+
+On PostgreSQL, `online: true` writes the online forms instead:
+
+```js
+const diff = await api.resources.memberships.generateKnexMigrationDiff({
+  options: { online: true }
+})
+```
+
+The migration exports `config = { transaction: false }`, because
+`CREATE INDEX CONCURRENTLY` cannot run in a transaction. Its steps:
+
+1. Drops, column changes and checks added `NOT VALID` run in one short
+   transaction.
+2. Each index is built concurrently. An interrupted build leaves an invalid
+   index, which running the migration again drops and builds again.
+3. Each unique index is then attached as the unique constraint `createKnexTable`
+   would have made.
+4. Each foreign key is added `NOT VALID`, then every new foreign key and check is
+   validated while writes continue.
+
+If validation finds a row that breaks the constraint, the migration stops with
+the constraint in place but not validated: correct the rows and run it again.
+Each step of the rerun first checks whether the first run already did it, so it
+finishes what that run began.
+`online: true` cannot replace an index or foreign key under the same name, and
+refuses such a plan: declare the new definition under a new name and drop the old
+one later. On other dialects it changes nothing and says so.
+
+Tables made by versions before number fields became doubles keep a
+single-precision column: `float(8,2)` on MySQL and MariaDB, `real` on PostgreSQL.
+The diff warns about each one, and alters it to double precision only with
+`widenFloatColumns: true`, or on MySQL and MariaDB when another change to the
+column restates it with MODIFY, which copies the table (both warned). Existing values keep their single-precision value, so
+`1.1` then reads `1.100000023841858`.
 
 The diff compares effective storage declarations, including the default string
 length and temporal precision. Native integer/float/binary metadata does not
@@ -939,6 +1084,9 @@ referential integrity. MySQL may create a replacement non-unique supporting
 index. Composite keys retain their declared column order and referential actions.
 These migrations use multiple DDL statements: pause application writes during
 execution, and account for MySQL's implicit commits when planning recovery.
+An index whose definition changes under the same name is dropped and added in
+one `ALTER TABLE` statement on MySQL and MariaDB, so no row lands while neither
+exists. The exception is an index whose old columns the migration drops.
 
 ## Important Limits
 

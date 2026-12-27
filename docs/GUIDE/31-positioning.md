@@ -36,9 +36,11 @@ await api.addResource('tasks', {
   schema: {
     title: { type: 'string', required: true },
     status: { type: 'string', required: true, search: true },
-    position: { type: 'string', max: 255, maxLength: 255, search: true },
+    position: { type: 'string', maxLength: 255, search: true },
     beforeId: { type: 'string', virtual: true }
-  }
+  },
+  // The group fields, then the position: every positioned write reads its neighbours through it.
+  indexes: [{ name: 'idx_tasks_positioning', columns: ['status', 'position'] }]
 })
 await api.resources.tasks.createKnexTable()
 ```
@@ -99,10 +101,15 @@ a permission error rejects the write. Manual position values are ignored.
 The plugin supplies position sorting when a query has no explicit sort. Position
 keys are strings, not numbers. Use a bytewise collation for the stored position
 column so ordinary queries display their intended order: PostgreSQL `C`, MySQL
-`utf8mb4_bin`, or SQLite `BINARY`, for example. The allocator uses explicit binary
-comparisons, but ordinary sorting and cursor predicates still use the column's
-database collation. A case-insensitive collation can display or paginate the
-wrong order. Do not substitute arbitrary integer strings for valid fractional keys.
+`utf8mb4_bin`, or SQLite `BINARY`, for example. The allocator compares keys
+bytewise. It reads the column's collation once, on the first positioned write:
+on a bytewise column it compares the column itself, so the positioning index
+serves each neighbour read (one index entry, and on InnoDB one locked row, at any
+group size). On any other collation it compares a binary expression, which no
+index on the column serves: each positioned write then reads, sorts and, on
+InnoDB, locks its whole group, and the plugin logs a warning. Ordinary sorting
+and cursor predicates use the column's database collation, so a
+case-insensitive collation can also display or paginate the wrong order. Do not substitute arbitrary integer strings for valid fractional keys.
 Grouping separates ordering sequences; it does not provide authorization.
 Use [row policies](17-row-policies.md) for mandatory visibility restrictions.
 A new key is chosen between neighbours among every row of the group, rows the
@@ -139,17 +146,37 @@ HTTP document contract.
 | `beforeIdField` | `beforeId` | Request attribute containing the placement target |
 | `defaultPosition` | `last` | Default placement for new records; `first` is also supported |
 | `strategy` | `fractional` | The implemented strategy; `integer` rejects |
-| `autoIndex` | `true` | Attempts an ordinary-table index during resource registration |
+| `autoIndex` | `true` | Declares and builds the positioning index of each ordinary-table resource |
 
-Automatic index creation skips canonical storage and tables that do not yet
-exist. Failures are logged rather than aborting setup. Manage required indexes
-through reviewed [schema migrations](21-schema-and-migrations.md); do not assume
-that enabling `autoIndex` created an index.
+Positioned writes read their neighbours by the group fields and the position,
+and the default sort orders by position, so each positioned resource needs an
+index on `(filters..., position)`, the group fields first in `filters` order:
+`idx_<table>_positioning`. With `autoIndex`, the plugin adds that index to the
+resource's table metadata unless a declared index already starts with those
+columns, so `createKnexTable()` and generated migrations create it with the
+table. When registration finds the table already there without such an index,
+the plugin builds it: concurrently on PostgreSQL (when the pool has more than
+one connection), in place without a lock on MySQL and MariaDB. Writes go on
+during those builds; a PostgreSQL pool with a single connection builds without
+`CONCURRENTLY` and SQLite builds under its write lock, so there writes wait for
+the whole build. Every build reads the whole table and registration
+waits for it, so on a large table build the index from a reviewed
+[schema migration](21-schema-and-migrations.md) before the deploy. An index
+already named `idx_<table>_positioning` with other columns, for example after
+`filters` changed, is reported in a warning and left in place; replace it through
+a migration. Build failures are logged rather than aborting setup, so do not
+assume that enabling `autoIndex` created an index. With `autoIndex: false`,
+declare the index yourself, as the setup above does.
+
+Canonical (AnyAPI) storage keeps positions in shared slots of `any_records` and
+gets no positioning index: its neighbour reads filter and sort the resource's rows.
 
 `api.positioning.getConfig()` returns the configuration, and
 `api.positioning.isEnabled(resourceName)` reports whether a registered resource
 participates. The old no-op `api.positioning.reorder()` helper has been removed;
-use resource PATCH operations inside one `api.transaction`. Positions are
+use resource PATCH operations with `beforeId` inside one `api.transaction`: one
+write per moved row, and the first one holds the resource's coordinator lock
+until the transaction ends. Positions are
 computed per row against their neighbours, so [many-row writes](27-many-row-writes.md)
 refuse to create positioned records, to change positions, or to change a
 grouping field (a row moved to another group needs a position there).
@@ -159,8 +186,14 @@ There is no automatic rebalancing. Keys that exceed the tighter of the schema's
 `max` and `maxLength` (default physical length: 255) reject before storage, so a
 database cannot silently truncate a newly allocated key. The
 `rebalancePositions()` utility calculates replacement keys in memory; it does
-not persist them. `getUnpositionedItems()` and `assignInitialPositions()` support
-offline data migrations, using actual fractional-key validation. The package root
+not persist them. It numbers the rows it is given from the start of the key
+space, so give it every row of one position group, in position order: a
+default `query()` returns one page, and rebalancing a page gives its rows keys
+that sort among the rows left out. Read the whole group by following every
+page, sorted by position. The resource ignores position values it is sent, so
+write the keys in an offline data migration while no positioned writes run.
+`getUnpositionedItems()` and `assignInitialPositions()` support offline data
+migrations, using actual fractional-key validation. The package root
 does not export these utilities; import them from
 `json-rest-api/plugins/core/lib/fractional-positioning.js`.
 

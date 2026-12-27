@@ -10,7 +10,7 @@ import { RestApiBulkWriteUnsupportedError, RestApiValidationError } from '../lib
 
 describe(`Positioning configuration and storage boundaries (${storageMode.mode})`, () => {
   let fixture
-  const positionFieldOptions = { max: 100, maxLength: 2, storage: { column: 'ordering_key' } }
+  const positionFieldOptions = { maxLength: 2, storage: { column: 'ordering_key' } }
   const config = { filters: ['category'], excludeResources: ['categories', 'projects', 'items'], autoIndex: false }
   const post = data => fixture.api.resources.tasks.post({ data, format: 'jsonapi' })
 
@@ -188,7 +188,8 @@ describe(`Positioning configuration and storage boundaries (${storageMode.mode})
   })
 
   for (const [name, enrich, message] of [
-    ['changed type', fields => { fields.position.type = 'integer' }, /must declare a string 'position'/],
+    // An integer takes no maxLength, which addResource would refuse first.
+    ['changed type', fields => { fields.position.type = 'integer'; delete fields.position.maxLength }, /must declare a string 'position'/],
     ['added setter', fields => { fields.position.setter = value => value }, /cannot have a setter/],
     ['removed field', fields => { delete fields.position }, /must declare a string 'position'/]
   ]) {
@@ -279,7 +280,7 @@ describe(`Positioning with an omitted large group ID (${storageMode.mode})`, () 
             id: { type: 'id' },
             name: { type: 'string', required: true },
             groupId: { type: 'id', belongsTo: 'groups', as: 'group', nullable: true, search: true },
-            position: { type: 'string', max: 255 },
+            position: { type: 'string', maxLength: 255 },
             beforeId: { type: 'string', virtual: true }
           },
           sortableFields: ['id', 'position']
@@ -334,7 +335,7 @@ describe(`Positioning a record its parent's PUT links (${storageMode.mode})`, ()
             id: { type: 'id' },
             name: { type: 'string', required: true },
             groupId: { type: 'id', belongsTo: 'groups', as: 'group', nullable: true, search: true },
-            position: { type: 'string', max: 255 },
+            position: { type: 'string', maxLength: 255 },
             beforeId: { type: 'string', virtual: true }
           },
           sortableFields: ['id', 'position']

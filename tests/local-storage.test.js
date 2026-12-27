@@ -244,6 +244,47 @@ describe('LocalStorage file names', () => {
     }
   })
 
+  it('picks a free name for a repeated upload with as many name checks after 200 copies as after 3', async t => {
+    const checksFor = async (copies, strategy) => {
+      const directory = path.join(tempRoot, `uploads-${strategy}-${copies}`)
+      await fs.mkdir(directory)
+      for (let index = 0; index < copies; index++) await fs.writeFile(path.join(directory, index ? `avatar_${index}.png` : 'avatar.png'), 'old')
+      const storage = new LocalStorage({ directory, nameStrategy: strategy, nameGenerator: () => 'avatar' })
+      const lstat = fs.lstat
+      let checks = 0
+      const spy = t.mock.method(fs, 'lstat', async (...args) => { checks++; return lstat(...args) })
+      const url = await storage.upload(createFile('avatar.png'))
+      spy.mock.restore()
+      const stored = path.basename(url)
+      assert.match(stored, /^avatar_[0-9a-f]{8}\.png$/)
+      assert.equal(await fs.readFile(path.join(directory, stored), 'utf8'), 'x')
+      assert.equal((await fs.readdir(directory)).length, copies + 1)
+      for (const name of (await fs.readdir(directory)).filter(name => name !== stored)) assert.equal(await fs.readFile(path.join(directory, name), 'utf8'), 'old', name)
+      return checks
+    }
+    for (const strategy of ['original', 'custom']) {
+      const few = await checksFor(3, strategy)
+      const many = await checksFor(200, strategy)
+      assert.equal(many, few, `${strategy}: ${few} name checks with 3 copies, ${many} with 200`)
+    }
+  })
+
+  it('keeps a repeated name within maxFilenameLength, its _1 or random suffix included', async () => {
+    const uploadThrice = async (options, filename) => {
+      const storage = new LocalStorage({ directory: path.join(tempRoot, `uploads-${options.maxFilenameLength ?? 'default'}`), nameStrategy: 'original', ...options })
+      const names = []
+      for (let index = 0; index < 3; index++) names.push(path.basename(await storage.upload(createFile(filename))))
+      return names
+    }
+    const short = await uploadThrice({ maxFilenameLength: 20 }, `${'x'.repeat(300)}.png`)
+    assert.deepEqual(short.slice(0, 2), [`${'x'.repeat(16)}.png`, `${'x'.repeat(14)}_1.png`])
+    assert.match(short[2], /^x{7}_[0-9a-f]{8}\.png$/)
+    // At the default 255 characters a longer name is one the file system refuses.
+    const long = await uploadThrice({}, `${'y'.repeat(251)}.png`)
+    assert.equal(new Set(long).size, 3)
+    for (const name of long) assert.ok(name.length <= 255, `${name.length} characters`)
+  })
+
   it('drops an upper-case original extension from an original name', async () => {
     const storage = new LocalStorage({ directory: path.join(tempRoot, 'uploads'), nameStrategy: 'original' })
     assert.equal(await storage.upload({ filename: 'Photo.JPG', mimetype: 'image/jpeg', data: Buffer.from('x') }), '/uploads/Photo.jpg')

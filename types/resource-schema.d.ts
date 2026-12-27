@@ -41,7 +41,11 @@ export interface ResourceFieldOptions {
   precision?: number
   scale?: number
   temporalPrecision?: number
+  // Allows cross-table filters on the field; table helpers index it, AnyAPI takes an indexed slot.
   indexed?: boolean
+  // Table helpers: true adds the field's own index; false keeps the index they would add for
+  // `indexed`, `belongsTo` or `references` off the column.
+  index?: boolean
   // The object form is AnyAPI-only; table storage takes `unique: true` or `indexes`.
   unique?: boolean | { scope?: readonly string[]; ignoreCase?: boolean; liveWhenNull?: string }
   primary?: boolean

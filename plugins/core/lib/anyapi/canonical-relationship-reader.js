@@ -13,8 +13,8 @@ import {
 } from '../storage/canonical-storage-mapping.js'
 import { buildEffectiveSortList } from '../querying/query-field-sort-helpers.js'
 import { unwrapQueryBuilderState } from '../querying/query-builder-utils.js'
-import { applyIncludeQueryConfig, includeLimitFor, limitRowsPerParent } from '../querying/knex-window-queries.js'
-import { cappedLinkage } from '../querying/relationship-identifiers.js'
+import { applyIncludeQueryConfig, cutIncludedRows, highestRowPerParent, includeCutsPerParent, includeLimitFor, limitRowsPerParent } from '../querying/knex-window-queries.js'
+import { cappedLinkage, readLinkagePages } from '../querying/relationship-identifiers.js'
 
 export const decorateResourceLinks = ({ resource, scope, scopeName, context }) => {
   if (!resource || !scope || !scopeName || !context) return
@@ -36,6 +36,14 @@ export const decorateResourceLinks = ({ resource, scope, scopeName, context }) =
       related: buildRelationshipUrl(context, scope, scopeName, resource.id, relationshipName, false),
     }
   }
+}
+
+// An included relationship's linkage, marked when the include limit cut it; a mark left by another path is replaced.
+const withIncludedLinkage = (relationship, data, meta) => {
+  const linkage = { ...relationship, data }
+  if (meta) linkage.meta = meta
+  else delete linkage.meta
+  return linkage
 }
 
 export const getAllowedQueryFieldNames = (api, scopeName) => (
@@ -319,9 +327,14 @@ export function createCanonicalRelationshipReader ({ api, knex, getDescriptor, g
         const includeContext = { ...context, queryParams: { fields: context.queryParams?.fields, sort: buildEffectiveSortList(includeConfig.orderBy, { defaultSort: api.resources[targetDescriptor.resource].vars.defaultSort }) } }
         const selection = await applyIncludeFieldSelection({ query, resourceName: targetDescriptor.resource, tableName, context: includeContext })
         const filtered = await applyTargetScopeFilters({ query: selection.query, resourceName: targetDescriptor.resource, tableName, context })
-        // Several rows for a hasOne parent: ordered by target id, the last (highest) wins, as in table storage.
+        // Several rows for a hasOne parent: the highest target id, read alone, as in table storage.
+        const orderColumn = `${tableName}.${getScopeStorageAdapter(targetDescriptor.resource).getIdColumn()}`
         const limited = reverseInfo.type === 'hasOne'
-          ? { query: filtered.query.orderBy(`${tableName}.${getScopeStorageAdapter(targetDescriptor.resource).getIdColumn()}`), parentColumn: groupingColumn, temporaryFields: [] }
+          ? {
+              query: highestRowPerParent(filtered.query.orderBy(orderColumn), { db, parentColumn: `${tableName}.${groupingColumn}`, orderColumn, windowFunctions: api.knex.capabilities?.windowFunctions }),
+              parentColumn: groupingColumn,
+              temporaryFields: []
+            }
           : await applyIncludeQueryConfig({
             query: filtered.query,
             scopeName: targetDescriptor.resource,
@@ -332,8 +345,9 @@ export function createCanonicalRelationshipReader ({ api, knex, getDescriptor, g
             capabilities: api.knex.capabilities,
             queryFieldRuntimeByField: selection.queryFieldRuntimeByField
           }, { scopes: api.resources, knex, getStorageAdapter: getScopeStorageAdapter })
-        let rows = await limited.query
-        if (reverseInfo.type === 'hasOne') rows = [...new Map(rows.map(row => [String(row[groupingColumn]), row])).values()]
+        // hasOne reads carry no cut; a to-many list the include limit cut says so, as default linkage does.
+        const cut = reverseInfo.type === 'hasOne' ? { rows: await limited.query, metaFor: () => undefined } : cutIncludedRows(await limited.query, limited)
+        const rows = cut.rows
         const linkage = new Map()
         const nestedResources = []
         for (const row of rows) {
@@ -346,7 +360,7 @@ export function createCanonicalRelationshipReader ({ api, knex, getDescriptor, g
         for (const resource of resources) {
           resource.relationships ||= {}
           const children = linkage.get(String(resource.id)) || []
-          resource.relationships[relName] = { ...resource.relationships[relName], data: reverseInfo.type === 'hasOne' ? (children[0] || null) : children }
+          resource.relationships[relName] = withIncludedLinkage(resource.relationships[relName], reverseInfo.type === 'hasOne' ? (children[0] || null) : children, cut.metaFor(resource.id))
         }
         if (childKeys.length > 0 && nestedResources.length > 0) {
           await collectIncludes({ descriptor: targetDescriptor, resources: nestedResources, includeTree: childTree, context, includes })
@@ -363,7 +377,7 @@ export function createCanonicalRelationshipReader ({ api, knex, getDescriptor, g
         const tableName = targetDescriptor.canonical.tableName
         const storageAdapter = getScopeStorageAdapter(targetDescriptor.resource)
         const includeConfig = api.resources[descriptor.resource].vars.schemaInfo.schemaRelationships[relName]?.include || {}
-        const perParent = includeConfig.strategy === 'window'
+        const perParent = includeCutsPerParent(targetDescriptor.resource, api.resources, includeConfig, api.knex.capabilities)
         const query = storageAdapter.buildBaseQuery({ transaction: db })
         if (perParent) query.join(links.as('pivot'), `${tableName}.${storageAdapter.getIdColumn()}`, 'pivot.childId')
         else query.whereIn(`${tableName}.${storageAdapter.getIdColumn()}`, db.select('childId').from(links.clone().as('include_candidates')))
@@ -380,7 +394,7 @@ export function createCanonicalRelationshipReader ({ api, knex, getDescriptor, g
           capabilities: api.knex.capabilities,
           queryFieldRuntimeByField: selection.queryFieldRuntimeByField
         }, { scopes: api.resources, knex, getStorageAdapter: getScopeStorageAdapter })
-        const rows = await limited.query
+        const { rows, metaFor } = cutIncludedRows(await limited.query, limited)
         const parentsByChild = perParent
           ? null
           : await loadIncludedParentMap({
@@ -406,7 +420,7 @@ export function createCanonicalRelationshipReader ({ api, knex, getDescriptor, g
         }
         for (const resource of resources) {
           resource.relationships ||= {}
-          resource.relationships[relName] = { ...resource.relationships[relName], data: linkage.get(String(resource.id)) || [] }
+          resource.relationships[relName] = withIncludedLinkage(resource.relationships[relName], linkage.get(String(resource.id)) || [], metaFor(resource.id))
         }
 
         if (childKeys.length > 0 && nestedResources.length > 0) {
@@ -445,14 +459,14 @@ export function createCanonicalRelationshipReader ({ api, knex, getDescriptor, g
 
   // Default to-many linkage reads limit + 1 rows per parent, first by id, in
   // its one statement (a ROW_NUMBER window), as table storage does;
-  // getRelationship (`only`) reads every row.
+  // getRelationship (`only`) reads every row, a page per statement.
   const linkageLimit = ({ descriptor, relName, relType, targetDescriptor, only }) => only === undefined && relType !== 'hasOne'
     ? includeLimitFor(targetDescriptor.resource, api.resources, api.resources[descriptor.resource].vars.schemaInfo.schemaRelationships[relName]?.include)
     : null
   const capLinkageQuery = (query, { columns, parentColumn, targetDescriptor, limit, db, hasOne = false }) => {
     const orderColumn = `${targetDescriptor.canonical.tableName}.${getScopeStorageAdapter(targetDescriptor.resource).getIdColumn()}`
-    // Several rows for a hasOne parent: ordered by target id, the last (highest) wins.
-    if (hasOne) return query.orderBy(orderColumn)
+    // Several rows for a hasOne parent: the highest target id, read alone.
+    if (hasOne) return highestRowPerParent(query, { db, parentColumn, orderColumn, windowFunctions: api.knex.capabilities?.windowFunctions })
     if (limit === null) return query
     return limitRowsPerParent(query, { db, columns, parentColumn, orderColumn, limit: limit + 1, windowFunctions: api.knex.capabilities?.windowFunctions })
   }
@@ -497,16 +511,9 @@ export function createCanonicalRelationshipReader ({ api, knex, getDescriptor, g
           throw new Error(`Reverse relationship '${descriptor.resource}.${relName}' requires polymorphic relationship '${relDef.target}.${relDef.via}'`)
         }
         parentColumn = polyInfo.idColumn
-        const queryIds = Array.from(new Set([
-          ...normalizedParentIds,
-          ...normalizedParentIds
-            .map((id) => {
-              const numeric = Number(id)
-              return Number.isFinite(numeric) ? numeric : null
-            })
-            .filter((value) => value !== null),
-        ]))
-        query.where(polyInfo.typeColumn, descriptor.resource).modify(whereInIdentifiers, parentColumn, queryIds)
+        // The ids as stored, as the include compares them: a numeric copy makes MySQL
+        // compare the slot as a number, which no index serves.
+        query.where(polyInfo.typeColumn, descriptor.resource).modify(whereInIdentifiers, parentColumn, normalizedParentIds)
       }
 
       const columns = ['id', getCanonicalResourceIdColumn(targetDescriptor), parentColumn]
@@ -518,7 +525,11 @@ export function createCanonicalRelationshipReader ({ api, knex, getDescriptor, g
         queryPurpose: 'relationship-identifiers'
       })
       const limit = linkageLimit({ descriptor, relName, relType: relDef.type, targetDescriptor, only })
-      const rows = await applyDatabaseReadOptions(capLinkageQuery(scopedQueryState.query, { columns, parentColumn: `${tableName}.${parentColumn}`, targetDescriptor, limit, db, hasOne: relDef.type === 'hasOne' }))
+      const linkage = applyDatabaseReadOptions(capLinkageQuery(scopedQueryState.query, { columns, parentColumn: `${tableName}.${parentColumn}`, targetDescriptor, limit, db, hasOne: relDef.type === 'hasOne' }))
+      // An uncapped list is read a page per statement, by the rows' own ids.
+      const rows = limit === null && relDef.type !== 'hasOne'
+        ? await readLinkagePages(linkage, { orderColumn: `${tableName}.id`, cursorKey: 'id' })
+        : await linkage
 
       const grouped = rows.reduce((acc, row) => {
         const parentId = row[parentColumn]
@@ -533,7 +544,7 @@ export function createCanonicalRelationshipReader ({ api, knex, getDescriptor, g
         resource.relationships = resource.relationships || {}
         const related = grouped[String(resource.id)] || []
         resource.relationships[relName] = relDef.type === 'hasOne'
-          ? { data: related.at(-1) || null }
+          ? { data: related[0] || null }
           : toManyLinkage({ descriptor, relName, context, resource, related, limit })
       }
     }

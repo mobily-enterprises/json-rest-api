@@ -343,6 +343,67 @@ describe(`Real table schema and migration contracts (${databaseClient}, regular 
     assert.equal(String((await db(tableName).first()).count), '2147483648')
   })
 
+  it('warns about a single-precision float column and widens it only when asked', { skip: databaseClient === 'better-sqlite3' && 'SQLite stores every REAL as a double: PostgreSQL and MariaDB only, npm run test:databases:proven runs it' }, async () => {
+    // Knex's float, which earlier versions used for number fields: float(8,2) on MySQL and MariaDB, real on PostgreSQL.
+    await db.schema.createTable(tableName, table => {
+      table.increments(idColumn).primary()
+      table.float('amount')
+    })
+    await db(tableName).insert({ amount: 1234.5 })
+    const desired = { structure: { amount: { type: 'number' } } }
+    const change = diff(await snapshot(), desired)
+    assert.deepEqual(change.plan.alterColumns, [])
+    assert.ok(change.warnings.some(warning => /Column 'amount' is a single-precision .* column.*widenFloatColumns: true/.test(warning)), change.warnings.join('\n'))
+    assert.throws(() => generateKnexMigrationDiff(tableName, {}, desired, { ...schemaOptions, widenFloatColumns: 'yes' }), /widenFloatColumns must be a boolean/)
+    const widen = generateKnexMigrationDiff(tableName, await snapshot(), desired, { ...schemaOptions, widenFloatColumns: true })
+    assert.deepEqual(widen.plan.alterColumns.map(column => column.name), ['amount'])
+    assert.ok(widen.warnings.some(warning => /Column 'amount' is widened from .* to double precision/.test(warning)), widen.warnings.join('\n'))
+    await loadMigration(widen.migration).up(db)
+    assert.equal(Number((await db(tableName).first()).amount), 1234.5)
+    await db(tableName).insert({ amount: 1234567.891 })
+    assert.equal(Number((await db(tableName).orderBy(idColumn, 'desc').first()).amount), 1234567.891)
+    const result = await snapshot()
+    assert.equal(result.columns.find(column => column.name === 'amount').dataType, databaseClient === 'pg' ? 'double precision' : 'double')
+    assertEmptyPlan(diff(result, desired))
+  })
+
+  it('refuses a new unique index or foreign key that existing rows break, naming each, before any change', async () => {
+    await createKnexTable(db, { tableName: 'schema_parents' }, {
+      structure: { tenantKey: { type: 'integer', required: true }, userKey: { type: 'integer', required: true } },
+      indexes: [{ name: 'uq_schema_parent_pair', columns: ['tenantKey', 'userKey'], unique: true }]
+    })
+    const initial = { structure: { tenantRef: { type: 'integer' }, userRef: { type: 'integer' }, label: { type: 'string' } } }
+    await create(initial)
+    await db('schema_parents').insert({ tenant_key: 1, user_key: 10 })
+    await db(tableName).insert([
+      { tenant_ref: 1, user_ref: 10, label: 'First' },
+      { tenant_ref: 1, user_ref: 10, label: 'Duplicate' },
+      { tenant_ref: 2, user_ref: 20, label: 'Orphan' },
+      // A key with a null part is neither unique-checked nor matched against the parent.
+      { tenant_ref: null, user_ref: 20, label: 'Partial' },
+      { tenant_ref: null, user_ref: 20, label: 'Partial twin' }
+    ])
+    const desired = {
+      structure: { ...initial.structure, note: { type: 'string' } },
+      indexes: [{ name: 'uq_schema_child_pair', columns: ['tenantRef', 'userRef'], unique: true }],
+      foreignKeys: [{ name: 'fk_schema_child_parent', columns: ['tenantRef', 'userRef'], referencedTableName: 'schema_parents', referencedColumns: ['tenant_key', 'user_key'] }]
+    }
+    const current = await snapshot()
+    const change = diff(current, desired)
+    for (const name of ['uq_schema_child_pair', 'fk_schema_child_parent']) {
+      assert.ok(change.warnings.some(warning => warning.includes(`'${name}'`) && /existing rows/.test(warning) && /refuses/.test(warning)), change.warnings.join('\n'))
+    }
+    await assert.rejects(loadMigration(change.migration).up(db), {
+      message: /unique index 'uq_schema_child_pair': 1 value of \(tenant_ref, user_ref\) held by more than one row; foreign key 'fk_schema_child_parent': 1 row whose \(tenant_ref, user_ref\) has no match in 'schema_parents'/
+    })
+    assert.deepEqual(await snapshot(), current, 'nothing changed before the refusal')
+    await db(tableName).whereIn('label', ['Duplicate', 'Orphan']).delete()
+    await loadMigration(change.migration).up(db)
+    await assert.rejects(db(tableName).insert({ tenant_ref: 1, user_ref: 10, label: 'Duplicate' }), violates('unique'))
+    await assert.rejects(db(tableName).insert({ tenant_ref: 2, user_ref: 20, label: 'Orphan' }), violates('foreignKey'))
+    assertEmptyPlan(diff(await snapshot(), desired))
+  })
+
   it('replaces a supporting composite index while retaining foreign-key enforcement', async () => {
     const initial = await createCompositeSchema()
     assertEmptyPlan(diff(await snapshot(), initial))

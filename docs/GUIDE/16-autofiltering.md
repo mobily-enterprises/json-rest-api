@@ -54,7 +54,7 @@ await api.use(AutoFilterPlugin, {
 await api.addResource('projects', {
   schema: {
     name: { type: 'string', required: true },
-    workspace_id: { type: 'string', required: true }
+    workspace_id: { type: 'string', required: true, indexed: true }
   },
   autofilter: 'workspace'
 })
@@ -192,7 +192,7 @@ await api.use(AutoFilterPlugin, {
 await api.addResource('form_123', {
   schema: {
     id: { type: 'id' },
-    workspace_id: { type: 'string', required: true },
+    workspace_id: { type: 'string', required: true, indexed: true },
     customer_name: { type: 'string', required: true },
     subscribed: { type: 'boolean' }
   },
@@ -203,7 +203,7 @@ await api.addResource('form_123', {
 In this arrangement:
 
 - `tenantId: 'application'` selects one fixed AnyAPI metadata and canonical-storage namespace. Do not derive it from request context.
-- `workspace_id` isolates application workspaces. `AutoFilterPlugin` stamps it on writes and filters by it on reads.
+- `workspace_id` isolates application workspaces. `AutoFilterPlugin` stamps it on writes and filters by it on reads. `indexed: true` gives it an indexed slot, so a workspace's reads seek its own records instead of reading every workspace's (see [indexes](#indexes)).
 - A trusted resolver supplies the current workspace. Do not resolve it directly from an unverified request field.
 - User-defined forms with different schemas need distinct resource names within the AnyAPI namespace, such as `form_123` and `form_456`. Put the workspace autofilter on each resource.
 - Workspaces may use the same logical resource when they share its schema; `workspace_id` still keeps their records separate.
@@ -312,6 +312,44 @@ await api.addResource('categories', {
 
 `shared` must be `true` or `false` (the default).
 
+## Unique Values Within an Owner
+
+A bare `unique: true` compares the rows of every owner. On table storage it is a
+one-column index, so a workspace creating a name another workspace holds is
+refused, and the refusal tells it that another record holds the value. For a
+value unique within each owner, put the ownership field in the key:
+
+```js
+// Table storage: a unique index on the owner and the value.
+await api.addResource('projects', {
+  schema: {
+    name: { type: 'string', required: true },
+    workspace_id: { type: 'string', required: true }
+  },
+  autofilter: 'workspace',
+  indexes: [{ columns: ['workspace_id', 'name'], unique: true }]
+})
+
+// AnyAPI storage: a unique key scoped by the owner.
+await api.addResource('projects', {
+  schema: {
+    name: { type: 'string', required: true, unique: { scope: ['workspace_id'] } },
+    workspace_id: { type: 'string', required: true }
+  },
+  autofilter: 'workspace'
+})
+```
+
+A second `Roadmap` in one workspace fails with `RestApiUniqueViolationError`
+(409): on table storage `details.fields` names `workspace_id` and `name`, on AnyAPI
+`details.field` names `name`. Another workspace's `Roadmap` is stored.
+
+Shared rows hold NULL in the ownership field. SQLite, PostgreSQL, MySQL and
+MariaDB treat NULLs in a unique index as distinct, so on table storage such an
+index constrains owned rows only: two shared rows may hold one name. On AnyAPI a
+NULL scope value is a scope of its own, so shared rows are unique among
+themselves.
+
 ## System Contexts
 
 Work that legitimately spans every owner, such as nightly reports or imports,
@@ -357,6 +395,22 @@ SELECT * FROM projects
 WHERE workspace_id = 'acme'
   AND user_id = 101
 ```
+
+### Indexes
+
+`AutoFilterPlugin` creates no index. Every scoped query, count, single-record
+read, many-row write and lock filters by the autofilter fields, so without an
+index each one reads every owner's rows of the resource, a cost that grows with
+the other owners' data:
+
+- On AnyAPI storage, declare each autofilter field `indexed: true`. It then
+  takes an indexed slot, whose `(tenant_id, resource, slot)` index serves the
+  filter. A field stored without it keeps its plain slot until
+  `moveAnyApiFieldSlot` moves it (see
+  [AnyAPI indexed fields](21-schema-and-migrations.md#anyapi-indexed-fields)).
+- On table storage, declare an index whose columns are the autofilter fields in
+  the order the filters use them, then the default sort column, such as
+  `indexes: [{ columns: ['workspace_id', 'user_id'] }]` for `workspace_user`.
 
 ### Single-Record Scoping
 
@@ -411,7 +465,10 @@ On `PATCH`:
 
 ## Relationship-Aware Scoping
 
-Autofiltering also affects relationship validation because scoped single-record lookups are used when checking related resources.
+Autofiltering also affects relationship validation: a write checks the related
+resources it links to with one scoped read per target type, whatever the number
+of targets, and that read applies the target's own filters (see
+[hooks and lifecycle](13-hooks-and-lifecycle.md#relationship-and-many-row-composition)).
 
 So this will fail if the referenced project is outside scope:
 

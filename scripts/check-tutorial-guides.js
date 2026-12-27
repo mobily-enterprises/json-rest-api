@@ -7,6 +7,7 @@ import fastify from 'fastify'
 import * as library from '../index.js'
 import { ensureAnyApiSchema } from '../plugins/core/lib/anyapi/schema-utils.js'
 import { PositioningPlugin } from '../plugins/core/rest-api-positioning-plugin.js'
+import { hasKnexTableIndex } from '../plugins/core/lib/dbIntrospection.js'
 import express from 'express'
 import knexLib from 'knex'
 import { once } from 'node:events'
@@ -214,6 +215,8 @@ for (const [guide, { filename, names, blockCount, modes = ['knex', 'anyapi'] }] 
         assert.equal((await api.resources.authors.get({ id: result.createdAuthor.id, format: 'plain' })).name, 'Ada')
         assert.deepEqual(result.publisherDescription, { scopeName: 'publishers', enabled: false })
       } else if (guide === 'autofilter') {
+        // Every scoped read filters by the owner field, so the guide gives it an index.
+        if (mode === 'anyapi') assert.match(api.resources.projects.vars.schemaInfo.descriptor.fields.workspace_id.slot, /^indexed_string_\d+$/)
         assert.equal(result.acmeProject.workspace_id, 'acme')
         assert.equal(result.acmePage.meta.pagination.total, 1)
         assert.deepEqual(result.acmePage.data.map(record => record.attributes.name), ['Roadmap'])
@@ -300,7 +303,9 @@ for (const [guide, { filename, names, blockCount, modes = ['knex', 'anyapi'] }] 
         assert.equal(Object.hasOwn(result.page.data[0], 'population'), false)
       } else {
         assert.deepEqual(namesOf(result.defaultPage), ['Austria', 'France'])
-        assert.equal(result.defaultPage.meta, undefined)
+        assert.equal(result.defaultPage.meta.pagination.hasMore, true)
+        assert.equal(result.defaultPage.meta.pagination.total, undefined)
+        assert.ok(result.defaultPage.links.next)
         assert.deepEqual(namesOf(result.numbered), ['Germany', 'Italy'])
         assert.deepEqual(result.numbered.meta.pagination, { page: 2, pageSize: 2, pageCount: 3, total: 5, hasMore: true })
         assert.deepEqual(result.emptyPage.data, [])
@@ -363,6 +368,7 @@ if (!selectedGuides.size || selectedGuides.has('positioning')) {
     const ordered = await api.resources.tasks.query({ queryParams: { filters: { status: 'todo' }, sort: ['position'] } })
     assert.deepEqual(ordered.data.map(task => task.title), ['Last task', 'First task', 'Middle task'])
     assert.ok(first.id && last.id)
+    assert.ok(await hasKnexTableIndex(database.knex, 'tasks', 'idx_tasks_positioning'), 'The positioning guide creates its index with the table')
     console.log(`Literal positioning guide passed: knex / ${databaseClient}`)
   } finally { await database.close() }
 }

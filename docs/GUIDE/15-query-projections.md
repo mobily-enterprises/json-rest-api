@@ -73,6 +73,11 @@ await api.resources.books.createKnexTable()
 The expression uses `concat` for MySQL and `||` for SQLite/PostgreSQL. `column`
 resolves logical fields to the selected storage representation.
 
+`defaultSort: ['full_name']` suits this example's few authors. An expression
+sort is computed for every visible row on every page, and no index declared
+through the resource can serve it; see [Cost](#cost) before making one the
+default order of a list that grows.
+
 ```javascript
 const jane = await api.resources.authors.post({ format: 'plain', data: { first_name: 'Jane', last_name: 'Doe' } })
 await api.resources.authors.post({ format: 'plain', data: { first_name: 'John', last_name: 'Adams' } })
@@ -262,5 +267,19 @@ Important limits:
 - this is not a portability layer across every SQL engine
 - query projection fields are not auto-searchable
 - if you want to sort by one, mark it `sortable: true`
+
+### Cost
+
+Sorting or cursor-paging on a projection evaluates its expression for every
+visible row and orders them all before the page is cut: a page of 20 from
+100,000 authors still reads and orders 100,000 rows, and each cursor page
+compares the expression again instead of seeking to the cursor. The
+resource's `indexes` declare column indexes only, so none of them serves the
+sort. For a large list, sort by a
+stored column that holds the derived value (kept in step by a write hook) and
+index it, or keep the order on stored columns such as `last_name, first_name`.
+A PostgreSQL expression index or a generated column that you manage yourself
+also works, but the table snapshot then refuses that table (see
+[Important Limits](21-schema-and-migrations.md#important-limits)).
 
 For display-only derived values, prefer normal computed fields from [Field Transformations](12-field-transformations.md).

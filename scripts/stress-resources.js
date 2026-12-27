@@ -120,6 +120,32 @@ try {
   const pageCount = Math.ceil(config.rows / config.pageSize)
   let persistedTitle = seeded.subject.attributes.title
 
+  // Each read scenario costs the same statements at 10 rows per visibility group, a page of 5, as at
+  // the configured rows and page size: the ceilings below are a backstop, this is the comparison.
+  // Both pages need two subject types, so it takes at least 2 rows and a page of 2.
+  const sizeComparison = {}
+  if (config.rows >= 2 && config.pageSize >= 2) {
+    const few = await seedQueryPolicyApi(api, 10)
+    const readCost = async (target, relationshipName, size) => {
+      let statements = 0
+      const count = () => { statements++ }
+      knex.on('query', count)
+      try {
+        const result = await projects.getRelated({
+          id: target.project.id, relationshipName, format: 'jsonapi', queryParams: { sort: ['title'], page: { number: 1, size }, include: ['subject'] }
+        }, structuredClone(target.viewer))
+        assert.deepEqual(result.data.map(row => row.id), target.visible.slice(0, size).map(row => row.id))
+      } finally { knex.removeListener('query', count) }
+      return statements
+    }
+    for (const relationshipName of ['tasks', 'shared_tasks']) {
+      const small = await readCost(few, relationshipName, 5)
+      const large = await readCost(seeded, relationshipName, config.pageSize)
+      assert.equal(large, small, `${relationshipName}: ${small} statements for a page of 5 of 10 rows, ${large} for a page of ${config.pageSize} of ${config.rows}`)
+      sizeComparison[relationshipName] = { small: { rows: 10, pageSize: 5, statements: small }, large: { rows: config.rows, pageSize: config.pageSize, statements: large } }
+    }
+  }
+
   const hooks = {
     finishPatch: ({ context }) => { if (context.stressRollback) throw intentionalRollback }
   }
@@ -245,6 +271,7 @@ try {
       explicitGc: typeof globalThis.gc === 'function'
     },
     fixture: { visible: config.rows, hidden: config.rows, foreignWorkspace: config.rows, linkedTasks: config.rows * 3, supportingResources: 2 },
+    sizeComparison,
     batches,
     completionHooks,
     unattributedStatements,

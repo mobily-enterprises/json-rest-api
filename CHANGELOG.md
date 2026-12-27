@@ -10,17 +10,24 @@ These change behaviour an application may rely on; each was a defect or an unenf
   limit per parent: `include.limit`, else the target's `queryDefaultLimit` (20 by default) capped by `queryMaxLimit`
   and 1,000; `limit: null` or `false` keeps every child. The listed children are the first by id. A cut list carries
   `meta: { hasMore: true, limit }` and `links` in JSON:API, and plain records name it in `_relationshipMeta`.
-  `getRelationship` still returns every identifier. Clients that read complete child lists without `include`
+  `getRelationship` still returns every identifier, read 1,000 a statement (see Fixed). Clients that read complete
+  child lists without `include`
   should check `meta.hasMore` / `_relationshipMeta`, then follow `getRelationship` or page `getRelated`, or
   set `include.limit: null` on the relationship. Before, every child of every listed parent was read.
 - Express and Fastify: `context.request.ip` and `context.request.protocol` come from the framework (`req.ip`,
   `req.secure` / `request.ip`, `request.protocol`), so `X-Forwarded-For`, `X-Real-IP`, `CF-Connecting-IP` and
   `X-Forwarded-Proto` count only when the host trusts its proxy (Express `trust proxy`, Fastify `trustProxy`). Hosts
   behind a proxy that relied on the old behaviour must set that option.
-- On table storage, a duplicate value in a declared `unique: true` field fails with `RestApiUniqueViolationError`
-  (code `REST_API_UNIQUE_VIOLATION`, `details.field`), answered 409 with `source.pointer: /data/attributes/<field>`, as
-  on AnyAPI storage. Before, it threw the driver error and answered 500. Code that caught the driver error (`23505`,
-  `ER_DUP_ENTRY`, `SQLITE_CONSTRAINT_UNIQUE`) for such a field must catch the library error.
+- On table storage, a duplicate value in a declared unique key, a `unique: true` field or a `unique: true` entry of
+  the resource's `indexes`, fails with `RestApiUniqueViolationError` (code `REST_API_UNIQUE_VIOLATION`), answered 409,
+  as on AnyAPI storage. A one-column key names its field in `details.field` with `value`, and HTTP points at
+  `/data/attributes/<field>`; a key of several columns names them all in `details.fields`, with no `field`, `value` or
+  `source.pointer`. PostgreSQL and SQLite recognise a declared key by its columns; MySQL and MariaDB only by the
+  name the library's helpers give its index (`uq_<table>_<column>` for a field, the entry's `name`, else
+  `uq_<table>_<columns>`), so there a declared key whose index was created under another name, and on every database
+  an index the schema does not declare, still fails with the driver error (500). Before, every clash threw the driver
+  error and answered 500. Code that caught the driver error (`23505`, `ER_DUP_ENTRY`, `SQLITE_CONSTRAINT_UNIQUE`) for
+  a declared key must catch the library error.
 - On table storage, registering a `manyToMany` whose `through` (pivot) resource has autofilter ownership fields throws.
   Link writes never filled the owner column, so the pivot's own filter hid the links they wrote. Scope the two linked
   resources instead. AnyAPI storage is unaffected.
@@ -61,8 +68,9 @@ These change behaviour an application may rely on; each was a defect or an unenf
   on MySQL/MariaDB, `double precision` on PostgreSQL), as on SQLite and AnyAPI storage, and generated migrations emit
   `table.double(...)`. Before, MySQL and MariaDB used `float(8,2)`, which refused values of 1000000 or more and rounded
   to two decimals, and PostgreSQL used `real`, which kept about 7 significant digits. Existing columns are not
-  changed and migration diffs do not alter them: tables created earlier need a manual `ALTER` to `double` /
-  `double precision` to get the fix.
+  changed: `generateKnexMigrationDiff` warns about each such column and alters it to double precision only with the
+  new `widenFloatColumns: true` (see Added), or on MySQL and MariaDB when another change to the column restates it
+  with MODIFY (also warned). Existing values keep their single-precision value.
 - On AnyAPI storage, an included resource no longer carries to-many or `hasOne` linkage no include path asked for
   (for example `books` on an author included through `books.authors`); as on table storage it carries belongs-to
   linkage plus what the include path loads.
@@ -256,6 +264,65 @@ These change behaviour an application may rely on; each was a defect or an unenf
   answers the code and message. Before, it was a plain `Error`: HTTP answered 500 "An unexpected error occurred" and
   Socket.IO `SUBSCRIBE_ERROR`.
 
+- A query without page parameters is the first cursor page: it answers `meta.pagination` (`pageSize`, `hasMore`, and
+  `cursor.next` when more rows follow) with `links.first`, and `links.next` when more rows follow, in both formats and
+  both storage modes, reading one row past the page and no count; `links.self` is unchanged. Before, it answered the
+  first `queryDefaultLimit` rows with no pagination metadata, so a client could not tell the list was cut. Clients that
+  took such an answer as every row should follow `links.next` or use `queryAll`.
+- A limited to-many include (`strategy: 'standard'`, the default) lists up to its limit per parent on a database with
+  window functions, as `strategy: 'window'` does; without them one limit still covers every parent of the level. A
+  list the limit cut carries `meta: { hasMore: true, limit }` (plain records: `_relationshipMeta[<relationship>]`), as
+  default linkage does. Before, the limit applied to all parents together, so later parents showed fewer children or
+  none, with no sign they were cut. With window functions, a limited standard many-to-many include no longer reads its
+  parent pairs separately.
+- `addResource` refuses a bound the field's type never checks: `min`/`max` on a field that is not `number`, `integer`,
+  `epochMilliseconds` or `epochSeconds`, and `minLength`/`maxLength` on one that is not `string`, `email` or `uuid`,
+  in the schema or search schema; the message names the bound to declare instead (`maxLength`, `maxItems`). Before,
+  such a bound was accepted and checked nothing (`max: 100` on a string accepted any length). `email` and `uuid` fields
+  now check their declared `minLength`/`maxLength` (422 `MIN_LENGTH`/`MAX_LENGTH`) and publish them in their JSON
+  Schema. A stored AnyAPI definition saved by an earlier release still loads: such bounds are dropped with a warning
+  (and a stored `email`/`uuid` length bound is now checked). The positioning plugin reads the position field's
+  `maxLength` only.
+- AnyAPI: an `indexed` string field declared in code with `maxLength` over 255 is refused at registration ("allows N
+  characters, but indexed string slots hold at most 255"). Earlier releases read `max` there and accepted it while the
+  slot held only 255 characters. Set `maxLength` to 255 or less, or drop `indexed`; a definition loaded from storage is
+  not re-registered and still loads.
+- `createKnexTable()` and `generateKnexMigration()` add a lookup index `idx_<table>_<columns>` for each `indexed: true`
+  field, each `belongsTo`, `references` or foreign-key column and each polymorphic `(type, id)` pair, unless a declared
+  index already leads with the column, the column is the primary key or holds no plain index (JSON, blob, strings
+  over 768 characters), or the field says `index: false` (see Added). `generateKnexMigrationDiff()` proposes a missing
+  one as an added index and never drops or rebuilds an index for it; on a large existing table generate it with
+  `online: true` or build the index first. Before, only declared indexes were created, so includes, default linkage
+  and cross-table filters read whole tables.
+- Generated diff migrations count the existing rows that break each new unique index or foreign key over existing
+  columns, and throw before changing anything, naming each constraint and its count; `warnings` now name every step
+  that checks existing rows or makes writers wait (index builds, unique indexes, foreign keys, checks, NOT NULL and
+  type changes, MySQL table copies). Before, the migration failed part-way in the database.
+- AnyAPI: `ensureAnyApiSchema` adds `any_links (tenant_id, left_id, relationship)` and
+  `(tenant_id, right_id, inverse_relationship)`, and `any_records (tenant_id, resource, id)` (on MySQL, MariaDB and
+  SQLite only where no older `(tenant_id, resource)` index serves), built online at the next start: on a large table
+  run `ensureAnyApiSchema` from a migration before deploying. New tables no longer get `any_records
+  (tenant_id, resource)` or `any_links` `(tenant_id, left_id)`, `(tenant_id, right_id)`, `(relationship)` and
+  `(inverse_relationship)`; existing tables keep theirs.
+- AnyAPI: a new `belongsToPolymorphic` relationship's `idField` takes an indexed slot unless it declares `indexed`, its
+  `maxLength` exceeds 255, or no indexed slot is left after the fields declaring `indexed: true`; fields stored earlier
+  keep their slots (`moveAnyApiFieldSlot` indexes them).
+- On MySQL and MariaDB, reverse polymorphic reads compare parent ids as text where the id field is text (AnyAPI
+  linkage, and table storage includes through a `string` id field), as AnyAPI includes already did: a polymorphic id
+  stored in another numeric spelling (`'07'` for `7`) no longer matches. Store ids in the parent's own spelling.
+- Positioning: with `autoIndex`, `idx_<table>_positioning` (group fields, then position) is declared with the
+  resource's table, so `createKnexTable()` and generated migrations build it. On an existing table registration builds
+  it and waits for the build, concurrently on PostgreSQL (with a pool of more than one connection), in place without
+  a lock on MySQL and MariaDB; a failed build is logged and registration goes on. Any valid index leading with the
+  same columns counts, and an index of that name with other columns is reported and left alone. On a bytewise position
+  column (PostgreSQL `C`, MySQL `utf8mb4_bin`) the neighbour reads compare the column itself, so the index serves
+  them; other collations keep binary comparisons and log a warning. Before, the index was built at registration by a
+  blocking `CREATE INDEX`, and the neighbour reads compared an expression no index served.
+- `LocalStorage`: an occupied `original` or custom file name gets `_1`, and from the third copy an underscore and
+  eight random hex digits (`avatar_3f9c01ab.png`) instead of `_2`, `_3` and so on, shortening the base so the name
+  stays within `maxFilenameLength`. Choosing a name costs at most two existence checks however many copies exist.
+  Code that predicted the next stored name must read it from the returned URL.
+
 ### Added
 
 - `aggregate` `sum` and `avg` take a product of numeric fields in place of a field,
@@ -269,6 +336,17 @@ These change behaviour an application may rely on; each was a defect or an unenf
   `@socket.io/redis-adapter`'s `createAdapter`. Its `key` gives a server its own channel prefix, so applications can
   share one Redis server without receiving each other's broadcasts; without it the adapter keeps its default
   `socket.io`.
+
+- Field option `index: false` keeps the table helpers' lookup index (see Changed) off a column.
+- `generateKnexMigrationDiff` option `online: true` (PostgreSQL): indexes are built concurrently, and foreign keys and
+  checks added `NOT VALID` and then validated while writes continue, in a migration exporting
+  `config = { transaction: false }`. Each step first checks whether it was done, so a migration that stopped (an
+  interrupted build, a validation that found rows) can be run again and finishes what it began. It refuses to replace
+  an index or foreign key under the same name; on other dialects it changes nothing and says so.
+- `generateKnexMigrationDiff` option `widenFloatColumns: true` alters single-precision `float(M,D)`/`real` columns
+  behind number fields, made by earlier versions, to double precision.
+- AnyAPI: `AnyapiRegistry#listDescriptors(tenant)` returns every stored descriptor of a tenant, read with one statement
+  per registry table; `api.anyapi.loadResources()` uses it instead of one read per resource.
 
 ### Fixed
 
@@ -395,6 +473,43 @@ These change behaviour an application may rely on; each was a defect or an unenf
 - Inside one transaction, the remembered link and visibility checks keep each bound value whole in their key, so two
   different value lists can no longer share one remembered answer.
 
+- `hasOne` includes, default linkage and `getRelationship` read one row per parent, the highest target id as before,
+  in one query with or without window functions, instead of every child row; table storage logs one "Multiple records
+  found for hasOne relationship" warning per include instead of one per extra row.
+- `getRelationship` on a to-many relationship, and default linkage with `include.limit: null`, read the identifiers
+  1,000 per statement instead of in one unbounded statement; every identifier is still listed, in id order (table
+  many-to-many: pivot row order).
+- PostgreSQL column alterations from `alterKnexFields` and generated diffs change only what differs from the live
+  column: a default-only change no longer reads every row under an ACCESS EXCLUSIVE lock.
+- On MySQL and MariaDB a changed index is replaced in one `ALTER TABLE` statement, so no duplicate can land between
+  its drop and re-creation.
+- AnyAPI: a generated id that other writers took first, including ids committed after a transaction's snapshot began
+  (MySQL/MariaDB REPEATABLE READ), no longer fails the `post` or `postMany` with the logical-id unique index's error:
+  the losing write takes the ids past each refusal until one is free. On PostgreSQL each try runs in a savepoint sent
+  on the caller's transaction, so a write on an `api.transaction` while the caller holds a savepoint of it
+  (`transaction.transaction(...)`) no longer hangs; await the operations of one transaction one at a time, since a
+  statement sent concurrently on it while such a savepoint is open is undone with it.
+- Checks remembered within `api.transaction` are kept across a savepoint taken or released (a rollback to a savepoint
+  still forgets them), and on AnyAPI storage writing one resource no longer forgets the link checks of other
+  resources: creating many notes that link the same person checks that person once per transaction, as on table
+  storage.
+- AnyAPI: `migrateField` writes each 500-record page with one `UPDATE` (in logical-id order) instead of one per
+  record; every write to the resource waits until it commits, about 33 s (PostgreSQL) and 50 s (MariaDB) per 100,000
+  records.
+- AnyAPI: `ensureAnyApiSchema` restores a missing `any_records_tenant_resource_logical_id_unique` without blocking
+  writes (concurrently on PostgreSQL, in place on MySQL and MariaDB), refusing, by name, records that share a logical
+  id instead of failing with a driver error, and rebuilds that index, and `any_field_configs_resource_slot_unique`,
+  when an interrupted PostgreSQL build left them invalid.
+- AnyAPI: attaching many-to-many links pairs ids stored in another spelling, and repairs links stored before their
+  inverse was declared, in one statement per batch of 100 instead of one per link; `fetchManyToManyRows` filters links
+  to hidden targets in its link statements (result unchanged); added fields are stored with one insert per registry
+  table.
+- With CorsPlugin installed, single patches and deletes are one scoped statement again, writes skip the post-write
+  refresh read and reads no longer deep-copy their records.
+- On MySQL and MariaDB, an aggregate grouped by a named time zone checks the server's zone data once per zone name and
+  connection configuration, not on every call.
+- Socket.IO subscription matches and admission queries read only ids: no linkage, getters or computed fields.
+
 ### Documentation, tests and CI
 
 - Guides: batch hooks register through `api.customize({ hooks })`; the README quick start runs without a Knex warning
@@ -445,6 +560,19 @@ These change behaviour an application may rely on; each was a defect or an unenf
   order and which hook lists treat `false` as a refusal; the CORS (24), Fastify (23), file uploads (26), many-row
   writes (27), autofiltering (16), scoped reads (34) and migration (33, 35) guides and the API reference follow the
   changed defaults and orders above, and guide 35 adds "Plain output follows the include tree".
+- Guides (Data pass): which declaration creates which index, and that `contains` filters read every row; guide 09
+  names PostgreSQL's `DESC NULLS LAST` index; guides index autofilter and row-policy owner fields and the index
+  `distinctValues` needs; the migration guides name each helper step's locks, `online: true`, `widenFloatColumns`, the
+  AnyAPI index builds that block writes and the lock windows of `migrateField` and `moveAnyApiFieldSlot` (about 30 s
+  per 100,000 records); the relationship guides state how linkage reads are batched; an unset `queryAll` `rowLimit`
+  means no limit; projection sorts, per-record callbacks, autofilter relationship checks (one read per target type),
+  reverse membership per-child cost and a lost strong conditional write (412) are documented; the guides use
+  `patchWhere`/`postMany` instead of single-record loops, and the system-context job closes each workspace in its own
+  transaction.
+- Examples: the version-field backfill and the AnyAPI temporal migration write each page of 100 rows in one UPDATE,
+  and `clearAnyApiTemporalSourceSlots` clears 100 records per UPDATE.
+- Query budgets (`npm run test:query-budgets`) compare the basic shapes at two sizes with exact counts, and many-row
+  writes past one 500-row chunk; the stress run compares each read at two sizes before its workload.
 - Release: the Publish workflow pins npm 11.21.3 and passes `dry_run` through the environment.
 - Development and peer test dependencies updated in the lockfile within their ranges; `npm audit` reports 0
   vulnerabilities (was 23 in the dev and peer test install; production was already 0).

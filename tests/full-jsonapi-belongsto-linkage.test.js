@@ -1,33 +1,33 @@
 import { after, before, beforeEach, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import { createCamelCaseBelongsToApi } from './fixtures/api-configs.js'
+import { createCamelCaseBelongsToApi, seedStorageAdapterRecords } from './fixtures/api-configs.js'
+import { createConformanceFixture } from './fixtures/conformance.js'
 import {
   createJsonApiDocument,
   createRelationship,
   resourceIdentifier,
-  assertResourceRelationship,
-  cleanTables
+  assertResourceRelationship
 } from './helpers/test-utils.js'
-import { createTestDatabase } from './helpers/test-database.js'
+import { storageMode } from './helpers/storage-mode.js'
 
-let database
-let knex
-
+let fixture
 let api
 
-describe('Full JSON:API belongsTo linkage', () => {
+describe(`Full JSON:API belongsTo linkage (${storageMode.mode})`, () => {
   before(async () => {
-    database = await createTestDatabase()
-    knex = database.knex
-    api = await createCamelCaseBelongsToApi(knex)
+    fixture = await createConformanceFixture({
+      createApi: createCamelCaseBelongsToApi,
+      tables: { countries: 'camel_fk_countries', publishers: 'camel_fk_publishers' }
+    })
+    api = fixture.api
   })
 
   after(async () => {
-    await database?.close()
+    await fixture?.close()
   })
 
   beforeEach(async () => {
-    await cleanTables(knex, ['camel_fk_publishers', 'camel_fk_countries'])
+    await fixture.reset()
   })
 
   const createCountry = async () => {
@@ -143,5 +143,28 @@ describe('Full JSON:API belongsTo linkage', () => {
 
     assert.equal(single.data.relationships?.country?.data, null)
     assert.equal(Object.hasOwn(single.data.attributes, 'countryId'), false)
+  })
+
+  it('lists the mapped-column linkage of 5 and of 300 publishers in the same statements', async () => {
+    const page = async size => {
+      await fixture.reset()
+      const ids = Array.from({ length: size }, (_, index) => String(index + 1))
+      // Publisher i links country i, except every tenth, which links none.
+      for (let offset = 0; offset < size; offset += 100) {
+        const slice = ids.slice(offset, offset + 100)
+        await seedStorageAdapterRecords(fixture.knex, api.resources.countries.vars.schemaInfo, slice.map(id => ({ id, name: `Country ${id}` })))
+        await seedStorageAdapterRecords(fixture.knex, api.resources.publishers.vars.schemaInfo, slice.map(id => ({ id, name: `Publisher ${id}`, countryId: Number(id) % 10 ? Number(id) : null })))
+      }
+      const { result, statements, sql } = await fixture.measure(() => api.resources.publishers.query({ format: 'jsonapi', queryParams: { sort: ['id'], page: { size: 100 } } }))
+      assert.equal(result.data.length, Math.min(size, 100))
+      for (const row of result.data) {
+        assert.deepEqual(row.relationships.country.data, Number(row.id) % 10 ? resourceIdentifier('countries', row.id) : null)
+        assert.equal(Object.hasOwn(row.attributes, 'countryId'), false)
+      }
+      return { statements, sql }
+    }
+    const few = await page(5)
+    const many = await page(300)
+    assert.equal(many.statements, few.statements, `5 publishers: ${few.sql.join(' | ')}\n300 publishers: ${many.sql.join(' | ')}`)
   })
 })

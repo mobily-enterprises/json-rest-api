@@ -3,6 +3,7 @@ import { AutoFilterPlugin, RestApiAnyapiKnexPlugin, RestApiPlugin, RowPolicyPlug
 import { createTestDatabase } from '../helpers/test-database.js'
 import { storageMode } from '../helpers/storage-mode.js'
 import { cleanTables } from '../helpers/test-utils.js'
+import { measureStatements } from '../helpers/measure-statements.js'
 import { mapTable, seedStorageAdapterRecords, useStoragePlugin } from './api-configs.js'
 
 // Two workspaces and a row policy: viewers in group g1 cannot see g2 rows.
@@ -58,9 +59,9 @@ export async function createDataAccessApi (knex, { storage = storageMode.mode, e
   await api.addResource('da_accounts', {
     schema: {
       id: { type: 'id' },
-      name: { type: 'string', required: true, max: 100, indexed: true },
-      workspace_id: { type: 'string', required: true, max: 40 },
-      access_group: { type: 'string', required: true, max: 20 }
+      name: { type: 'string', required: true, indexed: true },
+      workspace_id: { type: 'string', required: true },
+      access_group: { type: 'string', required: true }
     },
     autofilter: 'workspace',
     rowPolicy: 'groupVisibility',
@@ -69,11 +70,11 @@ export async function createDataAccessApi (knex, { storage = storageMode.mode, e
   await api.addResource('da_entries', {
     schema: {
       id: { type: 'id' },
-      code: { type: 'string', required: true, max: 40, search: true },
+      code: { type: 'string', required: true, search: true },
       amount: { type: 'integer', required: true, search: true },
-      status: { type: 'string', defaultTo: 'open', max: 20, search: true },
-      workspace_id: { type: 'string', required: true, max: 40 },
-      access_group: { type: 'string', required: true, max: 20, search: true },
+      status: { type: 'string', defaultTo: 'open', search: true },
+      workspace_id: { type: 'string', required: true },
+      access_group: { type: 'string', required: true, search: true },
       posted_at: { type: 'dateTime', nullable: true },
       ...(storage === 'anyapi' ? {} : { lock_version: { type: 'integer', defaultTo: 0 } }),
       account_id: { type: 'number', nullable: true, belongsTo: 'da_accounts', as: 'account', search: true }
@@ -93,10 +94,10 @@ export async function createDataAccessApi (knex, { storage = storageMode.mode, e
   await api.addResource('da_labels', {
     schema: {
       id: { type: 'id' },
-      name: { type: 'string', required: true, max: 40, search: true },
-      color: { type: 'string', nullable: true, max: 20 },
-      slug: { type: 'string', nullable: true, max: 40 },
-      workspace_id: { type: 'string', nullable: true, max: 40 }
+      name: { type: 'string', required: true, search: true },
+      color: { type: 'string', nullable: true },
+      slug: { type: 'string', nullable: true },
+      workspace_id: { type: 'string', nullable: true }
     },
     autofilter: 'workspace_or_shared',
     indexes: [{ columns: ['workspace_id', 'name'], unique: true }, { columns: ['slug'], unique: true }],
@@ -113,9 +114,9 @@ export async function createDataAccessApi (knex, { storage = storageMode.mode, e
   await api.addResource('da_jobs', {
     schema: {
       id: { type: 'id' },
-      state: { type: 'string', required: true, max: 20, search: true },
+      state: { type: 'string', required: true, search: true },
       priority: { type: 'integer', defaultTo: 0 },
-      workspace_id: { type: 'string', required: true, max: 40 },
+      workspace_id: { type: 'string', required: true },
       account_id: { type: 'number', nullable: true, belongsTo: 'da_accounts', as: 'account' }
     },
     autofilter: 'workspace',
@@ -127,10 +128,10 @@ export async function createDataAccessApi (knex, { storage = storageMode.mode, e
   await api.addResource('da_events', {
     schema: {
       id: { type: 'id' },
-      actor: { type: 'string', nullable: true, max: 40, indexed: true },
-      kind: { type: 'string', required: true, max: 20, search: true },
-      workspace_id: { type: 'string', required: true, max: 40 },
-      access_group: { type: 'string', required: true, max: 20 },
+      actor: { type: 'string', nullable: true, indexed: true },
+      kind: { type: 'string', required: true, search: true },
+      workspace_id: { type: 'string', required: true },
+      access_group: { type: 'string', required: true },
       ...(storage === 'anyapi' ? {} : { payload: { type: 'blob', maxBytes: 100, nullable: true } }),
       secret: { type: 'string', nullable: true, hidden: true }
     },
@@ -199,17 +200,7 @@ export async function createDataAccessFixture (options = {}) {
         return rows.sort((left, right) => Number(left.id) - Number(right.id) || String(left.id).localeCompare(String(right.id)))
       },
       // Statements the work runs, from the driver's query events.
-      async measure (work) {
-        const statements = []
-        const record = query => statements.push(query.sql)
-        knex.on('query', record)
-        try {
-          const result = await work()
-          return { result, statements: statements.length, sql: statements }
-        } finally {
-          knex.removeListener('query', record)
-        }
-      },
+      measure: work => measureStatements(knex, work),
       async close () {
         try { await database.close() } finally { storageMode.clearRegistry(knex) }
       }
@@ -256,7 +247,7 @@ export async function addSignInsResource (api) {
     schema: {
       // AnyAPI keeps the id in its logical id column.
       id: { type: 'string', primary: true, required: true, maxLength: 100, ...(storageMode.isAnyApi() ? {} : { storage: { column: 'email' } }) },
-      name: { type: 'string', required: true, max: 40 },
+      name: { type: 'string', required: true },
       visits: { type: 'integer', defaultTo: 0 }
     },
     tableName: 'da_sign_ins'
@@ -268,7 +259,7 @@ export async function addSignInsResource (api) {
 // A resource with a per-record patch hook, which many-row patches refuse, and a batchable post hook.
 export async function addPerRecordHookedResource (api) {
   await api.addResource('da_hooked', {
-    schema: { id: { type: 'id' }, name: { type: 'string', required: true, max: 40 } },
+    schema: { id: { type: 'id' }, name: { type: 'string', required: true } },
     tableName: 'da_hooked',
     hooks: {
       beforeDataCallPatch: { functionName: 'per-record-only', handler: () => {} },
@@ -282,7 +273,7 @@ export async function addPerRecordHookedResource (api) {
 // No lock version: a patch of its virtual field alone stores nothing.
 export async function addVirtualNotesResource (api) {
   await api.addResource('da_notes', {
-    schema: { id: { type: 'id' }, name: { type: 'string', required: true, max: 40 }, note: { type: 'string', virtual: true } },
+    schema: { id: { type: 'id' }, name: { type: 'string', required: true }, note: { type: 'string', virtual: true } },
     tableName: 'da_notes'
   })
   await api.resources.da_notes.createKnexTable()
@@ -294,12 +285,12 @@ export async function addTasksResource (fixture) {
   await fixture.api.addResource('da_tasks', {
     schema: {
       id: { type: 'id' },
-      code: { type: 'string', required: true, max: 40, search: true },
+      code: { type: 'string', required: true, search: true },
       amount: { type: 'integer', required: true },
-      workspace_id: { type: 'string', required: true, max: 40 },
+      workspace_id: { type: 'string', required: true },
       account_id: { type: 'number', nullable: true, belongsTo: 'da_accounts', as: 'account' },
-      owner_type: { type: 'string', nullable: true, max: 40 },
-      owner_id: { type: 'string', nullable: true, max: 40 }
+      owner_type: { type: 'string', nullable: true },
+      owner_id: { type: 'string', nullable: true }
     },
     relationships: { owner: { belongsToPolymorphic: { types: ['da_accounts', 'da_labels'], typeField: 'owner_type', idField: 'owner_id' } } },
     autofilter: 'workspace',
@@ -314,7 +305,7 @@ export async function addTasksResource (fixture) {
 // A named counter with neither owners nor a row policy: it takes upserts on the id, on either storage.
 export async function addCounterResource (fixture, name) {
   await fixture.api.addResource(name, {
-    schema: { id: { type: 'id' }, name: { type: 'string', required: true, max: 40 }, uses: { type: 'integer', defaultTo: 0 } },
+    schema: { id: { type: 'id' }, name: { type: 'string', required: true }, uses: { type: 'integer', defaultTo: 0 } },
     tableName: name
   })
   if (storageMode.isAnyApi()) storageMode.registerTable(fixture.knex, name, name, fixture.api.anyapi.tenantId)
@@ -332,7 +323,7 @@ export async function addHardeningResources (api) {
     await api.resources[name].createKnexTable()
   }
   await add('da_tags', {
-    schema: { id: { type: 'id' }, name: { type: 'string', required: true, max: 40 }, workspace_id: { type: 'string', nullable: true, max: 40 } },
+    schema: { id: { type: 'id' }, name: { type: 'string', required: true }, workspace_id: { type: 'string', nullable: true } },
     relationships: { items: { type: 'manyToMany', target: 'da_entries', through: 'da_tag_items', foreignKey: 'tag_id', otherKey: 'entry_id' } },
     autofilter: 'workspace_or_shared'
   })
@@ -346,8 +337,8 @@ export async function addHardeningResources (api) {
   await add('da_notes', {
     schema: {
       id: { type: 'id' },
-      body: { type: 'string', required: true, max: 40 },
-      workspace_id: { type: 'string', nullable: true, max: 40 },
+      body: { type: 'string', required: true },
+      workspace_id: { type: 'string', nullable: true },
       entry_id: { type: 'number', nullable: true, belongsTo: 'da_entries', as: 'entry' }
     },
     autofilter: [{ field: 'workspace_id', resolver: 'workspace', shared: true, required: false }]
@@ -355,32 +346,32 @@ export async function addHardeningResources (api) {
   await add('da_assets', {
     schema: {
       id: { type: 'id' },
-      name: { type: 'string', required: true, max: 40 },
-      owner_type: { type: 'string', nullable: true, max: 40 },
-      owner_id: { type: 'string', required: true, max: 40 }
+      name: { type: 'string', required: true },
+      owner_type: { type: 'string', nullable: true },
+      owner_id: { type: 'string', required: true }
     },
     relationships: { owner: { belongsToPolymorphic: { types: ['da_accounts', 'da_labels'], typeField: 'owner_type', idField: 'owner_id' } } },
     autofilter: [{ field: 'owner_id', resolver: 'workspace' }]
   })
   await add('da_merge_hooked', {
-    schema: { id: { type: 'id' }, name: { type: 'string', required: true, max: 40 }, color: { type: 'string', nullable: true, max: 20 } },
+    schema: { id: { type: 'id' }, name: { type: 'string', required: true }, color: { type: 'string', nullable: true } },
     indexes: [{ columns: ['name'], unique: true }],
     hooks: { beforeDataCallPatch: { functionName: 'per-record-patch', handler: () => {} } }
   })
-  await add('da_ranked', { schema: { id: { type: 'id' }, name: { type: 'string', required: true, max: 40 }, position: { type: 'string', nullable: true, max: 255 } } })
+  await add('da_ranked', { schema: { id: { type: 'id' }, name: { type: 'string', required: true }, position: { type: 'string', nullable: true } } })
   await add('da_docs', {
-    schema: { id: { type: 'id' }, title: { type: 'string', required: true, max: 40 }, attachment: { type: 'file', nullable: true, storage: { upload: async () => 'stored' } } }
+    schema: { id: { type: 'id' }, title: { type: 'string', required: true }, attachment: { type: 'file', nullable: true, storage: { upload: async () => 'stored' } } }
   })
-  await add('da_flags', { schema: { id: { type: 'id' }, name: { type: 'string', required: true, max: 40 }, color: { type: 'string', nullable: true, max: 20 }, note: { type: 'string', virtual: true } } })
+  await add('da_flags', { schema: { id: { type: 'id' }, name: { type: 'string', required: true }, color: { type: 'string', nullable: true }, note: { type: 'string', virtual: true } } })
   await add('da_stock', {
     schema: {
       id: { type: 'id' },
-      sku: { type: 'string', required: true, max: 40 },
+      sku: { type: 'string', required: true },
       active: { type: 'boolean', required: true },
       qty: { type: 'integer', defaultTo: 0 },
-      note: { type: 'string', defaultTo: 'none', max: 40 },
+      note: { type: 'string', defaultTo: 'none' },
       // A setter that produces its field from another one.
-      label: { type: 'string', nullable: true, max: 40, runSetterAfter: ['sku'], setter: (_value, { attributes }) => `label-${attributes.sku}` }
+      label: { type: 'string', nullable: true, runSetterAfter: ['sku'], setter: (_value, { attributes }) => `label-${attributes.sku}` }
     },
     indexes: [{ columns: ['sku', 'active'], unique: true }]
   })
@@ -397,7 +388,7 @@ export async function createWideImportApi (knex, fieldNames) {
     schema: {
       id: { type: 'id' },
       obsolete_at: { type: 'dateTime', nullable: true },
-      ...Object.fromEntries(fieldNames.map(field => [field, { type: 'string', nullable: true, max: 60 }]))
+      ...Object.fromEntries(fieldNames.map(field => [field, { type: 'string', nullable: true }]))
     },
     rowPolicy: ({ query, column, context }) => {
       if (!context?.includeObsolete) query.whereNull(column('obsolete_at'))
@@ -412,7 +403,7 @@ export async function createWideImportApi (knex, fieldNames) {
 const LEDGER_RESOURCES = {
   // Areas of an owner, with no links and no row policy, so a read of the code reads only columns the index holds.
   da_areas: () => ({
-    schema: { id: { type: 'id' }, workspace_id: { type: 'string', required: true, max: 40 }, code: { type: 'string', required: true, max: 40 } },
+    schema: { id: { type: 'id' }, workspace_id: { type: 'string', required: true }, code: { type: 'string', required: true } },
     autofilter: 'workspace',
     indexes: [{ columns: ['workspace_id', 'code'] }]
   }),
@@ -420,8 +411,8 @@ const LEDGER_RESOURCES = {
   da_lm_parents: () => ({
     schema: {
       id: { type: 'id' },
-      name: { type: 'string', required: true, max: 40, search: true },
-      note: { type: 'string', nullable: true, max: 40 }
+      name: { type: 'string', required: true, search: true },
+      note: { type: 'string', nullable: true }
     },
     createTable: knex => knex.schema.createTable('da_lm_parents', table => {
       table.increments('id')

@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto'
 
 // One-off migration example: stop writers first; the caller owns the transaction.
+// Each page of 100 rows costs one read and, when it holds NULL versions, one
+// UPDATE that writes all of them.
 export async function backfillResourceVersions (transaction, { tableName, idColumn, versionColumn, scope }) {
   if (!transaction?.isTransaction || transaction.isCompleted()) throw new Error('An active caller-owned Knex transaction is required')
   if (![tableName, idColumn, versionColumn].every(name => typeof name === 'string' && name.length) || idColumn === versionColumn) {
@@ -21,17 +23,27 @@ export async function backfillResourceVersions (transaction, { tableName, idColu
     if (cursor !== undefined) query.where(idColumn, '>', cursor)
     const rows = await query
     if (!rows.length) break
+    const missing = []
     for (const row of rows) {
       const token = row[versionColumn]
-      if (token === null) {
-        const changed = await base().where(idColumn, row[idColumn]).whereNull(versionColumn).update({ [versionColumn]: randomUUID() })
-        if (changed !== 1) throw new Error('Backfill target changed; stop writers before migration')
-        initialized++
-      } else if (typeof token !== 'string' || !token.length || token.length > 128) {
+      if (token === null) missing.push(row[idColumn])
+      else if (typeof token !== 'string' || !token.length || token.length > 128) {
         throw new Error('Existing version must be a non-empty string of at most 128 characters')
       }
-      scanned++
     }
+    if (missing.length) {
+      let sql = 'case ??'
+      const bindings = [idColumn]
+      for (const id of missing) {
+        sql += ' when ? then ?'
+        bindings.push(id, randomUUID())
+      }
+      const changed = await base().whereIn(idColumn, missing).whereNull(versionColumn)
+        .update({ [versionColumn]: transaction.raw(`${sql} else ?? end`, [...bindings, versionColumn]) })
+      if (changed !== missing.length) throw new Error('Backfill target changed; stop writers before migration')
+      initialized += missing.length
+    }
+    scanned += rows.length
     cursor = rows.at(-1)[idColumn]
   }
   return { scanned, initialized }

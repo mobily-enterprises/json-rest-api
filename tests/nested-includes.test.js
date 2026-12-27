@@ -2,7 +2,8 @@ import { describe, it, before, beforeEach, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { createTestDatabase } from './helpers/test-database.js'
 import { storageMode } from './helpers/storage-mode.js'
-import { createNestedIncludesApi } from './fixtures/api-configs.js'
+import { createNestedIncludesApi, seedStorageAdapterRecords } from './fixtures/api-configs.js'
+import { measureStatements } from './helpers/measure-statements.js'
 import {
   cleanTables,
   createJsonApiDocument,
@@ -180,6 +181,14 @@ describe('Nested Include Operations', () => {
 
       // The window limit of 5 applies to the author's 9 books
       assert.equal(author1Result.relationships.books.data.length, 5, 'Author 1 should have exactly 5 books (window limit)')
+      // The cut list says so, in both formats
+      assert.deepEqual(author1Result.relationships.books.meta, { hasMore: true, limit: 5 })
+      const plain = await api.resources.authors.query({
+        queryParams: { include: ['books', 'books.authors'], filters: { name: 'Author 1' } },
+        format: 'plain'
+      })
+      assert.equal(plain.data[0].books.length, 5)
+      assert.deepEqual(plain.data[0]._relationshipMeta, { books: { hasMore: true, limit: 5 } })
 
       const books = result.included.filter(r => r.type === 'books')
       assert.deepEqual(books.map(book => book.id).sort(), author1Result.relationships.books.data.map(book => book.id).sort(),
@@ -390,6 +399,60 @@ describe('Nested Include Operations', () => {
 
       // Relationships should still be populated
       assert(book.relationships?.reviews?.data, 'Book should have reviews relationship')
+    })
+  })
+
+  // A page of 5 parents and one of 50 (queryMaxLimit), whose 150 books pass the
+  // 100-identifier list, cost the same statements: one batch per table and level.
+  describe('Nested include statements at two sizes', () => {
+    const tables = ['nested_countries', 'nested_publishers', 'nested_authors', 'nested_books', 'nested_book_authors', 'nested_reviews']
+    // Author a writes books 3a-2..3a; the first has author a + 1 (wrapping) as co-author, so each author has 4 books.
+    async function seedAuthors (count) {
+      await cleanTables(knex, tables)
+      const rows = (type, records) => seedStorageAdapterRecords(knex, api.resources[type].vars.schemaInfo, records)
+      await rows('countries', [1, 2, 3].map(id => ({ id: String(id), name: `Country ${id}`, code: `C${id}` })))
+      await rows('publishers', [1, 2, 3].map(id => ({ id: String(id), name: `Publisher ${id}`, country_id: id })))
+      await rows('authors', Array.from({ length: count }, (_, index) => ({ id: String(index + 1), name: `Author ${index + 1}`, country_id: index % 3 + 1 })))
+      const books = Array.from({ length: count * 3 }, (_, index) => ({ id: String(index + 1), title: `Book ${index + 1}`, publisher_id: index % 3 + 1 }))
+      await rows('books', books)
+      for (const book of books) {
+        const author = Math.floor((Number(book.id) - 1) / 3) + 1
+        const authors = Number(book.id) % 3 === 1 ? [author, author % count + 1] : [author]
+        await api.resources.books.postRelationship({
+          id: book.id,
+          relationshipName: 'authors',
+          returning: 'none',
+          relationshipData: authors.map(id => ({ type: 'authors', id: String(id) }))
+        })
+      }
+    }
+
+    const statementsAt = async (count, read) => {
+      await seedAuthors(count)
+      return (await measureStatements(knex, () => read(count))).statements
+    }
+
+    it('reads authors, their books and the books\' authors in the same statements at 5 and 50 authors', async () => {
+      const read = async count => {
+        const result = await api.resources.authors.query({ format: 'jsonapi', queryParams: { include: ['books', 'books.authors'], sort: ['id'], page: { size: count } } })
+        assert.equal(result.data.length, count)
+        assert.equal(result.included.filter(record => record.type === 'books').length, count * 3)
+        for (const author of result.data) assert.equal(author.relationships.books.data.length, 4)
+      }
+      const small = await statementsAt(5, read)
+      const large = await statementsAt(50, read)
+      assert.equal(large, small, `${small} statements at 5 authors, ${large} at 50`)
+    })
+
+    it('reads books, their publishers and the publishers\' countries in the same statements at 5 and 50 books', async () => {
+      const read = async count => {
+        const result = await api.resources.books.query({ format: 'jsonapi', queryParams: { include: ['publisher.country'], sort: ['id'], page: { size: count } } })
+        assert.equal(result.data.length, count)
+        assert.equal(result.included.filter(record => record.type === 'countries').length, 3)
+      }
+      const small = await statementsAt(5, read)
+      const large = await statementsAt(50, read)
+      assert.equal(large, small, `${small} statements at 5 books, ${large} at 50`)
     })
   })
 })

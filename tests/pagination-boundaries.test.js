@@ -65,7 +65,11 @@ describe('Pagination boundary audit', () => {
     const original = api.resources.events.vars.queryDefaultLimit
     api.resources.events.vars.queryDefaultLimit = 20
     try {
-      assert.equal((await api.resources.events.query({ format: 'jsonapi' })).data.length, 3)
+      const result = await api.resources.events.query({ format: 'jsonapi' })
+      assert.equal(result.data.length, 3)
+      // The page is capped short of the 8 rows, so it says more follow and links them.
+      assert.equal(result.meta.pagination.hasMore, true)
+      assert.equal(new URL(result.links.next, 'https://api.test').searchParams.get('page[after]'), result.meta.pagination.cursor.next)
     } finally {
       api.resources.events.vars.queryDefaultLimit = original
     }

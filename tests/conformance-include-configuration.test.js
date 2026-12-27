@@ -68,6 +68,11 @@ describe(`Compiled include configuration (${storageMode.mode})`, () => {
         const expected = limit === 0 ? [] : ['2', '3']
         assert.deepEqual(result.data.relationships.children.data.map(child => child.id), expected)
         assert.deepEqual((result.included || []).map(child => child.id), expected)
+        // Zero cuts both children, so the empty list says so, in both formats.
+        const cut = limit === 0 ? { hasMore: true, limit: 0 } : undefined
+        assert.deepEqual(result.data.relationships.children.meta, cut)
+        const plain = await fixture.api.resources.items.get({ id: parent.id, format: 'plain', queryParams: { include: ['children'] } })
+        assert.deepEqual(plain._relationshipMeta?.children, cut)
       } finally { await fixture?.close() }
     })
   }
@@ -136,6 +141,12 @@ describe(`Include limits and temporary columns (${storageMode.mode})`, () => {
       const result = await fixture.api.resources.items.get({ id: '1', queryParams: { include: ['children'] } })
       assert.equal(result.included.length, 1000)
       assert.equal(result.data.relationships.children.data.length, 1000)
+      assert.deepEqual(result.data.relationships.children.meta, { hasMore: true, limit: 1000 })
+      // At exactly the cap nothing was cut, and the list says nothing.
+      await fixture.api.resources.items.delete({ id: '1002' })
+      const complete = await fixture.api.resources.items.get({ id: '1', queryParams: { include: ['children'] } })
+      assert.equal(complete.data.relationships.children.data.length, 1000)
+      assert.equal(complete.data.relationships.children.meta, undefined)
     } finally { await fixture?.close() }
   })
 

@@ -13,16 +13,34 @@ const TEXT_SEARCH_OPERATORS = new Set(['like', 'contains', 'startswith', 'endswi
 // Partial-match filters search fragments of a value, not whole values.
 const isTextSearch = definition => TEXT_SEARCH_OPERATORS.has(String(definition?.filterOperator).toLowerCase())
 
+// json-rest-schema checks minLength and maxLength on 'string' fields only, so these
+// types check the declared ones themselves, as their columns are sized by maxLength.
 const formattedStringType = (pattern, format, maxLength) => {
   const type = (context) => {
     if (typeof context.value !== 'string') context.throwTypeError()
-    const value = context.definition.noTrim ? context.value : context.value.trim()
-    if (!isTextSearch(context.definition) && ((maxLength !== undefined && value.length > maxLength) || !pattern.test(value))) context.throwTypeError()
+    const { definition } = context
+    const value = definition.noTrim ? context.value : context.value.trim()
+    if (isTextSearch(definition)) return value
+    if ((maxLength !== undefined && value.length > maxLength) || !pattern.test(value)) context.throwTypeError()
+    if (value.length < definition.minLength) {
+      context.throwParamError('MIN_LENGTH', `Length must be at least ${definition.minLength} characters.`, { min: definition.minLength, actual: value.length })
+    }
+    if (value.length > definition.maxLength) {
+      context.throwParamError('MAX_LENGTH', `Length must be no more than ${definition.maxLength} characters.`, { max: definition.maxLength, actual: value.length })
+    }
     return value
   }
-  type.toJsonSchema = ({ definition }) => isTextSearch(definition)
-    ? { type: 'string' }
-    : { type: 'string', format, pattern: pattern.source, ...(maxLength === undefined ? {} : { maxLength }) }
+  type.toJsonSchema = ({ definition }) => {
+    if (isTextSearch(definition)) return { type: 'string' }
+    const longest = Math.min(maxLength ?? Infinity, definition.maxLength ?? Infinity)
+    return {
+      type: 'string',
+      format,
+      pattern: pattern.source,
+      ...(definition.minLength === undefined ? {} : { minLength: definition.minLength }),
+      ...(longest === Infinity ? {} : { maxLength: longest })
+    }
+  }
   return type
 }
 
@@ -123,5 +141,53 @@ export function assertKnownFieldTypes (schema, label) {
     if (typeof type === 'string' && !Object.hasOwn(schema.types, type)) {
       throw new Error(`Field '${fieldName}' in ${label} has unknown type '${type}'`)
     }
+  }
+}
+
+const NUMERIC_TYPES = new Set(['number', 'integer', 'epochMilliseconds', 'epochSeconds'])
+const LENGTH_TYPES = new Set(['string', 'email', 'uuid'])
+const BUILTIN_TYPES = new Set([...NUMERIC_TYPES, ...LENGTH_TYPES, 'none', 'file', 'blob', 'dateTime', 'date', 'time', 'array', 'object', 'serialize', 'boolean', 'id', 'xid8'])
+const LENGTH_INSTEAD = { min: 'minLength', max: 'maxLength' }
+const BOUND_INSTEAD = { string: LENGTH_INSTEAD, email: LENGTH_INSTEAD, uuid: LENGTH_INSTEAD, array: { min: 'minItems', max: 'maxItems', minLength: 'minItems', maxLength: 'maxItems' } }
+
+/**
+ * The bound options of a field definition its type never checks: min and max
+ * bound numbers, minLength and maxLength string, email and uuid values.
+ * Custom types are left to their own validators.
+ * @param {any} definition
+ * @returns {string[]}
+ */
+export function uncheckedBounds (definition) {
+  const type = definition?.type
+  if (!BUILTIN_TYPES.has(type)) return []
+  return ['min', 'max', 'minLength', 'maxLength'].filter(option => definition[option] !== undefined &&
+    !(option.endsWith('Length') ? LENGTH_TYPES : NUMERIC_TYPES).has(type))
+}
+
+/**
+ * Why a file field may not declare `option`, a string-field rule: shared by the
+ * schema's bounds check and the file-handling plugin's own registration check.
+ * @param {string} fieldName
+ * @param {string} label as `resource 'documents'`
+ * @param {string} option
+ */
+export const refusedFileRuleMessage = (fieldName, label, option) =>
+  `File field '${fieldName}' in ${label} cannot declare ${option}, a string-field rule no file field enforces: use accepts and maxSize for the upload, and enum, length or validator for its stored URL.`
+
+/**
+ * Reject a min, max, minLength or maxLength the field's type never checks, as
+ * `max: 100` on a string, which would accept any length.
+ * @param {{ structure: Record<string, any> }} schema
+ * @param {string} label
+ */
+export function assertFieldBounds (schema, label) {
+  for (const [fieldName, definition] of Object.entries(schema.structure)) {
+    const type = definition?.type
+    const [option] = uncheckedBounds(definition)
+    if (option === undefined) continue
+    if (type === 'file') throw new Error(refusedFileRuleMessage(fieldName, label, option))
+    const instead = BOUND_INSTEAD[type]?.[option]
+    const bounds = option.endsWith('Length') ? 'only string, email and uuid fields' : 'only number, integer, epochMilliseconds and epochSeconds fields'
+    throw new Error(`Field '${fieldName}' in ${label} declares ${option}, which bounds ${bounds}, so it would limit nothing on this '${type}' field; ${instead ? `declare ${instead}: ${JSON.stringify(definition[option])} instead` : 'remove it'}`)
   }
 }

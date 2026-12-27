@@ -231,6 +231,67 @@ function normalizeFieldIndexes (schemaStructure, tableName, tableContext) {
   return indexes
 }
 
+// InnoDB's 3,072-byte key holds 768 utf8mb4 characters; PostgreSQL and MySQL names hold 63.
+const LOOKUP_INDEX_MAX_CHARACTERS = 768
+const INDEX_NAME_MAX_LENGTH = 63
+
+function boundedIndexName (name) {
+  if (name.length <= INDEX_NAME_MAX_LENGTH) return name
+  let hash = 0x811c9dc5
+  for (let position = 0; position < name.length; position++) {
+    hash = Math.imul(hash ^ name.charCodeAt(position), 0x01000193) >>> 0
+  }
+  const suffix = hash.toString(16).padStart(8, '0')
+  return `${name.slice(0, INDEX_NAME_MAX_LENGTH - suffix.length - 1)}_${suffix}`
+}
+
+function holdsPlainIndex (definition = {}) {
+  const shape = normalizeColumnShape(definition)
+  if (shape === 'json' || shape === 'binary') return false
+  return shape !== 'string' || (definition.maxLength || 255) <= LOOKUP_INDEX_MAX_CHARACTERS
+}
+
+const indexLeadsWith = (index, columns) => columns.every((column, position) => index.columns[position] === column)
+
+/**
+ * The indexes the library's own reads need, as AnyAPI gives its indexed and
+ * belongsTo slots: each `indexed: true` field (cross-table filters), each
+ * belongsTo, `references` and foreign-key column (includes, linkage and
+ * cascades), and each polymorphic (type, id) pair, over columns the structure
+ * declares. A column with `index: false`, or one a declared index already
+ * leads with, gets none.
+ */
+function deriveLookupIndexes (schemaLike, tableName, tableContext, { declaredIndexes, foreignKeys, idColumn }) {
+  const structure = schemaLike.structure
+  const columnOf = fieldName => getColumnNameForDefinition(tableContext, fieldName)
+  const definitionOf = new Map(Object.entries(structure).map(([fieldName, definition]) => [columnOf(fieldName), definition]))
+  const candidates = []
+  for (const relationship of Object.values(schemaLike.relationships || {})) {
+    const { typeField, idField } = relationship?.belongsToPolymorphic || {}
+    if (structure[typeField] && structure[idField]) candidates.push([columnOf(typeField), columnOf(idField)])
+  }
+  for (const foreignKey of foreignKeys) candidates.push(foreignKey.columns)
+  for (const [fieldName, definition] of Object.entries(structure)) {
+    if (definition.indexed === true || definition.belongsTo || definition.references) candidates.push([columnOf(fieldName)])
+  }
+
+  const indexes = [...declaredIndexes]
+  const lookupIndexes = []
+  const baseName = tableName.split('.').at(-1)
+  // Wider candidates first, so a (type, id) pair also serves a lone type column.
+  for (const columns of candidates.sort((left, right) => right.length - left.length)) {
+    if (columns[0] === idColumn) continue
+    if (columns.some(column => !definitionOf.has(column) || definitionOf.get(column).index === false || !holdsPlainIndex(definitionOf.get(column)))) continue
+    if (indexes.some(index => indexLeadsWith(index, columns))) continue
+    const name = boundedIndexName(`idx_${baseName}_${columns.join('_')}`)
+    if (indexes.some(index => index.name === name)) continue
+    const index = { name, unique: false, columns, indexType: '' }
+    indexes.push(index)
+    lookupIndexes.push(index)
+  }
+  return lookupIndexes
+}
+
 function normalizeTopLevelForeignKeys (schemaLike, tableName, tableContext) {
   const foreignKeys = Array.isArray(schemaLike?.foreignKeys) ? schemaLike.foreignKeys : []
 
@@ -531,6 +592,21 @@ function resolveTableSchemaContext (schemaLike, options = {}) {
   const implicitForeignKeys = normalizeFieldForeignKeys(schemaStructure, options.tableName || 'table', tableContext)
   const explicitForeignKeys = normalizeTopLevelForeignKeys(schemaLike, options.tableName || 'table', tableContext)
   const checkConstraints = normalizeCheckConstraints(schemaLike, options.tableName || 'table')
+  const declaredIndexes = dedupeBySignature(
+    [...implicitIndexes, ...explicitIndexes],
+    (entry) => `${entry.name}|${entry.unique ? 'unique' : 'index'}|${entry.columns.join(',')}`,
+    compareByName
+  )
+  const foreignKeys = dedupeBySignature(
+    [...implicitForeignKeys, ...explicitForeignKeys],
+    (entry) => `${entry.name}|${entry.columns.join(',')}|${entry.referencedTableName}|${entry.referencedColumns.join(',')}`,
+    compareByName
+  )
+  const lookupIndexes = deriveLookupIndexes(schemaLike, options.tableName || 'table', tableContext, {
+    declaredIndexes,
+    foreignKeys,
+    idColumn: configuredIdColumn
+  })
 
   return {
     schemaStructure,
@@ -538,16 +614,9 @@ function resolveTableSchemaContext (schemaLike, options = {}) {
     resourceIdField,
     hasPrimaryIdField: resourceIdDefinition?.primary === true,
     tableContext,
-    indexes: dedupeBySignature(
-      [...implicitIndexes, ...explicitIndexes],
-      (entry) => `${entry.name}|${entry.unique ? 'unique' : 'index'}|${entry.columns.join(',')}`,
-      compareByName
-    ),
-    foreignKeys: dedupeBySignature(
-      [...implicitForeignKeys, ...explicitForeignKeys],
-      (entry) => `${entry.name}|${entry.columns.join(',')}|${entry.referencedTableName}|${entry.referencedColumns.join(',')}`,
-      compareByName
-    ),
+    indexes: [...declaredIndexes, ...lookupIndexes].sort(compareByName),
+    lookupIndexNames: new Set(lookupIndexes.map(index => index.name)),
+    foreignKeys,
     checkConstraints: dedupeBySignature(
       checkConstraints,
       (entry) => `${entry.name}|${entry.clause}`,
@@ -819,7 +888,8 @@ function buildColumnBuilderCode (columnName, definition, options = {}) {
 
   if (options.alter === true) {
     // PostgreSQL's alter drops NOT NULL first, which a primary key column refuses.
-    line += definition.primary === true ? '.alter({ alterNullable: false })' : '.alter()'
+    const alterOptions = options.alterOptions ?? (definition.primary === true ? { alterNullable: false } : undefined)
+    line += alterOptions ? `.alter({ ${Object.entries(alterOptions).map(([key, value]) => `${key}: ${value}`).join(', ')} })` : '.alter()'
   }
 
   return line
@@ -900,6 +970,172 @@ function normalizeSnapshotDefaultValue (column = {}) {
   return normalizeComparableDefault(column.defaultValue, column.typeKind)
 }
 
+function singlePrecisionWarning (column, dialect) {
+  const range = isMysqlDialect(dialect) ? ', and its declared range refuses larger values' : ''
+  return `Column '${column.name}' is a single-precision '${column.columnType || column.dataType}' column, but a number field is a double: values keep about 7 significant digits${range}. Pass widenFloatColumns: true to alter it to double precision.`
+}
+
+// What each step does over the rows already in the table: what it checks, and whether writers wait meanwhile.
+function collectStepWarnings (plan, { tableName, dialect, online, changesByColumn, checkedFirst, restoredForeignKeys }) {
+  const pg = ['pg', 'postgresql'].includes(dialect)
+  const mysql = isMysqlDialect(dialect)
+  const warnings = []
+  const offline = pg && !online
+  const onlineHint = 'pass online: true to add it NOT VALID and validate it while writes continue'
+
+  for (const column of plan.alterColumns) {
+    const changes = changesByColumn.get(column.name)
+    if (pg && changes.type) {
+      warnings.push(`Column '${column.name}' changes type: PostgreSQL rewrites the table unless the old values convert unchanged, and reads and writes wait meanwhile (ACCESS EXCLUSIVE).`)
+    }
+    if (pg && changes.nullability && !column.nullable) {
+      warnings.push(`Column '${column.name}' becomes not-null: PostgreSQL reads every row to check it while reads and writes wait (ACCESS EXCLUSIVE).`)
+    }
+    // MODIFY restates a single-precision float as a double, whatever else changes.
+    if (mysql && (changes.type || changes.nullability || changes.widensFloat)) {
+      warnings.push(`Column '${column.name}' is restated with MODIFY: MySQL and MariaDB copy the table for most type and nullability changes, and writes wait for the copy.`)
+    }
+  }
+
+  for (const index of plan.addIndexes) {
+    const columns = index.columns.join(', ')
+    if (index.unique) {
+      const counted = checkedFirst.has(index.name)
+        ? `the migration first counts the values of (${columns}) held by more than one row, and refuses before any change if there are any`
+        : 'its columns are new in this migration, so it is not counted first and the build itself refuses a duplicate'
+      const lock = offline
+        ? ' Reads and writes wait while it builds; pass online: true to build it concurrently.'
+        : pg ? ' It is built concurrently, so writes continue.' : mysql ? ' MySQL and MariaDB build it in place, so writes continue.' : ''
+      warnings.push(`Unique index '${index.name}' is built over the existing rows of '${tableName}': ${counted}.${lock}`)
+    } else if (offline) {
+      warnings.push(`Index '${index.name}' is built over every existing row of '${tableName}' while writes wait (CREATE INDEX holds a SHARE lock); pass online: true to build it concurrently.`)
+    }
+  }
+
+  for (const foreignKey of plan.addForeignKeys) {
+    const columns = foreignKey.columns.join(', ')
+    const counted = restoredForeignKeys.has(foreignKey.name)
+      ? ' again when it is restored'
+      : checkedFirst.has(foreignKey.name)
+        ? `: the migration first counts the rows whose (${columns}) has no match in '${foreignKey.referencedTableName}', and refuses before any change if there are any`
+        : ': its columns are new in this migration, so it is not counted first and the check itself refuses a row without a match'
+    const lock = offline
+      ? ` While it checks them writes wait on both tables (SHARE ROW EXCLUSIVE); ${onlineHint}.`
+      : pg ? ' It is added NOT VALID and then validated, so writes continue.' : mysql ? ' MySQL and MariaDB copy the table to add it, and writes wait for the copy.' : ' SQLite rebuilds the table to add it.'
+    warnings.push(`Foreign key '${foreignKey.name}' is checked against the existing rows of '${tableName}'${counted}.${lock}`)
+  }
+
+  for (const check of plan.addCheckConstraints) {
+    if (offline) warnings.push(`Check constraint '${check.name}' is checked against every existing row of '${tableName}' while reads and writes wait (ACCESS EXCLUSIVE); ${onlineHint}.`)
+    if (mysql) warnings.push(`Check constraint '${check.name}' is checked against every existing row of '${tableName}'; MySQL and MariaDB copy the table to add it, and writes wait for the copy.`)
+  }
+
+  if (online && !pg) warnings.push(`online: true changes PostgreSQL migrations only; this '${dialect || 'unknown'}' migration is the ordinary one.`)
+  return warnings
+}
+
+// Generated code that counts the existing rows breaking each new unique index and foreign key, and refuses
+// before the migration changes anything. A constraint over columns this migration adds is left to the database.
+function buildBreakingRowCount (plan, tableName, checkedFirst) {
+  const lines = []
+  for (const index of plan.addIndexes) {
+    if (!index.unique || !checkedFirst.has(index.name)) continue
+    const columns = formatArrayLiteral(index.columns)
+    const present = index.columns.map(column => `.whereNotNull(${quoteJsString(column)})`).join('')
+    lines.push(`  found = await count(knex.count({ n: '*' }).from(knex(${quoteJsString(tableName)}).select(${columns})${present}.groupBy(${columns}).havingRaw('count(*) > 1').as('duplicates')));`)
+    lines.push(`  if (found) breaking.push(${quoteJsString(`unique index '${index.name}': `)} + found + (found === 1 ? ' value' : ' values') + ${quoteJsString(` of (${index.columns.join(', ')}) held by more than one row`)});`)
+  }
+  for (const foreignKey of plan.addForeignKeys) {
+    if (!checkedFirst.has(foreignKey.name)) continue
+    // A key with a null part is not matched against the parent.
+    const present = foreignKey.columns.map(column => `.whereNotNull(${quoteJsString(`child.${column}`)})`).join('')
+    const matches = foreignKey.columns.map((column, position) => `.whereRaw('?? = ??', [${quoteJsString(`parent.${foreignKey.referencedColumns[position]}`)}, ${quoteJsString(`child.${column}`)}])`).join('')
+    lines.push(`  found = await count(knex({ child: ${quoteJsString(tableName)} }).count({ n: '*' })${present}.whereNotExists(knex({ parent: ${quoteJsString(foreignKey.referencedTableName)} }).select(knex.raw('1'))${matches}));`)
+    lines.push(`  if (found) breaking.push(${quoteJsString(`foreign key '${foreignKey.name}': `)} + found + (found === 1 ? ' row' : ' rows') + ${quoteJsString(` whose (${foreignKey.columns.join(', ')}) has no match in '${foreignKey.referencedTableName}'`)});`)
+  }
+  if (!lines.length) return ''
+  return `  // Count the existing rows that break each constraint this migration adds, before changing anything.
+  const breaking = [];
+  const count = async (query) => Number(Object.values(await query.first())[0]);
+  let found;
+${lines.join('\n')}
+  if (breaking.length) throw new Error(${quoteJsString(`Existing rows of '${tableName}' break constraints this migration adds; correct them and run it again: `)} + breaking.join('; ') + '.');
+`
+}
+
+const FOREIGN_KEY_RULES = new Set(['CASCADE', 'RESTRICT', 'SET NULL', 'SET DEFAULT', 'NO ACTION'])
+
+// PostgreSQL's online migration. Drops, column changes and checks added NOT VALID share one short transaction; then
+// each index is built concurrently, each foreign key added NOT VALID, and every new constraint validated while writes
+// continue. A rerun after a later step failed (an interrupted build, rows a validation found) finds that transaction
+// committed, so each step first checks that it is still needed, and an invalid leftover index is built again.
+function buildPostgresOnlineMigration (plan, tableName, { addColumnLines, alterColumnLines }) {
+  const parts = tableName.split('.')
+  const schema = parts.length === 2 ? quoteJsString(parts[0]) : 'null'
+  const bareTable = quoteJsString(parts.at(-1))
+  const qualified = name => quoteJsString(parts.length === 2 ? `${parts[0]}.${name}` : name)
+  const table = quoteJsString(tableName)
+  const placeholders = columns => columns.map(() => '??').join(', ')
+  const lines = [
+    `  const pgConstraint = async (db, name) => (await db.raw('select 1 from pg_constraint k join pg_class t on t.oid = k.conrelid join pg_namespace n on n.oid = t.relnamespace where k.conname = ? and t.relname = ? and n.nspname = coalesce(?, current_schema())', [name, ${bareTable}, ${schema}])).rows.length > 0;`,
+    `  const pgColumn = async (db, name) => (await db.raw('select 1 from pg_attribute a join pg_class t on t.oid = a.attrelid join pg_namespace n on n.oid = t.relnamespace where a.attname = ? and not a.attisdropped and t.relname = ? and n.nspname = coalesce(?, current_schema())', [name, ${bareTable}, ${schema}])).rows.length > 0;`,
+    `  const pgIndex = async (db, name) => (await db.raw('select i.indisvalid as valid, exists (select 1 from pg_constraint k where k.conindid = i.indexrelid and k.conrelid = i.indrelid and k.contype = ?) as constrained from pg_index i join pg_class c on c.oid = i.indexrelid join pg_namespace n on n.oid = c.relnamespace where c.relname = ? and n.nspname = coalesce(?, current_schema())', ['u', name, ${schema}])).rows[0];`
+  ]
+
+  const steps = []
+  for (const check of plan.dropCheckConstraints) {
+    steps.push(`if (await pgConstraint(trx, ${quoteJsString(check.name)})) await trx.raw('ALTER TABLE ?? DROP CONSTRAINT ??', [${table}, ${quoteJsString(check.name)}]);`)
+  }
+  for (const foreignKey of plan.dropForeignKeys) {
+    steps.push(`if (await pgConstraint(trx, ${quoteJsString(foreignKey.name)})) await trx.schema.alterTable(${table}, (table) => table.dropForeign(${formatCodeLiteral(foreignKey.columns.map((entry) => entry.name))}, ${quoteJsString(foreignKey.name)}));`)
+  }
+  for (const index of plan.dropIndexes) {
+    steps.push(`if (await pgIndex(trx, ${quoteJsString(index.name)})) await trx.schema.alterTable(${table}, (table) => table.${index.unique ? 'dropUnique' : 'dropIndex'}(${formatCodeLiteral(index.columns)}, ${quoteJsString(index.name)}));`)
+  }
+  for (const column of plan.dropColumns) {
+    steps.push(`if (await pgColumn(trx, ${quoteJsString(column.name)})) await trx.schema.alterTable(${table}, (table) => table.dropColumn(${quoteJsString(column.name)}));`)
+  }
+  for (const [name, line] of addColumnLines) {
+    steps.push(`if (!(await pgColumn(trx, ${quoteJsString(name)}))) await trx.schema.alterTable(${table}, (table) => ${line});`)
+  }
+  if (alterColumnLines.length > 0) {
+    steps.push(`await trx.schema.alterTable(${table}, (table) => {\n${alterColumnLines.map((line) => `  ${line};`).join('\n')}\n});`)
+  }
+  for (const check of plan.addCheckConstraints) {
+    steps.push(`if (!(await pgConstraint(trx, ${quoteJsString(check.name)}))) await trx.raw(${quoteJsString(`alter table ?? add constraint ?? check (${check.clause}) not valid`)}, [${table}, ${quoteJsString(check.name)}]);`)
+  }
+  if (steps.length > 0) {
+    lines.push(`  await knex.transaction(async (trx) => {\n${steps.join('\n').replace(/^(?=.)/gm, '    ')}\n  });`)
+  }
+
+  for (const index of plan.addIndexes) {
+    const using = index.indexType ? ` using ${index.indexType.toLowerCase()}` : ''
+    const create = `create ${index.unique ? 'unique ' : ''}index concurrently ?? on ??${using} (${placeholders(index.columns)})`
+    lines.push(`  {
+    const state = await pgIndex(knex, ${quoteJsString(index.name)});
+    if (state && !state.valid) await knex.raw('drop index concurrently ??', [${qualified(index.name)}]);
+    if (!state?.valid) await knex.raw(${quoteJsString(create)}, [${quoteJsString(index.name)}, ${table}, ${index.columns.map(quoteJsString).join(', ')}]);${index.unique
+      ? `\n    if (!state?.constrained) await knex.raw('alter table ?? add constraint ?? unique using index ??', [${table}, ${quoteJsString(index.name)}, ${quoteJsString(index.name)}]);`
+      : ''}
+  }`)
+  }
+  for (const foreignKey of plan.addForeignKeys) {
+    let actions = ''
+    for (const [clause, rule] of [['on delete', foreignKey.deleteRule], ['on update', foreignKey.updateRule]]) {
+      if (!rule) continue
+      if (!FOREIGN_KEY_RULES.has(rule)) throw new Error(`Foreign key '${foreignKey.name}' has the unknown rule '${rule}'; use one of ${[...FOREIGN_KEY_RULES].join(', ')}.`)
+      actions += ` ${clause} ${rule.toLowerCase()}`
+    }
+    const add = `alter table ?? add constraint ?? foreign key (${placeholders(foreignKey.columns)}) references ?? (${placeholders(foreignKey.referencedColumns)})${actions} not valid`
+    const bindings = [table, quoteJsString(foreignKey.name), ...foreignKey.columns.map(quoteJsString), quoteJsString(foreignKey.referencedTableName), ...foreignKey.referencedColumns.map(quoteJsString)]
+    lines.push(`  if (!(await pgConstraint(knex, ${quoteJsString(foreignKey.name)}))) await knex.raw(${quoteJsString(add)}, [${bindings.join(', ')}]);`)
+  }
+  for (const constraint of [...plan.addForeignKeys, ...plan.addCheckConstraints]) {
+    lines.push(`  await knex.raw('alter table ?? validate constraint ??', [${table}, ${quoteJsString(constraint.name)}]);`)
+  }
+  return `${lines.join('\n')}\n`
+}
+
 function collectDestructiveColumnWarnings (currentColumn, desiredColumn, dialect) {
   const warnings = []
   const columnName = desiredColumn.name
@@ -953,7 +1189,8 @@ function collectDestructiveColumnWarnings (currentColumn, desiredColumn, dialect
   return warnings
 }
 
-function columnNeedsAlter (currentColumn, desiredColumn, options = {}) {
+// What an alteration changes: the column type (every attribute but nullability and default), its nullability, its default.
+function columnChanges (currentColumn, desiredColumn, options = {}) {
   const currentNumericShape = (() => {
     const dataType = normalizeText(currentColumn.dataType)
     if (dataType === 'decimal' || dataType === 'numeric') return 'decimal'
@@ -963,23 +1200,36 @@ function columnNeedsAlter (currentColumn, desiredColumn, options = {}) {
   const compareUnsigned = isMysqlDialect(normalizeText(options.dialect).toLowerCase())
   const sqlite = isSqliteDialectName(options.dialect)
 
-  return (
-    normalizeText(currentColumn.typeKind) !== normalizeText(desiredColumn.typeKind) ||
-    (!sqlite && desiredColumn.typeKind === 'number' && currentNumericShape && currentNumericShape !== normalizeText(desiredColumn.shape)) ||
-    (desiredColumn.typeKind === 'integer' && (currentColumn.dataType === 'bigint') !== (desiredColumn.shape === 'bigint')) ||
-    Boolean(currentColumn.nullable) !== Boolean(desiredColumn.nullable) ||
-    (compareUnsigned && Boolean(currentColumn.unsigned) !== Boolean(desiredColumn.unsigned)) ||
-    (desiredColumn.shape === 'string' && (currentColumn.maxLength ?? null) !== desiredColumn.maxLength) ||
-    // A MySQL binary column that holds less than a blob's maxBytes grows to a type that holds it.
-    (compareUnsigned && desiredColumn.definition.type === 'blob' && (mysqlBlobColumnBytes(currentColumn.dataType) ?? Infinity) < desiredColumn.definition.maxBytes) ||
-    (!sqlite && desiredColumn.shape === 'decimal' && (currentColumn.numericPrecision ?? null) !== desiredColumn.numericPrecision) ||
-    (!sqlite && desiredColumn.shape === 'decimal' && (currentColumn.numericScale ?? null) !== desiredColumn.numericScale) ||
-    (!sqlite && ['datetime', 'time'].includes(desiredColumn.shape) && (currentColumn.datetimePrecision ?? null) !== desiredColumn.datetimePrecision) ||
-    normalizeSnapshotDefaultValue(currentColumn) !== desiredColumn.defaultValue ||
-    Boolean(currentColumn.hasDefault) !== Boolean(desiredColumn.hasDefault) ||
-    !valuesEqual(currentColumn.enumValues || [], desiredColumn.enumValues || []) ||
-    !valuesEqual(currentColumn.setValues || [], desiredColumn.setValues || [])
-  )
+  return {
+    type: (
+      normalizeText(currentColumn.typeKind) !== normalizeText(desiredColumn.typeKind) ||
+      (!sqlite && desiredColumn.typeKind === 'number' && currentNumericShape && currentNumericShape !== normalizeText(desiredColumn.shape)) ||
+      (desiredColumn.typeKind === 'integer' && (currentColumn.dataType === 'bigint') !== (desiredColumn.shape === 'bigint')) ||
+      (compareUnsigned && Boolean(currentColumn.unsigned) !== Boolean(desiredColumn.unsigned)) ||
+      (desiredColumn.shape === 'string' && (currentColumn.maxLength ?? null) !== desiredColumn.maxLength) ||
+      // A MySQL binary column that holds less than a blob's maxBytes grows to a type that holds it.
+      (compareUnsigned && desiredColumn.definition.type === 'blob' && (mysqlBlobColumnBytes(currentColumn.dataType) ?? Infinity) < desiredColumn.definition.maxBytes) ||
+      (!sqlite && desiredColumn.shape === 'decimal' && (currentColumn.numericPrecision ?? null) !== desiredColumn.numericPrecision) ||
+      (!sqlite && desiredColumn.shape === 'decimal' && (currentColumn.numericScale ?? null) !== desiredColumn.numericScale) ||
+      (!sqlite && ['datetime', 'time'].includes(desiredColumn.shape) && (currentColumn.datetimePrecision ?? null) !== desiredColumn.datetimePrecision) ||
+      !valuesEqual(currentColumn.enumValues || [], desiredColumn.enumValues || []) ||
+      !valuesEqual(currentColumn.setValues || [], desiredColumn.setValues || [])
+    ),
+    // A number field is a double; MySQL's float and PostgreSQL's real, which earlier versions created, hold single precision.
+    widensFloat: !sqlite && desiredColumn.shape === 'float' && ['float', 'real'].includes(normalizeText(currentColumn.dataType).toLowerCase()),
+    nullability: Boolean(currentColumn.nullable) !== Boolean(desiredColumn.nullable),
+    default: (
+      normalizeSnapshotDefaultValue(currentColumn) !== desiredColumn.defaultValue ||
+      Boolean(currentColumn.hasDefault) !== Boolean(desiredColumn.hasDefault)
+    )
+  }
+}
+
+// PostgreSQL's ALTER COLUMN TYPE can rewrite the table and SET NOT NULL reads every row, both under ACCESS EXCLUSIVE:
+// Knex emits them only for the parts that change. The other dialects restate the whole column.
+function scopedAlterOptions (changes, dialect, primary = false) {
+  if (!['pg', 'postgresql'].includes(dialect)) return primary ? { alterNullable: false } : undefined
+  return { alterType: changes.type, alterNullable: !primary && changes.nullability }
 }
 
 function mapByName (entries = []) {
@@ -1194,6 +1444,7 @@ export async function alterKnexFields (knex, tableName, fields, options = {}) {
 
   const execute = async db => {
     const plan = createEmptyDiffPlan()
+    const alterOptionsByColumn = new Map()
     if (isSqliteDialectName(dialect) || ['pg', 'postgresql'].includes(dialect)) {
       const current = await introspectKnexColumnConstraints(db, tableName)
       for (const [fieldName, definition] of Object.entries(tableSchemaContext.schemaStructure)) {
@@ -1203,6 +1454,9 @@ export async function alterKnexFields (knex, tableName, fields, options = {}) {
         if (!planEnumAlteration(plan, tableName, previous, desired, current.checkConstraints, dialect)) {
           throw new Error(plan.warnings.at(-1))
         }
+        // A direct alteration states the whole column, so it widens a single-precision float as it always did.
+        const changes = columnChanges(previous, desired, { dialect })
+        alterOptionsByColumn.set(desired.name, scopedAlterOptions({ ...changes, type: changes.type || changes.widensFloat }, dialect))
       }
     }
     for (const check of plan.dropCheckConstraints) {
@@ -1212,7 +1466,7 @@ export async function alterKnexFields (knex, tableName, fields, options = {}) {
       for (const [fieldName, definition] of Object.entries(tableSchemaContext.schemaStructure)) {
         const columnName = getColumnNameForDefinition(tableSchemaContext.tableContext, fieldName)
         const column = mapTypeToKnex(table, columnName, definition, { dialect, alter: true })
-        column.alter()
+        column.alter(alterOptionsByColumn.get(columnName))
         applyColumnConstraints(column, definition, db, dialect)
       }
     })
@@ -1310,6 +1564,8 @@ exports.down = function(knex) {
  * @param {boolean} [options.allowDropColumns=false] - Whether removed columns should be dropped automatically
  * @param {boolean} [options.allowDropIndexes=false] - Whether undeclared indexes should be dropped
  * @param {boolean} [options.allowDropForeignKeys=false] - Whether undeclared foreign keys should be dropped
+ * @param {boolean} [options.widenFloatColumns=false] - Whether single-precision float columns behind number fields become double precision
+ * @param {boolean} [options.online=false] - On PostgreSQL, build indexes concurrently and validate foreign keys and checks while writes continue
  * @param {string} [options.dialect=''] - Optional target dialect override
  * @returns {{ migration: string, warnings: string[], plan: object }} Diff result
  */
@@ -1320,9 +1576,11 @@ export function generateKnexMigrationDiff (tableName, currentSnapshot, schema, o
     allowDropColumns = false,
     allowDropIndexes = false,
     allowDropForeignKeys = false,
+    widenFloatColumns = false,
+    online = false,
     dialect = ''
   } = options
-  for (const name of ['allowDropColumns', 'allowDropIndexes', 'allowDropForeignKeys']) {
+  for (const name of ['allowDropColumns', 'allowDropIndexes', 'allowDropForeignKeys', 'widenFloatColumns', 'online']) {
     if (options[name] !== undefined && typeof options[name] !== 'boolean') {
       throw new TypeError(`${name} must be a boolean.`)
     }
@@ -1343,6 +1601,9 @@ export function generateKnexMigrationDiff (tableName, currentSnapshot, schema, o
   const desiredChecks = mapByName(tableSchemaContext.checkConstraints)
   const currentChecks = mapByName(currentSnapshot?.checkConstraints || [])
   const plan = createEmptyDiffPlan()
+  const changesByColumn = new Map()
+  // Foreign keys MySQL drops and restores around their supporting index: their rows were already checked.
+  const restoredForeignKeys = new Set()
 
   for (const [columnName, desiredColumn] of desiredColumns.entries()) {
     const currentColumn = currentColumns.get(columnName)
@@ -1369,7 +1630,10 @@ export function generateKnexMigrationDiff (tableName, currentSnapshot, schema, o
       continue
     }
 
-    if (!columnNeedsAlter(currentColumn, desiredColumn, { dialect: resolvedDialect })) {
+    const changes = columnChanges(currentColumn, desiredColumn, { dialect: resolvedDialect })
+    if (changes.widensFloat && widenFloatColumns) changes.type = true
+    if (!changes.type && !changes.nullability && !changes.default) {
+      if (changes.widensFloat) plan.warnings.push(singlePrecisionWarning(currentColumn, resolvedDialect))
       continue
     }
 
@@ -1381,7 +1645,14 @@ export function generateKnexMigrationDiff (tableName, currentSnapshot, schema, o
     if (!planEnumAlteration(plan, tableName, currentColumn, desiredColumn, [...currentChecks.values()], resolvedDialect)) continue
 
     plan.alterColumns.push(desiredColumn)
+    changesByColumn.set(columnName, changes)
     plan.warnings.push(...collectDestructiveColumnWarnings(currentColumn, desiredColumn, resolvedDialect))
+    if (changes.widensFloat) {
+      // Every dialect but PostgreSQL restates the whole column, so its type becomes double whatever else changes.
+      plan.warnings.push(changes.type || !['pg', 'postgresql'].includes(resolvedDialect)
+        ? `Column '${columnName}' is widened from '${currentColumn.columnType || currentColumn.dataType}' to double precision; existing values keep their single-precision value, so 1.1 then reads 1.100000023841858.`
+        : singlePrecisionWarning(currentColumn, resolvedDialect))
+    }
   }
 
   // The columns timestamps adds belong to the table rather than to the schema.
@@ -1407,6 +1678,7 @@ export function generateKnexMigrationDiff (tableName, currentSnapshot, schema, o
   }
 
   for (const desiredIndex of desiredIndexes.values()) {
+    if (tableSchemaContext.lookupIndexNames.has(desiredIndex.name)) continue
     const currentIndex = currentIndexes.get(desiredIndex.name)
     const currentIndexType = normalizeText(currentIndex?.indexType).toUpperCase()
     const sameIndexType = currentIndexType === desiredIndex.indexType || (!desiredIndex.indexType && currentIndexType === 'BTREE')
@@ -1438,6 +1710,24 @@ export function generateKnexMigrationDiff (tableName, currentSnapshot, schema, o
     } else {
       plan.warnings.push(`${warning} Skipping automatic drop.`)
     }
+  }
+
+  // The indexes the table holds after this migration: the ones it adds and the live ones it keeps.
+  const retainedIndexes = () => [
+    ...plan.addIndexes,
+    ...[...currentIndexes.values()].filter(index => !plan.dropIndexes.some(dropped => dropped.name === index.name))
+  ]
+
+  // A lookup index is only ever added: any retained index its columns lead serves the same reads.
+  const retainedBeforeLookups = retainedIndexes()
+  for (const name of tableSchemaContext.lookupIndexNames) {
+    const lookupIndex = desiredIndexes.get(name)
+    if (retainedBeforeLookups.some(index => indexLeadsWith(index, lookupIndex.columns))) continue
+    if (currentIndexes.has(name)) {
+      plan.warnings.push(`Index '${name}' exists on other columns, so no index on (${lookupIndex.columns.join(', ')}) is added; declare one under another name in indexes.`)
+      continue
+    }
+    plan.addIndexes.push(lookupIndex)
   }
 
   for (const desiredForeignKey of desiredForeignKeys.values()) {
@@ -1482,6 +1772,7 @@ export function generateKnexMigrationDiff (tableName, currentSnapshot, schema, o
 
     // MySQL forbids dropping a supporting index while its foreign key exists.
     plan.dropForeignKeys.push(currentForeignKey)
+    restoredForeignKeys.add(currentForeignKey.name)
     plan.addForeignKeys.push(desiredForeignKeys.get(currentForeignKey.name) || {
       ...currentForeignKey,
       columns: currentForeignKey.columns.map(column => column.name),
@@ -1491,10 +1782,6 @@ export function generateKnexMigrationDiff (tableName, currentSnapshot, schema, o
   }
 
   if (plan.dropColumns.length > 0) {
-    const retainedIndexes = [
-      ...plan.addIndexes,
-      ...[...currentIndexes.values()].filter(index => !plan.dropIndexes.some(dropped => dropped.name === index.name))
-    ]
     const retainedForeignKeys = [
       ...plan.addForeignKeys,
       ...[...currentForeignKeys.values()]
@@ -1506,7 +1793,7 @@ export function generateKnexMigrationDiff (tableName, currentSnapshot, schema, o
         }))
     ]
     for (const column of plan.dropColumns) {
-      const index = retainedIndexes.find(index => index.columns.includes(column.name))
+      const index = retainedIndexes().find(index => index.columns.includes(column.name))
       const foreignKey = retainedForeignKeys.find(key => key.columns.includes(column.name) ||
         (key.referencedTableName === tableName && key.referencedColumns.includes(column.name)))
       if (!index && !foreignKey) continue
@@ -1559,22 +1846,53 @@ export function generateKnexMigrationDiff (tableName, currentSnapshot, schema, o
   plan.dropForeignKeys.sort(compareByName)
   plan.addCheckConstraints.sort(compareByName)
   plan.dropCheckConstraints.sort(compareByName)
+  const pg = ['pg', 'postgresql'].includes(resolvedDialect)
+  const onlineSteps = online && pg && plan.addIndexes.length + plan.addForeignKeys.length + plan.addCheckConstraints.length > 0
+  if (onlineSteps) {
+    for (const index of plan.dropIndexes) {
+      if (plan.addIndexes.some(entry => entry.name === index.name)) {
+        throw new Error(`online: true cannot replace index '${index.name}' in place: a concurrent build needs a name of its own. Declare the new definition under a new name, and drop the old index in a later migration with allowDropIndexes.`)
+      }
+    }
+    for (const foreignKey of plan.dropForeignKeys) {
+      if (plan.addForeignKeys.some(entry => entry.name === foreignKey.name)) {
+        throw new Error(`online: true cannot replace foreign key '${foreignKey.name}' in place: rows written between its drop and its validation would go unchecked. Declare the new definition under a new name, and drop the old key in a later migration with allowDropForeignKeys.`)
+      }
+    }
+  }
+  const droppedColumns = new Set(plan.dropColumns.map(column => column.name))
+  const existsBefore = name => currentColumns.has(name) && !droppedColumns.has(name)
+  const checkedFirst = new Set([
+    ...plan.addIndexes.filter(index => index.unique && index.columns.every(existsBefore)).map(index => index.name),
+    ...plan.addForeignKeys.filter(key => !restoredForeignKeys.has(key.name) && key.columns.every(existsBefore) &&
+      (key.referencedTableName !== tableName || key.referencedColumns.every(existsBefore))).map(key => key.name)
+  ])
+  plan.warnings.push(...collectStepWarnings(plan, { tableName, dialect: resolvedDialect, online, changesByColumn, checkedFirst, restoredForeignKeys }))
   plan.warnings = [...new Set(plan.warnings)]
 
+  const addColumnLines = plan.addColumns.map((column) => [column.name, buildColumnBuilderCode(column.name, column.definition, { dialect: resolvedDialect })])
+  const alterColumnLines = plan.alterColumns.map((column) => buildColumnBuilderCode(column.name, column.definition, {
+    dialect: resolvedDialect,
+    alter: true,
+    alterOptions: scopedAlterOptions(changesByColumn.get(column.name), resolvedDialect, column.definition.primary === true),
+    includePrimary: false
+  }))
+  // MySQL commits each DDL statement on its own: a changed index is dropped and added in one statement, so no
+  // write lands while neither exists. One whose old columns this migration drops keeps the two steps.
+  const replacedInOneStatement = isMysqlDialect(resolvedDialect)
+    ? new Set(plan.dropIndexes
+      .filter(index => plan.addIndexes.some(entry => entry.name === index.name) && !index.columns.some(column => droppedColumns.has(column)))
+      .map(index => index.name))
+    : new Set()
+  const droppedIndexes = plan.dropIndexes.filter(index => !replacedInOneStatement.has(index.name))
+  const addedIndexes = plan.addIndexes.filter(index => !replacedInOneStatement.has(index.name))
   const blocks = []
 
   for (const check of plan.dropCheckConstraints) {
     blocks.push(`  await knex.raw('ALTER TABLE ?? DROP CONSTRAINT ??', [${quoteJsString(tableName)}, ${quoteJsString(check.name)}]);`)
   }
 
-  const addOrAlterColumnLines = [
-    ...plan.addColumns.map((column) => buildColumnBuilderCode(column.name, column.definition, { dialect: resolvedDialect })),
-    ...plan.alterColumns.map((column) => buildColumnBuilderCode(column.name, column.definition, {
-      dialect: resolvedDialect,
-      alter: true,
-      includePrimary: false
-    }))
-  ]
+  const addOrAlterColumnLines = [...addColumnLines.map(([, line]) => line), ...alterColumnLines]
 
   if (plan.dropForeignKeys.length > 0) {
     blocks.push(`  await knex.schema.alterTable(${quoteJsString(tableName)}, (table) => {
@@ -1582,9 +1900,9 @@ ${plan.dropForeignKeys.map((foreignKey) => `    table.dropForeign(${formatCodeLi
   });`)
   }
 
-  if (plan.dropIndexes.length > 0) {
+  if (droppedIndexes.length > 0) {
     blocks.push(`  await knex.schema.alterTable(${quoteJsString(tableName)}, (table) => {
-${plan.dropIndexes.map((index) => {
+${droppedIndexes.map((index) => {
     if (index.unique) {
       return `    table.dropUnique(${formatCodeLiteral(index.columns)}, ${quoteJsString(index.name)});`
     }
@@ -1605,8 +1923,16 @@ ${addOrAlterColumnLines.map((line) => `    ${line};`).join('\n')}
   });`)
   }
 
+  for (const index of plan.addIndexes.filter(entry => replacedInOneStatement.has(entry.name))) {
+    const indexType = normalizeText(index.indexType).toUpperCase()
+    const kind = index.unique ? 'unique ' : ['FULLTEXT', 'SPATIAL'].includes(indexType) ? `${indexType.toLowerCase()} ` : ''
+    const using = !index.unique && ['BTREE', 'HASH'].includes(indexType) ? ` using ${indexType.toLowerCase()}` : ''
+    const sql = `alter table ?? drop index ??, add ${kind}index ?? (${index.columns.map(() => '??').join(', ')})${using}`
+    blocks.push(`  await knex.raw(${quoteJsString(sql)}, [${[tableName, index.name, index.name, ...index.columns].map(quoteJsString).join(', ')}]);`)
+  }
+
   const addConstraintLines = [
-    ...plan.addIndexes.map((index) => buildIndexLine(index)),
+    ...addedIndexes.map((index) => buildIndexLine(index)),
     ...plan.addForeignKeys.map((foreignKey) => buildForeignKeyLine(foreignKey)),
     ...plan.addCheckConstraints.map((constraint) => buildCheckConstraintLine(constraint))
   ]
@@ -1620,10 +1946,14 @@ ${addConstraintLines.map((line) => `    ${line};`).join('\n')}
   const warningComment = plan.warnings.length > 0
     ? `  // Warnings:\n${plan.warnings.flatMap(warning => warning.split(/\r\n|[\r\n\u2028\u2029]/).map(line => `  // - ${line}`)).join('\n')}\n`
     : ''
+  const body = onlineSteps
+    ? buildPostgresOnlineMigration(plan, tableName, { addColumnLines, alterColumnLines })
+    : blocks.length > 0 ? `${blocks.join('\n\n')}\n` : ''
+  const breakingRowCount = buildBreakingRowCount(plan, tableName, checkedFirst)
 
   return {
-    migration: `exports.up = async function(knex) {
-${warningComment}${blocks.length > 0 ? `${blocks.join('\n\n')}\n` : '  return Promise.resolve();\n'}};
+    migration: `${onlineSteps ? '// CREATE INDEX CONCURRENTLY cannot run inside a transaction.\nexports.config = { transaction: false };\n\n' : ''}exports.up = async function(knex) {
+${warningComment}${breakingRowCount}${body || (breakingRowCount ? '' : '  return Promise.resolve();\n')}};
 
 exports.down = async function() {
   throw new Error(${quoteJsString(`Down migration was not generated automatically for table '${tableName}'.`)});

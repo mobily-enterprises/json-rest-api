@@ -89,6 +89,33 @@ describe(`Disposable database (${databaseClient}, ${storageMode.mode})`, () => {
     } finally { await database.close() }
   })
 
+  it('restores the canonical unique index online, and refuses, naming them, records that share a logical id', async () => {
+    const database = await createTestDatabase()
+    const { knex } = database
+    const index = 'any_records_tenant_resource_logical_id_unique'
+    try {
+      await ensureAnyApiSchema(knex)
+      await knex.schema.table('any_records', table => table.dropUnique(['tenant_id', 'resource', 'logical_id'], index))
+      const shared = { tenant_id: 'index-test', resource: 'groups', logical_id: '7' }
+      await knex('any_records').insert([shared, shared, { ...shared, logical_id: '8' }])
+      await assert.rejects(ensureAnyApiSchema(knex), error =>
+        error.message.includes(index) && error.message.includes("tenant 'index-test', resource 'groups', logical_id '7' (2 records)"))
+      assert.equal(await hasKnexTableIndex(knex, 'any_records', index), false)
+      assert.equal(Number((await knex('any_records').count('* as count').first()).count), 3, 'no record is rewritten or removed')
+
+      const [copy] = await knex('any_records').where(shared).orderBy('id', 'desc').pluck('id')
+      await knex('any_records').where({ id: copy }).delete()
+      const ddl = []
+      const record = query => { if (new RegExp(index).test(query.sql) && !/^select/i.test(query.sql)) ddl.push(query.sql) }
+      knex.on('query', record)
+      try { await ensureAnyApiSchema(knex) } finally { knex.off('query', record) }
+      assert.equal(await hasKnexTableIndex(knex, 'any_records', index), true)
+      // Built without blocking writes: concurrently on PostgreSQL, in place on MySQL and MariaDB.
+      if (databaseClient === 'pg') assert.match(ddl.join('\n'), /create unique index concurrently/i)
+      if (databaseClient === 'mysql2') assert.match(ddl.join('\n'), /add unique index .*algorithm=inplace, lock=none/i)
+    } finally { await database.close() }
+  })
+
   it('reads the same database outside a held transaction whatever maxConnections asks for', async () => {
     const database = await createTestDatabase(undefined, { maxConnections: 2 })
     try {
