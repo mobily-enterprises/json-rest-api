@@ -20,6 +20,8 @@ const TEMPORAL_CHECKS = { date: isValidDate, dateTime: isValidDateTime, time: is
 const databasePassAnswers = new WeakMap()
 // Fields whose value the database pass may leave for a getter to decode (see normalizeAttributes).
 const STRUCTURED_FIELD_TYPES = new Set(['object', 'array', 'file'])
+// A whole-value decode keeps no state between calls, and still refuses invalid UTF-8 per value.
+const FILE_HANDLE_DECODER = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
 
 // How a read is sent: PostgreSQL's and MySQL's drivers return dates as text and
 // big integers exactly, and a locking read on MariaDB keeps each IN list below
@@ -436,7 +438,7 @@ export function normalizeAttributes (attributes, schemaStructure, {
     if (fieldDef.type === 'file' && value instanceof Uint8Array) {
       if (source === 'database' && typeof fieldDef.getter === 'function') continue
       try {
-        normalized[fieldName] = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(value)
+        normalized[fieldName] = FILE_HANDLE_DECODER.decode(value)
       } catch (error) {
         throw wrapUnexpectedError(error, {
           message: `Invalid ${source} file handle '${[resourceType, fieldName].filter(Boolean).join('.')}'`,

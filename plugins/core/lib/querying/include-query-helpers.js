@@ -4,10 +4,11 @@ import { applyFieldSelectionToQuery, buildFieldSelection } from '../querying-wri
 import { applyIncludeQueryConfig } from './knex-window-queries.js'
 import { buildEffectiveSortList } from './query-field-sort-helpers.js'
 import { unwrapQueryBuilderState } from './query-builder-utils.js'
-import { RELATIONSHIP_METADATA_KEY, RELATIONSHIP_READ_BATCH_SIZE } from '../querying-writing/knex-constants.js'
+import { LINKAGE_READ_PAGE_SIZE, RELATIONSHIP_METADATA_KEY } from '../querying-writing/knex-constants.js'
 import { RestApiResourceError } from '../../../../lib/rest-api-errors.js'
 import { wrapUnexpectedError } from '../../../../lib/error-context.js'
 import { getPolymorphicLinkage } from '../querying-writing/relationship-contracts.js'
+import { belongsToFields, polymorphicRelationships } from '../querying-writing/schema-link-facts.js'
 import {
   getFieldValue as getStorageFieldValue,
   getIdColumn as getStorageIdColumn,
@@ -21,31 +22,33 @@ import { splitLongInLists } from './in-lists.js'
 
 const getScopeStorageAdapter = (scopes, scopeName) => scopes[scopeName]?.vars?.storageAdapter || null
 
+// The parents of each included child, as a Map of child id to a Set of parent
+// ids. The parents and the children are each bound as one list
+// (whereInIdentifiers); the pairs are read a page of LINKAGE_READ_PAGE_SIZE per
+// statement, as uncapped linkage is.
 export const loadIncludedParentMap = async ({ query, parentIds, childIds, knex }) => {
   const parents = [...new Set(parentIds)]
   const children = [...new Set(childIds)]
   const result = new Map()
   if (!parents.length || !children.length) return result
   const identity = name => databaseIdentityExpression(knex, `included_pairs.${name}`)
-  for (let childOffset = 0; childOffset < children.length; childOffset += RELATIONSHIP_READ_BATCH_SIZE) {
-    const pairs = knex.from(query.clone().as('included_links')).distinct('parentId', 'childId')
-      .modify(whereInIdentifiers, 'parentId', parents)
-      .whereIn('childId', children.slice(childOffset, childOffset + RELATIONSHIP_READ_BATCH_SIZE))
-    let after
-    while (true) {
-      const read = knex.from(pairs.clone().as('included_pairs')).select({ parentId: identity('parentId'), childId: identity('childId') })
-        .orderBy('included_pairs.parentId').orderBy('included_pairs.childId').limit(RELATIONSHIP_READ_BATCH_SIZE + 1)
-      if (after) read.where(next => next.where('included_pairs.parentId', '>', after.parentId).orWhere(tie => tie.where('included_pairs.parentId', after.parentId).where('included_pairs.childId', '>', after.childId)))
-      const rows = await applyDatabaseReadOptions(read)
-      for (const { parentId, childId } of rows) {
-        const parent = String(parentId)
-        const child = String(childId)
-        if (!result.has(child)) result.set(child, new Set())
-        result.get(child).add(parent)
-      }
-      if (rows.length <= RELATIONSHIP_READ_BATCH_SIZE) break
-      after = rows.at(-1)
+  const pairs = knex.from(query.clone().as('included_links')).distinct('parentId', 'childId')
+    .modify(whereInIdentifiers, 'parentId', parents)
+    .modify(whereInIdentifiers, 'childId', children)
+  let after
+  while (true) {
+    const read = knex.from(pairs.clone().as('included_pairs')).select({ parentId: identity('parentId'), childId: identity('childId') })
+      .orderBy('included_pairs.parentId').orderBy('included_pairs.childId').limit(LINKAGE_READ_PAGE_SIZE + 1)
+    if (after) read.where(next => next.where('included_pairs.parentId', '>', after.parentId).orWhere(tie => tie.where('included_pairs.parentId', after.parentId).where('included_pairs.childId', '>', after.childId)))
+    const rows = await applyDatabaseReadOptions(read)
+    for (const { parentId, childId } of rows) {
+      const parent = String(parentId)
+      const child = String(childId)
+      if (!result.has(child)) result.set(child, new Set())
+      result.get(child).add(parent)
     }
+    if (rows.length <= LINKAGE_READ_PAGE_SIZE) break
+    after = rows.at(-1)
   }
   return result
 }
@@ -345,42 +348,38 @@ export const loadRelationshipMetadata = async (scopes, records, scopeName) => {
     const schemaInfo = scopes[scopeName]?.vars?.schemaInfo
     if (!schemaInfo) throw new Error(`Missing relationship schema for scope '${scopeName}'`)
 
-    const schema = schemaInfo.schemaStructure
-    const relationships = schemaInfo.schemaRelationships || {}
+    const belongsToLinks = belongsToFields(schemaInfo.schemaStructure).filter(([, fieldDef]) => fieldDef.as)
+    const polymorphicLinks = polymorphicRelationships(schemaInfo.schemaRelationships)
 
     // Process each record
     records.forEach(record => {
       record[RELATIONSHIP_METADATA_KEY] = {}
 
       // Process belongsTo relationships from schema
-      for (const [fieldName, fieldDef] of Object.entries(schema)) {
-        if (fieldDef.belongsTo && fieldDef.as) {
-          const foreignKeyValue = getFieldValueForScope(scopes, scopeName, record, fieldName)
-          if (foreignKeyValue != null) {
-            record[RELATIONSHIP_METADATA_KEY][fieldDef.as] = {
-              data: {
-                type: fieldDef.belongsTo,
-                id: String(foreignKeyValue)
-              }
+      for (const [fieldName, fieldDef] of belongsToLinks) {
+        const foreignKeyValue = getFieldValueForScope(scopes, scopeName, record, fieldName)
+        if (foreignKeyValue != null) {
+          record[RELATIONSHIP_METADATA_KEY][fieldDef.as] = {
+            data: {
+              type: fieldDef.belongsTo,
+              id: String(foreignKeyValue)
             }
-          } else {
-            record[RELATIONSHIP_METADATA_KEY][fieldDef.as] = { data: null }
           }
+        } else {
+          record[RELATIONSHIP_METADATA_KEY][fieldDef.as] = { data: null }
         }
       }
 
       // Reverse relationships (hasMany, hasOne, manyToMany) appear only when an include path loads them:
       // an empty placeholder would claim the included resource has no related records.
-      for (const [relName, relDef] of Object.entries(relationships)) {
-        if (relDef.belongsToPolymorphic) {
-          // Process polymorphic relationships defined in relationships section
-          const { typeField, idField, types } = relDef.belongsToPolymorphic
-          const type = getFieldValueForScope(scopes, scopeName, record, typeField)
-          const id = getFieldValueForScope(scopes, scopeName, record, idField)
+      for (const [relName, relDef] of polymorphicLinks) {
+        // Process polymorphic relationships defined in relationships section
+        const { typeField, idField, types } = relDef.belongsToPolymorphic
+        const type = getFieldValueForScope(scopes, scopeName, record, typeField)
+        const id = getFieldValueForScope(scopes, scopeName, record, idField)
 
-          record[RELATIONSHIP_METADATA_KEY][relName] = {
-            data: getPolymorphicLinkage({ type, id, types, scopeName, relationshipName: relName })
-          }
+        record[RELATIONSHIP_METADATA_KEY][relName] = {
+          data: getPolymorphicLinkage({ type, id, types, scopeName, relationshipName: relName })
         }
       }
     })

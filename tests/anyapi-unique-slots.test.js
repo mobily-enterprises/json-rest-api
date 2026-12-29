@@ -97,4 +97,34 @@ describe(`AnyAPI unique fields (${databaseClient})`, () => {
     }
     assert.equal(await count(api), await count(plain))
   })
+
+  it('adds no statement to updates and many-row writes, at 2 and 50 rows', async () => {
+    const plain = await createUniqueFieldsApi(knex, { tenantId: 'unique_fields_plain', unique: false })
+    const measure = async work => {
+      let statements = 0
+      const listener = () => { statements++ }
+      knex.on('query', listener)
+      try { await work() } finally { knex.off('query', listener) }
+      return statements
+    }
+    const rows = (size, prefix) => Array.from({ length: size }, (_, index) => ({ email: `${prefix}${index}@x.com`, badge: index + 1 }))
+    const costs = async (target, size) => {
+      const contacts = target.resources.contacts
+      const seeded = (await contacts.postMany({ data: rows(size, 'seed'), returning: 'minimal' })).data
+      const id = seeded[0].id
+      return {
+        postMany: await measure(() => contacts.postMany({ data: rows(size, 'new').map(row => ({ ...row, badge: row.badge + 1000 })), returning: 'minimal' })),
+        patchMany: await measure(() => contacts.patchMany({ data: seeded.map((record, index) => ({ id: record.id, email: `moved${index}@x.com`, badge: index + 2000 })), returning: 'minimal' })),
+        patch: await measure(() => contacts.patch({ id, document: { data: { type: 'contacts', id, attributes: { email: 'patched@x.com', badge: 3000 } } } })),
+        put: await measure(() => contacts.put({ id, document: { data: { type: 'contacts', id, attributes: { email: 'put@x.com', badge: 3001 } } } }))
+      }
+    }
+    for (const size of [2, 50]) {
+      await knex('any_records').delete()
+      const unique = await costs(api, size)
+      const without = await costs(plain, size)
+      assert.ok(unique.postMany > 0 && unique.patch > 0)
+      assert.deepEqual(unique, without, `${size} rows: statements with unique fields ${JSON.stringify(unique)}, without ${JSON.stringify(without)}`)
+    }
+  })
 })

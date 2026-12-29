@@ -21,6 +21,7 @@ import { unwrapQueryBuilderState, withQueryFilteringContext } from '../querying/
 import { serializeJsonApiQuery } from '../querying-writing/connectors-query-parser.js'
 import { applyDatabaseReadOptions, databaseIdentityExpression } from '../querying-writing/database-value-normalizers.js'
 import { whereInIdentifiers } from '../querying/identifier-query.js'
+import { readTogether } from '../querying/concurrent-reads.js'
 import { columnsWithoutBlobs } from '../querying-writing/blob-fields.js'
 import { lockTargetRows } from '../writing/relationship-processor.js'
 import { readByPrimaryKey } from '../querying/subquery-locks.js'
@@ -473,8 +474,42 @@ export function createOrdinaryDataHelpers ({ api, scopes, knex, log, getScopeSto
     const { pageSize } = paginationInfo
 
     if (readsLockedRows(context, scopeName, db)) query.forShare()
+
+    // The count of an offset page, built (its filter hooks run) before the
+    // page is sent, so both statements go out together (readTogether).
+    /** @type {any} */
+    let countQuery = null
+    if (paginationInfo.mode === 'offset' && scope.vars.enablePaginationCounts) {
+      // Build count query with same filters as main query
+      countQuery = db(tableName)
+      applyQueryConstraint({ query: countQuery, context, scopeName, storageAdapter, tableName })
+
+      // Mandatory server-side filters must also run when the client supplied no filters.
+      // Otherwise pagination metadata can disclose or count rows excluded from the page.
+      const countState = await withQueryFilteringContext(context, {
+        query: countQuery,
+        filters: queryParams.filters,
+        scopeName,
+        tableName,
+        schemaInfo,
+        db,
+        queryPurpose: 'count',
+        adapter: storageAdapter,
+        storageAdapter
+      }, async () => {
+        await runHooks('knexQueryFiltering')
+      })
+      countQuery = countState.query.clearSelect().clearOrder()
+        .countDistinct({ total: `${tableName}.${storageAdapter.getIdColumn()}` }).first()
+    }
+    const reads = await readTogether([
+      () => applyDatabaseReadOptions(query),
+      ...(countQuery ? [() => countQuery] : [])
+    ], db)
     /** @type {StorageRow[]} */
-    const records = await applyDatabaseReadOptions(query)
+    const records = reads[0]
+    /** @type {StorageRow | undefined} */
+    const countResult = reads[1]
 
     context.returnMeta = context.returnMeta || {}
     const queryString = serializeJsonApiQuery(queryParams)
@@ -486,30 +521,6 @@ export function createOrdinaryDataHelpers ({ api, scopes, knex, log, getScopeSto
 
       // Only execute count query if enabled
       if (scope.vars.enablePaginationCounts) {
-        // Build count query with same filters as main query
-        let countQuery = db(tableName)
-        applyQueryConstraint({ query: countQuery, context, scopeName, storageAdapter, tableName })
-
-        // Mandatory server-side filters must also run when the client supplied no filters.
-        // Otherwise pagination metadata can disclose or count rows excluded from the page.
-        const filteredState = await withQueryFilteringContext(context, {
-          query: countQuery,
-          filters: queryParams.filters,
-          scopeName,
-          tableName,
-          schemaInfo,
-          db,
-          queryPurpose: 'count',
-          adapter: storageAdapter,
-          storageAdapter
-        }, async () => {
-          await runHooks('knexQueryFiltering')
-        })
-        countQuery = filteredState.query
-
-        // Get total count
-        const countResult = await countQuery.clearSelect().clearOrder()
-          .countDistinct({ total: `${tableName}.${storageAdapter.getIdColumn()}` }).first()
         const total = Number(countResult?.total ?? 0)
 
         // Calculate pagination metadata with total

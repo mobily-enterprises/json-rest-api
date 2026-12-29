@@ -121,6 +121,42 @@ describe(`Socket.IO subscription match costs (${storageMode.mode})`, () => {
     assert.deepEqual(added, { 3: 2, 300: 2 })
   })
 
+  // Room fetches (fetchSockets calls) during `work`; with the Redis adapter each is a round trip to every server.
+  const countFetches = async (t, work) => {
+    let fetches = 0
+    const original = api.io.in.bind(api.io)
+    const counting = t.mock.method(api.io, 'in', (...args) => {
+      const operator = original(...args)
+      const fetch = operator.fetchSockets.bind(operator)
+      operator.fetchSockets = () => { fetches++; return fetch() }
+      return operator
+    })
+    try { await work() } finally { counting.mock.restore() }
+    return fetches
+  }
+
+  it('a commit fetches the room once to deliver its notices, at 3 and at 300 changed rows', async t => {
+    const socket = await connectAs('user-0')
+    const events = listen(socket)
+    const fetches = {}
+    for (const count of [3, 300]) {
+      await fixture.reset()
+      const ids = await seedBooks(count, 'Fetch')
+      const subscriptionId = await subscribe(socket, 'books', { title: 'Fetch' })
+      const many = await countFetches(t, () => api.resources.books.patchMany({ data: ids.map(id => ({ id, title: 'Fetch' })) }))
+      // Single writes in one transaction: each captures its candidates before its data call (one fetch each).
+      const single = await countFetches(t, () => api.transaction(async transaction => {
+        for (const id of ids) await api.resources.books.patch({ id, document: { data: { type: 'books', id, attributes: { title: 'Fetch' } } }, format: 'jsonapi', transaction })
+      }))
+      await drainSocketEvents(socket)
+      assert.equal(events.length, 2 * count, `${count} rows notify once per write each`)
+      events.length = 0
+      assert.equal((await socket.timeout(5000).emitWithAck('unsubscribe', { subscriptionId })).success, true)
+      fetches[count] = { many, single }
+    }
+    assert.deepEqual(fetches, { 3: { many: 2, single: 3 + 1 }, 300: { many: 2, single: 300 + 1 } })
+  })
+
   it('a write costs the same statements with 1 and 50 identical subscriptions', async () => {
     const socket = await connectAs('test-user')
     const [id] = await seedBooks(1, 'Cost')

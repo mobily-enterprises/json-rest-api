@@ -248,8 +248,10 @@ Query projection fields are output-only. If a client sends them in `POST`, `PUT`
 
 The configured logger receives a bounded warning with the operation, resource,
 validation phase and total ignored-field count. It does not include submitted
-attribute values. A failure to write this advisory warning does not reject the
-operation.
+attribute values. A many-row write (`postMany`, `patchMany`, `patchWhereIds`,
+`patchWhere`) logs one warning for the whole batch, naming each ignored field
+once, with `rows`, the number of rows that carried one. A failure to write this
+advisory warning does not reject the operation.
 
 That keeps the boundary clean:
 

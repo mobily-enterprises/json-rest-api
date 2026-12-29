@@ -11,7 +11,7 @@ const tables = { memberships: 'conformance_memberships', items: 'conformance_ite
 // parents: a page of 5 groups (15 items) costs the statements a page of 200
 // groups (600 items, past the 100-identifier list and the default page) does.
 // The standard many-to-many include is left out: its parent map pages its
-// links 101 a statement by design (tests/conformance-include-allocation.test.js).
+// pairs by LINKAGE_READ_PAGE_SIZE (tests/conformance-include-allocation.test.js).
 const paths = [
   { label: 'belongsTo', resource: 'items', include: ['group'] },
   { label: 'polymorphic belongsTo', resource: 'items', include: ['subject'] },

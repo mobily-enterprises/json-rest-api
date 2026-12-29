@@ -1,7 +1,10 @@
 import { RestApiValidationError } from '../../../../lib/rest-api-errors.js'
+import { relationshipReferences } from '../querying-writing/schema-helpers.js'
 
 const keyedReverse = relationship => ['hasMany', 'hasOne'].includes(relationship?.type) &&
   !relationship.via && typeof relationship.target === 'string' && typeof relationship.foreignKey === 'string'
+
+const keyedReverseReferences = relationshipReferences(relationship => keyedReverse(relationship) ? relationship.target : undefined)
 
 const refuse = ({ owner, relName, relationship, belongsTo, field }) => {
   const message = `${relationship.type} relationship '${owner}.${relName}' cannot use foreignKey '${relationship.foreignKey}' on AnyAPI storage: ` +
@@ -27,10 +30,7 @@ export function validateReverseRelationshipKeys (resources, scopeName) {
   for (const [relName, relationship] of Object.entries(schemaOf(scopeName)?.schemaRelationships || {})) {
     if (keyedReverse(relationship)) check(scopeName, relName, relationship, relName)
   }
-  for (const owner of Object.keys(resources)) {
-    if (owner === scopeName) continue
-    for (const [relName, relationship] of Object.entries(schemaOf(owner)?.schemaRelationships || {})) {
-      if (keyedReverse(relationship) && relationship.target === scopeName) check(owner, relName, relationship, relationship.foreignKey)
-    }
+  for (const { owner, relName, relDef } of keyedReverseReferences(resources, scopeName, schemaOf(scopeName)?.schemaRelationships)) {
+    check(owner, relName, relDef, relDef.foreignKey)
   }
 }

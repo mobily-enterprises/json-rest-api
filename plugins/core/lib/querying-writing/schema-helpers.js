@@ -315,6 +315,60 @@ export function getFieldDependencyClosure (schemaInfo, fields) {
 }
 
 /**
+ * Finds the relationships of other resources that name a resource, as
+ * `namedBy(relDef)` reads them, without reading every resource's relationships.
+ * Each resource collection keeps an index of the names relationships were seen
+ * to give, filled once from the registered resources and then from each
+ * resource met (`find` is called as each one registers or compiles). An entry
+ * is only a lead: `find` answers from the published relationships, so a
+ * removed resource or a changed relationship drops out.
+ * @param {(relDef: any) => string | undefined} namedBy
+ */
+export function relationshipReferences (namedBy) {
+  /** @type {WeakMap<object, Map<string, Map<string, Set<string>>>>} */
+  const indexes = new WeakMap()
+  const note = (index, owner, relationships) => {
+    for (const [relName, relDef] of Object.entries(relationships || {})) {
+      const name = namedBy(relDef)
+      if (typeof name !== 'string') continue
+      if (!index.has(name)) index.set(name, new Map())
+      const owners = index.get(name)
+      if (!owners.has(owner)) owners.set(owner, new Set())
+      owners.get(owner).add(relName)
+    }
+  }
+  /**
+   * @param {Record<string, any>} resources - the registered resources, by name
+   * @param {string} scopeName - the resource met
+   * @param {Record<string, any>} [relationships] - its relationships, which may not be published yet
+   * @returns {Array<{ owner: string, relName: string, relDef: any }>} other resources' relationships naming it
+   */
+  return function find (resources, scopeName, relationships) {
+    let index = indexes.get(resources)
+    if (!index) {
+      indexes.set(resources, (index = new Map()))
+      for (const owner of Object.keys(resources)) {
+        if (owner !== scopeName) note(index, owner, resources[owner]?.vars?.schemaInfo?.schemaRelationships)
+      }
+    }
+    note(index, scopeName, relationships)
+    const found = []
+    for (const [owner, relNames] of index.get(scopeName) || []) {
+      if (owner === scopeName) continue
+      const published = resources[owner]?.vars?.schemaInfo?.schemaRelationships
+      for (const relName of relNames) {
+        const relDef = published?.[relName]
+        if (relDef && namedBy(relDef) === scopeName) found.push({ owner, relName, relDef })
+      }
+    }
+    return found
+  }
+}
+
+const throughPivot = relDef => relDef?.type === 'manyToMany' && relDef.through ? relDef.through : undefined
+const pivotReferences = relationshipReferences(throughPivot)
+
+/**
  * The many-to-many relationships that go through a pivot, met while
  * `scopeName` compiles: those it declares and those of other resources whose
  * pivot it is. `pivot` is the pivot's schema info and options, the compiling
@@ -327,11 +381,11 @@ export function pivotRelationships ({ scopeName, schemaInfo, scopeOptions, scope
     ? { schemaInfo, scopeOptions }
     : { schemaInfo: scopes[name]?.vars?.schemaInfo, scopeOptions: scopes[name]?.scopeOptions }
   const found = []
-  for (const owner of new Set([scopeName, ...Object.keys(scopes)])) {
-    for (const [relName, relDef] of Object.entries(of(owner).schemaInfo?.schemaRelationships || {})) {
-      if (relDef?.type !== 'manyToMany' || !relDef.through || (owner !== scopeName && relDef.through !== scopeName)) continue
-      found.push({ owner, relName, relDef, pivot: of(relDef.through) })
-    }
+  for (const [relName, relDef] of Object.entries(schemaInfo?.schemaRelationships || {})) {
+    if (throughPivot(relDef)) found.push({ owner: scopeName, relName, relDef, pivot: of(relDef.through) })
+  }
+  for (const { owner, relName, relDef } of pivotReferences(scopes, scopeName, schemaInfo?.schemaRelationships)) {
+    found.push({ owner, relName, relDef, pivot: of(relDef.through) })
   }
   return found
 }

@@ -239,6 +239,18 @@ their rows at once: one query per distinct subscription for each 1,000 changed
 ids, before and after the write. Each subscription receives one notification for
 every changed row that matched it.
 
+Once the socket server has started, every write, single or many-row, asks the
+adapter for the sockets in its resource's room (`fetchSockets`) once before its
+data call, inside its transaction, whether or not anyone subscribes. After
+commit, a commit's notices share one more fetch per resource that has
+recipients, then go out one at a time in capture order, each with its query
+permission check per recipient. With the default in-memory adapter a fetch is a
+local lookup. With the Redis adapter it is a request to Redis and, when several
+servers share it, a request every other server answers, waited for up to the
+adapter's `requestsTimeout` (5 seconds by default): each write of a resource
+pays that round trip while it holds its locks, and a fetch that fails or times
+out fails the write before its data call.
+
 ## Authentication and permissions
 
 For an application with authenticated users, install the plugin with a

@@ -404,6 +404,44 @@ describe('CORS Plugin Tests', { timeout: 30000 }, () => {
       }
     })
 
+    it('compiles a RegExp origin once, however many requests it answers', async () => {
+      // A global pattern would carry lastIndex from one request to the next if it were shared unreset.
+      const source = '^https:\\/\\/app\\.example$'
+      const NativeRegExp = globalThis.RegExp
+      let compiled = 0
+      globalThis.RegExp = new Proxy(NativeRegExp, {
+        construct (target, args, newTarget) {
+          if (args[0] === source) compiled++
+          return Reflect.construct(target, args, newTarget)
+        }
+      })
+      // Each size gets a policy of its own, so each compiles its pattern afresh.
+      const preflights = async count => {
+        setCors({ origin: ['https://example.com', new NativeRegExp(source, 'g')], credentials: true })
+        compiled = 0
+        const statuses = []
+        for (let index = 0; index < count; index++) statuses.push((await sendFrom('https://app.example', 'options')).status)
+        assert.deepEqual(new Set(statuses), new Set([204]))
+        return compiled
+      }
+      let counts
+      try {
+        counts = { small: await preflights(10), large: await preflights(100) }
+      } finally {
+        globalThis.RegExp = NativeRegExp
+      }
+      assert.deepEqual(counts, { small: 1, large: 1 })
+    })
+
+    it('answers by a RegExp origin as it stands, after compile() changes it in place', async () => {
+      const pattern = /^https:\/\/app\.example$/
+      setCors({ origin: [pattern], credentials: true })
+      assert.equal((await sendFrom('https://app.example', 'options')).status, 204)
+      pattern.compile('^https:\\/\\/other\\.example$')
+      assert.equal((await sendFrom('https://other.example', 'options')).status, 204)
+      await assertRefused('https://app.example', 'the pattern before compile()')
+    })
+
     it('admits the null origin only when it is listed literally', async () => {
       for (const origin of [/^.*$/, async () => true, ['https://example.com', /null/]]) {
         setCors({ origin, credentials: true })

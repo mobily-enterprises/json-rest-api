@@ -99,7 +99,7 @@ describe(`Compiled output definition indexes (${storageMode.mode})`, () => {
       })
       assert.deepEqual(result, { name: 'child', active: true, projected: true, derived: 1, ...(requested ? { optInValue: 'opt-in' } : {}) })
     }
-    // Virtual-field selection still scans stored definitions once per resource.
+    // Virtual-field selection scans stored definitions once per request and type: two requests here.
     assert.deepEqual(scans, { schemaStructure: 2, computed: 0, queryFields: 0 })
     assert.equal(schemaInfo.outputFields, info.outputFields)
   })

@@ -160,6 +160,12 @@ await api.customize({ hooks: {
 ```
 
 This illustrates hook registration and access to the internal JSON:API input.
+A handler registered through `api.customize` runs for every resource, which is
+why it checks `scopeName`; in an application with several resources, give one
+resource's handlers to that resource through the `hooks` option of
+`api.addResource` (the same definitions, no scope check), since a global handler
+on an event that can see records adds its reads and copies to every resource
+(see [hooks and lifecycle](13-hooks-and-lifecycle.md#register-and-observe-hooks)).
 For field validation, prefer declaring schema constraints such as `maxLength: 20`;
 use a typed validation error when a custom validation hook is necessary. A real
 hook may depend on several inputs or request context. See the
@@ -278,9 +284,12 @@ inside one runs once per record: a page of 100 records with includes of a few
 hundred targets makes hundreds of calls for one response. Derive data from
 other rows with a [query projection](15-query-projections.md) (a correlated
 subquery), a relationship include, or an `enrichRecord` hook that reads it once
-for the whole response document (see
-[hooks and lifecycle](13-hooks-and-lifecycle.md)), and keep callbacks to the
-values they receive. A callback that must still read uses the supplied
+for the whole response document, registered with its resource through the
+`hooks` option of `api.addResource` (a global `enrichRecord` makes every read of
+every resource copy its records; see
+[hooks and lifecycle](13-hooks-and-lifecycle.md#register-and-observe-hooks)), and keep callbacks to the
+values they receive. A `compute` that queries is fit only for single-record
+reads: on a collection, it sends one query per returned and included record. A callback that must still read uses the supplied
 transaction/context. Do not assume a setter has fetched the existing PATCH
 record.
 

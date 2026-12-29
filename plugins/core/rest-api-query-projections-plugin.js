@@ -6,34 +6,38 @@ export const QueryProjectionsPlugin = {
   dependencies: ['rest-api'],
 
   install ({ addHook, log }) {
-    const stripQueryFieldInput = async ({ context, scopeName, scope, scopes }) => {
-      const inputAttributes = context?.inputRecord?.data?.attributes
-      const queryFields = scopes?.[scopeName]?.vars?.schemaInfo?.queryFields || scope?.vars?.schemaInfo?.queryFields || {}
-
-      if (!inputAttributes || typeof inputAttributes !== 'object' || Array.isArray(inputAttributes)) {
-        return
-      }
-
+    // The query fields removed from one record's input attributes.
+    const stripRecord = (inputRecord, queryFields) => {
+      const inputAttributes = inputRecord?.data?.attributes
       const stripped = []
+      if (!inputAttributes || typeof inputAttributes !== 'object' || Array.isArray(inputAttributes)) return stripped
       for (const fieldName of Object.keys(queryFields)) {
         if (Object.hasOwn(inputAttributes, fieldName)) {
           delete inputAttributes[fieldName]
           stripped.push(fieldName)
         }
       }
+      return stripped
+    }
+    const fieldsOf = ({ scopeName, scope, scopes }) => scopes?.[scopeName]?.vars?.schemaInfo?.queryFields || scope?.vars?.schemaInfo?.queryFields || {}
 
-      if (stripped.length > 0) {
-        // This warning is advisory; a failing sink must not reject the write.
-        try {
-          await log?.warn?.('Query projection input fields ignored', formatDiagnosticValue({
-            operation: context.method,
-            scopeName,
-            phase: 'beforeSchemaValidate',
-            fieldCount: stripped.length,
-            fields: stripped
-          }))
-        } catch {}
-      }
+    // This warning is advisory; a failing sink must not reject the write.
+    const warn = async ({ operation, scopeName, rows, fields }) => {
+      try {
+        await log?.warn?.('Query projection input fields ignored', formatDiagnosticValue({
+          operation,
+          scopeName,
+          phase: 'beforeSchemaValidate',
+          ...(rows === undefined ? {} : { rows }),
+          fieldCount: fields.length,
+          fields
+        }))
+      } catch {}
+    }
+
+    const stripQueryFieldInput = async ({ context, scopeName, scope, scopes }) => {
+      const stripped = stripRecord(context?.inputRecord, fieldsOf({ scopeName, scope, scopes }))
+      if (stripped.length > 0) await warn({ operation: context.method, scopeName, fields: stripped })
     }
 
     addHook('schema:enrich', 'declare-query-projections', {}, ({ context }) => {
@@ -43,11 +47,19 @@ export const QueryProjectionsPlugin = {
     })
 
     addHook('beforeSchemaValidate', 'strip-query-field-input', { batch: true }, stripQueryFieldInput)
-    // Batch form: strip query fields from every row of a many-row write.
+    // Batch form: strip query fields from every row of a many-row write, with
+    // one warning naming every field stripped and the number of rows they came from.
     const stripEveryRow = async ({ context, scopeName, scopes }) => {
+      const queryFields = fieldsOf({ scopeName, scopes })
+      const fields = new Set()
+      let rows = 0
       for (const inputRecord of context.inputRecords) {
-        await stripQueryFieldInput({ context: { method: context.method, inputRecord }, scopeName, scopes })
+        const stripped = stripRecord(inputRecord, queryFields)
+        if (!stripped.length) continue
+        rows++
+        for (const field of stripped) fields.add(field)
       }
+      if (rows) await warn({ operation: context.method, scopeName, rows, fields: [...fields] })
     }
     addHook('beforeProcessingPostMany', 'strip-query-field-input-post-many', {}, stripEveryRow)
     addHook('beforeProcessingPatchMany', 'strip-query-field-input-patch-many', {}, stripEveryRow)

@@ -32,7 +32,7 @@ await api.addResource('countries', {
       applyFilter (query, input, { column }) {
         query.where(function () {
           this.whereRaw('LOWER(??) LIKE LOWER(?)', [column('name'), `%${input}%`])
-            .orWhereRaw('LOWER(??) = LOWER(?)', [column('code'), input])
+            .orWhere(column('code'), input.toUpperCase())
         })
       }
     }
@@ -50,6 +50,15 @@ The record's `population` field is searchable through `populationRange` only.
 Filter names need not be column names. `actualField` maps an alias to a logical
 resource field. `oneOf` applies a filter across several fields. Search schemas
 are an allowlist and input-validation contract, not arbitrary client-supplied SQL.
+
+Each filter costs what its comparison lets the database do. Equality on an
+indexed column, such as the unique `code`, reads only the matching index
+entries; so does a prefix (`startsWith`) match where the database's index serves
+`LIKE` (see [indexes the library's reads need](21-schema-and-migrations.md#indexes-the-librarys-reads-need)).
+`contains` and a comparison wrapped in a
+function such as `LOWER(column)` read every row of the table on every request,
+however few match: keep them to small tables, or put a full-text index behind a
+custom filter on a large one.
 
 ## Create, patch, replace and delete records
 
@@ -138,8 +147,11 @@ console.log('Custom filter:', custom.data)
 or code. `United US` matches United States: one term matches its name, the other
 its code. Setting `matchAll: false` would allow any term to match.
 
-The custom filter searches a case-folded name substring or an exact case-folded
-code. It finds Austria and United States for `at`, not United Kingdom.
+The custom filter searches a case-folded name substring or an exact code,
+compared with the input upper-cased as codes are stored. It finds Austria and
+United States for `at`, not United Kingdom. The name substring reads every row;
+`LOWER(code) = LOWER(?)` would too, since the function keeps the unique index on
+`code` from serving it, so the code branch compares the column as stored.
 `applyFilter(query, input, { column, value, context, scopeName })` runs
 synchronously and mutates the supplied Knex builder. `column(field)` translates
 logical fields and `value(field, input)` converts values for their storage

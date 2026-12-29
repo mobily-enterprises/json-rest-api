@@ -51,9 +51,49 @@ async function readInverseReferences (state, context) {
 // so a write reads the references to its own resource, not every resource's relationships.
 const inverseReferenceIndexes = new WeakMap()
 
+// Each API's many-to-many relationships by the resources they link, found once
+// per published schema, so a delete reads its own resource's, not every
+// resource's relationships.
+const manyToManyIndexes = new WeakMap()
+
 /** A resource's schema was published, or a resource added or removed: the references are found again. */
 export function inverseVersionsChanged (api) {
   inverseReferenceIndexes.delete(api)
+  manyToManyIndexes.delete(api)
+}
+
+/**
+ * The many-to-many relationships that link records of scopeName, in registry
+ * order: `links`, those it owns or that target it; `versionedOwners`, those of
+ * versioned resources that target it, whose revision a delete advances.
+ * @returns {{ links: Array<{ ownerType: string, relName: string, relationship: any }>, versionedOwners: Array<{ ownerType: string, relName: string, relationship: any }> }}
+ */
+export function manyToManyLinksOf (api, scopeName) {
+  let index = manyToManyIndexes.get(api)
+  if (!index) manyToManyIndexes.set(api, (index = indexManyToMany(api)))
+  return index.get(scopeName) || NO_LINKS
+}
+
+const NO_LINKS = Object.freeze({ links: Object.freeze([]), versionedOwners: Object.freeze([]) })
+
+function indexManyToMany (api) {
+  const index = new Map()
+  const of = type => {
+    let entry = index.get(type)
+    if (!entry) index.set(type, (entry = { links: [], versionedOwners: [] }))
+    return entry
+  }
+  for (const [ownerType, owner] of Object.entries(api.resources)) {
+    const schemaInfo = owner.vars.schemaInfo
+    for (const [relName, relationship] of Object.entries(schemaInfo?.schemaRelationships || {})) {
+      if (relationship.type !== 'manyToMany') continue
+      const link = Object.freeze({ ownerType, relName, relationship })
+      of(ownerType).links.push(link)
+      if (relationship.target !== ownerType) of(relationship.target).links.push(link)
+      if (schemaInfo.versionField) of(relationship.target).versionedOwners.push(link)
+    }
+  }
+  return index
 }
 
 function inverseVersionReferences (api, scopeName, scopeSchemaInfo) {

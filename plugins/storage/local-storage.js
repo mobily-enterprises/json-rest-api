@@ -11,6 +11,21 @@ import crypto from 'crypto'
 // The client's extension lands in the stored name and URL, so it is kept only as plain letters and digits.
 const SAFE_EXTENSION = /^\.[a-z0-9]{1,10}$/
 
+// A temporary source file is renamed over the reserved destination instead of copied, keeping the mode the
+// reservation got. Only a plain file with no other link, owned by the user and group the reservation got,
+// moves: a moved file keeps its owner and group, and only its owner may set its mode. Otherwise, or when the
+// rename fails (another file system), the upload copies it as before. Returns whether it moved.
+async function moveSourceFile (source, destination, reservation) {
+  let stats
+  try { stats = await fs.lstat(source) } catch { return false }
+  if (!stats.isFile() || stats.nlink !== 1) return false
+  const { mode, uid, gid } = await reservation.stat()
+  if (stats.uid !== uid || stats.gid !== gid) return false
+  try { await fs.rename(source, destination) } catch { return false }
+  await fs.chmod(destination, mode & 0o7777)
+  return true
+}
+
 export class LocalStorage {
   constructor (options = {}) {
     this.directory = path.resolve(options.directory || './uploads')
@@ -217,6 +232,10 @@ export class LocalStorage {
         continue
       }
       try {
+        if (!file.data && await moveSourceFile(file.filepath, filepath, handle)) {
+          await handle.close()
+          return `${this.fileBaseUrl}/${filename}`
+        }
         await handle.writeFile(file.data || createReadStream(file.filepath))
         await handle.close()
         if (!file.data) await fs.unlink(file.filepath)

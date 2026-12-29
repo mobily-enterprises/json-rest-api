@@ -4,7 +4,6 @@ import { createCanonicalLinkStore } from './lib/anyapi/canonical-link-store.js'
 import { createCanonicalRelationshipReader } from './lib/anyapi/canonical-relationship-reader.js'
 import { createKnexTransaction } from '../../lib/knex-transaction.js'
 import { createEnhancedLogger } from '../../lib/enhanced-logger.js'
-import { ensureAnyApiSchema } from './lib/anyapi/schema-utils.js'
 import { AnyapiRegistry } from './lib/anyapi/anyapi-registry.js'
 import { composeResourceOptions, relatedResources } from './lib/anyapi/stored-definition.js'
 import { validateUniqueDeclarations } from './lib/anyapi/unique-declaration.js'
@@ -120,7 +119,7 @@ export const RestApiAnyapiKnexPlugin = {
     // Capabilities the start could not observe are observed again by the next call.
     const observing = storageHelpers => observingCapabilities(storageHelpers, api.knex.capabilities)
     Object.assign(helpers, observing({ dataRelatedIdsQuery: linkStore.dataRelatedIdsQuery }))
-    const { buildIncludes, attachReverseRelationships, attachManyToManyRelationships } = createCanonicalRelationshipReader({
+    const { buildIncludes, attachLinkage } = createCanonicalRelationshipReader({
       api, knex, getDescriptor, getScopeStorageAdapter, linkStore
     })
 
@@ -383,8 +382,7 @@ export const RestApiAnyapiKnexPlugin = {
       getDescriptor,
       linkStore,
       buildIncludes,
-      attachReverseRelationships,
-      attachManyToManyRelationships,
+      attachLinkage,
       applyBuiltInAnyApiQueryFilters
     })
     Object.assign(helpers, observing(canonicalHelpers))
@@ -432,8 +430,9 @@ export const RestApiAnyapiKnexPlugin = {
       if (changed) await notifySchemaChanged(scopeName, descriptor.schemaVersion)
     })
 
+    // The start's check, shared by the registry: a check per resource would repeat it.
     addResourceMethod('createKnexTable', async ({ scopeName }) => {
-      if (ensureSchema) await ensureAnyApiSchema(knex, { slots, indexedSlots })
+      if (ensureSchema) await registry.ensureSchema({ slots, indexedSlots })
       const descriptor = await registry.getDescriptor(tenantId, scopeName)
       if (!descriptor) throw new Error(`Descriptor not found for resource '${scopeName}'`)
       await publish(scopeName, descriptor)

@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { calculatePosition, getInitialPosition, isValidPosition } from './lib/fractional-positioning.js'
 import { createStorageAdapter } from './lib/storage/storage-adapter.js'
-import { listKnexIndexKeyColumns, readKnexColumnCollation } from './lib/dbIntrospection.js'
+import { listKnexIndexKeyColumns, readKnexColumnCollation, readKnexMysqlKeyBytes } from './lib/dbIntrospection.js'
 import { ensureIndexes } from './lib/anyapi/schema-utils.js'
 import { getStorageColumn } from './lib/storage/storage-mapping.js'
 import { applyDatabaseReadOptions, databaseIdentityExpression } from './lib/querying-writing/database-value-normalizers.js'
@@ -11,6 +11,8 @@ import { errorMessage, getOperationDiagnosticContext, isRestApiError } from '../
 import { createEnhancedLogger } from '../../lib/enhanced-logger.js'
 
 const lockTable = 'json_rest_api_positioning_locks'
+// The most bytes an InnoDB index key may hold (DYNAMIC rows, 16 KiB pages).
+const innodbKeyBytes = 3072
 
 async function createLockTable (knex) {
   if (await knex.schema.hasTable(lockTable)) return
@@ -114,11 +116,11 @@ export const PositioningPlugin = {
     addHook('resource:added', 'add-position-index', { afterFunction: 'validate-position-field' }, async ({ context }) => {
       if (!enabled(context.scopeName) || !config.autoIndex) return
       const adapter = adapterFor(context.scopeName)
-      if (adapter.isCanonical()) return
       const tableName = adapter.getTableName()
-      if (!await knex.schema.hasTable(tableName)) return
-      const columns = indexFields(scopes[context.scopeName].vars.schemaInfo).map(field => adapter.translateColumn(field))
-      const name = indexName(tableName)
+      const schemaInfo = scopes[context.scopeName].vars.schemaInfo
+      const fields = indexFields(schemaInfo)
+      let columns = fields.map(field => adapter.translateColumn(field))
+      let name = indexName(tableName)
       const warn = async (message, error) => {
         try {
           await log.warn(message, {
@@ -127,6 +129,17 @@ export const PositioningPlugin = {
         } catch { /* Index creation is best-effort, including its diagnostics. */ }
       }
       const failed = error => warn(`Could not create positioning index for ${context.scopeName}: ${errorMessage(error)}`, error)
+      if (adapter.isCanonical()) {
+        // Plain string and JSON slots are text, which MySQL cannot index and other resources fill with long values.
+        const plain = fields.filter((field, index) => /^(string|json)_\d+$/.test(columns[index]))
+        if (plain.length) {
+          return warn(`Positioning reads ${context.scopeName} by (${fields.join(', ')}), but AnyAPI keeps ${plain.join(', ')} in a plain slot, which has no index: each positioned write reads and sorts its whole group. Declare ${plain.join(', ')} indexed: true (moveAnyApiFieldSlot moves a stored field)`)
+        }
+        // Every resource shares the table, so resources whose fields sit in the same slots share the index.
+        const { tenantColumn, resourceColumn } = schemaInfo.descriptor.canonical
+        columns = [tenantColumn, resourceColumn, ...columns]
+        name = `${tableName}_positioning_${createHash('sha256').update(columns.join(',')).digest('hex').slice(0, 12)}`
+      } else if (!await knex.schema.hasTable(tableName)) return
       let indexes
       try {
         indexes = await listKnexIndexKeyColumns(knex, tableName)
@@ -137,6 +150,14 @@ export const PositioningPlugin = {
       const named = indexes.find(index => index.name === name)
       if (named?.valid) {
         return warn(`Positioning index ${name} on ${tableName} has columns (${named.columns.join(', ')}), but positioning reads ${context.scopeName} by (${columns.join(', ')}); replace it through a reviewed migration`)
+      }
+      if (adapter.isCanonical() && databaseFamily(knex) === 'mysql') {
+        // A key too long for InnoDB would fail to build at every start, so it is not tried.
+        let bytes
+        try { bytes = await readKnexMysqlKeyBytes(knex, tableName, columns) } catch (error) { return failed(error) }
+        if (bytes > innodbKeyBytes) {
+          return warn(`Positioning reads ${context.scopeName} by (${columns.join(', ')}) of ${tableName}, whose key takes up to ${bytes} bytes, over the ${innodbKeyBytes} an InnoDB index key holds, so no index is built: each positioned write reads its whole group`)
+        }
       }
       try {
         await ensureIndexes(knex, tableName, [{ name, columns }], { online: true })
@@ -264,8 +285,11 @@ export const PositioningPlugin = {
       attributes[config.field] = newPosition
     }
 
+    // On a positioned resource a patch's stored-row read still answers a missing
+    // or hidden row before any position is computed; elsewhere the hook does nothing.
+    const unpositioned = scope => !enabled(scope?.name)
     for (const method of ['Post', 'Put', 'Patch']) {
-      addHook(`beforeDataCall${method}`, `calculate-position-${method.toLowerCase()}`, { batch: true }, calculateAndSetPosition)
+      addHook(`beforeDataCall${method}`, `calculate-position-${method.toLowerCase()}`, { batch: true, recordBlind: unpositioned }, calculateAndSetPosition)
     }
 
     // Positions are computed per row against their neighbours: many-row writes

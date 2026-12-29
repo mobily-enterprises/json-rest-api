@@ -204,8 +204,14 @@ preserved. The result has no persistent `filepath` or cleanup callback. See
 [Formidable's options](https://github.com/node-formidable/formidable#options).
 
 Both detectors buffer their final results; neither streams directly into the
-storage adapter. Empty files are accepted unless schema validation excludes
-them. Default limits are:
+storage adapter, so a request holds every file it uploads in memory until its
+write ends: at the default limits, up to 10 files of 10 MiB, 100 MiB per
+request, and that times the uploads served at once. Set the parser limits to
+the largest upload you accept. A file larger than its field's `maxSize` is
+not held in memory: Busboy counts its bytes and drops them as they arrive, and
+Formidable, which still writes it to the request's temporary directory, does
+not read it back. The request is refused with the file's whole size. Empty files are accepted unless
+schema validation excludes them. Default limits are:
 
 | Limit | Busboy | Formidable |
 | --- | --- | --- |

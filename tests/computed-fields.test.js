@@ -503,5 +503,56 @@ describe('Computed Fields and Sparse Fieldsets', () => {
         api.resources.products.vars.schemaInfo.computed.profit_amount.compute = originalProfitAmount
       }
     })
+
+    it('computes each requested field once per row returned and no other, at 2 and 20 rows and in includes', async () => {
+      const wrapped = { products: ['profit_margin', 'profit_amount'], reviews: ['helpfulness_score', 'is_helpful'] }
+      const calls = {}
+      const originals = []
+      for (const [type, fields] of Object.entries(wrapped)) {
+        for (const field of fields) {
+          const definition = api.resources[type].vars.schemaInfo.computed[field]
+          const original = definition.compute
+          originals.push([definition, original])
+          definition.compute = context => { calls[field]++; return original(context) }
+        }
+      }
+      const counted = async work => {
+        for (const field of Object.values(wrapped).flat()) calls[field] = 0
+        const result = await work()
+        return { result, calls: { ...calls } }
+      }
+      const none = { profit_margin: 0, profit_amount: 0, helpfulness_score: 0, is_helpful: 0 }
+      try {
+        for (const rows of [2, 20]) {
+          await cleanTables(knex, ['test_products', 'test_reviews'])
+          const created = await api.resources.products.postMany({
+            data: Array.from({ length: rows }, (_, index) => ({ name: `Product ${index}`, price: 20 + index, cost: 10 })), returning: 'minimal'
+          })
+          const productId = created.data[0].id
+          await api.resources.reviews.postMany({
+            data: Array.from({ length: rows }, (_, index) => ({ product: productId, reviewer_name: `R${index}`, rating: 4, helpful_votes: 8, total_votes: 20 })),
+            returning: 'minimal'
+          })
+
+          const listed = await counted(() => api.resources.products.query({
+            queryParams: { fields: { products: 'name,profit_margin' }, page: { size: rows } }
+          }))
+          assert.equal(listed.result.data.length, rows)
+          assert.deepEqual(listed.calls, { ...none, profit_margin: rows }, `query of ${rows} products: ${JSON.stringify(listed.calls)}`)
+
+          for (const [reviewFields, expected] of [['rating', none], ['rating,helpfulness_score', { ...none, helpfulness_score: rows }]]) {
+            const fields = { products: 'name,reviews', reviews: reviewFields }
+            const one = await counted(() => api.resources.products.get({ id: productId, queryParams: { include: ['reviews'], fields } }))
+            assert.equal(one.result.reviews.length, rows)
+            assert.deepEqual(one.calls, expected, `get including ${rows} reviews with fields ${reviewFields}: ${JSON.stringify(one.calls)}`)
+            const many = await counted(() => api.resources.products.query({ queryParams: { include: ['reviews'], fields, page: { size: rows } } }))
+            assert.equal(many.result.data.length, rows)
+            assert.deepEqual(many.calls, expected, `query including ${rows} reviews with fields ${reviewFields}: ${JSON.stringify(many.calls)}`)
+          }
+        }
+      } finally {
+        for (const [definition, original] of originals) definition.compute = original
+      }
+    })
   })
 })

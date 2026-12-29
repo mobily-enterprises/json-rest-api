@@ -10,6 +10,7 @@ import {
 } from '../querying-writing/knex-constants.js'
 import { highestRowPerParent } from './knex-window-queries.js'
 import { getOperationDiagnosticContext, wrapUnexpectedError } from '../../../../lib/error-context.js'
+import { logLevelWrites } from '../../../../lib/log-levels.js'
 import { getPolymorphicLinkage } from '../querying-writing/relationship-contracts.js'
 import {
   resolveScopeStorageAdapter,
@@ -158,25 +159,6 @@ export const loadBelongsTo = async (scope, deps) => {
       const targetRecord = targetById[targetId]
 
       if (targetRecord) {
-        // Convert to JSON:API format
-        const jsonApiRecord = toJsonApiRecord(
-          scopes[targetScope],
-          targetRecord,
-          targetScope
-        )
-
-        // Add relationships from metadata
-        if (targetRecord[RELATIONSHIP_METADATA_KEY]) {
-          jsonApiRecord.relationships = targetRecord[RELATIONSHIP_METADATA_KEY]
-          // Clean up the temporary property
-          delete targetRecord[RELATIONSHIP_METADATA_KEY]
-        }
-
-        // Attach computed dependencies info if sparse fieldsets were used
-        if (fieldSelectionInfo?.computedDependencies) {
-          jsonApiRecord[COMPUTED_DEPENDENCIES_KEY] = fieldSelectionInfo.computedDependencies
-        }
-
         const relationshipObject = { data: { type: targetScope, id: String(targetId) } }
 
         // Add links if urlPrefix is configured
@@ -186,10 +168,28 @@ export const loadBelongsTo = async (scope, deps) => {
 
         record[RELATIONSHIPS_KEY][includeName] = relationshipObject
 
-        // Add to included if not already there
+        // Each distinct target is converted once, as the to-many loaders do: parents share it.
         const resourceKey = `${targetScope}:${targetId}`
         if (!included.has(resourceKey)) {
-          included.set(resourceKey, jsonApiRecord) // Now includes relationships!
+          const jsonApiRecord = toJsonApiRecord(
+            scopes[targetScope],
+            targetRecord,
+            targetScope
+          )
+
+          // Add relationships from metadata
+          if (targetRecord[RELATIONSHIP_METADATA_KEY]) {
+            jsonApiRecord.relationships = targetRecord[RELATIONSHIP_METADATA_KEY]
+            // Clean up the temporary property
+            delete targetRecord[RELATIONSHIP_METADATA_KEY]
+          }
+
+          // Attach computed dependencies info if sparse fieldsets were used
+          if (fieldSelectionInfo?.computedDependencies) {
+            jsonApiRecord[COMPUTED_DEPENDENCIES_KEY] = fieldSelectionInfo.computedDependencies
+          }
+
+          included.set(resourceKey, jsonApiRecord)
         }
         if (Object.keys(subIncludes).length > 0) {
           targetRecordsToProcess.add(targetRecord)
@@ -423,10 +423,12 @@ export const loadPolymorphicBelongsTo = async (scope, deps) => {
       (record, fieldName) => getFieldValueForScope(scopes, scopeName, record, fieldName)
     )
 
-    log.trace('[INCLUDE] Grouped by type:', {
-      types: Object.keys(grouped),
-      counts: Object.entries(grouped).map(([t, ids]) => `${t}: ${ids.length}`)
-    })
+    if (logLevelWrites(log, 'trace')) {
+      log.trace('[INCLUDE] Grouped by type:', {
+        types: Object.keys(grouped),
+        counts: Object.entries(grouped).map(([t, ids]) => `${t}: ${ids.length}`)
+      })
+    }
 
     // Load each type separately
     for (const [targetType, targetIds] of Object.entries(grouped)) {

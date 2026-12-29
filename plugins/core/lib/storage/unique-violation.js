@@ -2,6 +2,13 @@ import { RestApiUniqueViolationError, RestApiWriteError } from '../../../../lib/
 import { causeChain } from '../../../../lib/error-context.js'
 
 /**
+ * A MySQL or MariaDB duplicate-key error (ER_DUP_ENTRY, ER_DUP_ENTRY_WITH_KEY_NAME):
+ * the statement that met it is undone, and the transaction goes on.
+ * @param {any} error
+ */
+export const isDuplicateKeyError = error => error?.errno === 1062 || error?.errno === 1586
+
+/**
  * Whether a write's input records name `field` (`named`), and the value its
  * one record that names it gave (`value`), otherwise null.
  * @param {any} params
@@ -94,7 +101,7 @@ export function violatedUniqueKey (error, schemaInfo, adapter) {
     if (current.code === '23505' && current.table === relation) {
       const columns = pgColumns(PG_KEY.exec(String(current.detail ?? ''))?.[1] ?? '')
       key = columns && keys.find(candidate => sameColumns(candidate.columns, columns))
-    } else if (current.errno === 1062 || current.errno === 1586) {
+    } else if (isDuplicateKeyError(current)) {
       const name = MYSQL_KEY.exec(text)?.[1]
       key = keys.find(candidate => candidate.name === name)
     } else if (String(current.code ?? '').startsWith('SQLITE_CONSTRAINT')) {

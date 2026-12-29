@@ -423,10 +423,23 @@ async function handleRestoreSubscriptions ({ socket, subscriptions, api, scopes,
   return { restored, failed }
 }
 
-async function performBroadcast ({ method, scopeName, id, isCreate, recipients, api, scopes, io, log }) {
+// The sockets of each resource's room, fetched at most once per delivery run: a
+// commit's notices share one fetch per room. A failed fetch is not kept, so the
+// room's next notice fetches again.
+function roomSockets (io) {
+  const rooms = new Map()
+  return async scopeName => {
+    if (!rooms.has(scopeName)) {
+      rooms.set(scopeName, new Map((await io.in(`${scopeName}:updates`).fetchSockets()).map(socket => [socket.id, socket])))
+    }
+    return rooms.get(scopeName)
+  }
+}
+
+async function performBroadcast ({ method, scopeName, id, isCreate, recipients, api, scopes, io, log, socketsOf = roomSockets(io) }) {
   if (!io || recipients.length === 0) return
   const scope = api.resources[scopeName]
-  const sockets = new Map((await io.in(`${scopeName}:updates`).fetchSockets()).map(socket => [socket.id, socket]))
+  const sockets = await socketsOf(scopeName)
 
   for (const recipient of recipients) {
     const socket = sockets.get(recipient.socketId)
@@ -746,7 +759,9 @@ export const SocketIOPlugin = {
       return io
     }
 
-    addHook('beforeDataCall', 'socketio-capture-before', { batch: true }, async ({ context }) => {
+    // The single-write hooks match subscriptions with queries of their own and
+    // never read the write's records, so they make no write read its row.
+    addHook('beforeDataCall', 'socketio-capture-before', { batch: true, recordBlind: true }, async ({ context }) => {
       pendingChanges.delete(context)
       if (!io || !['post', 'put', 'patch', 'delete', 'postRelationship', 'deleteRelationship'].includes(context.method)) return
       const { scopeName, id, transaction } = context
@@ -764,7 +779,7 @@ export const SocketIOPlugin = {
       pendingChanges.set(context, candidates)
     })
 
-    addHook('finish', 'socketio-broadcast', { batch: true }, async ({ context }) => {
+    addHook('finish', 'socketio-broadcast', { batch: true, recordBlind: true }, async ({ context }) => {
       const candidates = pendingChanges.get(context)
       if (!candidates) return
       pendingChanges.delete(context)
@@ -881,7 +896,7 @@ export const SocketIOPlugin = {
     addHook('afterDataCallPatchMany', 'socketio-broadcast-patch-many', {}, broadcastMany)
     addHook('afterDataCallDeleteMany', 'socketio-broadcast-delete-many', {}, broadcastMany)
 
-    addHook('afterCommit', 'socketio-broadcast-deferred', {}, async ({ context }) => {
+    addHook('afterCommit', 'socketio-broadcast-deferred', { recordBlind: true }, async ({ context }) => {
       if (!context?.transaction) return
       const broadcasts = pendingBroadcasts.get(context.transaction)
       if (!broadcasts) return
@@ -889,9 +904,11 @@ export const SocketIOPlugin = {
 
       let failed = false
       let firstError
+      // One notice at a time, in capture order as the guide promises; they share each room fetch.
+      const socketsOf = roomSockets(io)
       for (const [broadcastIndex, broadcast] of broadcasts.entries()) {
         try {
-          await performBroadcast({ ...broadcast, api, scopes, io, log })
+          await performBroadcast({ ...broadcast, api, scopes, io, log, socketsOf })
         } catch (error) {
           (context.cleanupErrors ||= []).push({ phase: 'socketioBroadcast', broadcastIndex, error })
           if (!failed) {
@@ -903,7 +920,7 @@ export const SocketIOPlugin = {
       if (failed) throw firstError
     })
 
-    addHook('afterRollback', 'socketio-cleanup-broadcasts', {}, async ({ context }) => {
+    addHook('afterRollback', 'socketio-cleanup-broadcasts', { recordBlind: true }, async ({ context }) => {
       pendingChanges.delete(context)
       if (!context?.transaction) return
       pendingBroadcasts.delete(context.transaction)

@@ -250,3 +250,25 @@ export function assertResourceRelationship (resource, relationshipName, expected
     `Relationship ${relationshipName} should match expected identifier`
   )
 }
+
+// Counts, per property, the reads of the named resources' schemaInfo while
+// `work` runs: { schemaRelationships: 3, versionField: 2, ... }. Every
+// property counts, so a scan of every resource through any of them shows.
+export async function relationshipReads (api, names, work) {
+  const reads = {}
+  const published = names.map(name => [name, api.resources[name].vars.schemaInfo])
+  for (const [name, schemaInfo] of published) {
+    api.resources[name].vars.schemaInfo = new Proxy(schemaInfo, {
+      get (target, property, receiver) {
+        reads[String(property)] = (reads[String(property)] ?? 0) + 1
+        return Reflect.get(target, property, receiver)
+      }
+    })
+  }
+  try {
+    await work()
+  } finally {
+    for (const [name, schemaInfo] of published) api.resources[name].vars.schemaInfo = schemaInfo
+  }
+  return reads
+}

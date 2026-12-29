@@ -21,9 +21,9 @@ Browsers on other origins need preflight answers and `Access-Control-*` headers 
   - for an allowed origin, `Access-Control-Allow-Origin` is `*` in wildcard mode, otherwise the echoed request `Origin`; `Access-Control-Allow-Credentials: true` when credentials are on; `Access-Control-Expose-Headers` when non-empty.
 - A request without `Origin` is only "allowed" in pure wildcard mode. A `'*'` candidate allows no origin while credentials are on (also when set later in `vars.cors`), and `Origin: null` matches only a literal `'null'` string or the bare wildcard policy (`'*'` without credentials, answered `*`), never a `'*'` array entry, a RegExp or a predicate.
 - Disallowed origins on non-OPTIONS requests are not blocked; they simply receive no allow headers.
-- The `transport:response` hook (`cors-headers`) never sees a record, so installing the plugin adds no row read: a single patch or delete still runs as one scoped statement, a write reads no refreshed `minimalRecord` for it, and reads make no copy of their records for it (`RECORD_BLIND_HOOKS` in `common.js`).
+- The `transport:response` hook (`cors-headers`) never sees a record, so installing the plugin adds no row read: a single patch or delete still runs as one scoped statement, a write reads no refreshed `minimalRecord` for it, and reads make no copy of their records for it: it is registered `recordBlind: true`, which `recordHookNames` in `common.js` leaves out.
 
 ## Implementation map
 
 - `allowRequestOrigin` memoises the decision on the context under a private symbol, set to `false` before evaluation so a throwing predicate never grants access on the error response.
-- `RegExp` origins are cloned before testing to avoid `lastIndex` state from global/sticky flags.
+- Each configured `RegExp` origin is compiled into a private copy once (a `WeakMap` keyed by the configured pattern, which `vars.cors` may replace, so the policy is still read per request), and its `lastIndex` is reset before each test, so global/sticky flags carry no state between requests.

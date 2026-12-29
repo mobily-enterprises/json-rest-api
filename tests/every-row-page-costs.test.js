@@ -3,10 +3,10 @@ import assert from 'node:assert/strict'
 import express from 'express'
 import request from 'supertest'
 import { createConformanceFixture } from './fixtures/conformance.js'
-import { createIdConformanceApi, createRowPolicyApi, seedStorageAdapterRecords } from './fixtures/api-configs.js'
+import { createIdConformanceApi, createRowPolicyApi, seedRowPolicySharedProjects, seedStorageAdapterRecords } from './fixtures/api-configs.js'
 import { storageMode } from './helpers/storage-mode.js'
 import { RestApiValidationError } from '../lib/rest-api-errors.js'
-import { RELATIONSHIP_READ_BATCH_SIZE } from '../plugins/core/lib/querying-writing/knex-constants.js'
+import { LINKAGE_READ_PAGE_SIZE, RELATIONSHIP_READ_BATCH_SIZE } from '../plugins/core/lib/querying-writing/knex-constants.js'
 
 const tables = { pivots: 'row_policy_project_tasks', tasks: 'row_policy_tasks', projects: 'row_policy_projects', broken: 'row_policy_broken' }
 const viewer = { visibility: { groups: ['group-a'] }, scopeValues: { workspaceId: 'workspace-a' } }
@@ -121,6 +121,30 @@ describe(`Every-row page costs (${storageMode.mode})`, () => {
     assert.deepEqual(large.policy, small.policy)
   })
 
+  // Each task shares a visible project and a hidden one (271-300): 960 and 1,920 links, past
+  // RELATIONSHIP_READ_BATCH_SIZE, so link-driven reads (pivot, target visibility) run at both sizes.
+  it('reads 480 and 960 rows with as many linked many-to-many projects in the same statements and policy runs', async () => {
+    const fields = 'title,access_group,project,shared_projects'
+    const visibleOf = task => (task - 1) % VISIBLE_PROJECTS + 1
+    const linked = async tasks => {
+      await seed(tasks)
+      await seedRowPolicySharedProjects(fixture.knex, fixture.api, Array.from({ length: tasks }, (_, index) => [
+        { task: index + 1, project: visibleOf(index + 1) },
+        { task: index + 1, project: VISIBLE_PROJECTS + index % (PROJECTS - VISIBLE_PROJECTS) + 1 }
+      ]).flat())
+      return measure(() => readEveryRow({ pageSizeLimit: 1000 }, fields))
+    }
+    const small = await linked(480)
+    const large = await linked(960)
+    assert.ok(2 * 480 > RELATIONSHIP_READ_BATCH_SIZE)
+    for (const [tasks, { result }] of [[480, small], [960, large]]) {
+      assert.equal(result.length, tasks)
+      for (const row of result) assert.deepEqual(row.relationships.shared_projects.data, [{ type: 'policy_projects', id: String(visibleOf(Number(row.id))) }], `task ${row.id}`)
+    }
+    assert.equal(large.statements, small.statements, `480 rows: ${small.sql.join(' | ')}\n960 rows: ${large.sql.join(' | ')}`)
+    assert.deepEqual(large.policy, small.policy)
+  })
+
   it('refuses a pageSizeLimit that is not a positive integer', async () => {
     for (const pageSizeLimit of [0, -1, 1.5, '1000', null]) {
       await assert.rejects(
@@ -193,19 +217,20 @@ for (const { label, include, cap } of [
     })
     after(async () => { await fixture?.close() })
 
-    // Two groups, each the parent (groupId), the subject (mentions) and a member group of `children` items.
-    async function seedChildren (children) {
+    // `parents` groups (two by default), each the parent (groupId), the subject (mentions) and a member group of `children` items.
+    async function seedChildren (children, parents = 2) {
       await fixture.reset()
       const { knex, api } = fixture
-      await seedStorageAdapterRecords(knex, api.resources.groups.vars.schemaInfo, [{ id: '1', name: 'Group 1' }, { id: '2', name: 'Group 2' }])
-      const items = Array.from({ length: children * 2 }, (_, index) => {
-        const group = String(index % 2 + 1)
+      const groupIds = Array.from({ length: parents }, (_, index) => String(index + 1))
+      await seedStorageAdapterRecords(knex, api.resources.groups.vars.schemaInfo, groupIds.map(id => ({ id, name: `Group ${id}` })))
+      const items = Array.from({ length: children * parents }, (_, index) => {
+        const group = String(index % parents + 1)
         return { id: String(index + 1), name: `Item ${index + 1}`, groupId: group, subjectType: 'groups', subjectId: group, active: true, score: 0 }
       })
       for (let offset = 0; offset < items.length; offset += 100) {
         await seedStorageAdapterRecords(knex, api.resources.items.vars.schemaInfo, items.slice(offset, offset + 100))
       }
-      for (const group of ['1', '2']) {
+      for (const group of groupIds) {
         await api.resources.groups.postRelationship({ id: group, relationshipName: 'members', relationshipData: items.filter(item => item.groupId === group).map(({ id }) => ({ type: 'items', id })) })
       }
     }
@@ -239,14 +264,30 @@ for (const { label, include, cap } of [
         assert.deepEqual(small.result.data.map(group => group.relationships[relationship].data.length), [listed(5), listed(5)], relationship)
         assert.deepEqual(large.result.data.map(group => group.relationships[relationship].data.length), [listed(500), listed(500)], relationship)
       }
-      // Unbounded AnyAPI many-to-many linkage pages its link rows, 101 a statement, by design:
-      // its statements grow by one per page of the 2 x 500 members, and by nothing else.
-      if (cap !== null || !storageMode.isAnyApi()) assert.equal(large.statements, small.statements)
-      else assert.ok(large.statements - small.statements <= Math.ceil(2 * 500 / RELATIONSHIP_READ_BATCH_SIZE), `${small.statements} statements at 5 children per parent, ${large.statements} at 500`)
+      // Unbounded AnyAPI many-to-many linkage pages its link rows LINKAGE_READ_PAGE_SIZE a statement:
+      // the 2 x 500 members are one page, as the 2 x 5 are.
+      assert.ok(2 * 500 <= LINKAGE_READ_PAGE_SIZE)
+      assert.equal(large.statements, small.statements, `${small.statements} statements at 5 children per parent, ${large.statements} at 500`)
       if (cap === 3) assert.equal(large.rows, small.rows, `rows read: ${small.rows} at 5 children per parent, ${large.rows} at 500`)
       // Two groups, and per relationship and parent at most one row past the cap.
       else if (cap !== null) assert.ok(large.rows <= 2 + relationships.length * 2 * (cap + 1), `${large.rows} rows read at 500 children per parent`)
       else assert.ok(large.rows >= relationships.length * 1000, 'an unbounded include limit lists every child')
+    })
+
+    // Two parents would pass a read per parent: the page's linkage costs the same for 2 parents and a
+    // full default page of 20 (DEFAULT_QUERY_LIMIT).
+    it('costs the same statements at 2 and 20 parents of 5 children each', async () => {
+      const children = 5
+      await seedChildren(children)
+      const few = await readPage()
+      await seedChildren(children, 20)
+      const many = await readPage()
+      assert.equal(many.result.data.length, 20)
+      for (const relationship of relationships) {
+        assert.deepEqual(few.result.data.map(group => group.relationships[relationship].data.length), [listed(children), listed(children)], relationship)
+        assert.deepEqual(many.result.data.map(group => group.relationships[relationship].data.length), Array(20).fill(listed(children)), relationship)
+      }
+      assert.equal(many.statements, few.statements, `${few.statements} statements at 2 parents, ${many.statements} at 20`)
     })
 
     it('marks a cut list with meta.hasMore and links, and leaves a whole list unmarked', async () => {

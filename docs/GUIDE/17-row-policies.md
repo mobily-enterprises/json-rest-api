@@ -319,11 +319,14 @@ Default linkage, cut at the include limit, takes one statement per relationship
 for the parents a read returns. Three reads are batched instead. An uncapped
 to-many list (every `getRelationship`, and default linkage with `limit: null`)
 is read 1,000 identifiers a statement, in pages by a key unique per row. On
-AnyAPI an uncapped many-to-many list reads its link rows per 100 parents, 101
+AnyAPI an uncapped many-to-many list reads its link rows per 100 parents, 1,000
 rows a statement. In both storage modes, a many-to-many collection include that
 is not cut per parent (it has no limit, or the database has no window
-functions) maps its targets back to their parents per 100 targets, 101 pairs a
-statement. The hooks run for each statement, with the caller's
+functions) maps its targets back to their parents 1,000 pairs a statement. The
+reads of one request that do not depend on each other (each relationship's
+linkage, and a page's count beside the page) go out together, at most 4 at
+once, each on a pool connection of its own; inside a transaction they run one
+after another, in order, on its connection. The hooks run for each statement, with the caller's
 authorization and transaction context. Always attach the complete predicate to
 the supplied builder; a request-level "already applied" flag must not skip
 later queries. Keep ordering, pagination and include limits in their
@@ -471,7 +474,6 @@ function organisationUnitVisibilityPolicy ({
   column,
   value,
   isAnyApi,
-  api,
   storageAdapter
 }) {
   const rootUnitId = context.subject?.managedOrganisationUnitId
@@ -484,7 +486,6 @@ function organisationUnitVisibilityPolicy ({
       db,
       column,
       value,
-      api,
       storageAdapter
     })
   }
@@ -516,49 +517,38 @@ This example assumes an acyclic organisation-unit tree. Enforce the tree invaria
 
 Simple policies need no backend branch. A raw recursive CTE does, because AnyAPI stores logical fields in canonical slots and multiple resources share the canonical table.
 
-The policy can resolve the resource descriptor and constrain every CTE leg by tenant and resource:
+The policy constrains every CTE leg by tenant and resource through the resource's storage adapter, which already holds its physical table, slots and scope, so building the query reads nothing:
 
 ```js
-async function applyAnyApiOrganisationUnitPolicy ({
+function applyAnyApiOrganisationUnitPolicy ({
   query,
   context,
   db,
   column,
   value,
-  api,
   storageAdapter
 }) {
   const rootUnitId = context.subject?.managedOrganisationUnitId
   if (!rootUnitId) return false
 
-  const descriptor = await api.anyapi.registry.getDescriptor(
-    api.anyapi.tenantId,
-    'organisation_units'
-  )
-  if (!descriptor) return false
-
-  const table = descriptor.canonical.tableName
-  const tenantColumn = descriptor.canonical.tenantColumn
-  const resourceColumn = descriptor.canonical.resourceColumn
+  const table = storageAdapter.getTableName()
   const idColumn = storageAdapter.translateColumn('id')
   const parentColumn = storageAdapter.translateColumn('parent_id')
 
   const visibleUnitIds = db
     .withRecursive('visible_units', ['unit_id'], (cte) => {
-      cte
+      const root = cte
         .select(`root.${idColumn} as unit_id`)
         .from({ root: table })
-        .where(`root.${tenantColumn}`, descriptor.tenant)
-        .where(`root.${resourceColumn}`, descriptor.resource)
         .where(`root.${idColumn}`, value('id', rootUnitId))
-        .unionAll(function descendantUnits () {
-          this
-            .select(`child.${idColumn} as unit_id`)
-            .from({ child: table })
-            .join('visible_units as visible', `child.${parentColumn}`, 'visible.unit_id')
-            .where(`child.${tenantColumn}`, descriptor.tenant)
-            .where(`child.${resourceColumn}`, descriptor.resource)
-        })
+      storageAdapter.applyResourceScope(root, 'root')
+      root.unionAll(function descendantUnits () {
+        this
+          .select(`child.${idColumn} as unit_id`)
+          .from({ child: table })
+          .join('visible_units as visible', `child.${parentColumn}`, 'visible.unit_id')
+        storageAdapter.applyResourceScope(this, 'child')
+      })
     })
     .select('unit_id')
     .from('visible_units')
@@ -568,7 +558,7 @@ async function applyAnyApiOrganisationUnitPolicy ({
 }
 ```
 
-Pass `api` and `storageAdapter` from the outer policy call if you split the implementation into helpers. Do not reuse normal-table names or assume a particular AnyAPI slot. Resolve AnyAPI's physical table and slot names from its descriptor and storage adapter at query construction time.
+Pass `storageAdapter` from the outer policy call if you split the implementation into helpers. Do not reuse normal-table names or assume a particular AnyAPI slot: resolve AnyAPI's physical table and slot names from the storage adapter at query construction time. Avoid `api.anyapi.registry.getDescriptor` in a policy: the policy runs for every filtered statement (the collection, its count, each include and each batch of linkage ids), and each call copies the whole descriptor from the registry's cache, or reads the registry tables once more than `cacheSize` resources across tenants share it, and makes the policy asynchronous.
 
 For very large or frequently queried trees, a closure table can be a better model. A closure table stores ancestor/descendant pairs explicitly, turning traversal into an indexed `EXISTS` or join at the cost of more complex writes.
 
@@ -577,6 +567,8 @@ Recommended indexes for an adjacency-list tree are:
 - the resource primary key
 - `parent_id`
 - every membership or permission-table foreign key used by the policy
+
+Each level of the recursion joins the children on `parent_id`; without an index there, each level reads every record of the resource, about depth × rows in all. On table storage, declare `parent_id` with `indexed: true`. On AnyAPI, a plain slot has no index and the scan covers every record of that tenant's resource: declare the field as a belongs-to (`parent_id: { type: 'id', belongsTo: 'organisation_units' }`), whose slot is always indexed, or with `indexed: true` (see [AnyAPI indexed fields](21-schema-and-migrations.md#anyapi-indexed-fields)); a field already stored in a plain slot moves to an indexed one with `moveAnyApiFieldSlot`.
 
 Inspect the query plan on the production database; recursive queries that are fast on a small fixture can still need database-specific tuning.
 

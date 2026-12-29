@@ -19,7 +19,8 @@ import { resolveSearchOperator } from '../querying/knex-query-helpers.js'
 import { measuredFields, runAggregateQuery } from '../querying/aggregate-query.js'
 import { buildJsonApiResponse } from '../querying/knex-json-api-transformers-querying.js'
 import { deletePivotReferences } from '../writing/many-to-many-manipulations.js'
-import { isLogicalIdClash, nextIntegerLogicalId, undoneAloneWhenRefused, writeGeneratedLogicalIds } from './canonical-storage-mapping.js'
+import { CANONICAL_ROW_ID, copyRowIds as copyCanonicalRowIds } from './canonical-storage-mapping.js'
+import { isDuplicateKeyError } from './unique-violation.js'
 
 // Bound parameters one statement may carry, with headroom for predicates.
 const PLACEHOLDER_LIMITS = { sqlite: 32000, pg: 65000, mysql: 65000 }
@@ -29,21 +30,8 @@ const SQLITE_INSERT_ROWS = 500
 // The mysql and mysql2 drivers' client flag that makes an UPDATE count the rows it matched.
 const FOUND_ROWS = 0x2
 
-// The canonical AnyAPI table's own row id, behind each row's logical id.
-const CANONICAL_ROW_ID = 'id'
-
 // The row locks lockRows takes (see resolveLockMode).
 const LOCK_MODES = new Set(['update', 'noKeyUpdate', 'share'])
-
-/** A column's value as text, for a canonical row's logical id. @param {any} db @param {string} column */
-const textOf = (db, column) => db.raw(databaseFamily(db) === 'mysql' ? 'CAST(?? AS CHAR)' : 'CAST(?? AS TEXT)', [column])
-
-/**
- * A MySQL or MariaDB duplicate-key error (ER_DUP_ENTRY, ER_DUP_ENTRY_WITH_KEY_NAME):
- * the statement that met it is undone, and the transaction goes on.
- * @param {any} error
- */
-export const isDuplicateKeyError = error => error?.errno === 1062 || error?.errno === 1586
 
 /**
  * The refusal of a row that clashes with a stored record on a unique index
@@ -180,70 +168,14 @@ export function createManyRowDataHelpers ({ api, getScopeStorageAdapter, scopes,
   const rowsOf = (storageAdapter, db) => storageAdapter.buildBaseQuery({ transaction: db })
   // AnyAPI's canonical descriptor (tenant, resource and id columns), or null for table storage.
   const canonicalOf = (scopeName, storageAdapter) => storageAdapter.isCanonical() ? scopes[scopeName].vars.schemaInfo.descriptor : null
-  /**
-   * Gives new canonical rows their row ids as logical ids in one UPDATE, but
-   * not a row id a client already chose as an id: those rows get ids past the
-   * resource's largest integer id, as a single create's do (see dataPost).
-   * PostgreSQL and SQLite leave such rows out of the UPDATE. MySQL and MariaDB
-   * cannot read the table an UPDATE writes, so there it meets the duplicate,
-   * which undoes that statement only, and every row takes the second way.
-   * Returns, by row id, the ids given that are not the row id.
-   * @param {{ storageAdapter: any, db: any, descriptor: any, rowIds: Array<string | number | undefined> }} request
-   * @returns {Promise<Map<string, string>>}
-   */
-  const copyRowIds = async ({ storageAdapter, db, descriptor, rowIds }) => {
-    const tableName = storageAdapter.getTableName()
-    const idColumn = storageAdapter.getIdColumn()
-    const { tenantColumn, resourceColumn } = descriptor.canonical
-    const rows = () => rowsOf(storageAdapter, db).whereIn(CANONICAL_ROW_ID, rowIds)
-    let copied = 0
-    if (databaseFamily(db) === 'mysql') {
-      try {
-        copied = await rows().update({ [idColumn]: textOf(db, CANONICAL_ROW_ID) })
-      } catch (error) {
-        if (!isDuplicateKeyError(error)) throw error
-        handledQueryError(db, error)
-      }
-    } else {
-      const copy = () => rows()
-        .whereNotExists(taken => taken.select(db.raw('1')).from({ taken: tableName })
-          .whereRaw('?? = ??', [`taken.${tenantColumn}`, `${tableName}.${tenantColumn}`])
-          .whereRaw('?? = ??', [`taken.${resourceColumn}`, `${tableName}.${resourceColumn}`])
-          .where(`taken.${idColumn}`, textOf(db, `${tableName}.${CANONICAL_ROW_ID}`)))
-        .update({ [idColumn]: textOf(db, CANONICAL_ROW_ID) })
-      // A row number another writer took as an id since this read meets the
-      // unique index: the statement is undone (on PostgreSQL its savepoint),
-      // and every row takes the second way.
-      try {
-        copied = await undoneAloneWhenRefused(db, copy)
-      } catch (error) {
-        if (!isLogicalIdClash(error)) throw error
-        handledQueryError(db, error)
-      }
-    }
-    const assigned = new Map()
-    if (copied === rowIds.length) return assigned
-    const pending = (await rows().whereNull(idColumn).orderBy(CANONICAL_ROW_ID).select(CANONICAL_ROW_ID)).map(row => row[CANONICAL_ROW_ID])
-    const resourceRows = () => rowsOf(storageAdapter, db)
-    const idsFrom = next => pending.map((rowId, index) => [rowId, String(next + BigInt(index))])
-    const next = await writeGeneratedLogicalIds(db, {
-      rows: resourceRows,
-      column: idColumn,
-      first: await nextIntegerLogicalId(db, resourceRows(), idColumn),
-      count: pending.length,
-      write: first => {
-        let sql = 'case ??'
-        const bindings = [CANONICAL_ROW_ID]
-        for (const [rowId, id] of idsFrom(first)) {
-          sql += ' when ? then ?'
-          bindings.push(rowId, id)
-        }
-        return resourceRows().whereIn(CANONICAL_ROW_ID, pending).update({ [idColumn]: db.raw(`${sql} end`, bindings) })
-      }
-    })
-    for (const [rowId, id] of idsFrom(next)) assigned.set(String(rowId), id)
-    return assigned
-  }
+  // New canonical rows' logical ids (see copyRowIds).
+  const copyRowIds = ({ storageAdapter, db, descriptor, rowIds }) => copyCanonicalRowIds(db, {
+    rows: () => rowsOf(storageAdapter, db),
+    tableName: storageAdapter.getTableName(),
+    idColumn: storageAdapter.getIdColumn(),
+    canonical: descriptor.canonical,
+    rowIds
+  })
 
   // A new row as stored. A canonical row names its tenant and resource, and
   // its logical id when the input gives one.
@@ -968,7 +900,8 @@ export function createManyRowDataHelpers ({ api, getScopeStorageAdapter, scopes,
    * @param {{ scopeName: string, context: any, runHooks: Function, filters?: Record<string, unknown>, limit: number, order?: Array<{ field: string, direction: 'asc' | 'desc' }>, after?: string | number, lockMode?: 'update' | 'noKeyUpdate' | 'share' }} request
    */
   const dataLockWhere = async ({ scopeName, context, runHooks, filters, limit, order, after, lockMode }) => {
-    const read = async () => {
+    // The locking read, its filter hooks run anew each time.
+    const locking = async () => {
       const { query, storageAdapter, tableName, idColumn } = await lockingQuery({ scopeName, context, runHooks, operation: 'lockWhere', purpose: 'lock', filters })
       if (after !== undefined) query.where(idColumn, '>', storageAdapter.translateFilterValue('id', after))
       let orderBy = order ? lockOrderColumns(order, storageAdapter) : [{ column: storageAdapter.getIdColumn(), direction: 'asc' }]
@@ -979,18 +912,24 @@ export function createManyRowDataHelpers ({ api, getScopeStorageAdapter, scopes,
         orderBy = index.orderBy ?? []
       }
       for (const { column, direction } of orderBy) query.orderBy(`${tableName}.${column}`, direction)
-      return readRecords({ scopeName, context, query: lockRows(query.limit(limit), context.db, { lockMode }), tableName })
+      return { query: lockRows(query.limit(limit), context.db, { lockMode }), tableName, idColumn }
     }
-    let document = await read()
+    let document = await readRecords({ scopeName, context, ...await locking() })
     // A PostgreSQL statement finds only the rows committed when it began; after a
     // lock wait it rechecks those, but never sees rows that started to match
-    // meanwhile. Read again, under the locks already held, until none appears.
-    // (InnoDB's locking reads see the latest rows, and its next-key locks keep
-    // new rows out of the range the read has passed.)
+    // meanwhile. Lock again, under the locks already held, until none appears:
+    // reading ids alone, and the records (their linkage too) again only when
+    // the rows changed. (InnoDB's locking reads see the latest rows, and its
+    // next-key locks keep new rows out of the range the read has passed.)
     if (databaseFamily(context.db) === 'pg') {
       for (let previous = -1; document.data.length > previous && document.data.length < limit;) {
         previous = document.data.length
-        document = await read()
+        const again = await locking()
+        const ids = await applyDatabaseReadOptions(again.query.clone().clearSelect().select({ id: databaseIdentityExpression(context.db, again.idColumn) }))
+        const held = document.data.map(record => String(record.id))
+        if (ids.length !== held.length || ids.some((row, index) => String(row.id) !== held[index])) {
+          document = await readRecords({ scopeName, context, ...again })
+        }
       }
     }
     return document

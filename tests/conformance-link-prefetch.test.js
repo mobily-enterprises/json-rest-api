@@ -2,9 +2,13 @@ import { after, before, beforeEach, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { assertWriteFailure } from './helpers/test-utils.js'
 import { createConformanceFixture } from './fixtures/conformance.js'
-import { createIdConformanceApi, seedCanonicalLinkRows, seedStorageAdapterRecords } from './fixtures/api-configs.js'
+import { analyzeSeededTables, createIdConformanceApi, seedCanonicalLinkRows, seedStorageAdapterRecords } from './fixtures/api-configs.js'
 import { RestApiResourceError, RestApiValidationError } from '../lib/rest-api-errors.js'
 import { holdManagedTransaction } from './helpers/transaction-completion.js'
+import { LINKAGE_READ_PAGE_SIZE } from '../plugins/core/lib/querying-writing/knex-constants.js'
+
+// Link rows one prefetch statement returns: a page and the row that tells another follows.
+const PAGE_ROWS = LINKAGE_READ_PAGE_SIZE + 1
 
 // Always canonical storage: both runner invocations exercise the same physical link table.
 for (const direction of ['unpaired', 'forward', 'inverse']) {
@@ -94,6 +98,18 @@ for (const direction of ['unpaired', 'forward', 'inverse']) {
       await seeding.ensure()
     })
     after(async () => { await fixture?.close() })
+    // Links from `parent` to `count` new targets after the seeded ones, for a test that needs more pages;
+    // every hundredth target is hidden, as in the seed.
+    const addLinks = async (count, parent = '100000') => {
+      changesSeed()
+      const ids = Array.from({ length: count }, (_, i) => String(size + 1 + i))
+      await seed(targetType, ids.map(id => ({ id, name: `${Number(id) % 100 ? 'Target' : 'Hidden'} ${id}` })))
+      await seedCanonicalLinkRows(fixture.knex, ids.map(id => linkRow(id, parent)))
+      // PostgreSQL would otherwise plan these reads with the statistics of the tables before the seed, nesting
+      // loops of links and targets that it believes hold a row each.
+      await analyzeSeededTables(fixture.knex)
+      return ids
+    }
     const measured = async operation => {
       const reads = []
       const capture = (rows, query) => { if (isPrefetch(query)) reads.push({ rows: rows.length, bindings: query.bindings.length }) }
@@ -112,7 +128,9 @@ for (const direction of ['unpaired', 'forward', 'inverse']) {
       try { return { value: await operation(), reads } } finally { fixture.knex.off('query-response', capture) }
     }
 
-    it('fetches only visible linkage for sparse GET/query in both formats', async () => {
+    it('fetches only visible linkage for sparse GET/query in both formats, past a page with hidden links on the next', async () => {
+      // Visible links past one page, with hidden ones (1100, 1200) on the second.
+      const linked = size + (await addLinks(PAGE_ROWS)).length
       for (const hideAll of [false, true]) {
         for (const format of ['jsonapi', 'plain']) {
           for (const method of ['get', 'query']) {
@@ -127,12 +145,13 @@ for (const direction of ['unpaired', 'forward', 'inverse']) {
             let count = 0
             for (const parent of parents) {
               const actual = format === 'jsonapi' ? parent.relationships[relationship].data : parent[relationship]
-              const expected = hideAll ? [] : parent.id === '100000' ? Array.from({ length: size }, (_, i) => String(i + 1)).filter(id => Number(id) % 100) : ['1']
+              const expected = hideAll ? [] : parent.id === '100000' ? Array.from({ length: linked }, (_, i) => String(i + 1)).filter(id => Number(id) % 100) : ['1']
               assert.deepEqual(actual.map(row => row.id).sort(), expected.sort())
               count += expected.length
             }
             assert.equal(reads.reduce((total, rows) => total + rows, 0), count)
-            assert.ok(reads.every(rows => rows <= 101))
+            assert.ok(reads.every(rows => rows <= PAGE_ROWS))
+            if (!hideAll) assert.equal(reads.length, Math.floor(count / PAGE_ROWS) + 1, JSON.stringify(reads))
             assert.equal(linkageProbe.length, 1)
             assert.equal(linkageProbe[0].auth, auth)
             assert.equal(linkageProbe[0].transaction, undefined)
@@ -142,8 +161,11 @@ for (const direction of ['unpaired', 'forward', 'inverse']) {
       }
     })
 
-    it('filters linkage endpoint rows before returning them from storage', async () => {
+    it('filters linkage endpoint rows before returning them from storage, past a page with hidden links on the next', async () => {
+      const linked = size + (await addLinks(PAGE_ROWS)).length
       const filterCalls = { getRelationship: [], listMany: [] }
+      // The statements of the endpoint's visible links.
+      let visiblePages
       for (const hideAll of [false, true]) {
         for (const method of ['getRelationship', 'listMany']) {
           const linkageProbe = []
@@ -151,15 +173,17 @@ for (const direction of ['unpaired', 'forward', 'inverse']) {
           const { value, reads } = await measureVisible(() => method === 'listMany'
             ? fixture.api.anyapi.links.listMany({ scopeName: ownerType, relName: relationship, context: { ...context, id: '100000', db: fixture.knex } })
             : fixture.api.resources[ownerType].getRelationship({ id: '100000', relationshipName: relationship, format: 'jsonapi' }, context))
-          const expected = hideAll ? [] : Array.from({ length: size }, (_, i) => String(i + 1)).filter(id => Number(id) % 100)
+          const expected = hideAll ? [] : Array.from({ length: linked }, (_, i) => String(i + 1)).filter(id => Number(id) % 100)
           const actual = method === 'listMany' ? value : value.data
           assert.deepEqual(actual.map(row => row.id).sort(), expected.sort())
           assert.equal(reads.reduce((total, rows) => total + rows, 0), expected.length)
+          if (!hideAll && method === 'getRelationship') visiblePages = reads.length
           filterCalls[method].push(linkageProbe.length)
         }
       }
-      // Three pages of visible links or one empty page: the linkage filter is built
+      // Two pages of visible links or one empty page: the linkage filter is built
       // once either way. The endpoint's parent GET also filters its other relationships.
+      assert.equal(visiblePages, 2)
       for (const counts of Object.values(filterCalls)) assert.equal(counts[0], counts[1], JSON.stringify(filterCalls))
       assert.deepEqual(filterCalls.listMany, [1, 1])
     })
@@ -228,35 +252,41 @@ for (const direction of ['unpaired', 'forward', 'inverse']) {
     })
 
     it('bounds physical rows for one parent and preserves both stored orientations', async () => {
+      // Three pages of links.
+      const added = await addLinks(2 * PAGE_ROWS - size + 5)
       const { value, reads } = await measured(() => fetch(['100000']))
       assert.equal(reads.length, 3)
-      assert.ok(reads.every(read => read.rows <= 101), JSON.stringify(reads))
+      assert.ok(reads.every(read => read.rows <= PAGE_ROWS), JSON.stringify(reads))
       // The first page binds what the page of a parent with one link binds; each later page adds only the last link's id.
       const oneLink = (await measured(() => fetch(['100001']))).reads
       assert.deepEqual(reads.map(read => read.bindings), [0, 1, 1].map(added => oneLink[0].bindings + added), JSON.stringify({ reads, oneLink }))
-      assert.equal(value.length, size)
-      assert.deepEqual(value.map(row => row.childId).sort(), Array.from({ length: size }, (_, i) => String(i + 1)).sort())
+      assert.equal(value.length, size + added.length)
+      assert.deepEqual(value.map(row => row.childId).sort(), Array.from({ length: size + added.length }, (_, i) => String(i + 1)).sort())
       assert.ok(value.every(row => row.parentId === '100000' && row.childType === targetType))
     })
 
     it('finishes an exact full page and orders mixed orientations by physical link ID', async () => {
       changesSeed()
       await seed(ownerType, [{ id: '100002', name: 'Boundary parent' }])
-      await seedCanonicalLinkRows(fixture.knex, Array.from({ length: 101 }, (_, i) => linkRow(String(i + 1), '100002')))
+      await addLinks(PAGE_ROWS - size)
+      await seedCanonicalLinkRows(fixture.knex, Array.from({ length: PAGE_ROWS }, (_, i) => linkRow(String(i + 1), '100002')))
       const { value, reads } = await measured(() => fetch(['100002']))
-      assert.deepEqual(reads.map(read => read.rows), [101, 0])
-      assert.deepEqual(value.map(row => row.childId), Array.from({ length: 101 }, (_, i) => String(i + 1)))
+      assert.deepEqual(reads.map(read => read.rows), [PAGE_ROWS, 0])
+      assert.deepEqual(value.map(row => row.childId), Array.from({ length: PAGE_ROWS }, (_, i) => String(i + 1)))
     })
 
     it('preserves duplicate stored edges across page boundaries', async () => {
       changesSeed()
+      // Duplicates of target 1 past the first page, then one more target.
+      const duplicates = PAGE_ROWS
       await seed(targetType, [{ id: '206', name: 'Last target' }])
-      await seedCanonicalLinkRows(fixture.knex, [...Array.from({ length: 102 }, () => linkRow('1')), linkRow('206')])
+      await seedCanonicalLinkRows(fixture.knex, [...Array.from({ length: duplicates }, () => linkRow('1')), linkRow('206')])
       const { value, reads } = await measured(() => fetch(['100000']))
-      assert.equal(value.length, 308)
-      assert.equal(value.filter(row => row.childId === '1').length, 103)
+      const links = size + duplicates + 1
+      assert.equal(value.length, links)
+      assert.equal(value.filter(row => row.childId === '1').length, duplicates + 1)
       assert.equal(value.at(-1).childId, '206')
-      assert.deepEqual(reads.map(read => read.rows), [101, 101, 101, 5])
+      assert.deepEqual(reads.map(read => read.rows), [PAGE_ROWS, links - PAGE_ROWS])
     })
 
     for (const format of ['jsonapi', 'plain']) {
@@ -281,11 +311,11 @@ for (const direction of ['unpaired', 'forward', 'inverse']) {
             assert.equal(value.included.length, size - 2)
             assert.ok(value.included.every(row => row.type === targetType && Object.keys(row.attributes).join(',') === 'name'))
           }
-          // The include reads its links in pages of at most 101 rows, never through the prefetch.
+          // The include reads its links in pages of at most PAGE_ROWS rows, never through the prefetch.
           // (The read of the included targets themselves selects ids from the links in a subquery.)
           assert.deepEqual(prefetches, [])
           const reads = statements.filter(({ links }) => links).map(({ rows }) => rows)
-          assert.ok(reads.length > 0 && reads.every(rows => rows <= 101), JSON.stringify(reads))
+          assert.ok(reads.length > 0 && reads.every(rows => rows <= PAGE_ROWS), JSON.stringify(reads))
           assert.equal(reads.reduce((total, rows) => total + rows, 0), count, JSON.stringify(reads))
         })
       }
@@ -337,7 +367,7 @@ for (const direction of ['unpaired', 'forward', 'inverse']) {
       assert.deepEqual(await measured(() => fetch([])), { value: [], reads: [] })
       const { value, reads } = await measured(() => fetch(Array.from({ length: 33000 }, () => '100000')))
       assert.equal(value.length, size)
-      assert.equal(reads.length, 3)
+      assert.equal(reads.length, Math.floor(size / PAGE_ROWS) + 1)
       // 33,000 copies of one parent bind what the parent alone binds.
       assert.deepEqual(reads.map(read => read.bindings), (await measured(() => fetch(['100000']))).reads.map(read => read.bindings))
     })
@@ -356,6 +386,7 @@ for (const direction of ['unpaired', 'forward', 'inverse']) {
     })
 
     it('rejects a later page failure instead of returning partial linkage', async t => {
+      await addLinks(PAGE_ROWS)
       const failure = new RestApiValidationError('Later link page failed')
       const query = fixture.knex.client.query
       let attempts = 0
@@ -369,6 +400,7 @@ for (const direction of ['unpaired', 'forward', 'inverse']) {
 
     for (const borrowed of [false, true]) {
       it(`rejects failed full write-response paging and ${borrowed ? 'borrows' : 'rolls back'} the transaction`, async t => {
+        await addLinks(PAGE_ROWS)
         const failure = new RestApiValidationError('Write response link page failed')
         const unit = borrowed ? await holdManagedTransaction(fixture.api) : undefined
         const transaction = unit?.transaction

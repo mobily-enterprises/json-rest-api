@@ -92,15 +92,26 @@ const tolerateConcurrentDdl = async (run, done) => {
 
 const CANONICAL_TABLES = ['any_records', 'any_links', 'any_resource_configs', 'any_field_configs', 'any_relationship_configs', 'any_unique_keys', 'any_moved_slots']
 
-// The canonical tables' columns, read with one statement, and read again only
-// after a change to them: each check would otherwise be a catalog query.
+// The canonical tables' columns, read with one statement, and each table's
+// indexes, read once per table, both read again only after a change to the
+// tables: each check would otherwise be a catalog query.
 const canonicalLayout = knex => {
   /** @type {Promise<Map<string, Map<string, number | null>>> | undefined} */
   let reading
+  /** @type {Map<string, Promise<Map<string, { valid: boolean, building: boolean }>>>} */
+  const indexes = new Map()
   return {
     /** @param {string} tableName */
     columns: async tableName => (await (reading ||= listKnexTableColumns(knex, CANONICAL_TABLES))).get(tableName),
-    changed: () => { reading = undefined }
+    /** @param {string} tableName */
+    indexes: tableName => {
+      if (!indexes.has(tableName)) indexes.set(tableName, listKnexTableIndexes(knex, tableName))
+      return indexes.get(tableName)
+    },
+    changed: () => {
+      reading = undefined
+      indexes.clear()
+    }
   }
 }
 
@@ -124,8 +135,8 @@ const ensureColumn = async (knex, layout, tableName, columnName, columnBuilder) 
 }
 
 // Missing, or left invalid by an interrupted PostgreSQL build, and no session is building it.
-const lacksIndex = async (knex, tableName, indexName) => {
-  const state = (await listKnexTableIndexes(knex, tableName)).get(indexName)
+const lacksIndex = async (layout, tableName, indexName) => {
+  const state = (await layout.indexes(tableName)).get(indexName)
   return !state?.valid && !state?.building
 }
 
@@ -147,16 +158,17 @@ const sharedLogicalIdsRefusal = async (knex, indexName) => {
  * without blocking writes: in place on MySQL, and concurrently on PostgreSQL unless
  * the pool has a single connection or `knex` is a transaction, which build blocking.
  * SQLite always builds under its write lock. Every build reads the whole table, so
- * on a big table run it from a migration before the deploy.
+ * on a big table run it from a migration before the deploy. A `layout` answers the
+ * first look at the table's indexes from its reading, and learns of any build.
  */
-export const ensureIndexes = async (knex, tableName, indexes, { online }) => {
+export const ensureIndexes = async (knex, tableName, indexes, { online, layout }) => {
   const client = knex.client.config.client
   const pg = ['pg', 'postgresql'].includes(client)
   const mysql = ['mysql', 'mysql2'].includes(client)
   // The build lock needs a connection of its own beside the builds.
   const concurrently = online && pg && !knex.isTransaction && (knex.client.pool?.max ?? 0) > 1
-  const missing = async () => {
-    const existing = await listKnexTableIndexes(knex, tableName)
+  const missing = async (listing = listKnexTableIndexes(knex, tableName)) => {
+    const existing = await listing
     return indexes.filter(({ name, coveredBy }) => !existing.get(name)?.valid && !existing.get(name)?.building && !existing.get(coveredBy)?.valid)
       .map(index => ({ ...index, invalid: existing.has(index.name) }))
   }
@@ -184,11 +196,13 @@ export const ensureIndexes = async (knex, tableName, indexes, { online }) => {
       )
     }
   }
-  const pending = await missing()
+  const pending = await missing(layout?.indexes(tableName))
   if (!pending.length) return
-  // Under the build lock, another server may have built some of them meanwhile.
-  if (concurrently) await withPgIndexBuildLock(knex, tableName, async () => build(await missing()))
-  else await build(pending)
+  try {
+    // Under the build lock, another server may have built some of them meanwhile.
+    if (concurrently) await withPgIndexBuildLock(knex, tableName, async () => build(await missing()))
+    else await build(pending)
+  } finally { layout?.changed() }
 }
 
 // Concurrent builds on one table deadlock each other, so one server builds at a
@@ -267,11 +281,11 @@ export const ensureAnyApiSchema = async (knex, { slots, indexedSlots } = {}) => 
     table.string('logical_id')
   })
   const logicalIdIndex = 'any_records_tenant_resource_logical_id_unique'
-  if (await lacksIndex(knex, 'any_records', logicalIdIndex)) {
+  if (await lacksIndex(layout, 'any_records', logicalIdIndex)) {
     const refusal = await sharedLogicalIdsRefusal(knex, logicalIdIndex)
     if (refusal) throw refusal
     try {
-      await ensureIndexes(knex, 'any_records', [{ name: logicalIdIndex, columns: ['tenant_id', 'resource', 'logical_id'], unique: true }], { online: true })
+      await ensureIndexes(knex, 'any_records', [{ name: logicalIdIndex, columns: ['tenant_id', 'resource', 'logical_id'], unique: true }], { online: true, layout })
     } catch (error) {
       // A record written during the build may share an id the check saw free.
       // A failed statement leaves a PostgreSQL transaction unable to ask.
@@ -330,13 +344,13 @@ export const ensureAnyApiSchema = async (knex, { slots, indexedSlots } = {}) => 
     columns: ['tenant_id', 'resource', 'id'],
     ...(['pg', 'postgresql'].includes(knex.client.config.client) ? {} : { coveredBy: 'any_records_tenant_id_resource_index' })
   }
-  await ensureIndexes(knex, 'any_records', [idOrder, ...recordIndexes, ...keyIndexes], { online: !created })
+  await ensureIndexes(knex, 'any_records', [idOrder, ...recordIndexes, ...keyIndexes], { online: !created, layout })
   // Link reads name one side's record ids and the relationship; record deletes name
   // the ids alone. Older tables keep their (tenant_id, left_id) and (tenant_id, right_id).
   await ensureIndexes(knex, 'any_links', [
     { name: 'any_links_tenant_left_id_relationship_idx', columns: ['tenant_id', 'left_id', 'relationship'] },
     { name: 'any_links_tenant_right_id_inverse_relationship_idx', columns: ['tenant_id', 'right_id', 'inverse_relationship'] }
-  ], { online: !linksCreated })
+  ], { online: !linksCreated, layout })
 
   await ensureTable(knex, layout, 'any_resource_configs', (table) => {
     table.increments('id').primary()
@@ -379,7 +393,7 @@ export const ensureAnyApiSchema = async (knex, { slots, indexedSlots } = {}) => 
     table.unique(['resource_config_id', 'slot_column'], 'any_field_configs_resource_slot_unique')
     table.index(['resource_config_id'])
   })
-  if (await lacksIndex(knex, 'any_field_configs', 'any_field_configs_resource_slot_unique')) {
+  if (await lacksIndex(layout, 'any_field_configs', 'any_field_configs_resource_slot_unique')) {
     const shared = await knex('any_field_configs')
       .select('resource_config_id', 'slot_column')
       .groupBy('resource_config_id', 'slot_column')
@@ -388,7 +402,7 @@ export const ensureAnyApiSchema = async (knex, { slots, indexedSlots } = {}) => 
     if (shared) {
       throw new Error(`AnyAPI slot metadata repair required: several fields of resource config ${shared.resource_config_id} share ${shared.slot_column}. Reassign them before upgrading.`)
     }
-    await ensureIndexes(knex, 'any_field_configs', [{ name: 'any_field_configs_resource_slot_unique', columns: ['resource_config_id', 'slot_column'], unique: true }], { online: true })
+    await ensureIndexes(knex, 'any_field_configs', [{ name: 'any_field_configs_resource_slot_unique', columns: ['resource_config_id', 'slot_column'], unique: true }], { online: true, layout })
   }
 
   await ensureTable(knex, layout, 'any_relationship_configs', (table) => {

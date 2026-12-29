@@ -146,7 +146,7 @@ HTTP document contract.
 | `beforeIdField` | `beforeId` | Request attribute containing the placement target |
 | `defaultPosition` | `last` | Default placement for new records; `first` is also supported |
 | `strategy` | `fractional` | The implemented strategy; `integer` rejects |
-| `autoIndex` | `true` | Declares and builds the positioning index of each ordinary-table resource |
+| `autoIndex` | `true` | Declares and builds the positioning index of each ordinary-table resource, and builds the `any_records` index of each canonical one whose fields sit in indexed slots |
 
 Positioned writes read their neighbours by the group fields and the position,
 and the default sort orders by position, so each positioned resource needs an
@@ -168,8 +168,26 @@ a migration. Build failures are logged rather than aborting setup, so do not
 assume that enabling `autoIndex` created an index. With `autoIndex: false`,
 declare the index yourself, as the setup above does.
 
-Canonical (AnyAPI) storage keeps positions in shared slots of `any_records` and
-gets no positioning index: its neighbour reads filter and sort the resource's rows.
+Canonical (AnyAPI) storage keeps positions in shared slots of `any_records`.
+Plain string slots are text and carry no index, so with the position (or a
+string group field) in one, each positioned write reads and sorts its whole
+group, and with `autoIndex` registration logs a warning. Declare the position
+field, and any string group field, `indexed: true` (an [indexed slot](21-schema-and-migrations.md#anyapi-indexed-fields);
+`moveAnyApiFieldSlot` moves a stored field). With `autoIndex`, registration then
+builds an index of `any_records` on `(tenant_id, resource, group slots...,
+position slot)` unless one already starts with those columns, named
+`any_records_positioning_<hash of the columns>`, so resources whose fields sit
+in the same slots share it. Each neighbour read then reads one index entry at
+any group size. Like every index of `any_records`, it adds work to each write
+of every resource, and its build reads the whole table, so on a large
+`any_records` build it from a reviewed migration before the deploy. On MySQL
+and MariaDB an InnoDB key holds at most 3,072 bytes, and `tenant_id`,
+`resource` and each VARCHAR(255) slot take 1,020 bytes each in utf8mb4, so
+beside the position's slot the index has 12 bytes left: room for one number or
+date group slot (8 bytes) and a few boolean ones (1 byte each). With a
+belongs-to or string group field, registration reads the key's size, builds no
+index and logs a warning saying so, and each positioned write reads and sorts
+its group.
 
 `api.positioning.getConfig()` returns the configuration, and
 `api.positioning.isEnabled(resourceName)` reports whether a registered resource

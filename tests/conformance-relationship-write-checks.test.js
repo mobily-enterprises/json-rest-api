@@ -77,6 +77,40 @@ describe(`Relationship write checks per type, not per target (${storageMode.mode
     })
   }
 
+  // A new item created naming `added` groups, which links them through createPivotRecords, not the update path above.
+  const manyToManyCreates = {
+    post: (id, added) => fixture.api.resources.items.post({
+      returning: 'minimal', document: { data: { type: 'items', id, attributes: { name: `Item ${id}` }, relationships: { groups: { data: added.map(groups) } } } }
+    }),
+    put: (id, added) => fixture.api.resources.items.put({
+      id, returning: 'minimal', document: { data: { type: 'items', id, attributes: { name: `Item ${id}` }, relationships: { groups: { data: added.map(groups) } } } }
+    })
+  }
+  for (const [method, create] of Object.entries(manyToManyCreates)) {
+    it(`${method} creates an item with many-to-many links in as many statements for 6 and 40 targets as for 2, and per 100-target batch past that`, async () => {
+      for (let from = 9; from <= 207; from += 100) {
+        await seedStorageAdapterRecords(fixture.knex, fixture.api.resources.groups.vars.schemaInfo, range(from, Math.min(from + 99, 207)).map(id => ({ id: String(id), name: `Group ${id}` })))
+      }
+      const counts = []
+      const sql = []
+      for (const [index, added] of [range(1, 2), range(1, 6), range(1, 40), range(1, 205)].entries()) {
+        const id = String(100 + index)
+        const measured = await fixture.measure(() => create(id, added))
+        counts.push(measured.statements)
+        sql.push(measured.sql)
+        assert.deepEqual(await linkedGroups(id), added.map(String).sort())
+      }
+      assert.equal(counts[1], counts[0], `statements for 2 and 6 targets: ${counts}`)
+      assert.equal(counts[2], counts[0], `statements for 2 and 40 targets: ${counts}`)
+      // At 205 targets only the batch's existing-link read and link insert repeat, once per 100 targets.
+      const linkBatch = statement => /^(select .* from|insert into) ["`]?(conformance_memberships|any_links)["`]? /i.test(statement)
+      const perBatch = sql[0].filter(linkBatch).length
+      assert.ok(perBatch > 0, sql[0].join(' | '))
+      assert.equal(sql[3].filter(linkBatch).length, perBatch * Math.ceil(205 / 100), sql[3].join(' | '))
+      assert.equal(sql[3].filter(statement => !linkBatch(statement)).length, sql[0].filter(statement => !linkBatch(statement)).length, `2 targets: ${sql[0].join(' | ')}\n205 targets: ${sql[3].join(' | ')}`)
+    })
+  }
+
   it('checks and locks the parent of a has-many write once, however many children it links', async () => {
     const perChild = async operation => {
       const counts = []

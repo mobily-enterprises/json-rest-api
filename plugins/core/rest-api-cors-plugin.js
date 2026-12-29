@@ -25,6 +25,18 @@ export const CorsPlugin = {
     }
     vars.cors = corsConfig
     const originDecision = Symbol('corsOriginDecision')
+    // A private copy per configured RegExp, so its lastIndex never carries over from the caller's
+    // or from an earlier request; the policy may be replaced through vars.cors, so it is read per request,
+    // and a pattern changed in place by compile() gets a new copy.
+    const originPatterns = new WeakMap()
+    const testOrigin = (pattern, origin) => {
+      let copy = originPatterns.get(pattern)
+      if (copy?.source !== pattern.source || copy.flags !== pattern.flags) {
+        originPatterns.set(pattern, copy = new RegExp(pattern.source, pattern.flags))
+      }
+      copy.lastIndex = 0
+      return copy.test(origin)
+    }
 
     async function isOriginAllowed (origin, allowedOrigin) {
       if (!origin) return allowedOrigin === '*' && !corsConfig.credentials
@@ -37,7 +49,7 @@ export const CorsPlugin = {
         return false
       }
       if (origin === 'null') return false
-      if (allowedOrigin instanceof RegExp) return new RegExp(allowedOrigin.source, allowedOrigin.flags).test(origin)
+      if (allowedOrigin instanceof RegExp) return testOrigin(allowedOrigin, origin)
       if (typeof allowedOrigin === 'function') return !!(await allowedOrigin(origin))
       return false
     }
@@ -73,7 +85,8 @@ export const CorsPlugin = {
       }
     })
 
-    addHook('transport:response', 'cors-headers', {}, async ({ context }) => {
+    // Answers from the transport's request and response alone.
+    addHook('transport:response', 'cors-headers', { recordBlind: true }, async ({ context }) => {
       const { request, response } = context.transport || {}
       if (!request || !response) return
 

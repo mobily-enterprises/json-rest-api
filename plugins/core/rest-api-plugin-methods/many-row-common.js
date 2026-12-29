@@ -7,7 +7,7 @@ import {
   RestApiValidationError
 } from '../../../lib/rest-api-errors.js'
 import { transformSimplifiedToJsonApi } from '../lib/querying-writing/simplified-helpers.js'
-import { inverseVersionTypes } from '../lib/writing/resource-version.js'
+import { inverseVersionTypes, manyToManyLinksOf } from '../lib/writing/resource-version.js'
 import { isRawValue } from '../lib/storage/many-row-data-helpers.js'
 import { queryConstraint } from '../lib/querying/query-constraint.js'
 import { getRequestContracts, validateRequestContractOrThrow } from '../lib/querying-writing/request-contracts.js'
@@ -89,13 +89,9 @@ export function refuseUnsupportedResource ({ api, helpers, perRecordHooks, scope
   if (parents.length) {
     throw unsupported(scopeName, operation, `writes advance the version of '${parents.join("', '")}'`)
   }
-  if (kind === 'delete') {
-    for (const [ownerType, owner] of Object.entries(api.resources)) {
-      if (!owner.vars.schemaInfo?.versionField) continue
-      const versioned = Object.values(owner.vars.schemaInfo.schemaRelationships || {})
-        .some(relationship => relationship.type === 'manyToMany' && relationship.target === scopeName)
-      if (versioned) throw unsupported(scopeName, operation, `deletes advance the version of '${ownerType}' through a many-to-many relationship`)
-    }
+  const [versionedOwner] = kind === 'delete' ? manyToManyLinksOf(api, scopeName).versionedOwners : []
+  if (versionedOwner) {
+    throw unsupported(scopeName, operation, `deletes advance the version of '${versionedOwner.ownerType}' through a many-to-many relationship`)
   }
   const hooks = perRecordHooks(PER_RECORD_EVENTS[kind])
   if (hooks.length) {

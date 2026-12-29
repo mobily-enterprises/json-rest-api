@@ -125,24 +125,71 @@ describe(`Checks remembered in a transaction (${storageMode.mode})`, () => {
         .whereNotIn(adapter.getIdColumn(), transaction(table).where(columns.resourceColumn, 'tc_blocked').select(adapter.getIdColumn()))
         .whereIn(adapter.getIdColumn(), ['1']))
       const either = () => scopeOf(adapter.buildBaseQuery({ transaction }).orWhere(adapter.getIdColumn(), 'none').whereIn(adapter.getIdColumn(), ['1']))
+      // A row policy's grants: a group of conditions on the row alone, joined by OR.
+      const grants = () => scopeOf(adapter.buildBaseQuery({ transaction })
+        .where(function grants () {
+          this.whereRaw('1 = 0').orWhere(function grant () { this.whereIn(adapter.translateColumn('name'), ['Person 1']) })
+        })
+        .whereIn(adapter.getIdColumn(), ['1']))
+      // A group that reads the table again.
+      const groupedSubquery = () => scopeOf(adapter.buildBaseQuery({ transaction })
+        .where(function grants () {
+          this.whereRaw('1 = 0').orWhereNotIn(adapter.getIdColumn(), transaction(table).where(columns.resourceColumn, 'tc_blocked').select(adapter.getIdColumn()))
+        })
+        .whereIn(adapter.getIdColumn(), ['1']))
+      // A raw condition naming the table through identifier bindings, at the top or in a group.
+      const blockedRaw = ['?? not in (select ?? from ?? where ?? = ?)', [adapter.getIdColumn(), adapter.getIdColumn(), table, columns.resourceColumn, 'tc_blocked']]
+      const rawIdentifiers = () => scopeOf(adapter.buildBaseQuery({ transaction }).whereRaw(...blockedRaw).whereIn(adapter.getIdColumn(), ['1']))
+      const groupedRawIdentifiers = () => scopeOf(adapter.buildBaseQuery({ transaction })
+        .where(function grants () { this.whereRaw('1 = 0').orWhereRaw(...blockedRaw) })
+        .whereIn(adapter.getIdColumn(), ['1']))
+      // Groups that may read rows other than the one they test, or widen the rows read.
+      const blocked = db => db.select(adapter.getIdColumn()).from(table).where(columns.resourceColumn, 'tc_blocked')
+      const grouped = (build, bool = 'where') => scopeOf(adapter.buildBaseQuery({ transaction })[bool](function grants () { this.whereRaw('1 = 0').orWhere(build) })
+        .whereIn(adapter.getIdColumn(), ['1']))
+      const refusals = {
+        groupedExists: () => grouped(function grant () { this.whereNotExists(blocked(transaction)) }),
+        groupedRawNamingTable: () => grouped(function grant () { this.whereRaw(`${adapter.getIdColumn()} not in (select ${adapter.getIdColumn()} from ${transaction.raw('??', [table]).toQuery()})`) }),
+        groupedCallbackSubquery: () => grouped(function grant () { this.where(function deeper () { this.whereNotIn(adapter.getIdColumn(), function () { blocked(this) }) }) }),
+        orGroup: () => grouped(function grant () { this.whereIn(adapter.translateColumn('name'), ['Person 1']) }, 'orWhere')
+      }
+      const refusedScopes = Object.fromEntries(Object.entries(refusals).map(([name, scope]) => [name, scope()]))
+      // A raw condition on the row's own column, named by an identifier binding qualified with the table.
+      const rawOwnColumn = () => scopeOf(adapter.buildBaseQuery({ transaction })
+        .where(function grants () { this.whereRaw('1 = 0').orWhereRaw('?? = ?', [`${table}.${adapter.translateColumn('name')}`, 'Person 1']) })
+        .whereIn(adapter.getIdColumn(), ['1']))
       const kept = (scope, label) => assert.deepEqual([...checks.known(scope, ['1'], LOCK_STRENGTH.none)], ['1'], label)
       const forgotten = (scope, label) => assert.deepEqual([...checks.known(scope, ['1'], LOCK_STRENGTH.none)], [], label)
       const remember = scope => checks.remember(scope, ['1'], LOCK_STRENGTH.none, checks.started())
       const noteRow = id => ({ ...notes.toStorageRow({ title: 'Raw', workspace: 'w1' }), [columns.tenantColumn]: tenant, [columns.resourceColumn]: 'tc_notes', [notes.getIdColumn()]: id })
-      const scopes = { plain: plain(), nested: nested(), either: either() }
-      assert.ok(scopes.plain.partition && !scopes.nested.partition && !scopes.either.partition)
+      const scopes = { plain: plain(), nested: nested(), either: either(), grants: grants(), groupedSubquery: groupedSubquery(), rawIdentifiers: rawIdentifiers(), groupedRawIdentifiers: groupedRawIdentifiers(), rawOwnColumn: rawOwnColumn() }
+      assert.deepEqual(Object.fromEntries(Object.entries(refusedScopes).map(([name, scope]) => [name, Boolean(scope.partition)])),
+        Object.fromEntries(Object.keys(refusals).map(name => [name, false])), 'a group that may read other rows, or an OR at the top, loses the partition')
+      assert.ok(scopes.plain.partition && scopes.grants.partition && scopes.rawOwnColumn.partition, 'a check of the row alone keeps its partition')
+      assert.ok(!scopes.nested.partition && !scopes.either.partition && !scopes.groupedSubquery.partition)
+      assert.deepEqual([scopes.rawIdentifiers.partition, scopes.groupedRawIdentifiers.partition], [undefined, undefined], 'a raw condition naming the table by an identifier binding')
       // Another resource's rows, inserted one or several at a time or updated by a WHERE that pins them.
       remember(scopes.plain)
+      remember(scopes.grants)
       await post(note(1), w1(), { transaction })
       await transaction(table).insert([noteRow('raw-1'), noteRow('raw-2')])
       await notes.buildBaseQuery({ transaction }).where(notes.getIdColumn(), 'raw-1').update(notes.toStorageRow({ title: 'Changed' }))
       kept(scopes.plain, 'writes of notes alone keep the people check')
+      kept(scopes.grants, 'writes of notes alone keep a people check with grants')
       remember(scopes.nested)
       remember(scopes.either)
+      remember(scopes.groupedSubquery)
+      remember(scopes.rawIdentifiers)
+      remember(scopes.groupedRawIdentifiers)
+      for (const scope of Object.values(refusedScopes)) remember(scope)
       await transaction(table).insert(noteRow('raw-5'))
       kept(scopes.plain, 'an insert of a note keeps the people check')
       forgotten(scopes.nested, 'a check reading the table twice is forgotten')
       forgotten(scopes.either, 'a check whose rows an OR may widen is forgotten')
+      forgotten(scopes.groupedSubquery, 'a check whose group reads the table again is forgotten')
+      forgotten(scopes.rawIdentifiers, 'a check whose raw condition names the table by an identifier binding is forgotten')
+      forgotten(scopes.groupedRawIdentifiers, 'a check whose group\'s raw condition names the table by an identifier binding is forgotten')
+      for (const [name, scope] of Object.entries(refusedScopes)) forgotten(scope, `${name}: forgotten`)
 
       // A WHERE that an OR widens, or that never pins the resource, may reach people.
       remember(scopes.plain)
@@ -156,12 +203,30 @@ describe(`Checks remembered in a transaction (${storageMode.mode})`, () => {
       await fixture.api.resources.tc_people.post({ document: { data: { type: 'tc_people', id: '9', attributes: { name: 'Person 9', workspace: 'w1' } } }, transaction }, system())
       forgotten(scopes.plain, 'an insert of a person')
       remember(scopes.plain)
+      remember(scopes.grants)
       await setPerson(transaction, 9, { name: 'Nine' })
       forgotten(scopes.plain, 'an update of a person')
+      forgotten(scopes.grants, 'an update of a person forgets a check with grants')
       // An insert of rows of several resources may reach people.
       remember(scopes.plain)
       await transaction(table).insert([noteRow('raw-3'), { ...noteRow('raw-4'), [columns.resourceColumn]: 'tc_people' }])
       forgotten(scopes.plain, 'an insert whose rows include a person')
+      throw new Error('roll back')
+    }).catch(error => { if (error.message !== 'roll back') throw error })
+  })
+
+  it('on canonical storage, keeps the partition of a check whose raw condition has named bindings', { skip: !canonical && 'only canonical storage keeps several resources in one table' }, async () => {
+    await fixture.api.transaction(async transaction => {
+      const checks = transactionChecks(transaction)
+      const adapter = people()
+      const query = adapter.buildBaseQuery({ transaction })
+        .where(function grants () { this.whereRaw('1 = 0').orWhereRaw(':name: = :value', { name: adapter.translateColumn('name'), value: 'Person 1' }) })
+        .whereIn(adapter.getIdColumn(), ['1'])
+      const scope = checks.scopeOf(query, query._statements.at(-1), adapter.getIdColumn(), adapter.getPartition())
+      assert.ok(scope?.partition, 'a raw condition of the row alone, its bindings named')
+      checks.remember(scope, ['1'], LOCK_STRENGTH.none, checks.started())
+      await post(note(1), w1(), { transaction })
+      assert.deepEqual([...checks.known(scope, ['1'], LOCK_STRENGTH.none)], ['1'], 'a note\'s insert keeps it')
       throw new Error('roll back')
     }).catch(error => { if (error.message !== 'roll back') throw error })
   })

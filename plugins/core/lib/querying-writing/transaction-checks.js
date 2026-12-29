@@ -233,8 +233,8 @@ const PLAIN_WHERE = new Set(['whereBasic', 'whereIn', 'whereNull', 'whereBetween
  * Whether `probe` (a check's query without its id list, select list and order)
  * reads the rows of `partition` alone: it reads the partition's table directly,
  * an AND of its conditions binds the partition column to the partition's value,
- * and no condition is an OR or names another query or the table again (a
- * subquery, a join, a wrapped group; a raw condition naming the table).
+ * no condition at the top is an OR, and every condition reads its row alone
+ * (see readsRowAlone).
  * @param {any} probe
  * @param {Partition} partition
  */
@@ -243,17 +243,45 @@ function readsPartitionAlone (probe, partition) {
   if (typeof probe._single?.table !== 'string' || unqualified(probe._single.table) !== table) return false
   let pinned = false
   for (const statement of probe._statements) {
-    if (statement.grouping !== 'where' || statement.bool !== 'and' || !PLAIN_WHERE.has(statement.type)) return false
-    if (statement.type === 'whereRaw') {
-      const raw = statement.value
-      if (typeof raw?.sql !== 'string' || !(raw.bindings || []).every(plainValue) || (raw.sql.toLowerCase().match(/[a-z_][\w$]*/g) || []).includes(table)) return false
-      continue
-    }
-    if (typeof statement.column !== 'string' || !plainValue(statement.value)) return false
+    if (statement.bool !== 'and' || !readsRowAlone(statement, table, probe.client)) return false
     if (statement.type === 'whereBasic' && !statement.not && !statement.asColumn && statement.operator === '=' &&
       unqualified(statement.column) === unqualified(partition.column) && statement.value === partition.value) pinned = true
   }
   return pinned
+}
+
+/**
+ * Whether a where condition of a check reads only the row it tests: a column
+ * compared with values, a raw condition that does not name `table`, or a group
+ * of such conditions joined by AND or OR (a row policy's grants), whose
+ * callback is run on a builder of its own as Knex runs it to compile the group.
+ * A subquery, an EXISTS, a join or a raw condition naming the table may read
+ * other rows.
+ * @param {any} statement
+ * @param {string} table
+ * @param {any} client
+ * @returns {boolean}
+ */
+function readsRowAlone (statement, table, client) {
+  if (statement.grouping !== 'where') return false
+  if (statement.type === 'whereWrapped') {
+    if (typeof statement.value !== 'function') return false
+    const group = client.queryBuilder()
+    statement.value.call(group, group)
+    return group._statements.every((/** @type {any} */ inner) => readsRowAlone(inner, table, client))
+  }
+  if (!PLAIN_WHERE.has(statement.type)) return false
+  if (statement.type === 'whereRaw') {
+    const raw = statement.value
+    if (typeof raw?.sql !== 'string') return false
+    // Bindings in a list or by name. An identifier binding (?? or :name:) names
+    // the table itself when its last part is the table; `table.column` names a
+    // column of the row.
+    const given = Array.isArray(raw.bindings) ? raw.bindings : Object.values(raw.bindings ?? {})
+    return given.every(plainValue) && !given.flat().some(value => typeof value === 'string' && unqualified(value) === table) &&
+      !(raw.sql.toLowerCase().match(/[a-z_][\w$]*/g) || []).includes(table)
+  }
+  return typeof statement.column === 'string' && plainValue(statement.value)
 }
 
 /** @param {unknown} value */

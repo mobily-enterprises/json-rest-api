@@ -67,8 +67,10 @@ a public relationship representation. Cross-table filter targets explicitly
 declare `indexed: true`, which on table storage creates their index;
 `createKnexTable()` also indexes `authors.publisher_id`, which the `authors`
 include and linkage read by. The `contains` filters here still read every row
-of the joined table: an index serves equality and prefix matches, not a
-substring match.
+of the joined table: an index serves equality matches, and prefix matches
+where it serves `LIKE` (see
+[indexes the library's reads need](21-schema-and-migrations.md#indexes-the-librarys-reads-need)),
+not a substring match.
 
 ### On AnyAPI storage
 
@@ -111,8 +113,14 @@ of identifiers per parent: `include.limit` when the relationship sets one,
 otherwise the target's `queryDefaultLimit` (20 by default) capped by its
 `queryMaxLimit` and 1,000; `limit: null` or `false` lists every child. The
 listed children come first by id. All parents' identifiers are read in one
-query per relationship, which reads one row more per parent than it lists, so
-its cost follows the page and the limit rather than the stored children. A
+query per relationship. On a database with window functions it reads one row
+more per parent than it lists, so its cost follows the page and the limit
+rather than the stored children. Without them (older SQLite, MySQL 5.7, MariaDB
+before 10.2; `api.knex.capabilities.windowFunctions` is `false`) that query
+reads every child of the page's parents and then cuts each list, so its cost
+grows with the stored children whatever the limit. There, a read that does not
+need the list asks for sparse fields that leave the relationship out
+(`queryParams: { fields: { publishers: 'name' } }`), which reads none of it. A
 list that was cut says so. In JSON:API the relationship object carries
 `meta: { hasMore: true, limit }` and `links` (`related` pages the children,
 `self` is the relationship endpoint):

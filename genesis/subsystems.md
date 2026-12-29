@@ -69,7 +69,12 @@ the library reads by, and the AnyAPI registry's tables are created by
 `PositioningPlugin`, when installed, creates `json_rest_api_positioning_locks`
 (one lock row per positioned resource) and, with `autoIndex`, declares an
 `idx_<table>_positioning` index with each positioned application table, or
-builds it online at registration on a table that exists already. These live in the application's database, which the Stack
+builds it online at registration on a table that exists already; on AnyAPI
+storage it instead builds an `any_records_positioning_<hash>` index on the
+`anyapi` subsystem's shared `any_records` (tenant, resource, group slots,
+position slot) for each positioned resource none of whose fields sits in a plain
+string or JSON slot.
+These live in the application's database, which the Stack
 declares no resource for, so they are recorded here rather than as owned data.
 
 ### Source

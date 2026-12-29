@@ -116,8 +116,8 @@ describe('Query Projections', () => {
       returning: 'full'
     })
     assert.deepEqual(created.data.map(row => row.full_name), ['Ada Lovelace', 'Alan Turing'])
-    assert.deepEqual(projectionWarnings().map(([, details]) => details.fields), [['full_name'], ['full_name', 'sort_name']])
-    assert.ok(projectionWarnings().every(([, details]) => details.operation === 'postMany'))
+    // One warning per write, naming every field stripped and how many rows carried one.
+    assert.deepEqual(projectionWarnings().map(([, details]) => [details.operation, details.rows, details.fields]), [['postMany', 2, ['full_name', 'sort_name']]])
 
     warnings.length = 0
     const [ada, alan] = created.data
@@ -125,10 +125,26 @@ describe('Query Projections', () => {
       data: [{ id: ada.id, last_name: 'Byron', full_name: 'Injected Three' }, { id: alan.id, first_name: 'Alan M.', full_name: 'Injected Four' }],
       returning: 'minimal'
     })
-    assert.deepEqual(projectionWarnings().map(([, details]) => details.fields), [['full_name'], ['full_name']])
-    assert.ok(projectionWarnings().every(([, details]) => details.operation === 'patchMany'))
+    assert.deepEqual(projectionWarnings().map(([, details]) => [details.operation, details.rows, details.fields]), [['patchMany', 2, ['full_name']]])
     assert.equal((await authors.get({ id: ada.id, format: 'plain' })).full_name, 'Ada Byron')
     assert.equal((await authors.get({ id: alan.id, format: 'plain' })).full_name, 'Alan M. Turing')
+  })
+
+  it('warns once per many-row write, at 3 and 300 rows that carry a query field', async () => {
+    const authors = api.resources.authors
+    const projectionWarnings = () => warnings.filter(([message]) => message === 'Query projection input fields ignored')
+    const counts = {}
+    for (const size of [3, 300]) {
+      warnings.length = 0
+      // One more row that carries none: `rows` counts only the rows that carried one.
+      const created = await authors.postMany({
+        data: [...Array.from({ length: size }, (_, index) => ({ first_name: `First ${index}`, last_name: 'Last', full_name: 'Injected' })), { first_name: 'Plain', last_name: 'Last' }],
+        returning: 'minimal'
+      })
+      await authors.patchMany({ data: created.data.map(({ id }, index) => ({ id, last_name: 'Other', ...(index < size ? { full_name: 'Injected' } : {}) })) })
+      counts[size] = projectionWarnings().map(([, details]) => [details.operation, details.rows])
+    }
+    assert.deepEqual(counts, { 3: [['postMany', 3], ['patchMany', 3]], 300: [['postMany', 300], ['patchMany', 300]] })
   })
 
   it('should allow query projection fields in sparse fieldsets', async () => {

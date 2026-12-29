@@ -87,7 +87,11 @@ application migration.
 
 For smaller repeatable measurements, `node scripts/measure-write-lifecycles.js`
 records SQL counts and checks child-hook order for reverse-relationship
-writes. It supports both storage modes and the database runner.
+writes, and fails when a reverse child costs more than its PATCH and the reads
+its pipeline runs: the counts at 1, 10 and 40 children must differ by exactly
+that per child. No package script runs it; run it after changing
+reverse-relationship writes. It supports both storage modes and the database
+runner.
 `node scripts/measure-diagnostics.js` reports bounded logger formatting cost;
 its local timings are observations, not pass/fail performance thresholds.
 

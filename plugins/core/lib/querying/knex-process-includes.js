@@ -1,5 +1,6 @@
 import { buildIncludedResources } from './knex-relationship-includes.js'
 import { wrapUnexpectedError } from '../../../../lib/error-context.js'
+import { logLevelWrites } from '../../../../lib/log-levels.js'
 
 /**
  * Processes the ?include= parameter to load related resources efficiently
@@ -46,10 +47,13 @@ export const processIncludes = async (scope, records, deps) => {
       }
     )
 
-    log.debug('[PROCESS-INCLUDES] Include result:', {
-      includedCount: includeResult.included.length,
-      types: [...new Set(includeResult.included.map(r => r.type))]
-    })
+    // Built only for a logger that writes debug: it walks every included row.
+    if (logLevelWrites(log, 'debug')) {
+      log.debug('[PROCESS-INCLUDES] Include result:', {
+        includedCount: includeResult.included.length,
+        types: [...new Set(includeResult.included.map(r => r.type))]
+      })
+    }
 
     return includeResult.included
   } catch (error) {

@@ -132,6 +132,29 @@ describe(`AnyAPI unique violations (${databaseClient})`, () => {
     assert.equal(await statementsPast(40), await statementsPast(1))
   })
 
+  it('gives a generated ID in one statement after the insert, at 1 stored record as at 100', async () => {
+    // Statements of one post besides transaction control, a PostgreSQL savepoint's included.
+    const statements = async work => {
+      let sent = 0
+      const listener = query => { if (!/^\s*(begin|commit|rollback|savepoint|release|start transaction)\b/i.test(query.sql)) sent++ }
+      knex.on('query', listener)
+      try { await work() } finally { knex.off('query', listener) }
+      return sent
+    }
+    const costs = []
+    for (const stored of [1, 100]) {
+      await knex('any_records').delete()
+      await api.resources.contacts.postMany({ data: Array.from({ length: stored }, (_, index) => ({ phone: `stored ${index}` })), returning: 'minimal' })
+      const chosen = await statements(() => api.resources.contacts.post({ returning: 'minimal', document: { data: { type: 'contacts', id: String(900000 + stored), attributes: { phone: 'chosen' } } } }))
+      let created
+      const generated = await statements(async () => { created = await api.resources.contacts.post({ returning: 'minimal', document: createJsonApiDocument('contacts', { phone: 'generated' }) }) })
+      assert.equal((await api.resources.contacts.get({ id: created.data.id })).data.attributes.phone, 'generated')
+      costs.push({ stored, chosen, generated })
+    }
+    // A chosen ID is written by the insert; a generated one, the row's number, by one update that finds it free.
+    assert.deepEqual(costs.map(({ stored, chosen, generated }) => ({ stored, extra: generated - chosen })), [{ stored: 1, extra: 1 }, { stored: 100, extra: 1 }])
+  })
+
   it('generates many rows\' IDs past client-chosen row numbers', async () => {
     const last = Number((await post({ phone: 'generated' })).data.id)
     // The two chosen writes take the next two row numbers, so the batch's rows start at last + 3.

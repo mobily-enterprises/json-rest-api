@@ -117,6 +117,24 @@ layoutCase('new tables carry indexed slots and tenant-scoped indexes', async (kn
   await assert.rejects(ensureAnyApiSchema(knex, { indexedSlots: { json: 1 } }), /Unknown AnyAPI indexed slot pool 'json'/)
 })
 
+// The statements among `statements` that list one table's indexes, on each database's catalog.
+const indexListings = (statements, table) => statements.filter(({ sql, bindings }) =>
+  /index_list|information_schema\W+statistics|\bpg_index\b/i.test(sql) && (sql.includes(table) || (bindings || []).includes(table))).length
+
+layoutCase('a warm start lists each table\'s indexes once, in as many statements with more slots as with the defaults', async (knex) => {
+  const warmStart = async options => {
+    await ensureAnyApiSchema(knex, options)
+    return capture(knex, () => ensureAnyApiSchema(knex, options))
+  }
+  const defaults = await warmStart()
+  const raised = await warmStart({ slots: { string: 14, number: 12 }, indexedSlots: { string: 21, boolean: 1 } })
+  for (const [layout, statements] of [['default', defaults], ['raised', raised]]) {
+    assert.deepEqual(statements.filter(({ sql }) => /^\s*(create|drop|alter|lock)\b/i.test(sql)).map(({ sql }) => sql), [], layout)
+    for (const table of ['any_records', 'any_links', 'any_field_configs']) assert.equal(indexListings(statements, table), 1, `${layout}: ${table}`)
+  }
+  assert.equal(raised.length, defaults.length)
+})
+
 layoutCase('logical IDs are filled in one statement, once, when the column is added', async (knex) => {
   await ensureAnyApiSchema(knex)
   // The layout from before logical IDs: no column, no unique index, rows without one.

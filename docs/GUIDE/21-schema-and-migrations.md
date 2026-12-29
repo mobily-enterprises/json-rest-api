@@ -234,9 +234,14 @@ A column gets none when a declared index (`unique: true`, `index: true` or an
 field declares `index: false`, or when no plain index can hold it (JSON, blob
 and file columns, and strings longer than 768 characters). Names longer than
 63 characters end in a hash of the full name. Because an index serves only the
-operators it can order, an equality, `in` or prefix filter uses one; a
-`contains` filter (`LIKE '%x%'`) reads every row of the table however its
-column is indexed, so on large tables prefer a prefix match or a full-text index.
+operators it can order, an equality or `in` filter uses one. A prefix filter
+(`startsWith`, sent as `LIKE 'x%'`) uses a plain index only on MySQL and
+MariaDB: on PostgreSQL it needs an index built for pattern matching (an operator
+class such as `varchar_pattern_ops`, or a column with the `C` collation), and on
+SQLite, whose `LIKE` ignores case, a column declared `COLLATE NOCASE`; otherwise
+it reads every row too. A `contains` filter (`LIKE '%x%'`) reads every row of
+the table however its column is indexed, so on large tables prefer a prefix
+match an index serves, or a full-text index.
 
 For a table an earlier version created, `generateKnexMigrationDiff()` proposes
 each missing lookup index as an added index, and never drops or rebuilds an
@@ -372,8 +377,10 @@ callbacks. Declare fields with callbacks in app source on every server; a
 declared field always takes precedence over a stored addition of the same name.
 
 Explicit maps now take effect during registration. Repeating `createKnexTable()`
-ensures canonical tables and refreshes schema information without replacing
-field metadata or removing additions.
+refreshes schema information without replacing field metadata or removing
+additions. It ensures the canonical tables through the check the start already
+ran, once per registry and slot layout, so it sends no catalog query of its own;
+run `ensureAnyApiSchema` to restore tables changed outside the process.
 
 Canonical registration allocates slots from the enriched compiled definitions.
 Stored additions that the declaration does not repeat are compiled from their
@@ -455,6 +462,13 @@ app.use('/api', async (req, res, next) => {
 app.use(api.http.express.router)
 ```
 
+A name that is loaded returns at once, but `loadResource` reads the registry on
+every call for a name that is not stored yet, since a missing resource is not
+cached: each request to an allow-listed name that has not been created costs one
+query. Where that matters, keep the names still to be created apart: skip a name
+after `loadResource` returns `null`, and try it again once a schema-change
+notification for it arrives.
+
 Without the allow-list, any stored resource of the tenant is served on request,
 with only the permission hooks that happen to match its name. Loading a resource
 also loads the resources it relates to, so give each of them permissions too, and
@@ -522,18 +536,41 @@ await ensureAnyApiSchema(knex, { slots: { string: 60, number: 30, boolean: 20, d
 
 // In the application:
 const registry = new AnyapiRegistry({ knex, cacheSize: 5000 })
-const tenantApi = async tenantId => {
+const buildTenantApi = async tenantId => {
   const api = new JsonRestApi()
   await api.use(RestApiPlugin)
   await api.use(RestApiAnyapiKnexPlugin, { knex, tenantId, registry, ensureSchema: false, ownsKnex: false })
   await api.anyapi.loadResources()
   return api
 }
+
+// One instance per tenant, built at its first request and kept for the next ones.
+const tenantApis = new Map()
+const MAX_TENANT_APIS = 500
+const tenantApi = tenantId => {
+  let api = tenantApis.get(tenantId)
+  if (api) {
+    tenantApis.delete(tenantId) // most recently used last
+  } else {
+    api = buildTenantApi(tenantId)
+    api.catch(() => tenantApis.delete(tenantId))
+    if (tenantApis.size >= MAX_TENANT_APIS) tenantApis.delete(tenantApis.keys().next().value)
+  }
+  tenantApis.set(tenantId, api)
+  return api
+}
 ```
+
+Building an instance costs one descriptor listing and one schema compile per
+stored resource of the tenant, so build it once per tenant, never per request:
+the map keeps each tenant's instance (its promise, so concurrent first requests
+share one build) and drops the least recently used one past its bound, since
+each instance holds its compiled schemas.
 
 A shared registry reads database capabilities and the slot layout once, and holds
 one descriptor cache, bounded by `cacheSize` (default 100). `ensureSchema: false`
-skips table checks and the logical ID backfill at start-up and in `createKnexTable()`;
+skips table checks and the logical ID backfill at start-up and in `createKnexTable()`,
+which otherwise reuses the start's check;
 migrations must then run `ensureAnyApiSchema`. `ownsKnex: false` keeps `api.release()`
 from destroying the shared Knex instance. A dropped instance needs no other cleanup.
 

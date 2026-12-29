@@ -2986,7 +2986,11 @@ Declare computed fields in `schema`, with `computed: true`, `dependencies` and
 `compute: ({ id, attributes, context }) => value`. Computed values are not stored
 columns. Callbacks can return promises; requested fieldsets determine which
 computed values and their dependencies are evaluated. Dependencies establish
-read preparation/order, not a persistent reactive cache.
+read preparation/order, not a persistent reactive cache. `compute` runs once
+per returned and included record, so one that queries storage sends one query
+per record of a collection read; derive values from other rows with a query
+projection or a resource's `enrichRecord` hook, which reads once per response
+(see [storage and failure boundaries](GUIDE/12-field-transformations.md#storage-and-failure-boundaries)).
 
 The resource schema example above declares `word_count`. Request it through
 `queryParams.fields`, for example `{ articles: 'title,word_count' }`. See

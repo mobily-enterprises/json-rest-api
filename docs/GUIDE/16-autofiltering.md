@@ -410,7 +410,11 @@ the other owners' data:
   [AnyAPI indexed fields](21-schema-and-migrations.md#anyapi-indexed-fields)).
 - On table storage, declare an index whose columns are the autofilter fields in
   the order the filters use them, then the default sort column, such as
-  `indexes: [{ columns: ['workspace_id', 'user_id'] }]` for `workspace_user`.
+  `indexes: [{ columns: ['workspace_id', 'user_id', 'id'] }]` for
+  `workspace_user` in the default `id` order (put the resource's `defaultSort`
+  columns in place of `id`). With the sort column last, a page of 20 reads about
+  20 index entries in either direction; without it, the database reads and
+  sorts every row the owner has before cutting the page.
 
 ### Single-Record Scoping
 

@@ -177,7 +177,7 @@ export interface LifecycleArguments<Data = Resource | Resource[] | null> {
   scopes: Record<string, LifecycleResource>
   runHooks: RunHooks
   hasHooks: (event: string, scope?: LifecycleResource) => boolean
-  hookNames: (event: string, scope?: LifecycleResource) => string[]
+  hookNames: (event: string, scope?: LifecycleResource, options?: { seesRecord?: boolean }) => string[]
   scopeOptions: RestApiPluginOptions
   scopeName: string
   api: LifecycleApi

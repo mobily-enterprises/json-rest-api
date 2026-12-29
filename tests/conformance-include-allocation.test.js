@@ -6,6 +6,7 @@ import { createIdConformanceApi, seedCanonicalLinkRows, seedStorageAdapterRecord
 import { storageMode } from './helpers/storage-mode.js'
 import { loadIncludedParentMap } from '../plugins/core/lib/querying/include-query-helpers.js'
 import { createStorageAdapter } from '../plugins/core/lib/storage/storage-adapter.js'
+import { LINKAGE_READ_PAGE_SIZE } from '../plugins/core/lib/querying-writing/knex-constants.js'
 import { RestApiValidationError } from '../lib/rest-api-errors.js'
 import { holdManagedTransaction } from './helpers/transaction-completion.js'
 
@@ -47,17 +48,24 @@ for (const [strategy, limit] of [['standard', 20], ['window', 20], ['standard', 
         pairs.push(...Array.from({ length: 30 }, () => ({ parent: parents[0], child: '2' })))
         if (storageMode.isAnyApi()) {
           await fixture.api.anyapi.links.attachMany({ scopeName: 'items', relName: 'groups', relData: [{ type: 'groups', id: '1' }], context: { id: parents[0], db: fixture.knex } })
-          const { id, ...template } = await fixture.knex('any_links').first()
-          const parentColumn = template.left_resource === 'items' ? 'left_id' : 'right_id'
-          const targetColumn = parentColumn === 'left_id' ? 'right_id' : 'left_id'
-          await seedCanonicalLinkRows(fixture.knex, pairs.slice(1).map(({ parent, child }, index) => {
-            const row = { ...template, [parentColumn]: parent, [targetColumn]: child }
-            return index % 2 ? row : { ...row, relationship: row.inverse_relationship, inverse_relationship: row.relationship, left_resource: row.right_resource, left_id: row.right_id, right_resource: row.left_resource, right_id: row.left_id }
-          }))
-        } else await seed('memberships', pairs.map(({ parent, child }) => ({ itemId: parent, groupId: child })))
+          const { id, ...row } = await fixture.knex('any_links').first()
+          template = row
+          await seedPairs(pairs.slice(1))
+        } else await seedPairs(pairs)
         calls.length = 0
       })
     })
+    // AnyAPI link rows copy the first stored link, half of them stored the other way round.
+    let template
+    const seedPairs = async pairs => {
+      if (!storageMode.isAnyApi()) return seed('memberships', pairs.map(({ parent, child }) => ({ itemId: parent, groupId: child })))
+      const parentColumn = template.left_resource === 'items' ? 'left_id' : 'right_id'
+      const targetColumn = parentColumn === 'left_id' ? 'right_id' : 'left_id'
+      await seedCanonicalLinkRows(fixture.knex, pairs.map(({ parent, child }, index) => {
+        const row = { ...template, [parentColumn]: parent, [targetColumn]: child }
+        return index % 2 ? row : { ...row, relationship: row.inverse_relationship, inverse_relationship: row.relationship, left_resource: row.right_resource, left_id: row.right_id, right_resource: row.left_resource, right_id: row.left_id }
+      }))
+    }
     beforeEach(async () => {
       calls.length = 0
       await seeding.ensure()
@@ -69,12 +77,22 @@ for (const [strategy, limit] of [['standard', 20], ['window', 20], ['standard', 
     // Both strategies cut each parent's list on its own where the database has window functions.
     const expected = (parent, removed = []) => limit === null ? visibleOf(parent, removed) : visibleOf(parent, removed).slice(0, limit)
     const cutMeta = parent => limit !== null && visibleOf(parent).length > limit ? { hasMore: true, limit } : undefined
-    // The parent/child pairs are read per 100 children, in pages of 101: each read is a full page or a
-    // batch's last, so the reads follow the pairs and children read, never the number of parents.
-    const assertMappingPages = (mappings, parentIds, children) => {
+    // The parent/child pairs are read in pages of LINKAGE_READ_PAGE_SIZE + 1 for all the children at
+    // once: the reads follow the pairs read, never the number of parents or children.
+    const assertMappingPages = (mappings, parentIds) => {
       const pairs = parentIds.reduce((total, parent) => total + expected(parent).length, 0)
       assert.equal(mappings.reduce((total, read) => total + read.rows, 0), pairs, JSON.stringify(mappings.map(read => read.rows)))
-      assert.equal(mappings.length, mappings.filter(read => read.rows === 101).length + Math.ceil(children / 100), JSON.stringify(mappings.map(read => read.rows)))
+      assert.equal(mappings.length, Math.floor(pairs / (LINKAGE_READ_PAGE_SIZE + 1)) + 1, JSON.stringify(mappings.map(read => read.rows)))
+    }
+    // A per-parent cut reads at most max(limit, 1) visible targets of each parent (a limit of 0 still reads
+    // one, to count the list), so every read stays within that, and the cut reads list exactly those targets;
+    // an uncut set reads in pages of LINKAGE_READ_PAGE_SIZE + 1.
+    const cutBound = parentIds => limit === null ? LINKAGE_READ_PAGE_SIZE + 1 : Math.max(limit, 1) * parentIds.length
+    const assertCutReads = (reads, parentIds) => {
+      assert.ok(reads.every(read => read.rows <= cutBound(parentIds)), JSON.stringify(reads.map(read => read.rows)))
+      if (limit === null) return
+      const cut = reads.filter(read => read.sql.includes('_windowed'))
+      assert.equal(cut.reduce((total, read) => total + read.rows, 0), parentIds.reduce((total, parent) => total + Math.min(Math.max(limit, 1), visibleOf(parent).length), 0), JSON.stringify(cut.map(read => read.rows)))
     }
     const measure = async operation => {
       const reads = []
@@ -111,14 +129,14 @@ for (const [strategy, limit] of [['standard', 20], ['window', 20], ['standard', 
               const attributes = format === 'jsonapi' ? child.attributes : Object.fromEntries(Object.entries(child).filter(([key]) => key !== 'id'))
               assert.deepEqual(attributes, { [field]: targets.find(target => target.id === child.id).name })
             }
-            assert.ok(reads.every(read => read.rows <= (limit === null ? size : 40)), JSON.stringify(reads.map(read => read.rows)))
+            assert.ok(reads.every(read => read.rows <= (limit === null ? LINKAGE_READ_PAGE_SIZE + 1 : 40)), JSON.stringify(reads.map(read => read.rows)))
+            assertCutReads(reads, rows.map(row => row.id))
             assert.ok(!reads.some(read => /^select ["`]id["`], ["`]relationship["`]/.test(read.sql)), 'explicit includes must not prefetch complete linkage')
             const mappings = reads.filter(read => read.sql.includes('included_links'))
             // A per-parent cut reads each target with its parent: only an uncut set maps targets to parents afterwards.
             if (limit !== null) assert.equal(mappings.length, 0)
             else if (strategy === 'standard') {
-              assert.ok(mappings.every(read => read.rows <= 101))
-              assertMappingPages(mappings, rows.map(row => row.id), count)
+              assertMappingPages(mappings, rows.map(row => row.id))
             }
           })
         }
@@ -135,7 +153,8 @@ for (const [strategy, limit] of [['standard', 20], ['window', 20], ['standard', 
         assert.deepEqual(row.relationships.groups.data.map(child => child.id), expected(row.id))
         assert.deepEqual(row.relationships.groups.meta, cutMeta(row.id))
       }
-      assert.ok(reads.every(read => read.rows <= (limit === null ? size : 40)), JSON.stringify(reads.map(read => read.rows)))
+      assert.ok(reads.every(read => read.rows <= (limit === null ? LINKAGE_READ_PAGE_SIZE + 1 : 40)), JSON.stringify(reads.map(read => read.rows)))
+      assertCutReads(reads, items.map(row => row.id))
     })
 
     it('uses pending membership in a borrowed transaction without completing it', async () => {
@@ -155,6 +174,10 @@ for (const [strategy, limit] of [['standard', 20], ['window', 20], ['standard', 
       for (const borrowed of [false, true]) {
         it(`propagates second mapping-batch failures during full PATCH (${borrowed ? 'borrowed' : 'owned'})`, async t => {
           seeding.changed()
+          // A page of pairs more, so that the mapping takes a second statement.
+          const more = Array.from({ length: LINKAGE_READ_PAGE_SIZE }, (_, i) => String(size + 1 + i))
+          await seed('groups', more.map(id => ({ id, name: `Target ${id}` })))
+          await seedPairs(more.map(child => ({ parent: parents[0], child })))
           const unit = borrowed ? await holdManagedTransaction(fixture.api) : undefined
           const transaction = unit?.transaction
           const failure = new RestApiValidationError('Mapping batch failed')
@@ -199,6 +222,8 @@ for (const [strategy, limit] of [['standard', 20], ['window', 20], ['standard', 
 describe(`Included parent-map batches (${storageMode.mode})`, () => {
   let fixture, adapter
   const ids = Array.from({ length: 205 }, (_, i) => String(i + 1))
+  // Past one page of pairs: child 1 has every one of these as a parent.
+  const manyIds = Array.from({ length: LINKAGE_READ_PAGE_SIZE + 205 }, (_, i) => String(i + 1))
   before(async () => {
     fixture = await createConformanceFixture({ createApi: createIdConformanceApi, apiOptions: { idType: 'string', idColumnType: 'bigint' }, tables: { memberships: 'conformance_memberships', items: 'conformance_items', groups: 'conformance_groups' } })
     adapter = createStorageAdapter({ knex: fixture.knex, schemaInfo: fixture.api.resources.items.vars.schemaInfo })
@@ -208,8 +233,8 @@ describe(`Included parent-map batches (${storageMode.mode})`, () => {
   let seeding
   before(() => {
     seeding = fixture.seedOnce(async () => {
-      for (let offset = 0; offset < ids.length; offset += 100) {
-        const batch = ids.slice(offset, offset + 100)
+      for (let offset = 0; offset < manyIds.length; offset += 100) {
+        const batch = manyIds.slice(offset, offset + 100)
         await seedStorageAdapterRecords(fixture.knex, fixture.api.resources.groups.vars.schemaInfo, batch.map(id => ({ id, name: 'Parent' })))
         await seedStorageAdapterRecords(fixture.knex, fixture.api.resources.items.vars.schemaInfo, batch.map(id => ({ id, groupId: id, subjectId: '1', name: 'Child' })))
       }
@@ -233,15 +258,23 @@ describe(`Included parent-map batches (${storageMode.mode})`, () => {
     const { map, reads } = await fetch(ids, ids)
     assert.equal(map.size, ids.length)
     for (const id of ids) assert.deepEqual([...map.get(id)], [id])
-    assert.equal(reads.length, 3)
-    assert.equal(reads.reduce((total, read) => total + read.rows, 0), ids.length)
-    assert.ok(reads.every(read => read.rows <= 101 && read.bindings <= 310))
+    // Parents and targets each bound as one list: one statement for a page of pairs.
+    assert.equal(reads.length, 1)
+    assert.equal(reads[0].rows, ids.length)
+    assert.ok(reads[0].bindings <= 2 * ids.length + 5, JSON.stringify(reads))
   })
 
-  it('pages complete parent/child pairs when one child has many parents', async () => {
-    const { map, reads } = await fetch(ids, ['1'], 'subjectId')
-    assert.deepEqual([...map.get('1')].sort(), [...ids].sort())
-    assert.deepEqual(reads.map(read => read.rows), [101, 101, 3])
+  it('pages complete parent/child pairs when one child has many parents, a page a statement', async () => {
+    const pages = async parentIds => {
+      const { map, reads } = await fetch(parentIds, ['1'], 'subjectId')
+      assert.deepEqual([...map.get('1')].sort(), [...parentIds].sort())
+      return reads.map(read => read.rows)
+    }
+    // Each page reads one pair more than it keeps, to tell another page follows.
+    assert.deepEqual({ few: await pages(ids), many: await pages(manyIds) }, {
+      few: [ids.length],
+      many: [LINKAGE_READ_PAGE_SIZE + 1, manyIds.length - LINKAGE_READ_PAGE_SIZE - 1]
+    })
   })
 
   it('deduplicates 33,000 repeated inputs without changing their arrays', async () => {

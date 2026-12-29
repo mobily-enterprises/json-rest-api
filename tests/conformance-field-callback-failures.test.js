@@ -277,6 +277,23 @@ describe(`Field callback failures (${storageMode.mode})`, () => {
         }
       })
     }
+
+    it(`to-one relationship linkage runs no target ${phase}`, async () => {
+      const expected = { belongsTo: records.groups.id, hasOne: records.items.id, polymorphic: records.other.id }
+      const results = {}
+      for (const relationship of relationships.filter(({ name }) => Object.hasOwn(expected, name))) {
+        probe = { phase, scopeName: relationship.target, error: errors[2][1], calls: 0 }
+        try {
+          const linkage = await fixture.api.resources[relationship.source].getRelationship({
+            id: records[relationship.source].id, relationshipName: relationship.include
+          }).catch(error => ({ error }))
+          results[relationship.name] = { calls: probe.calls, data: linkage.data }
+        } finally { probe = undefined }
+      }
+      assert.deepEqual(results, Object.fromEntries(Object.entries(expected).map(([name, id]) => [name, {
+        calls: 0, data: { type: relationships.find(relationship => relationship.name === name).target, id }
+      }])))
+    })
   }
 })
 

@@ -3,6 +3,7 @@ import { validateRelationshipDataCardinality } from '../querying-writing/relatio
 import { storedSpellings, whereInIdentifiers } from '../querying/identifier-query.js'
 import { applyDatabaseReadOptions, databaseIdentityExpression } from '../querying-writing/database-value-normalizers.js'
 import { databaseFamily } from '../querying-writing/database-capabilities.js'
+import { fieldOfAlias } from '../querying-writing/schema-link-facts.js'
 import { lockStrength, transactionChecks } from '../querying-writing/transaction-checks.js'
 import { readByPrimaryKey } from '../querying/subquery-locks.js'
 
@@ -192,9 +193,7 @@ export const processRelationships = (scope, deps) => {
     const relDef = relationships?.[relName]
 
     // Find the schema field that defines this relationship
-    const schemaField = Object.entries(schemaFields).find(([fieldName, fieldDef]) =>
-      fieldDef.as === relName
-    )
+    const schemaField = fieldOfAlias(schemaFields, relName)
 
     if (schemaField || relDef) {
       validateRelationshipDataCardinality({

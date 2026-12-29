@@ -112,6 +112,11 @@ handler runs whatever an earlier one returns, and `false` from `checkPermissions
 `RestApiResourceError` with `subtype: 'forbidden'` (HTTP 403). Register a
 protection on any other list with `{ guard: true }`: it runs even after an
 earlier handler returned `false`, as the autofilter's write checks do.
+Register a handler that never reads or changes the operation's records with
+`{ recordBlind: true }` (or a function of the resource answering `true` where
+it sees none): otherwise its presence alone makes every single patch and delete
+read the stored row, every write read it again afterwards and every read copy
+its records ([hooks that see no record](13-hooks-and-lifecycle.md#hooks-that-see-no-record)).
 
 Resource-local hooks use the same placement contract and run only for that
 resource. Register global `resource:added` hooks before adding resources; a

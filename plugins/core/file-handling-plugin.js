@@ -5,6 +5,7 @@ import { getOperationDiagnosticContext, wrapUnexpectedError } from '../../lib/er
 import { createEnhancedLogger } from '../../lib/enhanced-logger.js'
 import { refusedFileRuleMessage } from './lib/querying-writing/field-types.js'
 import { randomUUID } from 'node:crypto'
+import { fileFieldByteLimits } from './connectors/lib/multipart-helpers.js'
 
 /** The value a file field holds from parsing until its upload in beforeDataCall. */
 const PENDING_FILE_PREFIX = 'pending-file:'
@@ -98,10 +99,12 @@ export const FileHandlingPlugin = {
             field: fieldName,
             storage: fieldConfig.storage,
             accepts: fieldConfig.accepts || ['*'],
-            maxSize: fieldConfig.maxSize
+            maxSize: fieldConfig.maxSize,
+            maxBytes: fieldConfig.maxSize === undefined ? undefined : parseSize(fieldConfig.maxSize)
           })
         }
       }
+      fileFields.byteLimits = new Map(fileFields.filter(config => config.maxBytes !== undefined).map(config => [config.field, config.maxBytes]))
       fileFieldsBySchema.set(schemaInfo, fileFields)
       return fileFields
     }
@@ -149,12 +152,15 @@ export const FileHandlingPlugin = {
         if (!matched) continue
         boundedLog.debug(`Detector '${detector.name}' matched for scope '${scopeName}'`)
         try {
+          params[fileFieldByteLimits] = fileFields.byteLimits
           parsed = await detector.parse(params, context)
         } catch (error) {
           throw wrapUnexpectedError(error, {
             message: `File parser '${detector.name}' failed`,
             context: { scopeName, detector: detector.name, phase: 'fileParsing' }
           })
+        } finally {
+          delete params[fileFieldByteLimits]
         }
         detectorUsed = detector.name
         break
@@ -204,9 +210,8 @@ export const FileHandlingPlugin = {
           }
 
           // Validate file size
-          if (fieldConfig.maxSize !== undefined) {
-            const maxBytes = parseSize(fieldConfig.maxSize)
-            if (file.size > maxBytes) {
+          if (fieldConfig.maxBytes !== undefined) {
+            if (file.size > fieldConfig.maxBytes) {
               throw new RestApiValidationError(
                 `File too large for field '${fieldConfig.field}'`,
                 {
@@ -293,7 +298,10 @@ export const FileHandlingPlugin = {
       await processFiles(context.scopeName, context.params, context)
     })
 
-    addHook('beforeDataCall', 'uploadPendingFiles', { batch: true }, ({ context }) => uploadPendingFiles(context))
+    // On a resource with file fields a write's stored-row read answers a missing or
+    // hidden row before anything is uploaded; elsewhere the hook has nothing to upload.
+    const noFileFields = scope => !getFileFields(scope?.name).length
+    addHook('beforeDataCall', 'uploadPendingFiles', { batch: true, recordBlind: noFileFields }, ({ context }) => uploadPendingFiles(context))
 
     // Uploads belong to one record each; many-row writes refuse rows that set file fields.
     const refuseFileFields = ({ context, scopeName }) => {
@@ -310,12 +318,12 @@ export const FileHandlingPlugin = {
     addHook('beforeProcessingPostMany', 'refuse-file-fields-post-many', { guard: true }, refuseFileFields)
     addHook('beforeProcessingPatchMany', 'refuse-file-fields-patch-many', { guard: true }, refuseFileFields)
 
-    addHook('afterRollback', 'cleanupUploadedFiles', {}, async ({ context }) => {
+    addHook('afterRollback', 'cleanupUploadedFiles', { recordBlind: true }, async ({ context }) => {
       await discardPendingFiles(context)
       await cleanupUploadedFiles(context)
     })
 
-    addHook('afterCommit', 'releaseUploadedFiles', {}, async ({ context }) => {
+    addHook('afterCommit', 'releaseUploadedFiles', { recordBlind: true }, async ({ context }) => {
       await discardPendingFiles(context)
       if (context.fileHandlingUploads) {
         context.fileHandlingUploads = context.fileHandlingUploads.filter(upload => upload.transaction !== context.transaction)

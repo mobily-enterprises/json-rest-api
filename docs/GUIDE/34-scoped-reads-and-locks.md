@@ -443,7 +443,9 @@ every row the filters select that the caller can see, in id order, waiting for
 transactions that hold them, and returns them. A row that starts to match while
 it waits is locked and returned too: InnoDB's locking reads see the latest rows,
 and on PostgreSQL, whose statements only find rows committed when they began,
-`lockWhere` reads again under the locks it holds until no new row appears. It
+`lockWhere` locks again under the locks it holds until no new row appears:
+each recheck is one statement that reads the ids alone, and the records and
+their linkage are read again only when the ids changed. It
 locks at most 1,000 rows and throws `RestApiRowLimitError` when more match. Use
 it, not `scopedQuery`, to lock by filter: the scoped builder is a read-only
 derived table that cannot lock.

@@ -3,12 +3,14 @@ import assert from 'node:assert/strict'
 import {
   CorsPlugin,
   ExpressPlugin,
+  FileHandlingPlugin,
   RestApiBulkInsertIdsError,
   RestApiBulkWriteUnsupportedError,
   RestApiRecordsNotFoundError,
   RestApiResourceError,
   RestApiUniqueViolationError,
   RestApiValidationError,
+  SocketIOPlugin,
   createSystemContext
 } from '../index.js'
 import { storageMode } from './helpers/storage-mode.js'
@@ -24,11 +26,13 @@ import {
   addVirtualNotesResource,
   createDataAccessFixture,
   createWideImportApi,
+  DATA_ACCESS_TABLES,
   seedLedger,
   workspaceA,
   workspaceB
 } from './fixtures/data-access-api.js'
 import { createLockVersionDeclarationApi } from './fixtures/api-configs.js'
+import { PositioningPlugin } from '../plugins/core/rest-api-positioning-plugin.js'
 
 const cause = error => error?.cause ?? error
 const isA = Class => error => Boolean(refusalOf(error, Class))
@@ -889,6 +893,30 @@ describe(`One-record write statements (${storageMode.mode})`, () => {
   })
 })
 
+// Deep copies taken while the work runs.
+async function copies (work) {
+  const original = globalThis.structuredClone
+  let count = 0
+  globalThis.structuredClone = (value, options) => { count++; return original(value, options) }
+  try { await work() } finally { globalThis.structuredClone = original }
+  return count
+}
+
+// The statement kinds of each single write and the copies of each read, at a ledger size.
+async function costs (fixture, size) {
+  await seedLedger(fixture, { entriesPerAccount: size })
+  const entries = fixture.api.resources.da_entries
+  const statements = async work => kinds((await fixture.measure(work)).sql)
+  return {
+    patch: await statements(() => entries.patch({ id: '1', data: { amount: 11 }, returning: 'none' }, workspaceA())),
+    patchFull: await statements(() => entries.patch({ id: '1', data: { amount: 12 }, returning: 'full' }, workspaceA())),
+    post: await statements(() => entries.post({ data: newEntries(1)[0], returning: 'none' }, workspaceA())),
+    delete: await statements(() => entries.delete({ id: '2' }, workspaceA())),
+    getCopies: await copies(() => entries.get({ id: '1' }, workspaceA())),
+    queryCopies: await copies(() => entries.query({ queryParams: { page: { size: 100 } } }, workspaceA()))
+  }
+}
+
 // CORS answers from the transport's request and response alone: installing it
 // changes no statement a write runs and copies no record a read returns.
 describe(`One-record statements with CORS installed (${storageMode.mode})`, () => {
@@ -904,29 +932,6 @@ describe(`One-record statements with CORS installed (${storageMode.mode})`, () =
     }
   })
   after(async () => { for (const fixture of Object.values(fixtures)) await fixture.close() })
-
-  // Deep copies taken while the work runs.
-  async function copies (work) {
-    const original = globalThis.structuredClone
-    let count = 0
-    globalThis.structuredClone = (value, options) => { count++; return original(value, options) }
-    try { await work() } finally { globalThis.structuredClone = original }
-    return count
-  }
-
-  async function costs (fixture, size) {
-    await seedLedger(fixture, { entriesPerAccount: size })
-    const entries = fixture.api.resources.da_entries
-    const statements = async work => kinds((await fixture.measure(work)).sql)
-    return {
-      patch: await statements(() => entries.patch({ id: '1', data: { amount: 11 }, returning: 'none' }, workspaceA())),
-      patchFull: await statements(() => entries.patch({ id: '1', data: { amount: 12 }, returning: 'full' }, workspaceA())),
-      post: await statements(() => entries.post({ data: newEntries(1)[0], returning: 'none' }, workspaceA())),
-      delete: await statements(() => entries.delete({ id: '2' }, workspaceA())),
-      getCopies: await copies(() => entries.get({ id: '1' }, workspaceA())),
-      queryCopies: await copies(() => entries.query({ queryParams: { page: { size: 100 } } }, workspaceA()))
-    }
-  }
 
   it('runs the statements and takes the copies it would without CORS, at 3 and 300 rows per account', async () => {
     for (const size of [3, 300]) {
@@ -949,6 +954,35 @@ describe(`One-record statements with CORS installed (${storageMode.mode})`, () =
     assert.equal(observed.getCopies, plain.getCopies + 1)
     assert.equal(observed.queryCopies, plain.queryCopies + 1)
   })
+})
+
+// Socket.IO's hooks, Positioning's on a resource it does not position and file
+// handling's on a resource without file fields never see a record: installing
+// any of them changes no statement a write runs and copies no record a read returns.
+describe(`One-record statements with record-blind plugin hooks installed (${storageMode.mode})`, () => {
+  const plugins = {
+    socketio: api => api.use(SocketIOPlugin),
+    positioning: api => api.use(PositioningPlugin, { excludeResources: ['system_migrations', 'system_logs', ...Object.values(DATA_ACCESS_TABLES)] }),
+    files: api => api.use(FileHandlingPlugin)
+  }
+  const fixtures = {}
+  before(async () => {
+    fixtures.plain = await createDataAccessFixture()
+    for (const [name, install] of Object.entries(plugins)) fixtures[name] = await createDataAccessFixture({ extraPlugins: install })
+  })
+  after(async () => { for (const fixture of Object.values(fixtures)) await fixture.close() })
+
+  for (const name of Object.keys(plugins)) {
+    it(`runs the statements and takes the copies it would without ${name}, at 3 and 300 rows per account`, async () => {
+      const plain = {}
+      const observed = {}
+      for (const size of [3, 300]) {
+        plain[size] = await costs(fixtures.plain, size)
+        observed[size] = await costs(fixtures[name], size)
+      }
+      assert.deepEqual(observed, plain)
+    })
+  }
 })
 
 // A fixture of its own: its hooks move or delete the row between a write's
@@ -1842,6 +1876,13 @@ describe(`An import into a wide AnyAPI resource (${storageMode.mode})`, storageM
     assert.ok(inserts.length > 1, `a 500-row chunk of ${FIELDS} fields is split: ${inserts.length} INSERT`)
     // BEGIN and COMMIT bind nothing.
     for (const { sql, bindings = [] } of statements) assert.ok(bindings.length <= bindLimit, `${bindings.length} bindings: ${sql.slice(0, 80)}`)
+    // Each row binds the same columns, so the INSERTs' bindings over the 500 rows are the bindings per row; the
+    // rows split into the fewest statements the limit allows.
+    const insertBindings = inserts.reduce((sum, { bindings = [] }) => sum + bindings.length, 0)
+    const perRow = Math.floor(insertBindings / 500)
+    assert.ok(perRow >= FIELDS, `${insertBindings} bindings in ${inserts.length} INSERTs`)
+    assert.equal(inserts.length, Math.ceil(500 / Math.floor(bindLimit / perRow)),
+      `500 rows of ${perRow} bindings: ${inserts.map(({ bindings = [] }) => bindings.length).join(', ')} bindings per INSERT`)
 
     const ids = created.data.map(item => item.id)
     assert.equal(new Set(ids).size, 500)

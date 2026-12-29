@@ -211,6 +211,46 @@ export const ExpressPlugin = {
       next()
     })
 
+    // Express tries a router's layers one by one, so with every route on one router each request would test
+    // every resource's routes. On a router of its own, each run of routes whose path starts with a literal
+    // segment after the mount path is split by that segment, and a request tries only its segment's routes;
+    // a route with any other path keeps its place between the runs. OPTIONS still tries every route in turn,
+    // so Express's own answer (its Allow header) is unchanged. A caller's router keeps every route on it.
+    const ownsRouter = !expressOptions.router
+    const literalSegment = /^[A-Za-z0-9_-]+$/
+    const splitsRoutes = ownsRouter && mountPath.split('/').slice(1).every(segment => literalSegment.test(segment))
+    const routerOptions = { caseSensitive: router.caseSensitive, strict: router.strict }
+    const segmentKey = segment => router.caseSensitive ? segment : segment.toLowerCase()
+    const firstSegment = path => path.startsWith(`${mountPath}/`) ? path.slice(mountPath.length + 1).split('/', 1)[0] : undefined
+    const optionsRoutes = splitsRoutes ? express.Router(routerOptions) : router
+    const routes = splitsRoutes ? express.Router(routerOptions) : router
+    let segmentRun
+    if (splitsRoutes) router.use((req, res, next) => (req.method === 'OPTIONS' ? optionsRoutes : routes)(req, res, next))
+    // A handle with no path is middleware for every path.
+    const addLayer = (target, method, path, handle) => path === undefined ? target.use(handle) : target[method](path, handle)
+    const addRouteLayer = (method, path, handle) => {
+      addLayer(optionsRoutes, method, path, handle)
+      if (!splitsRoutes) return
+      const segment = typeof path === 'string' ? firstSegment(path) : undefined
+      if (segment === undefined || !literalSegment.test(segment)) {
+        segmentRun = undefined
+        addLayer(routes, method, path, handle)
+        return
+      }
+      if (!segmentRun) {
+        const run = segmentRun = new Map()
+        routes.use((req, res, next) => {
+          const requested = firstSegment(req.path)
+          const requestedRoutes = requested === undefined ? undefined : run.get(segmentKey(requested))
+          if (requestedRoutes) requestedRoutes(req, res, next)
+          else next()
+        })
+      }
+      let segmentRoutes = segmentRun.get(segmentKey(segment))
+      if (!segmentRoutes) segmentRun.set(segmentKey(segment), segmentRoutes = express.Router(routerOptions))
+      segmentRoutes[method](path, handle)
+    }
+
     /**
      * Error handler - maps REST API errors to HTTP responses
      */
@@ -298,10 +338,10 @@ export const ExpressPlugin = {
               next()
             }
           }
-          router.use(methodSpecificMiddleware)
+          addRouteLayer(method.toLowerCase(), undefined, methodSpecificMiddleware)
         } else {
           // Resource routes already contain the mount path.
-          router[method.toLowerCase()](path, expressHandler)
+          addRouteLayer(method.toLowerCase(), path, expressHandler)
         }
       } catch (routeError) {
         try {

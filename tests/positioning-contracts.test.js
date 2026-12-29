@@ -35,6 +35,20 @@ describe(`Positioning configuration and storage boundaries (${storageMode.mode})
     assert.equal(await fixture.count('tasks'), 0)
   })
 
+  // Positioning reads and locks rows by id and group without the caller's scope: on a
+  // positioned resource the patch's scoped stored-row read must answer a missing row first
+  // (returning 'none', since a full response reads the row whatever the hooks).
+  it('answers a patch of a missing task from its stored-row read, before reading any neighbour', async () => {
+    await post({ title: 'Kept', category: null })
+    const { sql } = await fixture.measure(() => assert.rejects(fixture.api.resources.tasks.patch({ id: '999999', data: { title: 'Moved' }, format: 'plain', returning: 'none' }), error => {
+      let refusal = error
+      while (refusal && refusal.subtype !== 'not_found') refusal = refusal.cause
+      assert.ok(refusal, String(error))
+      return true
+    }))
+    assert.deepEqual(sql.filter(statement => /order by/i.test(statement)), [])
+  })
+
   it('refuses a positioning configuration it cannot honour', async () => {
     const tables = { tasks: 'positioning_tasks', categories: 'positioning_categories', projects: 'positioning_projects', items: 'positioning_items' }
     for (const [options, message] of [

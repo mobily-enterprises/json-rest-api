@@ -1,9 +1,10 @@
 // Change many records by id: validate every row in memory, read which of the
 // ids the caller may change (one scoped read per chunk), then run one UPDATE per
 // chunk with CASE expressions. patchWhereIds and patchWhere reuse the same path.
+import { isDeepStrictEqual } from 'node:util'
 import { processRelationships } from '../lib/writing/relationship-processor.js'
 import { rejectRemovedOptions, resolveFormat } from '../lib/querying-writing/response-options.js'
-import { requireExistingResourceId } from '../lib/querying-writing/resource-id-normalization.js'
+import { requireDocumentResourceId, requireExistingResourceId } from '../lib/querying-writing/resource-id-normalization.js'
 import { validateUpdateRequest } from '../lib/querying-writing/request-contracts.js'
 import { beginWriteTransaction } from '../../../lib/error-context.js'
 import { RestApiRecordsNotFoundError, RestApiValidationError } from '../../../lib/rest-api-errors.js'
@@ -63,10 +64,38 @@ export async function visibleRows ({ helpers, scopeName, context, runHooks }, { 
   return visible
 }
 
+// Whether a document is the other but for its data.id, which the request
+// contract accepts as it accepted the other's (a non-empty string or a finite number).
+function sameButId (document, other) {
+  const id = document?.data?.id
+  if (!(typeof id === 'string' ? id.length : Number.isFinite(id))) return false
+  const withoutId = ({ data: { id: _id, ...data }, ...rest }) => ({ ...rest, data })
+  return Boolean(document.data && other?.data) && isDeepStrictEqual(withoutId(document), withoutId(other))
+}
+
+// A copy of a validated row document for another id, with its own attributes and linkage objects.
+function withId (document, id) {
+  const { attributes, relationships } = document.data
+  const linkage = data => Array.isArray(data) ? data.map(identifier => ({ ...identifier })) : data && typeof data === 'object' ? { ...data } : data
+  return {
+    ...document,
+    data: {
+      ...document.data,
+      id,
+      ...(attributes ? { attributes: { ...attributes } } : {}),
+      ...(relationships ? { relationships: Object.fromEntries(Object.entries(relationships).map(([name, link]) => [name, { ...link, data: linkage(link.data) }])) } : {})
+    }
+  }
+}
+
 const invalid = (field, message) => new RestApiValidationError(message, { fields: [field], violations: [{ field, rule: 'many_row_input', message }] })
 
-// Fields a many-row patch may never change: identity, ownership and the lock version.
+// Fields a many-row patch may never change: identity, ownership and the lock
+// version; found once per published schema.
+const protectedFieldSets = new WeakMap()
 function protectedFields (schemaInfo) {
+  const known = protectedFieldSets.get(schemaInfo)
+  if (known) return known
   const fields = new Set(['id', ...(schemaInfo.ownershipFields || [])])
   if (schemaInfo.lockVersionField) fields.add(schemaInfo.lockVersionField)
   const relationships = new Set()
@@ -74,7 +103,9 @@ function protectedFields (schemaInfo) {
     const alias = schemaInfo.schemaStructure[field]?.as
     if (alias) relationships.add(alias)
   }
-  return { fields, relationships }
+  const sets = { fields, relationships }
+  protectedFieldSets.set(schemaInfo, sets)
+  return sets
 }
 
 function refuseProtectedFields (names, schemaInfo, index) {
@@ -120,7 +151,7 @@ function resolveOnlyIf (onlyIf, { schemaInfo, storageAdapter }) {
  * @param {any} args
  * @param {{ operation: string, entries: Array<{ id: unknown, document: any, raw: Record<string, unknown> }>, started?: boolean, selection?: { filters?: Record<string, unknown>, lockMode?: 'update' | 'noKeyUpdate' } }} batch
  */
-async function runPatchMany (args, { operation, entries, started = false, selection }) {
+async function runPatchMany (args, { operation, entries, started = false, selection, shared = false }) {
   const { params, context, vars, helpers, scope, runHooks, hasHooks, hookNames, perRecordHooks, scopeOptions, scopeName, api } = args
   const schemaInfo = context.schemaInfo
   const storageAdapter = helpers.getStorageAdapter(scopeName)
@@ -138,9 +169,27 @@ async function runPatchMany (args, { operation, entries, started = false, select
   context.rawFields = [...new Set(entries.flatMap(entry => Object.keys(entry.raw)))]
   await runHooks('beforeProcessingPatchMany')
 
+  // patchWhereIds and patchWhere give every id the same record. A row the hooks
+  // left equal to the first but for its id takes the first row's checked
+  // request. A declared id field puts the id in the record every field's rules
+  // see, so each such row's record is validated with its own id; without one,
+  // the row takes the first row's validated record.
+  const likeFirst = entries.map((entry, index) => shared && index > 0 && (sameButId(entry.document, entries[0].document)))
+  const copiesValidation = !Object.hasOwn(schemaInfo.schemaStructure || {}, 'id')
+
   const targets = new Map()
-  const rows = entries.map((entry, index) => {
+  /** @type {Array<{ rowContext: any, raw: Record<string, unknown>, index: number, clearsLink: boolean }>} */
+  const rows = []
+  for (const [index, entry] of entries.entries()) {
     const rowContext = { ...context, method: 'patch', inputRecord: entry.document, originalInputAttributes: undefined, bulkIndex: index }
+    if (likeFirst[index]) {
+      try {
+        rowContext.id = requireDocumentResourceId(entry.document.data.id, { scopeOptions, vars })
+      } catch (error) { throw atIndex(error, index) }
+      rowContext.inputRecord = withId(rows[0].rowContext.inputRecord, rowContext.id)
+      rows.push({ rowContext, raw: entry.raw, index, clearsLink: false })
+      continue
+    }
     // A row of raw values alone, or one that only advances a lock version,
     // still carries an (empty) attributes object.
     if (Object.keys(entry.raw).length || schemaInfo.lockVersionField) entry.document.data.attributes ||= {}
@@ -148,14 +197,21 @@ async function runPatchMany (args, { operation, entries, started = false, select
       validateUpdateRequest({ method: 'patch', params: {}, context: rowContext, vars, scopeOptions, scopeName })
     } catch (error) { throw atIndex(error, index) }
     collectRelationshipTargets(rowContext.inputRecord, api, targets)
-    return { rowContext, raw: entry.raw, index, clearsLink: false }
-  })
+    rows.push({ rowContext, raw: entry.raw, index, clearsLink: false })
+  }
   refuseDuplicateIds(rows.map(row => row.rowContext.id), storageAdapter)
   // One scoped read per related type for the whole batch, which also locks the targets.
   await validateRelationshipTargets(context, [...targets.values()], helpers, api, { hasHooks, hookNames, lock: {} })
 
   for (const row of rows) {
     const { rowContext, index } = row
+    if (likeFirst[index] && copiesValidation) {
+      const first = rows[0].rowContext
+      rowContext.originalInputAttributes = { ...first.originalInputAttributes }
+      rowContext.inputRecord.data.attributes = { ...first.inputRecord.data.attributes }
+      row.clearsLink = rows[0].clearsLink
+      continue
+    }
     try {
       const { belongsToUpdates, manyToManyRelationships, reverseRelationships } = processRelationships(scope, { context: rowContext })
       if (manyToManyRelationships.length || reverseRelationships.length) {
@@ -331,7 +387,7 @@ export async function patchWhereIdsMethod (args) {
     await setupManyWrite(args, 'patchWhereIds')
     const shared = selectSharedRecord(params, { scopeName, schemaInfo: context.schemaInfo })
     const ids = requireIds(params.ids, args)
-    return await runPatchMany(args, { operation: 'patchWhereIds', entries: entriesFor(ids, shared, { scopeName, schemaInfo: context.schemaInfo }) })
+    return await runPatchMany(args, { operation: 'patchWhereIds', entries: entriesFor(ids, shared, { scopeName, schemaInfo: context.schemaInfo }), shared: true })
   } catch (error) {
     await handleWriteMethodError(error, context, 'PATCH_WHERE_IDS', scopeName, log)
   }
@@ -358,7 +414,7 @@ export async function patchWhereMethod (args) {
       return context.returning === 'count' ? { meta: { count: 0 } } : context.returning === 'none' ? undefined : { data: [] }
     }
     return await runPatchMany(args, {
-      operation: 'patchWhere', entries: entriesFor(ids, shared, { scopeName, schemaInfo: context.schemaInfo }), started: true, selection: { filters, lockMode }
+      operation: 'patchWhere', entries: entriesFor(ids, shared, { scopeName, schemaInfo: context.schemaInfo }), started: true, selection: { filters, lockMode }, shared: true
     })
   } catch (error) {
     await handleWriteMethodError(error, context, 'PATCH_WHERE', scopeName, log)

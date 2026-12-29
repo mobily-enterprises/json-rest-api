@@ -27,6 +27,7 @@ import { filterVisibleIdentifiers, resolveScopeStorageAdapter } from '../lib/que
 import { databaseFamily } from '../lib/querying-writing/database-capabilities.js'
 import { isSystemContext } from '../../../lib/system-context.js'
 import { findRelationshipDefinition } from '../lib/querying-writing/relationship-contracts.js'
+import { belongsToFields, polymorphicLinkFields } from '../lib/querying-writing/schema-link-facts.js'
 import { getResourceFieldset, parseFieldset } from '../lib/querying-writing/field-utils.js'
 import { lockRelationshipTargets, sharedTargetChecks, storedTargetIds, targetKey } from '../lib/writing/relationship-processor.js'
 import { queryConstraint } from '../lib/querying/query-constraint.js'
@@ -345,9 +346,7 @@ export const validateResourceAttributesBeforeWrite = async ({
 
   // Physical foreign keys, and the type and id fields behind a polymorphic
   // belongs-to, may enter storage only through relationship planning.
-  /** @type {Map<string, string>} */
-  const polymorphicFields = new Map(Object.entries(context.schemaInfo.schemaRelationships || {}).flatMap(([name, relationship]) =>
-    relationship.belongsToPolymorphic ? [[relationship.belongsToPolymorphic.typeField, name], [relationship.belongsToPolymorphic.idField, name]] : []))
+  const polymorphicFields = polymorphicLinkFields(context.schemaInfo.schemaRelationships)
   /** @type {StorageRow} */
   const attributesForValidation = { ...attributesToValidate }
   const foreignKeyViolations = []
@@ -695,18 +694,15 @@ const STORED_ROW_EVENTS = {
 // The library's refusal of a write to a shared row, which reads the row's owner
 // on a resource with shared owners, outside a system context.
 const SHARED_ROW_REFUSALS = new Set(['autofilter-shared-row-patch', 'autofilter-shared-row-delete'])
-// The library's own hooks that never see a record: CORS answers from the
-// transport's request and response alone.
-const RECORD_BLIND_HOOKS = { 'transport:response': new Set(['cors-headers']) }
 /**
- * The names of the hooks of `event` that can see a record.
- * @param {(event: string) => string[]} hookNames
+ * The names of the hooks of `event` that can see a record: those not
+ * registered `recordBlind` (as CORS, Socket.IO, and Positioning and file
+ * handling on the resources they leave alone, are).
+ * @param {(event: string, scope?: LifecycleResource, options?: { seesRecord?: boolean }) => string[]} hookNames
  * @param {string} event
+ * @param {LifecycleResource} [scope]
  */
-const recordHookNames = (hookNames, event) => {
-  const blind = RECORD_BLIND_HOOKS[/** @type {keyof typeof RECORD_BLIND_HOOKS} */ (event)]
-  return blind ? hookNames(event).filter(name => !blind.has(name)) : hookNames(event)
-}
+const recordHookNames = (hookNames, event, scope) => hookNames(event, scope, { seesRecord: true })
 
 /**
  * What a single patch or delete reads before its UPDATE or DELETE:
@@ -836,7 +832,7 @@ export function snapshotReadRecord (context, scopes, hookNames, method) {
   if (!context.record) return
   const includedScopes = new Set((context.record.included || []).map(entry => scopes[entry.type]))
   if (READ_SNAPSHOT_EVENTS[method].some(event => recordHookNames(hookNames, event).length) ||
-      [...includedScopes].some(scope => hookNames('enrichAttributes', scope).length)) {
+      [...includedScopes].some(scope => recordHookNames(hookNames, 'enrichAttributes', scope).length)) {
     context.originalRecord = structuredClone(context.record)
   }
 }
@@ -926,7 +922,7 @@ function linkNeedsNoRead ({ context, scopes, hookNames, sourceType, relationship
   if (!sourceAdapter || !targetAdapter || sourceAdapter.isCanonical() || targetAdapter.isCanonical()) return false
   const schemaInfo = scopes[sourceType]?.vars.schemaInfo
   if (!schemaInfo) return false
-  const field = Object.entries(schemaInfo.schemaStructure)
+  const field = belongsToFields(schemaInfo.schemaStructure)
     .find(([, definition]) => definition.as === relationshipName && definition.belongsTo === targetType)?.[0]
   return field !== undefined && foreignKeyProtects(schemaInfo, field, sourceAdapter.translateColumn(field), { tableName: targetAdapter.getTableName() }, targetAdapter.getIdColumn())
 }
@@ -948,15 +944,33 @@ export const filterToOneResponseLinkage = async (context, scopes, hookNames, { l
   const document = context.record
   const resources = [document?.data, document?.included].flat().filter(resource => resource != null)
   const linkages = []
+  // Both answers depend on the type and link alone, never on the row: found once per response.
+  /** @type {Map<string, string[] | readonly string[] | null>} */
+  const fieldsets = new Map()
+  /** @type {Map<string, boolean>} */
+  const unreadLinks = new Map()
   for (const resource of resources) {
     const schemaInfo = scopes[resource.type]?.vars?.schemaInfo
     if (!schemaInfo) continue
-    const requestedFields = parseFieldset(getResourceFieldset(context.queryParams?.fields, resource.type))
+    let requestedFields = fieldsets.get(resource.type)
+    if (requestedFields === undefined) {
+      requestedFields = parseFieldset(getResourceFieldset(context.queryParams?.fields, resource.type))
+      fieldsets.set(resource.type, requestedFields)
+    }
     for (const [name, relationship] of Object.entries(resource.relationships || {})) {
       if (requestedFields !== null && !requestedFields.includes(name)) continue
       const definition = findRelationshipDefinition(schemaInfo, name)
       if (!(definition?.belongsTo || definition?.belongsToPolymorphic) || !relationship.data) continue
-      if (definition.belongsTo && linkNeedsNoRead({ context, scopes, hookNames, sourceType: resource.type, relationshipName: name, targetType: /** @type {Identifier} */ (relationship.data).type })) continue
+      if (definition.belongsTo) {
+        const targetType = /** @type {Identifier} */ (relationship.data).type
+        const linkKey = `${resource.type}\0${name}\0${targetType}`
+        let unread = unreadLinks.get(linkKey)
+        if (unread === undefined) {
+          unread = linkNeedsNoRead({ context, scopes, hookNames, sourceType: resource.type, relationshipName: name, targetType })
+          unreadLinks.set(linkKey, unread)
+        }
+        if (unread) continue
+      }
       linkages.push(relationship)
     }
   }

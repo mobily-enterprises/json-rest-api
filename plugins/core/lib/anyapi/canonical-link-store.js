@@ -6,8 +6,9 @@ import {
   assertVersionedRelationshipTransaction,
   hasVersionedInverse,
   invalidateManyToManyVersions,
+  manyToManyLinksOf,
 } from '../writing/resource-version.js'
-import { LINK_VISIBILITY_BATCH_SIZE, RELATIONSHIP_WRITE_BATCH_SIZE, RELATIONSHIP_READ_BATCH_SIZE } from '../querying-writing/knex-constants.js'
+import { LINK_VISIBILITY_BATCH_SIZE, LINKAGE_READ_PAGE_SIZE, RELATIONSHIP_WRITE_BATCH_SIZE, RELATIONSHIP_READ_BATCH_SIZE } from '../querying-writing/knex-constants.js'
 import { normalizeId } from './utils/descriptor-helpers.js'
 
 const LINKS_TABLE = 'any_links'
@@ -198,7 +199,8 @@ export function createCanonicalLinkStore ({ api, getDescriptor, getScopeStorageA
     for (let offset = 0; offset < normalizedIds.length; offset += RELATIONSHIP_READ_BATCH_SIZE) {
       const batchIds = normalizedIds.slice(offset, offset + RELATIONSHIP_READ_BATCH_SIZE)
       let afterId
-      // One parent can have many links; bound returned rows as well as requested IDs.
+      // One parent can have many links; bound returned rows as well as requested
+      // IDs, a page of LINKAGE_READ_PAGE_SIZE as table storage reads them.
       while (true) {
         // Aliased so the visibility check names this statement's rows unambiguously.
         const query = db({ parent_links: LINKS_TABLE })
@@ -221,7 +223,7 @@ export function createCanonicalLinkStore ({ api, getDescriptor, getScopeStorageA
               })
           })
           .select('id', 'relationship', 'inverse_relationship', 'left_resource', 'left_id', 'right_resource', 'right_id')
-          .orderBy('id').limit(RELATIONSHIP_READ_BATCH_SIZE + 1)
+          .orderBy('id').limit(LINKAGE_READ_PAGE_SIZE + 1)
         if (afterId !== undefined) query.where('id', '>', afterId)
         const rows = await query
         for (const row of rows) {
@@ -245,7 +247,7 @@ export function createCanonicalLinkStore ({ api, getDescriptor, getScopeStorageA
 
           results.push({ parentId, childId, childType })
         }
-        if (rows.length <= RELATIONSHIP_READ_BATCH_SIZE) break
+        if (rows.length <= LINKAGE_READ_PAGE_SIZE) break
         afterId = rows.at(-1).id
       }
     }
@@ -478,15 +480,10 @@ export function createCanonicalLinkStore ({ api, getDescriptor, getScopeStorageA
   // When there are such parents, `lockRow` first locks the record's row against
   // link writers, and answers not found when it has gone.
   const invalidateDeletedLinkTargets = async (scopeName, context, lockRow) => {
-    const relationships = []
-    for (const [parentType, parent] of Object.entries(api.resources)) {
-      if (!parent.vars.schemaInfo?.versionField) continue
-      for (const [relName, relationship] of Object.entries(parent.vars.schemaInfo.schemaRelationships)) {
-        if (relationship.type !== 'manyToMany' || relationship.target !== scopeName) continue
-        const inverse = { target: parentType, through: relationship.through, foreignKey: relationship.otherKey, otherKey: relationship.foreignKey }
-        relationships.push({ inverse, info: getManyToManyInfo(parentType, relName) })
-      }
-    }
+    const relationships = manyToManyLinksOf(api, scopeName).versionedOwners.map(({ ownerType, relName, relationship }) => ({
+      inverse: { target: ownerType, through: relationship.through, foreignKey: relationship.otherKey, otherKey: relationship.foreignKey },
+      info: getManyToManyInfo(ownerType, relName)
+    }))
     if (!relationships.length) return
     assertVersionedRelationshipTransaction(api, relationships[0].inverse, context.transaction)
     await lockRow()

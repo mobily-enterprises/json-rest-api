@@ -1,5 +1,6 @@
 import { RELATIONSHIPS_KEY } from '../querying-writing/knex-constants.js'
 import { getOperationDiagnosticContext, wrapUnexpectedError } from '../../../../lib/error-context.js'
+import { logLevelWrites } from '../../../../lib/log-levels.js'
 import { getFieldValueForScope, parseIncludeTree } from './include-query-helpers.js'
 import { loadBelongsTo, loadHasOne, loadPolymorphicBelongsTo } from './include-to-one.js'
 import { loadHasMany, loadReversePolymorphic } from './include-to-many.js'
@@ -213,10 +214,13 @@ export const buildIncludedResources = async (scope, deps) => {
     // Convert Map to array for JSON:API format
     const includedArray = Array.from(included, ([key, resource]) => primary.has(key) ? null : resource).filter(Boolean)
 
-    log.debug('[INCLUDE] Completed building includes:', {
-      includedCount: includedArray.length,
-      uniqueTypes: [...new Set(includedArray.map(r => r.type))]
-    })
+    // Built only for a logger that writes debug: it walks every included row.
+    if (logLevelWrites(log, 'debug')) {
+      log.debug('[INCLUDE] Completed building includes:', {
+        includedCount: includedArray.length,
+        uniqueTypes: [...new Set(includedArray.map(r => r.type))]
+      })
+    }
 
     return {
       included: includedArray,

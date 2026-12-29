@@ -7,7 +7,8 @@ import { requireDocumentResourceId } from '../lib/querying-writing/resource-id-n
 import { rejectRemovedOptions, resolveFormat } from '../lib/querying-writing/response-options.js'
 import { beginWriteTransaction, handledQueryError } from '../../../lib/error-context.js'
 import { RestApiResourceError, RestApiValidationError } from '../../../lib/rest-api-errors.js'
-import { chunk, isDuplicateKeyError } from '../lib/storage/many-row-data-helpers.js'
+import { chunk } from '../lib/storage/many-row-data-helpers.js'
+import { isDuplicateKeyError } from '../lib/storage/unique-violation.js'
 import { databaseFamily } from '../lib/querying-writing/database-capabilities.js'
 import {
   applyFieldSetters,
@@ -302,6 +303,9 @@ export default async function postManyMethod ({
     // One scoped read per related type for the whole batch, which also locks the targets.
     await validateRelationshipTargets(context, [...targets.values()], helpers, api, { hasHooks, hookNames, lock: {} })
 
+    // Each row's record check runs through the permission hooks, as patchMany's
+    // and deleteMany's do; without one, no row is copied for it.
+    const checksRows = hasHooks('checkPermissions')
     const rows = []
     for (const [index, document] of context.inputRecords.entries()) {
       const rowContext = { ...context, method: 'post', inputRecord: document, originalInputAttributes: undefined, bulkIndex: index }
@@ -314,13 +318,15 @@ export default async function postManyMethod ({
           document.data.attributes = { ...document.data.attributes, ...belongsToUpdates }
         }
         await validateResourceAttributesBeforeWrite({ context: rowContext, schema: schemaInfo.schemaInstance, belongsToUpdates, runHooks: noHooks })
-        rowContext.minimalRecord = {
-          type: scopeName,
-          ...(document.data.id !== undefined && document.data.id !== null ? { id: String(document.data.id) } : {}),
-          attributes: structuredClone(document.data.attributes || {}),
-          relationships: structuredClone(document.data.relationships || {})
+        if (checksRows) {
+          rowContext.minimalRecord = {
+            type: scopeName,
+            ...(document.data.id !== undefined && document.data.id !== null ? { id: String(document.data.id) } : {}),
+            attributes: structuredClone(document.data.attributes || {}),
+            relationships: structuredClone(document.data.relationships || {})
+          }
+          await scope.checkPermissions({ method: 'post', originalContext: rowContext })
         }
-        await scope.checkPermissions({ method: 'post', originalContext: rowContext })
         rows.push(rowContext)
       } catch (error) { throw atIndex(error, index) }
     }

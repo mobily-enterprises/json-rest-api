@@ -3,29 +3,10 @@ import assert from 'node:assert/strict'
 import { createConformanceFixture } from './fixtures/conformance.js'
 import { addGroupKeyedCrates, addVersionedTeams, createVersionedFanApi } from './fixtures/api-configs.js'
 import { storageMode } from './helpers/storage-mode.js'
+import { relationshipReads } from './helpers/test-utils.js'
 
 const tables = { items: 'conformance_items', groups: 'conformance_groups' }
 const link = group => ({ group: { data: { type: 'groups', id: group.id } } })
-
-// Counts the reads of each named resource's relationships while `work` runs.
-async function relationshipReads (api, names, work) {
-  let reads = 0
-  const published = names.map(name => [name, api.resources[name].vars.schemaInfo])
-  for (const [name, schemaInfo] of published) {
-    api.resources[name].vars.schemaInfo = new Proxy(schemaInfo, {
-      get (target, property, receiver) {
-        if (property === 'schemaRelationships') reads += 1
-        return Reflect.get(target, property, receiver)
-      }
-    })
-  }
-  try {
-    await work()
-  } finally {
-    for (const [name, schemaInfo] of published) api.resources[name].vars.schemaInfo = schemaInfo
-  }
-  return reads
-}
 
 describe(`Inverse revisions follow the references to the written resource (${storageMode.mode})`, () => {
   // Beside 5 and 50 versioned resources an item never reaches, and beside none for a resource added later
@@ -50,7 +31,7 @@ describe(`Inverse revisions follow the references to the written resource (${sto
     return { first, second, move }
   }
 
-  // Ten moves of the item between the groups, counting the reads of the unrelated resources' relationships.
+  // Ten moves of the item between the groups, counting the reads of the unrelated resources' schemaInfo.
   async function moveCost (fixture, unrelated) {
     const { api } = fixture
     const { first, second, move } = await movable(fixture)
@@ -66,7 +47,8 @@ describe(`Inverse revisions follow the references to the written resource (${sto
   }
 
   it('reads the relationships of the resources that reference the written one, at 5 unrelated resources as at 50', async () => {
-    assert.equal(await moveCost(fixtures.many, 50), await moveCost(fixtures.few, 5))
+    const [many, few] = [await moveCost(fixtures.many, 50), await moveCost(fixtures.few, 5)]
+    assert.deepEqual(many, few, `schemaInfo reads of the unrelated resources at 5 ${JSON.stringify(few)}, at 50 ${JSON.stringify(many)}`)
   })
 
   it('takes in a versioned resource added after the writes before it', {

@@ -139,6 +139,26 @@ describe(`Sparse relationship hydration (${storageMode.mode})`, () => {
     assert.ok(reads.every(count => count <= 1), JSON.stringify(reads))
   })
 
+  // Rows per statement alone would pass a read of the omitted collection one child per statement.
+  it('sends the same statements for a sparse GET whose omitted reverse collections hold 2 and 1,001 children', async () => {
+    const statementsAt = async children => {
+      await fixture.reset()
+      await seedUnqueriedIdConformanceApi(fixture.knex, fixture.api, ['1', '2'])
+      for (let offset = 0; offset < children; offset += 100) {
+        await seedStorageAdapterRecords(fixture.knex, fixture.api.resources.items.vars.schemaInfo,
+          Array.from({ length: Math.min(100, children - offset) }, (_, index) => ({ id: String(offset + index + 10), name: 'Child', groupId: '1', subjectType: 'groups', subjectId: '1' })))
+      }
+      const { result, statements } = await fixture.measure(() => read('groups', 'get', 'jsonapi', { fields: { groups: 'name' } }))
+      assert.deepEqual(result.data.attributes, { name: 'Group 1' })
+      return statements
+    }
+    const few = await statementsAt(2)
+    const many = await statementsAt(1001)
+    assert.ok(few > 0)
+    assert.equal(many, few, `statements at 2 children: ${few}, at 1,001: ${many}`)
+    assert.deepEqual(identifierReads, [])
+  })
+
   it('skips unused identifier hooks but propagates failures for requested linkage', async () => {
     const failure = new Error('Requested linkage failed')
     const value = await read('groups', 'get', 'jsonapi', { fields: { groups: 'name' } }, { identifierFailure: failure })

@@ -59,6 +59,23 @@ try {
     }
   }
 
+  // Each child costs its own PATCH and the one read of the child its pipeline runs, in both storage modes and on
+  // every database: the parent each removal unlinks is checked once for all of them. The cost from 10 to 40
+  // children is 30 times that, and from 1 to 10 nine times.
+  const perChild = {
+    postRelationship: { reads: 1, writes: 1, transaction: 0, other: 0 },
+    deleteRelationship: { reads: 1, writes: 1, transaction: 0, other: 0 }
+  }
+  for (const [method, cost] of Object.entries(perChild)) {
+    const at = size => measurements.find(entry => entry.name === method && entry.size === size).sql
+    for (const [smaller, larger] of [[1, 10], [10, 40]]) {
+      for (const [kind, each] of Object.entries(cost)) {
+        assert.equal(at(larger)[kind] - at(smaller)[kind], (larger - smaller) * each,
+          `${method} ${kind}: ${at(smaller)[kind]} for ${smaller} children, ${at(larger)[kind]} for ${larger}`)
+      }
+    }
+  }
+
   console.log(JSON.stringify({ node: process.version, database: databaseClient, storage: storageMode.mode, measurements }, null, 2))
 } finally {
   try { await database.close() } finally { storageMode.clearRegistry(knex) }

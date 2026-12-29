@@ -6,7 +6,8 @@ import { analyzeSeededTables, createPositioningApi, seedStorageAdapterRecords } 
 import { storageMode } from './helpers/storage-mode.js'
 import { databaseClient } from './helpers/test-database.js'
 import { PositioningPlugin } from '../plugins/core/rest-api-positioning-plugin.js'
-import { hasKnexTableIndex, introspectKnexTableSnapshot, normalizeRows } from '../plugins/core/lib/dbIntrospection.js'
+import { hasKnexTableIndex, introspectKnexTableSnapshot, listKnexIndexKeyColumns, normalizeRows } from '../plugins/core/lib/dbIntrospection.js'
+import { createStorageAdapter } from '../plugins/core/lib/storage/storage-adapter.js'
 
 const tables = { tasks: 'positioning_tasks', categories: 'positioning_categories', projects: 'positioning_projects', items: 'positioning_items' }
 const taskTable = tables.tasks
@@ -51,12 +52,12 @@ const tablesOf = node => {
 }
 
 // The index the neighbour read uses, whether it sorts, and the rows it reads.
-async function neighbourPlan (knex, { sql: captured, bindings }) {
+async function neighbourPlan (knex, { sql: captured, bindings }, indexName) {
   // PostgreSQL statements arrive numbered ($1, $2...), in binding order.
   const sql = captured.replace(/\$\d+/g, '?')
   if (databaseClient === 'better-sqlite3') {
     const details = normalizeRows(await knex.raw(`EXPLAIN QUERY PLAN ${sql}`, bindings)).map(row => row.detail)
-    return { indexed: details.some(detail => detail.includes(indexName)), sorts: details.some(detail => /TEMP B-TREE/.test(detail)), rows: null, details }
+    return { indexed: Boolean(indexName) && details.some(detail => detail.includes(indexName)), sorts: details.some(detail => /TEMP B-TREE/.test(detail)), rows: null, used: details.map(detail => /INDEX (\S+)/.exec(detail)?.[1]).filter(Boolean), details }
   }
   if (databaseClient === 'pg') {
     return knex.transaction(async trx => {
@@ -64,26 +65,61 @@ async function neighbourPlan (knex, { sql: captured, bindings }) {
       const nodes = scanNodes(plan)
       const rows = nodes.filter(node => /Scan/.test(node['Node Type']))
         .reduce((total, node) => total + (node['Actual Rows'] + (node['Rows Removed by Filter'] || 0)) * node['Actual Loops'], 0)
-      return { indexed: nodes.some(node => node['Index Name'] === indexName), sorts: nodes.some(node => node['Node Type'] === 'Sort'), rows, details: plan }
+      return { indexed: Boolean(indexName) && nodes.some(node => node['Index Name'] === indexName), sorts: nodes.some(node => node['Node Type'] === 'Sort'), rows, used: nodes.map(node => node['Index Name']).filter(Boolean), details: plan }
     })
   }
   const [{ version }] = normalizeRows(await knex.raw('select version() as version'))
   if (!/mariadb/i.test(version)) {
     const [row] = normalizeRows(await knex.raw(`EXPLAIN FORMAT=JSON ${sql}`, bindings))
     const plan = JSON.parse(Object.values(row)[0])
-    return { indexed: tablesOf(plan).some(table => table.key === indexName), sorts: JSON.stringify(plan).includes('"using_filesort": true'), rows: null, details: plan }
+    return { indexed: Boolean(indexName) && tablesOf(plan).some(table => table.key === indexName), sorts: JSON.stringify(plan).includes('"using_filesort": true'), rows: null, details: plan }
   }
   return knex.transaction(async trx => {
     const [row] = normalizeRows(await trx.raw(`ANALYZE FORMAT=JSON ${sql}`, bindings))
     const plan = JSON.parse(Object.values(row)[0])
     const read = tablesOf(plan)
     return {
-      indexed: read.some(table => table.key === indexName),
+      indexed: Boolean(indexName) && read.some(table => table.key === indexName),
       sorts: /"filesort"|"read_sorted_file"/.test(JSON.stringify(plan)),
       rows: read.reduce((total, table) => total + (table.r_rows ?? 0) * (table.r_loops ?? 1), 0),
+      used: read.map(table => table.key).filter(Boolean),
       details: plan
     }
   })
+}
+
+// Seeds a group of `size` rows and another of twice that, then appends, places before the middle row and places first
+// in one of them, and returns the plan of each neighbour read those writes ran.
+async function neighbourPlans (fixture, size, { table, indexName }) {
+  await fixture.reset()
+  const group = (await fixture.seed('categories', { name: 'Group' })).id
+  const other = (await fixture.seed('categories', { name: 'Other group' })).id
+  // The other group's keys sort below and above this group's, so a read that walks the position
+  // alone passes all of them before it reaches a row of this group.
+  const keys = generateNKeysBetween(null, null, 3 * size)
+  const records = keys.map((position, index) => {
+    const own = index >= size && index < 2 * size
+    return { id: String((own ? 100000 - size : 200000) + index), title: `Task ${index}`, category_id: own ? group : other, position }
+  })
+  for (let start = 0; start < records.length; start += 500) {
+    await seedStorageAdapterRecords(fixture.knex, fixture.api.resources.tasks.vars.schemaInfo, records.slice(start, start + 500))
+  }
+  await analyzeSeededTables(fixture.knex)
+  const reads = []
+  // The neighbour reads select the position column as `position`; visibility checks read ids only.
+  const record = query => { if (/order by/i.test(query.sql) && /\bas ["`]?position["`]?/i.test(query.sql) && query.sql.includes(table)) reads.push({ sql: query.sql, bindings: query.bindings }) }
+  fixture.knex.on('query', record)
+  try {
+    const post = data => fixture.api.resources.tasks.post({ data: { title: 'Placed', category: group, ...data }, format: 'plain', returning: 'minimal' })
+    await post({})
+    await post({ beforeId: String(100000 + size / 2) })
+    await post({ beforeId: 'FIRST' })
+  } finally { fixture.knex.removeListener('query', record) }
+  // The last row for the append, the row below the target, and the first row with the row below it.
+  assert.equal(reads.length, 4, reads.map(read => read.sql).join('\n'))
+  const plans = []
+  for (const read of reads) plans.push(await neighbourPlan(fixture.knex, read, indexName))
+  return plans
 }
 
 describe(`Positioning indexes (${storageMode.mode})`, storageMode.only('knex', 'the positioning index is a table index; canonical storage keeps positions in shared slots'), () => {
@@ -101,33 +137,7 @@ describe(`Positioning indexes (${storageMode.mode})`, storageMode.only('knex', '
 
   it('reads a write\'s neighbours through the positioning index, the same few rows for a group of 20 and of 2,000', async () => {
     const plans = {}
-    for (const size of [20, 2000]) {
-      await fixture.reset()
-      const group = (await fixture.seed('categories', { name: 'Group' })).id
-      const other = (await fixture.seed('categories', { name: 'Other group' })).id
-      // Two groups of the same size, so the read must also skip the other group's rows.
-      const keys = generateNKeysBetween(null, null, size)
-      const records = [group, other].flatMap((category, offset) => keys.map((position, index) => ({
-        id: String(100000 + offset * size + index), title: `Task ${index}`, category_id: category, position
-      })))
-      for (let start = 0; start < records.length; start += 500) {
-        await seedStorageAdapterRecords(fixture.knex, fixture.api.resources.tasks.vars.schemaInfo, records.slice(start, start + 500))
-      }
-      await analyzeSeededTables(fixture.knex)
-      const reads = []
-      const record = query => { if (/order by/i.test(query.sql) && query.sql.includes(taskTable)) reads.push({ sql: query.sql, bindings: query.bindings }) }
-      fixture.knex.on('query', record)
-      try {
-        const post = data => fixture.api.resources.tasks.post({ data: { title: 'Placed', category: group, ...data }, format: 'plain', returning: 'minimal' })
-        await post({})
-        await post({ beforeId: String(100000 + size / 2) })
-        await post({ beforeId: 'FIRST' })
-      } finally { fixture.knex.removeListener('query', record) }
-      // The last row for the append, the row below the target, and the first row with the row below it.
-      assert.equal(reads.length, 4, reads.map(read => read.sql).join('\n'))
-      plans[size] = []
-      for (const read of reads) plans[size].push(await neighbourPlan(fixture.knex, read))
-    }
+    for (const size of [20, 2000]) plans[size] = await neighbourPlans(fixture, size, { table: taskTable, indexName })
     for (const [index, plan] of plans[2000].entries()) {
       const shown = JSON.stringify(plan.details)
       assert.equal(plan.indexed, true, `uses ${indexName}: ${shown}`)
@@ -205,5 +215,101 @@ describe('Positioning on a column without a bytewise collation', { skip: databas
     assert.equal(new Set(keys).size, 41)
     assert.ok(created[36].position < placed.position && placed.position < created[37].position, `${created[36].position} < ${placed.position} < ${created[37].position}`)
     assert.deepEqual(warnings.filter(message => /no index on the column serves/.test(message)).length, 1, warnings.join('\n'))
+  })
+})
+
+describe(`Positioning indexes on canonical storage (${storageMode.mode})`, storageMode.only('anyapi', 'canonical storage keeps positions in slots of any_records'), () => {
+  let fixture
+  const warnings = []
+  const slotsOf = (api, group) => {
+    const adapter = createStorageAdapter({ knex: fixture.knex, schemaInfo: api.resources.tasks.vars.schemaInfo })
+    return ['tenant_id', 'resource', adapter.translateColumn(group), adapter.translateColumn('position')]
+  }
+  const slots = () => slotsOf(fixture.api, 'category_id')
+  const indexStarting = async columns => (await listKnexIndexKeyColumns(fixture.knex, 'any_records'))
+    .find(index => index.valid && columns.every((column, position) => index.columns[position] === column))
+  const positioningIndex = () => indexStarting(slots())
+  // Registers the positioned resources for another tenant, with an indexed position and the given group,
+  // keeping the statements that build an index and the warnings.
+  const registerTenant = async (apiName, filters) => {
+    const reported = []
+    const builds = []
+    const record = query => { if (/create index|add index/i.test(query.sql)) builds.push(query.sql) }
+    fixture.knex.on('query', record)
+    try {
+      const { beforeResources } = positionedApi(reported, { filters })
+      const api = await createPositioningApi(fixture.knex, {
+        apiName,
+        positionFieldOptions: { indexed: true },
+        beforeResources: async api => {
+          await beforeResources(api)
+          await api.customize({ methods: { createKnexTable: () => {} } })
+        }
+      })
+      return { api, reported, builds }
+    } finally {
+      fixture.knex.removeListener('query', record)
+      storageMode.setCurrentTenant(fixture.api.anyapi.tenantId)
+    }
+  }
+  before(async () => {
+    fixture = await createConformanceFixture({
+      createApi: createPositioningApi, apiOptions: { ...positionedApi(warnings), positionFieldOptions: { indexed: true } }, tables
+    })
+  })
+  beforeEach(async () => { await fixture.reset() })
+  after(async () => { await fixture?.close() })
+
+  it('builds an index on any_records over the group slot and the indexed position slot', async () => {
+    assert.match(slots()[3], /^indexed_string_\d+$/)
+    if (databaseClient === 'mysql2') {
+      // tenant_id, resource and the two VARCHAR(255) slots take 4,080 bytes in utf8mb4; an InnoDB key holds 3,072.
+      assert.equal(await positioningIndex(), undefined)
+      assert.deepEqual(warnings.filter(message => /^Could not create positioning index/.test(message)), [])
+      assert.deepEqual(warnings.filter(message => /over the 3072 an InnoDB index key holds/.test(message)).length, 1, warnings.join('\n'))
+      return
+    }
+    assert.ok(await positioningIndex(), `an index of any_records starts with (${slots().join(', ')})`)
+  })
+
+  it('reads a write\'s neighbours through that index, the same few rows for a group of 20 and of 2,000', { skip: databaseClient === 'mysql2' && 'an InnoDB key cannot hold the belongs-to and position slots with tenant_id and resource' }, async t => {
+    const indexName = (await positioningIndex())?.name
+    const plans = {}
+    for (const size of [20, 2000]) plans[size] = await neighbourPlans(fixture, size, { table: 'any_records', indexName })
+    for (const size of [20, 2000]) {
+      t.diagnostic(`neighbour reads at ${size}: ${JSON.stringify(plans[size].map(({ indexed, sorts, rows, used }) => ({ indexed, sorts, rows, used })))}`)
+    }
+    for (const [index, plan] of plans[2000].entries()) {
+      const shown = JSON.stringify(plan.details)
+      assert.equal(plan.indexed, true, `uses ${indexName}: ${shown}`)
+      assert.equal(plan.sorts, false, `reads in index order, without a sort: ${shown}`)
+      if (plan.rows !== null) assert.ok(plan.rows <= plans[20][index].rows, `reads ${plan.rows} rows for 2,000, ${plans[20][index].rows} for 20: ${shown}`)
+    }
+    assert.deepEqual(warnings.filter(message => /no index/.test(message)), [])
+  })
+
+  it('says that a position kept in a plain slot has no index', async () => {
+    const reported = []
+    try {
+      // Another API name is another tenant, whose tasks keep their position in a plain slot.
+      await reregister(fixture.knex, reported)
+    } finally { storageMode.setCurrentTenant(fixture.api.anyapi.tenantId) }
+    const plain = reported.filter(message => /plain slot/.test(message))
+    assert.equal(plain.length, 1, reported.join('\n'))
+    assert.match(plain[0], /indexed: true/)
+  })
+
+  it('tries no index build at a start when the key cannot fit, and builds one that fits', async () => {
+    const long = await registerTenant('positioning-long-key', ['category'])
+    const short = await registerTenant('positioning-short-key', ['version'])
+    const shortSlots = slotsOf(short.api, 'version')
+    assert.match(shortSlots[2], /^number_\d+$/)
+    // A number slot takes 8 bytes, so tenant_id, resource, the number slot and the position slot fit an InnoDB key.
+    assert.ok(await indexStarting(shortSlots), `an index of any_records starts with (${shortSlots.join(', ')})`)
+    assert.deepEqual([...long.reported, ...short.reported].filter(message => /^Could not create positioning index/.test(message)), [])
+    if (databaseClient === 'mysql2') {
+      assert.deepEqual(long.builds, [])
+      assert.deepEqual(long.reported.filter(message => /InnoDB/.test(message)).length, 1, long.reported.join('\n'))
+    }
   })
 })

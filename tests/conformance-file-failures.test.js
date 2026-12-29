@@ -873,6 +873,38 @@ describe(`Uploads from a refused caller (${storageMode.mode})`, () => {
   }
 })
 
+// No hook of the resource's own reads the row here: file handling's upload alone
+// keeps the patch's stored-row read, which answers a missing row before any upload
+// (returning 'none', since a full response reads the row whatever the hooks).
+describe(`Uploads to a missing record (${storageMode.mode})`, () => {
+  let fixture, uploads
+  const detectorState = { payload: null }
+  before(async () => {
+    const storage = { async upload () { uploads++; return '/uploads/photo.png' }, async delete () {} }
+    fixture = await createConformanceFixture({
+      createApi: knex => createFileUploadApi(knex, { storage, detectorState }),
+      tables: { documents: 'file_documents' }
+    })
+  })
+  beforeEach(async () => { uploads = 0; detectorState.payload = null; await fixture.reset() })
+  after(async () => { await fixture?.close() })
+
+  it('answers a patch of a missing document not_found without storing its file', async () => {
+    let cleanups = 0
+    const file = { filename: 'photo.png', mimetype: 'image/png', size: 1, data: Buffer.from('x'), cleanup: async () => { cleanups++ } }
+    detectorState.payload = { fields: { title: 'Changed' }, files: { attachment: file } }
+    const document = { data: { type: 'documents', id: '999999', attributes: {} } }
+    await assert.rejects(fixture.api.resources.documents.patch({ id: '999999', document, format: 'jsonapi', returning: 'none' }), error => {
+      const cause = originalCause(error)
+      assert.ok(cause instanceof RestApiResourceError, String(cause))
+      assert.equal(cause.subtype, 'not_found')
+      return true
+    })
+    assert.equal(uploads, 0)
+    assert.equal(cleanups, 1)
+  })
+})
+
 describe(`File fields with value rules (${storageMode.mode})`, () => {
   let fixture, detectorState, uploaded, deleted
   const file = filename => ({ filename, mimetype: 'image/png', size: 1, data: Buffer.from('x') })

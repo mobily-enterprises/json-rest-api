@@ -5,6 +5,7 @@ import { getResourceFieldset, parseFieldset } from '../querying-writing/field-ut
 import { linkageOf } from './query-constraint.js'
 import { highestRowPerParent, includeLimitFor, limitRowsPerParent } from './knex-window-queries.js'
 import { buildRelationshipUrl } from './url-helpers.js'
+import { readTogether } from './concurrent-reads.js'
 import {
   getIdColumnForScope,
   getFieldValueForScope,
@@ -77,7 +78,9 @@ export const readLinkagePages = async (query, { orderColumn, cursorKey }) => {
  *    clients the ability to know what relationships exist without the cost of fetching all data.
  *
  * ## What it does
- * - Runs ONE query per relationship type (not per record) to fetch all related IDs
+ * - Runs ONE query per relationship type (not per record) to fetch all related IDs; the
+ *   queries are built one after another (their filter hooks share the request) and then
+ *   sent together (readTogether), so their round trips overlap
  * - Lists at most the relationship's include limit per parent (includeLimitFor), first by id,
  *   reading one row more to tell a cut list (meta.hasMore); getRelationship (linkageOf) reads all
  * - Populates the relationship data with resource identifiers: `{ type: 'resource', id: '123' }`
@@ -118,13 +121,14 @@ export const loadRelationshipIdentifiers = async (records, scopeName, scopes, kn
     return { query: limitRowsPerParent(query, { db: knex, columns, parentColumn, orderColumn, limit: limit + 1, windowFunctions: capabilities?.windowFunctions }), limit }
   }
 
+  // Each relationship's read, built in order, then sent with the others.
+  const linkageReads = []
   // Process each hasMany, hasOne and manyToMany relationship
   for (const [relName, relDef] of Object.entries(relationships)) {
     const reverse = relDef.type === 'hasMany' || relDef.type === 'hasOne'
     if (requestedFields !== null && !requestedFields.includes(relName)) continue
     if (Object.hasOwn(includeTree, relName)) continue
     if (only !== undefined && relName !== only) continue
-    const idsMap = Object.create(null)
     let limit = null
 
     if (reverse && !relDef.via) {
@@ -157,12 +161,12 @@ export const loadRelationshipIdentifiers = async (records, scopeName, scopes, kn
       let paged
       ;({ query, limit, paged } = capped({ query: scopedQueryState.query, columns: ['id', foreignKeyColumn], relDef, targetScopeName: relDef.target, parentColumn: `${targetTable}.${foreignKeyColumn}`, orderColumn }))
 
-      const results = paged ? await readLinkagePages(query, { orderColumn, cursorKey: 'id' }) : await query
-
-      results.forEach(row => {
-        const parentId = String(row[foreignKeyColumn])
-        if (!idsMap[parentId]) idsMap[parentId] = []
-        idsMap[parentId].push(String(row.id))
+      linkageReads.push({
+        relName,
+        relDef,
+        limit,
+        read: () => paged ? readLinkagePages(query, { orderColumn, cursorKey: 'id' }) : query,
+        parentOf: row => row[foreignKeyColumn]
       })
     } else if (relDef.type === 'manyToMany') {
       // Many-to-many relationship
@@ -204,15 +208,14 @@ export const loadRelationshipIdentifiers = async (records, scopeName, scopes, kn
 
       // A target can be linked to several parents, so the pages follow the pivot rows.
       const pivotRowColumn = `pivot.${getIdColumnForScope(scopes, through)}`
-      const results = paged
-        ? await readLinkagePages(query.select({ __pivot_row: databaseIdentityExpression(knex, pivotRowColumn) }), { orderColumn: pivotRowColumn, cursorKey: '__pivot_row' })
-        : await query
-
-      results.forEach(row => {
-        const parentId = String(row.__parent_id)
-        const childId = String(row.id)
-        if (!idsMap[parentId]) idsMap[parentId] = []
-        idsMap[parentId].push(childId)
+      linkageReads.push({
+        relName,
+        relDef,
+        limit,
+        read: () => paged
+          ? readLinkagePages(query.select({ __pivot_row: databaseIdentityExpression(knex, pivotRowColumn) }), { orderColumn: pivotRowColumn, cursorKey: '__pivot_row' })
+          : query,
+        parentOf: row => row.__parent_id
       })
     } else if (reverse && relDef.via) {
       // Polymorphic reverse (via)
@@ -250,35 +253,43 @@ export const loadRelationshipIdentifiers = async (records, scopeName, scopes, kn
       let paged
       ;({ query, limit, paged } = capped({ query: scopedQueryState.query, columns: ['id', idColumn], relDef, targetScopeName: targetScope, parentColumn: `${targetTable}.${idColumn}`, orderColumn }))
 
-      const results = paged ? await readLinkagePages(query, { orderColumn, cursorKey: 'id' }) : await query
-
-      results.forEach(row => {
-        const parentId = String(row[idColumn])
-        if (!idsMap[parentId]) idsMap[parentId] = []
-        idsMap[parentId].push(String(row.id))
+      linkageReads.push({
+        relName,
+        relDef,
+        limit,
+        read: () => paged ? readLinkagePages(query, { orderColumn, cursorKey: 'id' }) : query,
+        parentOf: row => row[idColumn]
       })
+    }
+  }
+
+  const results = await readTogether(linkageReads.map(({ read }) => read), knex)
+  for (const [index, { relName, relDef, limit, parentOf }] of linkageReads.entries()) {
+    const idsMap = Object.create(null)
+    for (const row of results[index]) {
+      const parentId = String(parentOf(row))
+      if (!idsMap[parentId]) idsMap[parentId] = []
+      idsMap[parentId].push(String(row.id))
     }
 
     // Apply the collected IDs to all records
-    if (reverse || relDef.type === 'manyToMany') {
-      records.forEach(record => {
-        if (!record[RELATIONSHIPS_KEY]) {
-          record[RELATIONSHIPS_KEY] = {}
-        }
+    records.forEach(record => {
+      if (!record[RELATIONSHIPS_KEY]) {
+        record[RELATIONSHIPS_KEY] = {}
+      }
 
-        const id = String(getFieldValueForScope(scopes, scopeName, record, 'id'))
-        const targetType = relDef.target || relName
+      const id = String(getFieldValueForScope(scopes, scopeName, record, 'id'))
+      const targetType = relDef.target || relName
 
-        const linkage = (idsMap[id] || []).map(childId => ({ type: targetType, id: childId }))
-        // Several rows for a hasOne parent: the highest target id, as in the hasOne include and AnyAPI storage.
-        if (relDef.type === 'hasOne') {
-          record[RELATIONSHIPS_KEY][relName] = { data: linkage[0] || null }
-          return
-        }
-        record[RELATIONSHIPS_KEY][relName] = cappedLinkage(linkage, limit, {
-          context: requestContext || {}, scope: scopes[scopeName], scopeName, id, relationshipName: relName
-        })
+      const linkage = (idsMap[id] || []).map(childId => ({ type: targetType, id: childId }))
+      // Several rows for a hasOne parent: the highest target id, as in the hasOne include and AnyAPI storage.
+      if (relDef.type === 'hasOne') {
+        record[RELATIONSHIPS_KEY][relName] = { data: linkage[0] || null }
+        return
+      }
+      record[RELATIONSHIPS_KEY][relName] = cappedLinkage(linkage, limit, {
+        context: requestContext || {}, scope: scopes[scopeName], scopeName, id, relationshipName: relName
       })
-    }
+    })
   }
 }

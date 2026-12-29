@@ -565,8 +565,8 @@ export interface CanonicalDataDependencies {
     deleteResourceLinks(request: { descriptor: CanonicalDescriptor, scopeName: string, ids: Array<string | number>, db: StorageDatabase }): Promise<void>
   }
   buildIncludes(request: { parentResources: DataResource[], descriptor: CanonicalDescriptor, context: DataReadContext }): Promise<DataResource[]>
-  attachReverseRelationships(request: { resources: DataResource[], descriptor: CanonicalDescriptor, context: DataReadContext, only?: string }): Promise<void>
-  attachManyToManyRelationships(request: { resources: DataResource[], descriptor: CanonicalDescriptor, context: DataReadContext, only?: string }): Promise<void>
+  /** Reverse and many-to-many default linkage, its reads sent together. */
+  attachLinkage(request: { resources: DataResource[], descriptor: CanonicalDescriptor, context: DataReadContext, only?: string }): Promise<void>
   applyBuiltInAnyApiQueryFilters(context: DataReadContext): Promise<void>
 }
 

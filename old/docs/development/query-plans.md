@@ -1,4 +1,4 @@
-> Historical record, superseded: its commands, counts, paths, test evidence and API names describe 2026-09 work, not the current project, and its relative links may point at pre-archive paths. Do not follow it; see `old/README.md`, and [tests/README.md](../../../tests/README.md) for how the current suite runs.
+> Historical record, superseded: its commands, counts, paths, test evidence and API names describe 2026-09 work, not the current project, and its relative links may point at pre-archive paths. Do not follow it; see `old/README.md`, and [tests/README.md](../../../tests/README.md) for how the current suite runs. Its `any_links` owner-index migration in particular is obsolete: `ensureAnyApiSchema` now creates the link owner indexes itself (`any_links_tenant_left_id_relationship_idx` and `any_links_tenant_right_id_inverse_relationship_idx`, in `plugins/core/lib/anyapi/schema-utils.js`), and adding the two below as well would make every link insert and delete maintain two more indexes for no read gain.
 
 # Query plans and index choices
 

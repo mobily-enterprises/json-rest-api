@@ -15,6 +15,7 @@ import { buildEffectiveSortList } from '../querying/query-field-sort-helpers.js'
 import { unwrapQueryBuilderState } from '../querying/query-builder-utils.js'
 import { applyIncludeQueryConfig, cutIncludedRows, highestRowPerParent, includeCutsPerParent, includeLimitFor, limitRowsPerParent } from '../querying/knex-window-queries.js'
 import { cappedLinkage, readLinkagePages } from '../querying/relationship-identifiers.js'
+import { readTogether } from '../querying/concurrent-reads.js'
 
 export const decorateResourceLinks = ({ resource, scope, scopeName, context }) => {
   if (!resource || !scope || !scopeName || !context) return
@@ -46,9 +47,18 @@ const withIncludedLinkage = (relationship, data, meta) => {
   return linkage
 }
 
-export const getAllowedQueryFieldNames = (api, scopeName) => (
-  Object.keys(api.resources?.[scopeName]?.vars?.schemaInfo?.queryFields || {})
-)
+// Each published schema's query field names, found once: every translated row reads them.
+const queryFieldNames = new WeakMap()
+const NO_QUERY_FIELDS = new Set()
+
+/** The names of a resource's query fields, the extra columns its translated rows keep. @returns {ReadonlySet<string>} */
+export const getAllowedQueryFieldNames = (api, scopeName) => {
+  const queryFields = api.resources?.[scopeName]?.vars?.schemaInfo?.queryFields
+  if (!queryFields) return NO_QUERY_FIELDS
+  let names = queryFieldNames.get(queryFields)
+  if (!names) queryFieldNames.set(queryFields, (names = new Set(Object.keys(queryFields))))
+  return names
+}
 
 // Relationship reads share the installed API and link store, never request state.
 export function createCanonicalRelationshipReader ({ api, knex, getDescriptor, getScopeStorageAdapter, linkStore }) {
@@ -474,8 +484,9 @@ export function createCanonicalRelationshipReader ({ api, knex, getDescriptor, g
     context, scope: api.resources[descriptor.resource], scopeName: descriptor.resource, id: String(resource.id), relationshipName: relName
   })
 
-  const attachReverseRelationships = async ({ resources, descriptor, context, includeTree = parseIncludeTree(context.queryParams?.include), only }) => {
-    if (!resources || resources.length === 0) return
+  // The reverse (hasMany, hasOne) linkage reads, each with what it does with its rows.
+  const reverseLinkageReads = async ({ resources, descriptor, context, includeTree, only, db }) => {
+    const reads = []
     const requestedFields = parseFieldset(getResourceFieldset(context.queryParams?.fields, descriptor.resource))
     const reverseEntries = Object.entries(descriptor.relationships || {})
       .filter(([, relDef]) => ['hasMany', 'hasOne'].includes(relDef?.type) && relDef.target && (relDef.foreignKey || relDef.via))
@@ -483,9 +494,7 @@ export function createCanonicalRelationshipReader ({ api, knex, getDescriptor, g
       .filter(([name]) => !Object.hasOwn(includeTree, name))
       .filter(([name]) => only === undefined || name === only)
 
-    if (reverseEntries.length === 0) return
-
-    const db = context.db || context.transaction || api.knex.instance
+    if (reverseEntries.length === 0) return reads
 
     for (const [relName, relDef] of reverseEntries) {
       // Default linkage must not replace an explicitly loaded include limit.
@@ -526,40 +535,43 @@ export function createCanonicalRelationshipReader ({ api, knex, getDescriptor, g
       })
       const limit = linkageLimit({ descriptor, relName, relType: relDef.type, targetDescriptor, only })
       const linkage = applyDatabaseReadOptions(capLinkageQuery(scopedQueryState.query, { columns, parentColumn: `${tableName}.${parentColumn}`, targetDescriptor, limit, db, hasOne: relDef.type === 'hasOne' }))
-      // An uncapped list is read a page per statement, by the rows' own ids.
-      const rows = limit === null && relDef.type !== 'hasOne'
-        ? await readLinkagePages(linkage, { orderColumn: `${tableName}.id`, cursorKey: 'id' })
-        : await linkage
+      reads.push({
+        // An uncapped list is read a page per statement, by the rows' own ids.
+        read: () => limit === null && relDef.type !== 'hasOne'
+          ? readLinkagePages(linkage, { orderColumn: `${tableName}.id`, cursorKey: 'id' })
+          : linkage,
+        apply: rows => {
+          const grouped = rows.reduce((acc, row) => {
+            const parentId = row[parentColumn]
+            if (parentId == null) return acc
+            const key = String(parentId)
+            acc[key] = acc[key] || []
+            acc[key].push({ type: targetDescriptor.resource, id: getCanonicalResourceId(row, targetDescriptor) })
+            return acc
+          }, Object.create(null))
 
-      const grouped = rows.reduce((acc, row) => {
-        const parentId = row[parentColumn]
-        if (parentId == null) return acc
-        const key = String(parentId)
-        acc[key] = acc[key] || []
-        acc[key].push({ type: targetDescriptor.resource, id: getCanonicalResourceId(row, targetDescriptor) })
-        return acc
-      }, Object.create(null))
-
-      for (const resource of pendingResources) {
-        resource.relationships = resource.relationships || {}
-        const related = grouped[String(resource.id)] || []
-        resource.relationships[relName] = relDef.type === 'hasOne'
-          ? { data: related[0] || null }
-          : toManyLinkage({ descriptor, relName, context, resource, related, limit })
-      }
+          for (const resource of pendingResources) {
+            resource.relationships = resource.relationships || {}
+            const related = grouped[String(resource.id)] || []
+            resource.relationships[relName] = relDef.type === 'hasOne'
+              ? { data: related[0] || null }
+              : toManyLinkage({ descriptor, relName, context, resource, related, limit })
+          }
+        }
+      })
     }
+    return reads
   }
 
-  const attachManyToManyRelationships = async ({ resources, descriptor, context, includeTree = parseIncludeTree(context.queryParams?.include), only }) => {
-    if (!resources || resources.length === 0) return
+  // The many-to-many linkage reads, each with what it does with its rows.
+  const manyToManyLinkageReads = async ({ resources, descriptor, context, includeTree, only, db }) => {
+    const reads = []
     const requestedFields = parseFieldset(getResourceFieldset(context.queryParams?.fields, descriptor.resource))
     const manyEntries = Object.entries(descriptor.manyToMany || {})
       .filter(([name]) => requestedFields === null || requestedFields.includes(name))
       .filter(([name]) => !Object.hasOwn(includeTree, name))
       .filter(([name]) => only === undefined || name === only)
-    if (manyEntries.length === 0) return
-
-    const db = context.db || context.transaction || api.knex.instance
+    if (manyEntries.length === 0) return reads
 
     for (const [relName] of manyEntries) {
       const pendingResources = resources.filter(resource => !Object.hasOwn(resource.relationships || {}, relName))
@@ -578,41 +590,66 @@ export function createCanonicalRelationshipReader ({ api, knex, getDescriptor, g
           .select({ __jra_link_parent: 'pivot.parentId', __jra_link_child: `${tableName}.${storageAdapter.getIdColumn()}` })
         const filtered = await applyTargetScopeFilters({ query: linked, resourceName: targetDescriptor.resource, tableName, context, queryPurpose: 'relationship-identifiers' })
         const capped = capLinkageQuery(filtered.query, { columns: ['__jra_link_parent', '__jra_link_child'], parentColumn: 'pivot.parentId', targetDescriptor, limit, db })
-        const grouped = Object.create(null)
-        for (const row of await applyDatabaseReadOptions(capped)) {
-          const key = String(row.__jra_link_parent)
-          ;(grouped[key] ||= []).push({ type: targetDescriptor.resource, id: String(row.__jra_link_child) })
-        }
-        for (const resource of pendingResources) {
-          resource.relationships = resource.relationships || {}
-          resource.relationships[relName] = toManyLinkage({ descriptor, relName, context, resource, related: grouped[String(resource.id)] || [], limit })
-        }
+        reads.push({
+          read: () => applyDatabaseReadOptions(capped),
+          apply: rows => {
+            const grouped = Object.create(null)
+            for (const row of rows) {
+              const key = String(row.__jra_link_parent)
+              ;(grouped[key] ||= []).push({ type: targetDescriptor.resource, id: String(row.__jra_link_child) })
+            }
+            for (const resource of pendingResources) {
+              resource.relationships = resource.relationships || {}
+              resource.relationships[relName] = toManyLinkage({ descriptor, relName, context, resource, related: grouped[String(resource.id)] || [], limit })
+            }
+          }
+        })
         continue
       }
       const visibleTargets = await buildVisibleLinkTargets({ ...info, parentIds: null, db, context })
-      const rows = await fetchLinksForParents({
-        descriptor: info.descriptor,
-        relationshipKey: info.relationshipKey,
-        targetResource: info.relInfo.target,
-        parentIds,
-        db,
-        visibleTargets,
+      reads.push({
+        read: () => fetchLinksForParents({
+          descriptor: info.descriptor,
+          relationshipKey: info.relationshipKey,
+          targetResource: info.relInfo.target,
+          parentIds,
+          db,
+          visibleTargets,
+        }),
+        apply: rows => {
+          const grouped = rows.reduce((acc, row) => {
+            const key = String(row.parentId)
+            acc[key] = acc[key] || []
+            acc[key].push({ type: row.childType, id: String(row.childId) })
+            return acc
+          }, Object.create(null))
+
+          for (const resource of pendingResources) {
+            const related = grouped[resource.id] || []
+            resource.relationships = resource.relationships || {}
+            resource.relationships[relName] = { data: related }
+          }
+        }
       })
-
-      const grouped = rows.reduce((acc, row) => {
-        const key = String(row.parentId)
-        acc[key] = acc[key] || []
-        acc[key].push({ type: row.childType, id: String(row.childId) })
-        return acc
-      }, Object.create(null))
-
-      for (const resource of pendingResources) {
-        const related = grouped[resource.id] || []
-        resource.relationships = resource.relationships || {}
-        resource.relationships[relName] = { data: related }
-      }
     }
+    return reads
   }
 
-  return { buildIncludes, attachReverseRelationships, attachManyToManyRelationships }
+  /**
+   * Default linkage of the resources' reverse and many-to-many relationships:
+   * the reads are built one after another, their filter hooks in relationship
+   * order, then sent together (readTogether), so their round trips overlap.
+   */
+  const attachLinkage = async ({ resources, descriptor, context, includeTree = parseIncludeTree(context.queryParams?.include), only }) => {
+    if (!resources || resources.length === 0) return
+    const db = context.db || context.transaction || api.knex.instance
+    const reads = [
+      ...await reverseLinkageReads({ resources, descriptor, context, includeTree, only, db }),
+      ...await manyToManyLinkageReads({ resources, descriptor, context, includeTree, only, db })
+    ]
+    const results = await readTogether(reads.map(({ read }) => read), db)
+    reads.forEach(({ apply }, index) => apply(results[index]))
+  }
+
+  return { buildIncludes, attachLinkage }
 }

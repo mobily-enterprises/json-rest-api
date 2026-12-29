@@ -274,11 +274,29 @@ describe(`System context, shared rows, scopedQuery and queryAll (${storageMode.m
     assert.deepEqual(all.data.map(record => Number(record.id)).sort((a, b) => a - b), Array.from({ length: 30 }, (_, index) => index + 1))
 
     const small = await fixture.measure(() => entries.queryAll({}, workspaceA()))
+    const paged = { 30: await fixture.measure(() => entries.queryAll({ pageSize: 7 }, workspaceA())) }
     await seedLedger(fixture, { entriesPerAccount: 90 })
     const large = await fixture.measure(() => entries.queryAll({}, workspaceA()))
     assert.equal(small.result.data.length, 30)
     assert.equal(large.result.data.length, 90)
     assert.equal(large.statements, small.statements, `30 rows: ${small.statements} statements, 90 rows: ${large.statements}`)
+
+    // In pages of 7, 30 rows are 5 pages and 90 rows 13; each page costs what a second page adds to one.
+    const pages = rows => Math.ceil(rows / 7)
+    paged[90] = await fixture.measure(() => entries.queryAll({ pageSize: 7 }, workspaceA()))
+    const twoPages = await fixture.measure(() => entries.queryAll({ pageSize: 60 }, workspaceA()))
+    const onePage = await fixture.measure(() => entries.queryAll({ pageSize: 100 }, workspaceA()))
+    // A further page costs only the query of that page.
+    const first = await entries.query({ queryParams: { sort: ['id'], page: { size: 7 } } }, workspaceA())
+    const laterPage = await fixture.measure(() => entries.query({ queryParams: { sort: ['id'], page: { size: 7, after: first.meta.pagination.cursor.next } } }, workspaceA()))
+    const perPage = twoPages.statements - onePage.statements
+    assert.equal(perPage, laterPage.statements, `one page: ${onePage.statements} statements, two: ${twoPages.statements}, a later page's query ${laterPage.statements}`)
+    for (const rows of [30, 90]) {
+      assert.equal(paged[rows].result.data.length, rows)
+      assert.equal(paged[rows].statements, onePage.statements + (pages(rows) - 1) * perPage,
+        `${rows} rows in ${pages(rows)} pages: ${paged[rows].statements} statements, one page ${onePage.statements}, each further page ${perPage}`)
+    }
+    assert.equal(paged[90].statements - paged[30].statements, (pages(90) - pages(30)) * perPage)
 
     await assert.rejects(entries.queryAll({ rowLimit: 50 }, workspaceA()), error => {
       const failure = refusalOf(error, RestApiRowLimitError)

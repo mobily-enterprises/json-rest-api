@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import Database from 'better-sqlite3'
 import { createEnhancedLogger, enhanceLogger } from '../lib/enhanced-logger.js'
+import { JsonRestApi } from '../lib/runtime/json-rest-api.js'
 
 for (const logFullErrors of [false, true]) {
   it(`retains SQLite error messages in direct, envelope and cleanup logs with logFullErrors=${logFullErrors}`, () => {
@@ -212,12 +213,32 @@ describe('Bounded enhanced-log events', () => {
     assert.equal(data.values[0].length, 5000)
   })
 
+  it('reads as many entries of a long array at 10,000 entries as at 1,000', () => {
+    // A getter that throws would be caught and logged as a value, so the entries count their reads instead.
+    const entriesRead = length => {
+      let reads = 0
+      const values = []
+      for (let index = 0; index < length; index++) {
+        Object.defineProperty(values, index, { get () { reads++; return 'value'.repeat(1000) }, enumerable: true })
+      }
+      createEnhancedLogger(recordingLogger()).warn('message', { values })
+      return reads
+    }
+    const small = entriesRead(1000)
+    const large = entriesRead(10000)
+    assert.ok(small > 0)
+    assert.equal(large, small, `entries read of 1,000: ${small}, of 10,000: ${large}`)
+  })
+
   it('emits one bounded validation event and does not read omitted violations', () => {
     const logger = recordingLogger()
     const enhanced = createEnhancedLogger(logger, { includeStack: false })
     const violations = Array.from({ length: 1000 }, () => ({ field: 'name', rule: 'required', message: 'Required' }))
-    Object.defineProperty(violations, 900, { get () { assert.fail('Logger read omitted violation') } })
+    // The logger catches a getter that throws, so the omitted violation counts its reads.
+    let omittedReads = 0
+    Object.defineProperty(violations, 900, { get () { omittedReads++; return { field: 'name', rule: 'required', message: 'Required' } } })
     enhanced.error(Object.assign(new Error('Invalid'), { details: { violations } }))
+    assert.equal(omittedReads, 0)
     assert.equal(logger.calls.length, 1)
     assert.equal(logger.calls[0].args[0].message, 'Invalid')
     assert.match(JSON.stringify(logger.calls), /Truncated/)
@@ -280,4 +301,31 @@ it('bounds convenience metadata before copying omitted entries', () => {
   enhanced.error(data)
   assert.equal(omittedReads, 0)
   assert.equal(logger.calls.length, 3)
+})
+
+it('formats nothing for a level the API logger lacks, and formats it once the logger has it', () => {
+  const logger = { error () {} }
+  const api = new JsonRestApi({ name: 'level-writes', logger })
+  const enhanced = createEnhancedLogger(api.log)
+  let reads = 0
+  const counted = { get value () { reads++; return 'read' } }
+  for (const count of [1, 10]) {
+    for (let call = 0; call < count; call++) enhanced.trace('Trace', counted)
+    assert.equal(reads, 0, `getter reads after ${count} trace calls`)
+  }
+  enhanced.error('Error', counted)
+  assert.equal(reads, 1)
+  const written = []
+  logger.trace = (...args) => { written.push(args) }
+  enhanced.trace('Trace', counted)
+  assert.equal(reads, 2)
+  assert.deepEqual(written, [['Trace', { value: 'read' }]])
+})
+
+it('writes through a writer put in place of the API logger\'s own, for a level the logger lacks', () => {
+  const api = new JsonRestApi({ name: 'level-writes-replaced', logger: {} })
+  const written = []
+  api.log.warn = (...args) => { written.push(args) }
+  createEnhancedLogger(api.log).warn('Warning', { field: 'name' })
+  assert.deepEqual(written, [['Warning', { field: 'name' }]])
 })

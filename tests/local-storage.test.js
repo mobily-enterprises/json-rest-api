@@ -184,6 +184,12 @@ describe('LocalStorage path containment', () => {
     const storage = new LocalStorage({ directory, nameStrategy: 'original' })
     const primary = new Error('Source removal failed')
     const unlink = fs.unlink
+    const rename = fs.rename
+    // The source leaves its directory by a rename, or after a copy by an unlink; both are refused.
+    t.mock.method(fs, 'rename', async (from, to) => {
+      if (from === filepath) throw primary
+      return rename(from, to)
+    })
     t.mock.method(fs, 'unlink', async target => {
       if (target === filepath) throw primary
       return unlink(target)
@@ -191,6 +197,72 @@ describe('LocalStorage path containment', () => {
     await assert.rejects(storage.upload({ filename: 'photo.png', filepath }), error => error === primary)
     assert.equal(await fs.readFile(filepath, 'utf8'), 'original bytes')
     assert.deepEqual(await fs.readdir(directory), [])
+  })
+
+  it('moves a temporary source file into place instead of copying it, at any size', async () => {
+    const directory = path.join(tempRoot, 'uploads')
+    const storage = new LocalStorage({ directory, nameStrategy: 'original' })
+    const reference = path.join(directory, await storage.upload({ filename: 'reference.bin', data: Buffer.from('x') }).then(url => path.basename(url)))
+    const moved = async size => {
+      const filepath = path.join(tempRoot, `source-${size}`)
+      const data = Buffer.alloc(size, size % 251)
+      // The stored file takes the mode of a buffer upload, not the temporary file's.
+      await fs.writeFile(filepath, data, { mode: 0o600 })
+      const source = await fs.stat(filepath)
+      const stored = path.join(directory, path.basename(await storage.upload({ filename: `upload-${size}.bin`, filepath })))
+      const result = await fs.stat(stored)
+      await assert.rejects(fs.stat(filepath), { code: 'ENOENT' })
+      assert.ok((await fs.readFile(stored)).equals(data))
+      return { sameInode: result.ino === source.ino, mode: result.mode & 0o7777 }
+    }
+    const { mode } = await fs.stat(reference)
+    // An inode kept means no byte was copied.
+    assert.deepEqual({ small: await moved(1024), large: await moved(8 * 1024 * 1024) }, {
+      small: { sameInode: true, mode: mode & 0o7777 },
+      large: { sameInode: true, mode: mode & 0o7777 }
+    })
+  })
+
+  it('copies a source it may not move: a symbolic link, or a file with another link', async () => {
+    const directory = path.join(tempRoot, 'uploads')
+    const storage = new LocalStorage({ directory, nameStrategy: 'original' })
+    const target = path.join(tempRoot, 'target')
+    await fs.writeFile(target, 'linked bytes')
+    const symlink = path.join(tempRoot, 'symlink')
+    await fs.symlink(target, symlink)
+    const hardLink = path.join(tempRoot, 'hard-link')
+    await fs.link(target, hardLink)
+    for (const filepath of [symlink, hardLink]) {
+      const stored = path.join(directory, path.basename(await storage.upload({ filename: 'linked.txt', filepath })))
+      assert.equal((await fs.lstat(stored)).isFile(), true)
+      assert.notEqual((await fs.stat(stored)).ino, (await fs.stat(target)).ino)
+      assert.equal(await fs.readFile(stored, 'utf8'), 'linked bytes')
+      await assert.rejects(fs.lstat(filepath), { code: 'ENOENT' })
+    }
+    assert.equal(await fs.readFile(target, 'utf8'), 'linked bytes')
+  })
+
+  it('copies a source owned by another user or group, so the stored file is owned as every upload is', async t => {
+    const directory = path.join(tempRoot, 'uploads')
+    const storage = new LocalStorage({ directory, nameStrategy: 'original' })
+    const lstat = fs.lstat
+    let foreign
+    // A move keeps the source's owner and group; a copy gets the ones a new file in the directory gets
+    // (the directory's group when it is setgid), and its owner may always set its mode.
+    t.mock.method(fs, 'lstat', async target => {
+      const stats = await lstat(target)
+      return target === foreign?.filepath ? Object.assign(Object.create(Object.getPrototypeOf(stats)), stats, foreign.owner) : stats
+    })
+    for (const owner of [{ uid: process.getuid() + 1 }, { gid: process.getgid() + 1 }]) {
+      const filepath = path.join(tempRoot, `foreign-${Object.keys(owner)[0]}`)
+      await fs.writeFile(filepath, 'foreign bytes')
+      const source = await fs.stat(filepath)
+      foreign = { filepath, owner }
+      const stored = path.join(directory, path.basename(await storage.upload({ filename: 'foreign.txt', filepath })))
+      assert.notEqual((await fs.stat(stored)).ino, source.ino, JSON.stringify(owner))
+      assert.equal(await fs.readFile(stored, 'utf8'), 'foreign bytes')
+      await assert.rejects(fs.stat(filepath), { code: 'ENOENT' })
+    }
   })
 
   it('propagates filename inspection failures instead of treating them as unused names', async t => {

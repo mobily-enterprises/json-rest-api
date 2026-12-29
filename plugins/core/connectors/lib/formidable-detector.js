@@ -4,7 +4,7 @@ import path from 'node:path'
 import { tmpdir } from 'node:os'
 import { RestApiPayloadError } from '../../../../lib/rest-api-errors.js'
 import { isMultipartContentType } from './transport-http-helpers.js'
-import { addMultipartField, multipartLimits } from './multipart-helpers.js'
+import { addMultipartField, fileFieldByteLimits, multipartLimits } from './multipart-helpers.js'
 
 let formidable
 try { formidable = (await import('formidable')).default } catch {
@@ -14,7 +14,7 @@ try { formidable = (await import('formidable')).default } catch {
 // Internal: the file system the detector uses, replaceable only by code that imports this key (tests).
 export const formidableFileSystem = Symbol('formidable file system')
 
-/** Buffer completed uploads, then remove this request's temporary directory. */
+/** Buffer completed uploads within their fields' limits, then remove this request's temporary directory. */
 export function createFormidableDetector (options = {}) {
   const { [formidableFileSystem]: fileSystem = fs, ...parserOptions } = options
   const uploadDir = path.resolve(parserOptions.uploadDir || tmpdir())
@@ -63,13 +63,15 @@ export function createFormidableDetector (options = {}) {
         const fields = new Map()
         const files = new Map()
         for (const [name, value] of entries) addMultipartField(fields, name, value)
+        const fieldLimits = params[fileFieldByteLimits]
         for (const [name, file] of uploads) {
           if (files.has(name)) throw new RestApiPayloadError(`Multiple files for field '${name}' are not supported`, { path: name })
           files.set(name, {
             filename: file.originalFilename || 'unknown',
             mimetype: file.mimetype || 'application/octet-stream',
             size: file.size,
-            data: await fileSystem.readFile(file.filepath)
+            // A file past its field's maxSize is refused after parsing, so it is not read back.
+            data: file.size > fieldLimits?.get(name) ? Buffer.alloc(0) : await fileSystem.readFile(file.filepath)
           })
         }
         result = { fields: Object.fromEntries(fields), files: Object.fromEntries(files) }

@@ -8,6 +8,7 @@ import { requireRelationshipDefinition } from '../lib/querying-writing/relations
 import { buildRelationshipUrl } from '../lib/querying/url-helpers.js'
 import { normalizeResourceId, requireExistingResourceId } from '../lib/querying-writing/resource-id-normalization.js'
 import { linkageOf } from '../lib/querying/query-constraint.js'
+import { askedNamedTypes, relationshipTargetTypes } from './common.js'
 
 /**
  * Read authorized relationship linkage for params.id/relationshipName.
@@ -35,17 +36,25 @@ export default async function getRelationshipMethod ({ params, context: callerCo
   if (context.id === undefined) context.id = requireExistingResourceId(params.id, { scopeOptions, vars, scopeName })
   const relDef = requireRelationshipDefinition(context.schemaInfo, context.relationshipName, scopeName)
 
+  const toMany = relDef.type === 'hasMany' || relDef.type === 'manyToMany'
+  // A to-one target is included for its identifier only: its other columns, getters and computed
+  // fields would be dropped. The parent's own type keeps its full fieldset.
+  const targetTypes = toMany ? [] : relationshipTargetTypes(relDef, context.relationshipName, scopes).filter(type => type !== scopeName)
+
   // Keep parent attributes available to its GET permission hooks.
   const fullRecord = await scope.get({
     id: context.id,
     queryParams: {
       // To-many linkage is loaded independently; include limits must not truncate it.
-      include: relDef.type === 'hasMany' || relDef.type === 'manyToMany' ? [] : [context.relationshipName]
+      include: toMany ? [] : [context.relationshipName],
+      ...(targetTypes.length ? { fields: Object.fromEntries(targetTypes.map(type => [type, 'id'])) } : {})
     },
     transaction: context.transaction,
     format: 'jsonapi',
     // The other relationships' linkage is neither read nor permission-checked.
-    [linkageOf]: context.relationshipName
+    [linkageOf]: context.relationshipName,
+    // The include reads the targets as before; naming them in a fieldset asks no permission of its own.
+    [askedNamedTypes]: targetTypes
   }, { ...context })
 
   if (!fullRecord || !fullRecord.data) {
@@ -61,6 +70,6 @@ export default async function getRelationshipMethod ({ params, context: callerCo
       self: buildRelationshipUrl(context, scope, scopeName, context.id, context.relationshipName, true),
       related: buildRelationshipUrl(context, scope, scopeName, context.id, context.relationshipName, false)
     },
-    data: relationshipData?.data || (relDef.type === 'hasMany' || relDef.type === 'manyToMany' ? [] : null)
+    data: relationshipData?.data || (toMany ? [] : null)
   }
 };

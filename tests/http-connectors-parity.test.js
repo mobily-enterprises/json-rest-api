@@ -5,7 +5,7 @@ import request from 'supertest'
 import knexLib from 'knex'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
-import { createConnectorParityApi, createIdConformanceApi } from './fixtures/api-configs.js'
+import { createConnectorParityApi, createIdConformanceApi, createRouteDispatchApi } from './fixtures/api-configs.js'
 import { cleanTables, createJsonApiDocument, validateJsonApiStructure } from './helpers/test-utils.js'
 import { storageMode } from './helpers/storage-mode.js'
 import { CorsPlugin } from '../plugins/core/rest-api-cors-plugin.js'
@@ -857,6 +857,54 @@ for (const connector of ['express', 'fastify']) {
         const response = await request(app).patch(`/api/countries/${country.id}`).set('accept', jsonapi).field('name', 'Multipart')
         assert.equal(response.status, 422, response.text)
         assert.equal((await api.resources.countries.get({ id: country.id, format: 'jsonapi' })).data.attributes.name, 'Original')
+      })
+
+      it('looks a request up among its own resource\'s routes, however many resources there are', async () => {
+        const measure = async count => {
+          const knex = knexLib({ client: 'better-sqlite3', connection: { filename: ':memory:' }, useNullAsDefault: true })
+          const connectorApp = await createConnectorApp(connector)
+          opened.push({ knex, connectorApp })
+          const { app } = connectorApp
+          const api = await createRouteDispatchApi(knex, { app, count })
+          const last = `dispatch_${count - 1}`
+          const { id } = (await api.resources[last].post({ document: createJsonApiDocument(last, { name: 'Last' }), format: 'jsonapi', returning: 'full' })).data
+          // Every router layer, nested ones included, is an instance of one Layer class.
+          const layer = Object.getPrototypeOf(api.http.express.router.stack[0])
+          const match = layer.match
+          let matches = 0
+          layer.match = function (...args) { matches++; return match.apply(this, args) }
+          const counted = async (method, url) => {
+            matches = 0
+            const response = await connectorClient(app, connector).send(method, url, { headers: { accept: jsonapi } })
+            return { status: response.status, matches, allow: response.headers.allow?.split(/,\s*/).sort() }
+          }
+          try {
+            const result = {
+              read: await counted('GET', `/api/${last}/${id}`),
+              otherCase: await counted('GET', `/api/${last.toUpperCase()}/${id}`),
+              bulk: await counted('DELETE', `/api/${last}/bulk`),
+              unknown: await counted('GET', '/api/unknown'),
+              options: await counted('OPTIONS', `/api/${last}/${id}`)
+            }
+            // OPTIONS tries every route in turn, so Express's own Allow answer names them all.
+            delete result.options.matches
+            // A later route with another path stays between the routes before and after it.
+            const answer = route => async () => ({ statusCode: 200, body: { meta: { route } } })
+            await api.addRoute({ method: 'GET', path: '/api/dispatch_0/a/b/c', handler: answer('literal before') })
+            await api.addRoute({ method: 'GET', path: '/api/:scope/a/b/c', handler: answer('generic') })
+            await api.addRoute({ method: 'GET', path: '/api/dispatch_1/a/b/c', handler: answer('literal after') })
+            result.order = []
+            for (const scope of ['dispatch_0', 'dispatch_1']) result.order.push((await sendTo(app, 'GET', `/api/${scope}/a/b/c`)).body?.meta?.route)
+            return result
+          } finally { layer.match = match }
+        }
+        const small = await measure(2)
+        const large = await measure(60)
+        assert.deepEqual([small.read.status, small.otherCase.status, small.bulk.status, small.unknown.status, small.options.status], [200, 200, 422, 404, 200])
+        assert.deepEqual(small.options.allow, ['DELETE', 'GET', 'HEAD', 'PATCH', 'PUT'])
+        assert.deepEqual(small.order, ['literal before', 'generic'])
+        // The layers a request tests are the same at both sizes.
+        assert.deepEqual(large, small, JSON.stringify({ small, large }))
       })
 
       it('mounts a caller router under an Express prefix with middleware before the JSON:API 404', async () => {

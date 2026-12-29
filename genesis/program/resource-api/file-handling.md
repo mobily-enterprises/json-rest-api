@@ -24,10 +24,12 @@ Resources can declare `type: 'file'` fields that arrive as multipart uploads rat
 - Detectors (used by the Express connector, `fileParser` option):
   - `createBusboyDetector(options)` streams and buffers parts in memory;
   - `createFormidableDetector(options)` writes to a per-request temp directory under `uploadDir` (default OS tmp), buffers the files, then removes the directory.
+  - The plugin hands the detector the byte limit of each file field that declares `maxSize` (`fileFieldByteLimits`, a symbol key on the parsed params, removed after parsing). Past that limit Busboy stops keeping the file's bytes and only counts them; Formidable still writes it to the temp directory but does not read it back. The file is then refused as above, with its whole size.
   - Both detect `multipart/form-data`, refuse aborted requests and repeated files for one field (`400`), and turn limit breaches into `413`. Default limits: 10 MB per file, 10 files, 100 fields, 64 KB per field, 110 parts; Formidable also checks each text field against its `maxFieldsSize` when one is set (`Multipart limit exceeded: <field>`). Repeated or `name[]` text fields become arrays. `busboy`/`formidable` are optional peers loaded on import.
 
 ## Implementation map
 
-- `getFileFields` caches the file-field list per `schemaInfo` in a `WeakMap`.
+- `getFileFields` caches the file-field list per `schemaInfo` in a `WeakMap`, with each field's parsed `maxBytes` and the `byteLimits` map handed to detectors.
+- `uploadPendingFiles` (`beforeDataCall`) is registered `recordBlind` on resources without file fields, and `cleanupUploadedFiles`/`releaseUploadedFiles` everywhere, so the plugin makes no write read its row and no read copy its records there; on a resource with file fields a patch still reads its row first, so a missing or hidden row uploads nothing.
 - `context.fileHandlingUploads` tracks `{ field, storage, url, transaction }` so only uploads from the failing transaction are deleted.
 - `addMultipartField` in `multipart-helpers.js` folds repeated field names.

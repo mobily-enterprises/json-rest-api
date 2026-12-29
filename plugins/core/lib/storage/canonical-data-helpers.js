@@ -10,12 +10,13 @@ import { calculatePaginationMeta, generatePaginationLinks, generateCursorPaginat
 import { getUrlPrefix, buildJsonApiLink, buildCollectionUrl } from '../querying/url-helpers.js'
 import { applyFieldSelectionToQuery, buildFieldSelection } from '../querying-writing/knex-field-helpers.js'
 import { applyDatabaseReadOptions } from '../querying-writing/database-value-normalizers.js'
-import { translateCanonicalAttributesForStorage, getCanonicalResourceId, getCanonicalResourceIdColumn, nextIntegerLogicalId, translateCanonicalRecordFromStorage, writeGeneratedLogicalIds } from '../storage/canonical-storage-mapping.js'
+import { copyRowIds, translateCanonicalAttributesForStorage, getCanonicalReadColumns, getCanonicalResourceId, getCanonicalResourceIdColumn, translateCanonicalRecordFromStorage } from '../storage/canonical-storage-mapping.js'
 import { unwrapQueryBuilderState, withQueryFilteringContext } from '../querying/query-builder-utils.js'
 import { applyInsertReturning, databaseFamily } from '../querying-writing/database-capabilities.js'
 import { serializeJsonApiQuery } from '../querying-writing/connectors-query-parser.js'
 import { deleteFoundRow, foundRow, lockFoundRow, updateFoundRow } from './single-row-writes.js'
 import { whereInIdentifiers } from '../querying/identifier-query.js'
+import { readTogether } from '../querying/concurrent-reads.js'
 import { lockTargetRows } from '../writing/relationship-processor.js'
 import { lockStrength, transactionChecks } from '../querying-writing/transaction-checks.js'
 
@@ -43,7 +44,7 @@ export async function readCanonicalSlotValue (db, descriptor, { id, slot }) {
 /** @param {CanonicalDataDependencies} dependencies */
 export function createCanonicalDataHelpers ({
   api, knex, getScopeStorageAdapter, getDescriptor, linkStore,
-  buildIncludes, attachReverseRelationships, attachManyToManyRelationships,
+  buildIncludes, attachLinkage,
   applyBuiltInAnyApiQueryFilters
 }) {
   /** @param {CanonicalDataSortRequest} request @returns {Promise<DataSortDescriptor[]>} */
@@ -193,27 +194,21 @@ export function createCanonicalDataHelpers ({
 
     // The row number is the generated ID, unless a client already chose it as
     // an ID: then the ID is one past the largest integer ID of the resource,
-    // found in one read, so a run of chosen IDs costs no more than one.
-    // Plain reads, not subqueries of the update: on MySQL/MariaDB a locking
-    // read there would lock the index gap and block concurrent inserts. The
-    // unique index refuses an ID another writer takes in between, and the
-    // write then takes the next one (writeGeneratedLogicalIds).
-    const resourceRows = () => context.db(canonical.tableName)
-      .where({ [canonical.tenantColumn]: descriptor.tenant, [canonical.resourceColumn]: descriptor.resource })
-    let generatedLogicalId = String(insertedRowId)
-    if (await resourceRows().where(logicalIdColumn, generatedLogicalId).first('id')) {
-      generatedLogicalId = await nextIntegerLogicalId(context.db, resourceRows(), logicalIdColumn)
-    }
-    // The resource and tenant, which the row has, tell the transaction's checks of other resources that it is not theirs.
-    const given = await writeGeneratedLogicalIds(context.db, {
-      rows: resourceRows,
-      column: logicalIdColumn,
-      first: generatedLogicalId,
-      write: id => context.db(canonical.tableName)
-        .where({ id: insertedRowId, [canonical.tenantColumn]: descriptor.tenant, [canonical.resourceColumn]: descriptor.resource })
-        .update({ [logicalIdColumn]: String(id) })
+    // found in one read, so a run of chosen IDs costs no more than one. The
+    // copy finds the row number free in the UPDATE that writes it (copyRowIds,
+    // as postMany's rows), so a create reads nothing first. The unique index
+    // refuses an ID another writer takes in between, and the write then takes
+    // the next one. The resource and tenant, which the row has, tell the
+    // transaction's checks of other resources that it is not theirs.
+    const assigned = await copyRowIds(context.db, {
+      rows: () => context.db(canonical.tableName)
+        .where({ [canonical.tenantColumn]: descriptor.tenant, [canonical.resourceColumn]: descriptor.resource }),
+      tableName: canonical.tableName,
+      idColumn: logicalIdColumn,
+      canonical,
+      rowIds: [insertedRowId]
     })
-    return String(given)
+    return assigned.get(String(insertedRowId)) ?? String(insertedRowId)
   }
 
   /** @type {CanonicalDataWriteHelpers['dataPut']} */
@@ -354,6 +349,8 @@ export function createCanonicalDataHelpers ({
       query = filteredState.query
     }
 
+    // A minimal record reads the descriptor's own columns, never every slot of the canonical table.
+    const minimalColumns = getCanonicalReadColumns(descriptor).map(column => `${canonical.tableName}.${column}`)
     /** @param {StorageRow} row @returns {DataResource} */
     const toMinimal = row => {
       const translated = translateCanonicalRecordFromStorage(
@@ -375,7 +372,7 @@ export function createCanonicalDataHelpers ({
       // ordinary dataGetMinimal explains: InnoDB's plain reads keep the
       // transaction's snapshot.
       /** @type {StorageRow[]} */
-      const rows = await applyDatabaseReadOptions(query.clearSelect().select(`${canonical.tableName}.*`).forShare())
+      const rows = await applyDatabaseReadOptions(query.clearSelect().select(...minimalColumns).forShare())
       // A policy join can repeat a row.
       return [...new Map(rows.map(toMinimal).map(record => [String(record.id), record])).values()]
     }
@@ -396,7 +393,7 @@ export function createCanonicalDataHelpers ({
       // A locking read names the ids itself, as the ordinary dataGetMinimal explains.
       if (lock) rows = lockTargetRows(rows.modify(whereInIdentifiers, logicalIdColumn, values).orderBy(`${canonical.tableName}.${logicalIdColumn}`), lock, context.db)
       rows.whereIn(logicalIdColumn, query)
-      if (idsOnly) rows.select(`${canonical.tableName}.${logicalIdColumn}`)
+      rows.select(...(idsOnly ? [`${canonical.tableName}.${logicalIdColumn}`] : minimalColumns))
       /** @type {StorageRow[]} */
       const records = await applyDatabaseReadOptions(rows)
       if (checks && checkScope) checks.remember(checkScope, records.map(row => requireCanonicalResourceId(row, descriptor)), strength, started)
@@ -407,7 +404,7 @@ export function createCanonicalDataHelpers ({
       const found = await applyDatabaseReadOptions(query.select(`${canonical.tableName}.${logicalIdColumn}`)).first()
       return found ? { type: descriptor.resource, id: requireCanonicalResourceId(found, descriptor) } : null
     }
-    const row = await applyDatabaseReadOptions(query.select(`${canonical.tableName}.*`)).first()
+    const row = await applyDatabaseReadOptions(query.select(...minimalColumns)).first()
     return row ? toMinimal(row) : null
   }
 
@@ -490,14 +487,7 @@ export function createCanonicalDataHelpers ({
       data.relationships = record.relationships
     }
 
-    await attachReverseRelationships({
-      resources: [data],
-      descriptor,
-      context,
-      only: context[linkageOf],
-    })
-
-    await attachManyToManyRelationships({
+    await attachLinkage({
       resources: [data],
       descriptor,
       context,
@@ -605,8 +595,19 @@ export function createCanonicalDataHelpers ({
     })
 
     if (readsLockedRows(context, scopeName, db)) queryBuilder.forShare()
+    // An offset page's count goes out with the page (readTogether).
+    const counted = paginationInfo.mode === 'offset' && scope.vars.enablePaginationCounts
+    const reads = await readTogether([
+      () => applyDatabaseReadOptions(queryBuilder),
+      ...(counted
+        ? [() => countQuery.clearSelect().clearOrder()
+            .countDistinct({ count: `${tableAlias}.${getCanonicalResourceIdColumn(descriptor)}` }).first()]
+        : [])
+    ], db)
     /** @type {StorageRow[]} */
-    let rows = await applyDatabaseReadOptions(queryBuilder)
+    let rows = reads[0]
+    /** @type {StorageRow | undefined} */
+    const countResult = reads[1]
     let cursorRecords = null
     let hasMore = false
     // Without a count, a numbered page's one extra row answers hasMore.
@@ -665,13 +666,7 @@ export function createCanonicalDataHelpers ({
       return resource
     })
 
-    await attachReverseRelationships({
-      resources: data,
-      descriptor,
-      context,
-    })
-
-    await attachManyToManyRelationships({
+    await attachLinkage({
       resources: data,
       descriptor,
       context,
@@ -710,10 +705,7 @@ export function createCanonicalDataHelpers ({
       const { page, pageSize } = paginationInfo
       let paginationMeta
 
-      if (scope.vars.enablePaginationCounts) {
-        /** @type {StorageRow | undefined} */
-        const countResult = await countQuery.clearSelect().clearOrder()
-          .countDistinct({ count: `${tableAlias}.${getCanonicalResourceIdColumn(descriptor)}` }).first()
+      if (counted) {
         const total = Number(countResult?.count ?? countResult?.total ?? 0)
         paginationMeta = calculatePaginationMeta(total, page, pageSize)
       } else {

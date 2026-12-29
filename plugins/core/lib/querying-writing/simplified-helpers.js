@@ -2,6 +2,7 @@
 
 import { RestApiValidationError } from '../../../../lib/rest-api-errors.js'
 import { parseIncludeTree } from '../querying/include-query-helpers.js'
+import { belongsToFields, relationshipEntries } from './schema-link-facts.js'
 
 const indexIncludedResources = (included, data) => {
   const byType = new Map()
@@ -53,38 +54,36 @@ export const transformSimplifiedToJsonApi = (scope, deps) => {
   delete tempInput.id
 
   // Relationship input uses aliases; physical foreign keys are rejected.
-  for (const [fieldName, fieldDef] of Object.entries(schema)) {
-    if (fieldDef.belongsTo) {
-      const relName = fieldDef.as || fieldName
+  for (const [fieldName, fieldDef] of belongsToFields(schema)) {
+    const relName = fieldDef.as || fieldName
 
-      if (tempInput[fieldName] !== undefined) {
-        throw new RestApiValidationError(
-          `Foreign key field '${fieldName}' is no longer supported for relationship input. ` +
-          `Use the relationship name '${relName}' instead.`,
-          {
-            fields: [fieldName],
-            violations: [{
-              field: fieldName,
-              rule: 'deprecated_foreign_key',
-              message: 'Use relationship name instead of foreign key field'
-            }]
-          }
-        )
-      }
-
-      const value = tempInput[relName]
-      if (value !== undefined) {
-        delete tempInput[relName]
-        relationshipsData[relName] = {
-          data: value === null ? null : { type: fieldDef.belongsTo, id: value }
+    if (tempInput[fieldName] !== undefined) {
+      throw new RestApiValidationError(
+        `Foreign key field '${fieldName}' is no longer supported for relationship input. ` +
+        `Use the relationship name '${relName}' instead.`,
+        {
+          fields: [fieldName],
+          violations: [{
+            field: fieldName,
+            rule: 'deprecated_foreign_key',
+            message: 'Use relationship name instead of foreign key field'
+          }]
         }
+      )
+    }
+
+    const value = tempInput[relName]
+    if (value !== undefined) {
+      delete tempInput[relName]
+      relationshipsData[relName] = {
+        data: value === null ? null : { type: fieldDef.belongsTo, id: value }
       }
     }
   }
 
   // 2. Process hasMany/manyToMany relationships (from relationships object)
   // Iterate through the relationships config to find hasMany/manyToMany
-  for (const [relName, relConfig] of Object.entries(relationships || {})) {
+  for (const [relName, relConfig] of relationshipEntries(relationships)) {
     // Check if the user provided data for this relationship name
     if (tempInput[relName] !== undefined) {
       const value = tempInput[relName]

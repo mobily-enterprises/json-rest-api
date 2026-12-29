@@ -6,6 +6,7 @@ import { RestApiResourceError, RestApiValidationError } from '../../../../lib/re
 import { resolveSortField } from './query-field-sort-helpers.js'
 import { databaseIdentityExpression } from '../querying-writing/database-value-normalizers.js'
 import { databaseFamily } from '../querying-writing/database-capabilities.js'
+import { belongsToFieldsByAlias } from '../querying-writing/schema-link-facts.js'
 
 /**
  * Whether a field's column holds text: on AnyAPI the id, belongsTo, id and string slots; in a table, a string field.
@@ -30,6 +31,53 @@ const idComparison = (db, leftText, rightText) => {
 }
 
 const referenceVisibility = Symbol('referenceVisibility')
+
+// Lookups that depend only on one resource's compiled schema, built at its first filtered query and kept
+// while its schemaInfo is the same object: compiling the resource again replaces that object.
+const schemaLookups = new WeakMap()
+const lookupOf = (schemaInfo, name, build) => {
+  if (!schemaInfo || typeof schemaInfo !== 'object') return build(schemaInfo)
+  let lookups = schemaLookups.get(schemaInfo)
+  if (!lookups) schemaLookups.set(schemaInfo, (lookups = new Map()))
+  if (!lookups.has(name)) lookups.set(name, build(schemaInfo))
+  return lookups.get(name)
+}
+
+// Each polymorphic id and type field, with the first polymorphic relationship that names it.
+const polymorphicReferences = schemaInfo => lookupOf(schemaInfo, 'polymorphicReferences', () => {
+  const references = new Map()
+  for (const [name, definition] of Object.entries({ ...schemaInfo?.schemaStructure, ...schemaInfo?.schemaRelationships })) {
+    const polymorphic = definition?.belongsToPolymorphic
+    if (!polymorphic) continue
+    const reference = {
+      idField: polymorphic.idField || `${name}_id`,
+      typeField: polymorphic.typeField || `${name}_type`,
+      targets: polymorphic.types
+    }
+    for (const field of [reference.idField, reference.typeField]) if (!references.has(field)) references.set(field, reference)
+  }
+  return references
+})
+
+// The names a result row of the resource already holds: its query fields, its fields and their columns.
+const resultColumnNames = (schemaInfo, storageAdapter) => {
+  const byAdapter = lookupOf(schemaInfo, 'resultColumnNames', () => new WeakMap())
+  if (!byAdapter.has(storageAdapter)) {
+    byAdapter.set(storageAdapter, new Set([
+      ...Object.keys(schemaInfo.queryFields || {}),
+      ...Object.keys(schemaInfo.schemaStructure).flatMap(field => [field, storageAdapter.translateColumn(field)])
+    ]))
+  }
+  return byAdapter.get(storageAdapter)
+}
+
+// The search fields, in declaration order, less those no dotted path can make join (polymorphic ones, and
+// plain text fields), which the cross-table filter hook would pass over anyway.
+const withoutPath = field => field == null || (typeof field === 'string' && !field.includes('.'))
+const crossTableSearchFields = schemaInfo => lookupOf(schemaInfo, 'crossTableSearchFields', () =>
+  Object.entries(schemaInfo.searchSchemaStructure).filter(([, fieldDef]) => !(fieldDef && typeof fieldDef === 'object' &&
+    (fieldDef.polymorphicField || (withoutPath(fieldDef.actualField) &&
+      (!Array.isArray(fieldDef.oneOf) || fieldDef.oneOf.every(field => typeof field === 'string' && !field.includes('.'))))))))
 // Text operators match the value as written. LIKE gives %, _ and its escape
 // character a meaning of their own, so each is escaped with a backslash that the
 // statement names as its escape character: SQLite has no default one, and
@@ -70,17 +118,8 @@ async function resolveSearchColumns (references, { scopes, context, adapterUtils
       idField = field
       targets = [fieldDef.belongsTo]
     } else {
-      for (const [name, definition] of Object.entries({ ...schemaInfo?.schemaStructure, ...schemaInfo?.schemaRelationships })) {
-        const polymorphic = definition?.belongsToPolymorphic
-        if (!polymorphic) continue
-        const referenceId = polymorphic.idField || `${name}_id`
-        const referenceType = polymorphic.typeField || `${name}_type`
-        if (field !== referenceId && field !== referenceType) continue
-        idField = referenceId
-        typeField = referenceType
-        targets = polymorphic.types
-        break
-      }
+      const reference = polymorphicReferences(schemaInfo).get(field)
+      if (reference) ({ idField, typeField, targets } = reference)
     }
     if (!targets) {
       columns.set(key, column)
@@ -176,14 +215,11 @@ export async function prepareReferenceSortColumns ({ query, fields, scopeName, t
   const schemaInfo = scopes[scopeName].vars.schemaInfo
   const columns = await joinVisibleReferenceValues({ query, fields, scopeName, tableAlias, context, aliasPrefix: '__jra_sort_', operation: 'sort' }, dependencies)
   if (!columns.size) return columns
-  const resultNames = new Set([
-    ...fields,
-    ...Object.keys(schemaInfo.queryFields || {}),
-    ...Object.keys(schemaInfo.schemaStructure).flatMap(field => [field, storageAdapter.translateColumn(field)])
-  ])
+  const schemaNames = resultColumnNames(schemaInfo, storageAdapter)
+  const taken = name => fields.includes(name) || schemaNames.has(name)
   let resultIndex = 0
   for (const entry of columns.values()) {
-    while (resultNames.has(`__jra_sort_value_${resultIndex}`)) resultIndex++
+    while (taken(`__jra_sort_value_${resultIndex}`)) resultIndex++
     const resultColumn = `__jra_sort_value_${resultIndex++}`
     query.select({ [resultColumn]: databaseIdentityExpression(db, entry.column) })
     Object.assign(entry, { resultColumn })
@@ -368,9 +404,12 @@ export const polymorphicFiltersHook = async (hookParams, dependencies) => {
           const typeColumn = adapterUtils.translateColumn(scopeName, typeField, tableAlias)
           const idColumn = adapterUtils.translateColumn(scopeName, idField, tableAlias)
           const targetIdColumn = adapterUtils.translateColumn(targetType, targetIdField, baseAlias)
+          // A polymorphic id may be text where the id it names is a number, or the reverse.
+          const [idSide, targetIdSide] = idComparison(db, storedAsText(scopes, adapterUtils, scopeName, idField),
+            storedAsText(scopes, adapterUtils, targetType, 'id'))
 
           this.on(typeColumn, db.raw('?', [adapterUtils.translateFilterValue(scopeName, typeField, targetType)]))
-            .andOn(idColumn, targetIdColumn)
+            .andOn(db.raw(idSide, [idColumn]), db.raw(targetIdSide, [targetIdColumn]))
         })
 
         polymorphicJoins.set(baseAlias, {
@@ -400,17 +439,13 @@ export const polymorphicFiltersHook = async (hookParams, dependencies) => {
           const relationshipName = pathParts[i]
 
           // Find the foreign key for this relationship
-          const currentSchema = scopes[currentScope].vars.schemaInfo.schemaInstance
           let foreignKeyField = null
           let nextScope = null
 
-          // Search schema for matching belongsTo
-          for (const [fieldName, fieldDef] of Object.entries(currentSchema.structure)) {
-            if (fieldDef.as === relationshipName && fieldDef.belongsTo) {
-              foreignKeyField = fieldName
-              nextScope = fieldDef.belongsTo
-              break
-            }
+          const reference = belongsToFieldsByAlias(scopes[currentScope].vars.schemaInfo.schemaInstance.structure).get(relationshipName)
+          if (reference) {
+            foreignKeyField = reference.fieldName
+            nextScope = reference.belongsTo
           }
 
           if (!foreignKeyField) {
@@ -558,7 +593,7 @@ export const crossTableFiltersHook = async (hookParams, dependencies) => {
   const fieldPathMap = new Map()
   let hasCrossTableFilters = false
 
-  for (const [filterKey, fieldDef] of Object.entries(schemaInfo.searchSchemaStructure)) {
+  for (const [filterKey, fieldDef] of crossTableSearchFields(schemaInfo)) {
     if (filters[filterKey] === undefined) continue
 
     // Skip polymorphic filters

@@ -5,6 +5,7 @@ import { RELATIONSHIPS_KEY, RELATIONSHIP_METADATA_KEY, ROW_NUMBER_KEY, COMPUTED_
 import { getUrlPrefix, buildResourceUrl, buildRelationshipUrl, buildJsonApiLink } from './url-helpers.js'
 import { translateRecordFromStorage } from '../storage/storage-mapping.js'
 import { getPolymorphicLinkage } from '../querying-writing/relationship-contracts.js'
+import { belongsToFields, polymorphicRelationships } from '../querying-writing/schema-link-facts.js'
 import { wrapUnexpectedError } from '../../../../lib/error-context.js'
 
 const internalFields = new Set([
@@ -30,20 +31,37 @@ const internalFields = new Set([
  */
 /** @param {ResourceConversionScope} scope @param {StorageRow | null | undefined} record @param {string} scopeName @returns {JsonApiResource | null} */
 export function toJsonApiRecord (scope, record, scopeName) {
-  let foreignKeys
+  const foreignKeys = relationshipBackingFields(scope, scopeName)
+  if (!record) return null
+  return logicalJsonApiRecord(scope, translateRecordFromStorage(record, scope.vars.schemaInfo), scopeName, foreignKeys)
+}
+
+/**
+ * toJsonApiRecord for a row its caller has already translated from storage, so each row is translated once.
+ * @param {ResourceConversionScope} scope
+ * @param {StorageRow} logicalRecord
+ * @param {string} scopeName
+ * @returns {JsonApiResource}
+ */
+export function toJsonApiRecordFromLogical (scope, logicalRecord, scopeName) {
+  return logicalJsonApiRecord(scope, logicalRecord, scopeName, relationshipBackingFields(scope, scopeName))
+}
+
+/** @param {ResourceConversionScope} scope @param {string} scopeName @returns {ReadonlySet<string>} */
+function relationshipBackingFields (scope, scopeName) {
   try {
-    foreignKeys = scope.vars.schemaInfo.foreignKeyFields
+    return scope.vars.schemaInfo.foreignKeyFields
   } catch (error) {
     throw wrapUnexpectedError(error, {
       message: `Failed to read relationship metadata for '${scopeName}'`,
       context: { scopeName, phase: 'relationshipMetadata' }
     })
   }
+}
 
+/** @param {ResourceConversionScope} scope @param {StorageRow} logicalRecord @param {string} scopeName @param {ReadonlySet<string>} foreignKeys @returns {JsonApiResource} */
+function logicalJsonApiRecord (scope, logicalRecord, scopeName, foreignKeys) {
   const { idProperty = 'id' } = scope.vars.schemaInfo
-  if (!record) return null
-
-  const logicalRecord = translateRecordFromStorage(record, scope.vars.schemaInfo)
   const { id, ...allAttributes } = logicalRecord
   /** @type {StorageRow} */
   const attributes = {}
@@ -91,18 +109,20 @@ export async function buildJsonApiResponse (scope, records, included = [], isSin
     schemaRelationships: relationships
   } = schemaInfo
 
+  const belongsToLinks = belongsToFields(schemaStructure)
+  const polymorphicLinks = polymorphicRelationships(relationships)
   const processedRecords = records.map(record => {
     const { [RELATIONSHIPS_KEY]: _relationships, ...cleanRecord } = record
     const logicalRecord = translateRecordFromStorage(cleanRecord, schemaInfo)
-    const jsonApiRecord = toJsonApiRecord(scope, cleanRecord, scopeName)
+    const jsonApiRecord = toJsonApiRecordFromLogical(scope, logicalRecord, scopeName)
     const resourceId = jsonApiRecord.id
 
     if (_relationships) {
       jsonApiRecord.relationships = _relationships
     }
 
-    for (const [fieldName, fieldDef] of Object.entries(schemaStructure)) {
-      if (fieldDef.belongsTo && fieldDef.as && Object.hasOwn(logicalRecord, fieldName)) {
+    for (const [fieldName, fieldDef] of belongsToLinks) {
+      if (fieldDef.as && Object.hasOwn(logicalRecord, fieldName)) {
         jsonApiRecord.relationships = jsonApiRecord.relationships || {}
         if (!Object.hasOwn(jsonApiRecord.relationships, fieldDef.as)) {
           const value = logicalRecord[fieldName]
@@ -119,32 +139,30 @@ export async function buildJsonApiResponse (scope, records, included = [], isSin
       }
     }
 
-    Object.entries(relationships || {}).forEach(([relName, relDef]) => {
-      if (relDef.belongsToPolymorphic) {
-        const typeValue = logicalRecord[relDef.belongsToPolymorphic.typeField]
-        const idValue = logicalRecord[relDef.belongsToPolymorphic.idField]
-        const data = getPolymorphicLinkage({
-          type: typeValue,
-          id: idValue,
-          types: relDef.belongsToPolymorphic.types,
-          scopeName,
-          relationshipName: relName
-        })
+    for (const [relName, relDef] of polymorphicLinks) {
+      const typeValue = logicalRecord[relDef.belongsToPolymorphic.typeField]
+      const idValue = logicalRecord[relDef.belongsToPolymorphic.idField]
+      const data = getPolymorphicLinkage({
+        type: typeValue,
+        id: idValue,
+        types: relDef.belongsToPolymorphic.types,
+        scopeName,
+        relationshipName: relName
+      })
 
-        if (data || typeValue === null || idValue === null) {
-          jsonApiRecord.relationships = jsonApiRecord.relationships || {}
-          /** @type {JsonApiRelationship} */
-          const relationshipObject = { data }
+      if (data || typeValue === null || idValue === null) {
+        jsonApiRecord.relationships = jsonApiRecord.relationships || {}
+        /** @type {JsonApiRelationship} */
+        const relationshipObject = { data }
 
-          relationshipObject.links = {
-            self: buildRelationshipUrl(context, scope, scopeName, resourceId, relName, true),
-            related: buildRelationshipUrl(context, scope, scopeName, resourceId, relName, false)
-          }
-
-          jsonApiRecord.relationships[relName] = relationshipObject
+        relationshipObject.links = {
+          self: buildRelationshipUrl(context, scope, scopeName, resourceId, relName, true),
+          related: buildRelationshipUrl(context, scope, scopeName, resourceId, relName, false)
         }
+
+        jsonApiRecord.relationships[relName] = relationshipObject
       }
-    })
+    }
 
     jsonApiRecord.links ||= {}
     jsonApiRecord.links.self = buildResourceUrl(context, scope, scopeName, resourceId)

@@ -163,6 +163,100 @@ describe('Sequential named hooks', () => {
     assert.deepEqual(events, ['late'])
   })
 
+  // A per-row hook (enrichAttributes) runs once per record: its cost must not
+  // grow with the other resources that declare the same event.
+  it('reads the scope once per run, however many other resources declare the event', async () => {
+    const scopeReads = async others => {
+      const hooks = new Hooks()
+      const own = {}
+      const ran = []
+      hooks.add('event', 'global', {}, () => { ran.push('global') })
+      hooks.add('event', 'own', {}, () => { ran.push('own') }, own)
+      for (let index = 0; index < others; index++) hooks.add('event', `other-${index}`, {}, () => assert.fail('Ran for another resource'), {})
+      let reads = 0
+      await hooks.run('event', { get scope () { reads++; return own } })
+      assert.deepEqual(ran, ['global', 'own'])
+      assert.deepEqual(hooks.names('event', own), ['global', 'own'])
+      return reads
+    }
+    assert.equal(await scopeReads(100), await scopeReads(1))
+  })
+
+  // The scope read above stands in for the walk only while each visited entry
+  // reads it; this counts the elements every array walk visits (filter, map,
+  // for...of, ...) during warm calls, so filtering the whole event list again
+  // on each call shows as growth with the other resources.
+  it('walks only the resource view on warm run, has, names and perRecord, however many other resources declare the event', async () => {
+    const walked = async others => {
+      const hooks = new Hooks()
+      const own = {}
+      hooks.add('event', 'global', {}, () => {})
+      hooks.add('event', 'own', {}, () => {}, own)
+      for (let index = 0; index < others; index++) hooks.add('event', `other-${index}`, {}, () => assert.fail('Ran for another resource'), {})
+      const calls = {
+        run: () => hooks.run('event', { scope: own }),
+        has: () => hooks.has('event', own),
+        names: () => hooks.names('event', own),
+        seesRecord: () => hooks.names('event', own, { seesRecord: true }),
+        perRecord: () => hooks.perRecord(['event'], own)
+      }
+      for (const call of Object.values(calls)) await call()
+      const counts = {}
+      for (const [label, call] of Object.entries(calls)) {
+        counts[label] = await countArrayVisits(async () => { for (let index = 0; index < 10; index++) await call() })
+      }
+      return counts
+    }
+    const small = await walked(1)
+    const large = await walked(100)
+    assert.ok(small.run >= 10 * 2, `ten runs visit at least the two handlers they call: ${JSON.stringify(small)}`)
+    assert.deepEqual(large, small, `visits at 1 and 100 other resources: ${JSON.stringify({ small, large })}`)
+  })
+
+  it('lists the handlers that can see a record, without those registered record-blind', () => {
+    const hooks = new Hooks()
+    const positioned = {}
+    const plain = {}
+    hooks.add('event', 'sees', {}, () => {})
+    hooks.add('event', 'blind', { recordBlind: true }, () => {})
+    hooks.add('event', 'blind-unless-positioned', { recordBlind: scope => scope !== positioned }, () => {})
+    assert.deepEqual(hooks.names('event', plain), ['sees', 'blind', 'blind-unless-positioned'])
+    assert.deepEqual(hooks.names('event', plain, { seesRecord: true }), ['sees'])
+    assert.deepEqual(hooks.names('event', positioned, { seesRecord: true }), ['sees', 'blind-unless-positioned'])
+    assert.throws(() => hooks.add('event', 'odd', { recordBlind: 'yes' }, () => {}),
+      { name: 'TypeError', message: "Hook 'odd' option recordBlind must be a boolean or a function" })
+  })
+
+  // The views are kept between calls: a later registration, global or for the
+  // resource, must reach every call made after it.
+  it('sees handlers registered after a view was built, globally and for the resource', async () => {
+    const hooks = new Hooks()
+    const own = {}
+    const ran = []
+    hooks.add('event', 'first', {}, () => { ran.push('first') }, own)
+    assert.deepEqual([hooks.names('event', own), hooks.has('event')], [['first'], false])
+    await hooks.run('event', { scope: own })
+    hooks.add('event', 'global', { beforeFunction: 'first' }, () => { ran.push('global') })
+    hooks.add('event', 'own-later', { batch: true }, () => { ran.push('own-later') }, own)
+    ran.length = 0
+    await hooks.run('event', { scope: own })
+    assert.deepEqual(ran, ['global', 'first', 'own-later'])
+    assert.deepEqual(hooks.names('event', own), ['global', 'first', 'own-later'])
+    assert.deepEqual(hooks.perRecord(['event'], own), [{ event: 'event', name: 'global' }, { event: 'event', name: 'first' }])
+    assert.deepEqual([hooks.names('event'), hooks.has('event')], [['global'], true])
+  })
+
+  // A resource's answer may change (a schema enriched, a field added), so it is never kept.
+  it('asks a recordBlind function at each call', () => {
+    const hooks = new Hooks()
+    const own = {}
+    let positioned = false
+    hooks.add('event', 'positions', { recordBlind: scope => scope === own && !positioned }, () => {})
+    assert.deepEqual(hooks.names('event', own, { seesRecord: true }), [])
+    positioned = true
+    assert.deepEqual(hooks.names('event', own, { seesRecord: true }), ['positions'])
+  })
+
   for (const value of [null, undefined, false, 0, 'failure']) {
     it(`preserves ${String(value)} thrown by a hook and stops dispatch`, async () => {
       const hooks = new Hooks()
@@ -243,3 +337,44 @@ describe('Releasing an API', () => {
     })
   }
 })
+
+// Elements visited by array walks while `work` runs: callback methods count
+// each callback call and iteration counts each element it yields. The wrappers
+// use Reflect.apply and plain loops, since a spread would iterate an array.
+async function countArrayVisits (work) {
+  let visits = 0
+  const prototype = Array.prototype
+  const replaced = []
+  const replace = (key, wrap) => {
+    const original = prototype[key]
+    replaced.push([key, original])
+    Object.defineProperty(prototype, key, { value: wrap(original), writable: true, configurable: true, enumerable: false })
+  }
+  for (const key of ['filter', 'map', 'forEach', 'some', 'every', 'find', 'findIndex', 'findLast', 'findLastIndex', 'flatMap', 'reduce']) {
+    replace(key, original => function (callback) {
+      const args = Array.from(arguments)
+      args[0] = function () { visits++; return Reflect.apply(callback, this, arguments) }
+      return Reflect.apply(original, this, args)
+    })
+  }
+  replace(Symbol.iterator, original => function () {
+    const iterator = Reflect.apply(original, this, [])
+    const next = iterator.next
+    return {
+      next () {
+        const step = Reflect.apply(next, iterator, [])
+        if (!step.done) visits++
+        return step
+      },
+      [Symbol.iterator] () { return this }
+    }
+  })
+  try {
+    await work()
+  } finally {
+    for (let index = replaced.length - 1; index >= 0; index--) {
+      Object.defineProperty(prototype, replaced[index][0], { value: replaced[index][1], writable: true, configurable: true, enumerable: false })
+    }
+  }
+  return visits
+}

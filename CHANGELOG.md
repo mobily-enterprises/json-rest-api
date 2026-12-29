@@ -322,6 +322,25 @@ These change behaviour an application may rely on; each was a defect or an unenf
   eight random hex digits (`avatar_3f9c01ab.png`) instead of `_2`, `_3` and so on, shortening the base so the name
   stays within `maxFilenameLength`. Choosing a name costs at most two existence checks however many copies exist.
   Code that predicted the next stored name must read it from the returned URL.
+- Positioning on AnyAPI storage: with `autoIndex`, registering a positioned resource whose position and group fields
+  sit in no plain string or JSON slot builds an `any_records` index on (tenant_id, resource, group slots..., position
+  slot), named `any_records_positioning_<hash>` and shared by resources using the same slots, so a positioned write
+  reads one index entry at any group size. Like every `any_records` index it adds work to each write of every resource,
+  and its build reads the whole table: on a large `any_records` build it from a migration before deploying. A position
+  or string group field in a plain slot logs a warning instead (declare it `indexed: true`). MySQL and MariaDB cannot
+  hold the index beside a belongs-to or string group field (InnoDB's 3,072-byte key): registration reads the key's size, sends no index build and logs one warning; a key that fits is built.
+  Before, canonical resources got no positioning index.
+- AnyAPI: `createKnexTable()` reuses the start's canonical schema check (one per registry and slot layout) instead of
+  running `ensureAnyApiSchema` on every call, and still rereads and republishes the descriptor. It no longer restores a
+  canonical table or index changed or dropped outside the process after start-up; run `ensureAnyApiSchema` for that.
+- Reads of one request that do not depend on each other go out together, at most 4 in flight: each to-many
+  relationship's default linkage, and a counted page's count beside its page. Outside a transaction each takes a pool
+  connection of its own, so one request may hold up to 4; inside one they share its connection and run one after
+  another, in order. Statements and hook calls are unchanged.
+- `getRelationship` reads a to-one target (belongsTo, polymorphic, `hasOne`) for its identifier only: the target's
+  getters and computed fields no longer run for linkage.
+- Query projections: a many-row write logs one "Query projection input fields ignored" warning, naming each ignored
+  field once with a new `rows` count, instead of one warning per row.
 
 ### Added
 
@@ -347,8 +366,22 @@ These change behaviour an application may rely on; each was a defect or an unenf
   behind number fields, made by earlier versions, to double precision.
 - AnyAPI: `AnyapiRegistry#listDescriptors(tenant)` returns every stored descriptor of a tenant, read with one statement
   per registry table; `api.anyapi.loadResources()` uses it instead of one read per resource.
+- Hooks accept `recordBlind: true`, or a function of the resource, for a handler that never reads or changes the
+  operation's records; such a handler adds no stored-row read to single patches and deletes, no read after a write and
+  no copy of a read's records. `hookNames(event, scope, { seesRecord: true })` lists the other handlers. Any other
+  `recordBlind` value throws a `TypeError`.
 
 ### Fixed
+
+- On PostgreSQL table storage, a cross-table filter through a polymorphic belongs-to whose id field is text and whose
+  targets have integer ids failed with `operator does not exist: character varying = integer`; the join now compares
+  the ids as the other polymorphic comparisons do.
+- A `cors` RegExp origin changed in place with `RegExp.prototype.compile()` is answered as it now stands; before, the
+  changed pattern was refused and the old one still admitted.
+- `LocalStorage` moves a temporary source file into place only when its owner and group match those its stored file
+  would get, and copies it otherwise, so a stored file keeps the uploads folder's group.
+- Transaction checks (`api.transaction`) now forget a remembered check when a raw condition names the table through
+  `??` or `:name:` bindings, and named bindings no longer throw a `TypeError`.
 
 - The `validator` field option (a synchronous `(value, object, context) => message | undefined`, already in the public
   types) works. Before, it made every post, put and patch of the resource fail with a JSON Schema export error, and
@@ -509,6 +542,42 @@ These change behaviour an application may rely on; each was a defect or an unenf
 - On MySQL and MariaDB, an aggregate grouped by a named time zone checks the server's zone data once per zone name and
   connection configuration, not on every call.
 - Socket.IO subscription matches and admission queries read only ids: no linkage, getters or computed fields.
+- With Socket.IO or FileHandling installed, single writes no longer read their row before and after the write, and
+  reads no longer copy their records; the same holds for Positioning on resources it does not position, and for file
+  handling on resources without file fields.
+- Socket.IO: after a commit, the notices of a many-row write or of a transaction share one `fetchSockets` per resource
+  instead of one per changed row, so with the Redis adapter a 300-row `patchMany` no longer waits for 300 cross-server
+  round trips. Notice order, per-notice permission checks and failure reporting are unchanged.
+- A hook run walks only the handlers of its own resource and the global ones; its cost no longer grows with the number
+  of resources that declare the same event.
+- Express: route lookup tests only the routes of the request's first path segment after the mount path, so it no longer
+  grows with the number of resources (OPTIONS still tries every route, for Express's `Allow` header; a router passed in
+  keeps every route). CORS compiles a RegExp origin once instead of on every request.
+- Uploads: a file larger than its field's `maxSize` is no longer kept in memory (Busboy) or read back from disk
+  (Formidable) while it is parsed; it is refused as before. `LocalStorage` renames a temporary source file (`filepath`)
+  into place instead of copying it, when it is a plain file on the same file system.
+- Reads translate each response row from storage once, convert each distinct belongs-to include target once, and find
+  fieldset and enrichment plans and to-one link checks once per request and type instead of once per row. AnyAPI
+  minimal reads (permission and relationship checks, write preparation) select the resource's own columns instead of
+  every column of `any_records`. Diagnostics at a level the logger lacks are neither formatted nor built; a logger
+  method added later, or a writer put in place of `api.log`'s own, is still used.
+- Filtered queries look up polymorphic references, `as` names, cross-table search fields, join chains and
+  reference-sort column names once per compiled schema instead of reading the whole schema for every filter.
+- Many-row writes spend less CPU per row: `patchWhereIds` and `patchWhere` validate their shared record once instead of
+  once per id (5,000 rows on SQLite: 267 to 175 ms on table storage, 337 to 230 ms on AnyAPI), `postMany` copies a row
+  for its permission check only when a `checkPermissions` hook is registered, and schema facts are read once per
+  schema. `delete`, `deleteMany` and `deleteWhere` no longer scan every registered resource's relationships.
+- Registering a resource no longer reads every registered resource's relationships for the autofilter and row-policy
+  pivot checks or AnyAPI's reverse-key check. AnyAPI: a warm start sends one statement fewer (the `any_records` index
+  catalog is read once), and an unchanged registration one fewer per resource.
+- AnyAPI uncapped many-to-many linkage reads its link rows 1,000 per statement, where it read 101; in both storage
+  modes a many-to-many include that is not cut per parent maps its targets to parents 1,000 pairs per statement.
+- PostgreSQL `lockWhere` rechecks with one statement that reads ids only; the records and their linkage are read again
+  only when new rows matched.
+- AnyAPI: a create without a chosen id sends one statement fewer (2 instead of 3, or 4 instead of 5 on PostgreSQL inside
+  a transaction). Inside a transaction, a check behind a row policy's grants (conditions joined by OR) is no longer read
+  again after writes to other resources, so a reverse hasMany removal reads its parent once instead of once per child
+  (40 children: 43 reads, was 82).
 
 ### Documentation, tests and CI
 
@@ -576,6 +645,17 @@ These change behaviour an application may rely on; each was a defect or an unenf
 - Release: the Publish workflow pins npm 11.21.3 and passes `dry_run` through the environment.
 - Development and peer test dependencies updated in the lockfile within their ranges; `npm audit` reports 0
   vulnerabilities (was 23 in the dev and peer test install; production was already 0).
+- Guides (Speed pass): which filters read every row and where a prefix filter uses an index (04, 06, 08, 21); default
+  linkage cost without window functions (06); one resource's hooks registered with that resource, and what a global
+  record-seeing hook costs every resource, with `recordBlind` (12, 13, 29); a querying `compute` runs once per record
+  (API reference); the AnyAPI hierarchy policy builds its query from the storage adapter and indexes `parent_id` (17);
+  the tenant-instance recipe builds each tenant's API once in a bounded map, `loadResource`'s cost for names not
+  stored yet and `createKnexTable`'s reused check (21); the autofilter index ends with the sort column (16); upload
+  memory at the default limits (26); the adapter fetch every write makes before its data call, and its Redis cost
+  (28); the AnyAPI positioning index (31); the `lockWhere` recheck's cost (34).
+- `scripts/measure-write-lifecycles.js` fails when a reverse child costs more than its PATCH and the read its pipeline
+  runs; MySQL and MariaDB lock-wait detection in tests reads `SHOW ENGINE INNODB STATUS`, not the cached `innodb_trx`
+  (test-only).
 
 ## 3.7.1
 

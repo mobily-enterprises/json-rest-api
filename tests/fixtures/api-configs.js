@@ -16,14 +16,14 @@ import { ExpressPlugin } from '../../plugins/core/connectors/express-plugin.js'
 import express from 'express'
 import { createServer } from 'http'
 import { once } from 'node:events'
-import { ensureAnyApiSchema } from '../../plugins/core/lib/anyapi/schema-utils.js'
 import { storageMode } from '../helpers/storage-mode.js'
 import { createStorageAdapter } from '../../plugins/core/lib/storage/storage-adapter.js'
 
 export async function useStoragePlugin (api, knex, { tenantId, storage = storageMode.mode, pluginOptions = {} } = {}) {
   if (storage === 'anyapi') {
-    // ensureSchema: false models a deployment whose migrations own the tables.
-    if (pluginOptions.ensureSchema !== false) await ensureAnyApiSchema(knex)
+    // The plugin's own start checks the canonical tables once (ensureSchema
+    // defaults to true); ensureSchema: false models a deployment whose
+    // migrations own the tables.
     const sanitizedName = api?.name ? api.name.replace(/[^A-Za-z0-9]+/g, '_').toLowerCase() : 'tenant'
     const effectiveTenantId = tenantId || api?.anyapi?.tenantId || `${sanitizedName}_tenant`
     api.anyapi = api.anyapi || {}
@@ -747,6 +747,26 @@ export async function createConnectorParityApi (knex, { app, connector, returnin
   return api
 }
 
+// `count` resources with every route a resource gets (scope, relationship and bulk), for route-lookup costs.
+export async function createRouteDispatchApi (knex, { app, count }) {
+  const { BulkOperationsPlugin } = await import('../../plugins/core/bulk-operations-plugin.js')
+  const api = new JsonRestApi({ name: `route-dispatch-${count}` })
+  await api.use(RestApiPlugin, { format: 'jsonapi' })
+  await useStoragePlugin(api, knex)
+  await api.use(ExpressPlugin, { mountPath: '/api' })
+  await api.use(BulkOperationsPlugin)
+  for (let index = 0; index < count; index++) {
+    await api.addResource(`dispatch_${index}`, {
+      schema: { id: { type: 'id' }, name: { type: 'string' } },
+      tableName: `route_dispatch_${index}`
+    })
+    await api.resources[`dispatch_${index}`].createKnexTable()
+    mapTable(knex, api, `route_dispatch_${index}`, `dispatch_${index}`)
+  }
+  api.http.express.mount(app)
+  return api
+}
+
 async function withTenantContext (tenantId, fn) {
   if (!storageMode.isAnyApi()) {
     return await fn()
@@ -807,6 +827,35 @@ export async function createPutCreateParityApi (knex, { storage = storageMode.mo
   })
   await api.resources.accounts.createKnexTable()
   mapTable(knex, api, 'put_create_accounts', 'accounts')
+  return api
+}
+
+// Either storage, for patchWhereIds and patchWhere, whose rows share one record: tasks declare their id, which
+// successor's validator compares it with (shared_patch_tasks); notes declare none (shared_patch_notes).
+export async function createSharedPatchApi (knex, { storage = storageMode.mode } = {}) {
+  const api = new JsonRestApi({ name: 'shared-patch-test' })
+  await api.use(RestApiPlugin, { format: 'jsonapi', returning: 'full', sortableFields: ['id'] })
+  await useStoragePlugin(api, knex, { storage, tenantId: 'shared_patch_tenant' })
+  await api.addResource('tasks', {
+    tableName: 'shared_patch_tasks',
+    schema: {
+      id: { type: 'id' },
+      title: { type: 'string', required: true, maxLength: 40 },
+      successor: {
+        type: 'string',
+        nullable: true,
+        validator: (value, record) => value != null && String(value) === String(record.id) ? 'A task cannot succeed itself' : undefined
+      }
+    }
+  })
+  await api.resources.tasks.createKnexTable()
+  mapTable(knex, api, 'shared_patch_tasks', 'tasks')
+  await api.addResource('notes', {
+    tableName: 'shared_patch_notes',
+    schema: { title: { type: 'string', required: true, maxLength: 40 } }
+  })
+  await api.resources.notes.createKnexTable()
+  mapTable(knex, api, 'shared_patch_notes', 'notes')
   return api
 }
 
@@ -1884,7 +1933,8 @@ export async function seedRelationshipIncludeStorageAdapterApi (knex) {
 // Cross-table filter paths: two foreign keys to the same resource, and an unindexed target field.
 // misconfigured adds filters whose configuration only a query can find wrong: a belongsTo to an undeclared
 // resource, a polymorphic filter naming no relationship, and a polymorphic path with an unknown segment.
-export async function createCrossTableFilterApi (knex, { storage = storageMode.mode, misconfigured = false } = {}) {
+// searchPaths adds working filters of each kind: a plain one, a belongsTo path and a polymorphic path.
+export async function createCrossTableFilterApi (knex, { storage = storageMode.mode, misconfigured = false, searchPaths = false } = {}) {
   const api = new JsonRestApi({ name: 'cross-table-filters' })
   await api.use(RestApiPlugin, { format: 'jsonapi', returning: 'full' })
   await useStoragePlugin(api, knex, { storage, tenantId: 'cross_table_filters' })
@@ -1926,6 +1976,14 @@ export async function createCrossTableFilterApi (knex, { storage = storageMode.m
     definitions.remarks.searchSchema = {
       unrelated: { type: 'string', polymorphicField: 'nope', targetFields: { people: 'name' } },
       lostPath: { type: 'string', polymorphicField: 'subject', targetFields: { people: 'missing.name', notes: 'name' } }
+    }
+  }
+  if (searchPaths) {
+    definitions.notes.searchSchema.personName = { type: 'string', actualField: 'people.name' }
+    definitions.remarks.searchSchema = {
+      ...definitions.remarks.searchSchema,
+      label: { type: 'string', actualField: 'name' },
+      subjectPersonName: { type: 'string', polymorphicField: 'subject', targetFields: { notes: 'person.name', people: 'name' } }
     }
   }
   for (const [name, definition] of Object.entries(definitions)) {
@@ -3764,6 +3822,25 @@ async function buildRowPolicyApi (knex, pluginOptions, tenantId) {
   return api
 }
 
+// policy_tasks.shared_projects links, a hundred per statement: canonical links copy the row
+// attachMany writes for the first pair.
+export async function seedRowPolicySharedProjects (knex, api, pairs) {
+  if (pairs.length === 0) return
+  if (!api.anyapi) {
+    const schemaInfo = api.resources.policy_project_tasks.vars.schemaInfo
+    for (let offset = 0; offset < pairs.length; offset += 100) {
+      await seedStorageAdapterRecords(knex, schemaInfo, pairs.slice(offset, offset + 100).map(({ task, project }, index) => ({ id: String(offset + index + 1), task_id: Number(task), project_id: Number(project) })))
+    }
+    return
+  }
+  const [first, ...rest] = pairs
+  await api.anyapi.links.attachMany({ scopeName: 'policy_tasks', relName: 'shared_projects', context: { id: first.task, db: knex }, relData: [{ type: 'policy_projects', id: String(first.project) }] })
+  const { id: _, ...template } = await knex('any_links').first()
+  const taskColumn = template.left_resource === 'policy_tasks' ? 'left_id' : 'right_id'
+  const projectColumn = taskColumn === 'left_id' ? 'right_id' : 'left_id'
+  await seedCanonicalLinkRows(knex, rest.map(({ task, project }) => ({ ...template, [taskColumn]: String(task), [projectColumn]: String(project) })))
+}
+
 export async function seedQueryPolicyApi (api, size) {
   const admin = { visibility: { all: true }, scopeValues: { workspaceId: 'workspace-a' } }
   const viewer = { visibility: { groups: ['group-a'] }, scopeValues: { workspaceId: 'workspace-a' } }
@@ -4506,6 +4583,20 @@ export async function addVersionedTeams (knex, api, { target = 'items' } = {}) {
   mapTable(knex, api, 'conformance_teams', 'teams')
 }
 
+// A versioned resource added to a running API with a many-to-many to its authors, through shelf_authors added
+// beside it: from then on deleting an author advances the revision of each shelf it is on. Registration alone
+// matters, so no table is created.
+export async function addVersionedAuthorShelves (api) {
+  await api.addResource('shelves', {
+    schema: { id: { type: 'id' }, name: { type: 'string', required: true }, revision: { type: 'string', required: true } },
+    relationships: { authors: { type: 'manyToMany', target: 'authors', through: 'shelf_authors', foreignKey: 'shelf_id', otherKey: 'author_id' } },
+    versionField: 'revision'
+  })
+  await api.addResource('shelf_authors', {
+    schema: { id: { type: 'id' }, shelf_id: { type: 'id', belongsTo: 'shelves', as: 'shelf' }, author_id: { type: 'id', belongsTo: 'authors', as: 'author' } }
+  })
+}
+
 // Crates keyed by the groups they belong to, for a hasMany on crates declared before them.
 export async function addGroupKeyedCrates (knex, api) {
   await api.addResource('crates', {
@@ -4514,6 +4605,37 @@ export async function addGroupKeyedCrates (knex, api) {
   })
   await api.resources.crates.createKnexTable()
   mapTable(knex, api, 'conformance_crates', 'crates')
+}
+
+// `unrelated` racks with autofilter and row policy installed, each with a hasMany keyed by a belongsTo to itself and a
+// many-to-many through a pivot of its own, added after it: for registration costs that follow what a new resource
+// names, not how many resources exist. Registration alone is measured, so no table is created.
+export async function createRegistrationFanApi (knex, { storage = storageMode.mode, unrelated = 0 } = {}) {
+  const api = new JsonRestApi({ name: 'registration-fan' })
+  await api.use(RestApiPlugin, { format: 'jsonapi', returning: 'full' })
+  await useStoragePlugin(api, knex, { storage, tenantId: 'registration_fan' })
+  await api.use(AutoFilterPlugin, {})
+  await api.use(RowPolicyPlugin, {})
+  for (let index = 0; index < unrelated; index += 1) {
+    const name = `racks_${index}`
+    const pivot = `rack_links_${index}`
+    await api.addResource(name, {
+      schema: { id: { type: 'id' }, parentId: { type: 'id', belongsTo: name, as: 'parent', nullable: true } },
+      relationships: {
+        children: { type: 'hasMany', target: name, foreignKey: 'parentId' },
+        peers: { type: 'manyToMany', target: name, through: pivot, foreignKey: 'rackId', otherKey: 'peerId' }
+      }
+    })
+    await api.addResource(pivot, {
+      schema: { id: { type: 'id' }, rackId: { type: 'id', belongsTo: name, as: 'rack' }, peerId: { type: 'id', belongsTo: name, as: 'peer' } }
+    })
+  }
+  return api
+}
+
+// One more resource for createRegistrationFanApi, named by none of the others.
+export async function addRegistrationLatecomer (api) {
+  await api.addResource('latecomers', { schema: { id: { type: 'id' }, name: { type: 'string' } } })
 }
 
 /**

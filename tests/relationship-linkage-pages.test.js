@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { createConformanceFixture } from './fixtures/conformance.js'
 import { createIdConformanceApi, seedStorageAdapterRecords } from './fixtures/api-configs.js'
 import { storageMode } from './helpers/storage-mode.js'
-import { LINKAGE_READ_PAGE_SIZE, RELATIONSHIP_READ_BATCH_SIZE } from '../plugins/core/lib/querying-writing/knex-constants.js'
+import { LINKAGE_READ_PAGE_SIZE } from '../plugins/core/lib/querying-writing/knex-constants.js'
 
 const LARGE = 2500
 const SMALL = 5
@@ -53,7 +53,8 @@ describe(`Relationship endpoint linkage pages (${storageMode.mode})`, () => {
       assert.equal(new Set(large.ids).size, LARGE)
       assert.ok(large.ids.every(id => Number(id) >= 1 && Number(id) <= LARGE))
       assert.ok(large.largest <= LINKAGE_READ_PAGE_SIZE + 1, `a statement returned ${large.largest} rows`)
-      assert.ok(large.statements - small.statements <= Math.ceil(LARGE / RELATIONSHIP_READ_BATCH_SIZE), `${small.statements} statements for ${SMALL}, ${large.statements} for ${LARGE}`)
+      // The small list is one page; the large one takes its further pages, and nothing else.
+      assert.equal(large.statements - small.statements, Math.ceil(LARGE / LINKAGE_READ_PAGE_SIZE) - 1, `${small.statements} statements for ${SMALL}, ${large.statements} for ${LARGE}`)
     })
   }
 })

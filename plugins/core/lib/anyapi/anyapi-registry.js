@@ -435,7 +435,7 @@ export class AnyapiRegistry {
       managed = !options.transaction
       trx = await beginWriteTransaction(context, options.transaction, ownerContext => createKnexTransaction(this.knex, ownerContext))
       const resourceRow = await this.#lockResourceRow(trx, tenant, resource)
-      const descriptor = resourceRow && await this.#loadDescriptor(tenant, resource, trx)
+      const descriptor = resourceRow && await this.#loadDescriptor(tenant, resource, trx, { resourceRow })
       if (!descriptor) throw new Error(`Resource '${resource}' not registered for tenant '${tenant}'`)
       const values = await change({ trx, resourceRow, descriptor }, params)
       if (values) await this.#bumpVersion(trx, resourceRow, { ...values, updated_at: this.knex.fn.now() })
@@ -732,7 +732,7 @@ export class AnyapiRegistry {
       const now = this.knex.fn.now()
       const resourceRow = await this.#lockResourceRow(trx, tenant, resource)
       // Validate persisted mappings before registration can replace migration evidence.
-      const previous = resourceRow ? await this.#loadState(tenant, resource, trx, { idProperty }) : null
+      const previous = resourceRow ? await this.#loadState(tenant, resource, trx, { idProperty, resourceRow }) : null
       const previousDescriptor = previous?.descriptor
       const stored = previousDescriptor?.definition || null
       const runtime = clone(stored?.runtime || EMPTY_RUNTIME)
@@ -992,8 +992,9 @@ export class AnyapiRegistry {
     return (await this.#loadState(tenant, resource, trx, options))?.descriptor || null
   }
 
+  // `resourceRow`: the config row the caller already read in `trx`, which holds it locked.
   async #loadState (tenant, resource, trx, options = {}) {
-    const resourceRow = await (trx || this.knex)('any_resource_configs')
+    const resourceRow = options.resourceRow || await (trx || this.knex)('any_resource_configs')
       .where({ tenant_id: tenant, resource })
       .first()
     if (!resourceRow) return null

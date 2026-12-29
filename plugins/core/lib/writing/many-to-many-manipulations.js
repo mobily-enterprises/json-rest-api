@@ -4,20 +4,14 @@ import { lockRelationshipTargets } from './relationship-processor.js'
 import { LINK_VISIBILITY_BATCH_SIZE, RELATIONSHIP_WRITE_BATCH_SIZE } from '../querying-writing/knex-constants.js'
 import { storedSpellings, whereInIdentifiers } from '../querying/identifier-query.js'
 import { applyDatabaseReadOptions, databaseIdentityExpression } from '../querying-writing/database-value-normalizers.js'
-import { assertVersionedRelationshipTransaction, hasVersionedInverse, invalidateManyToManyVersions } from './resource-version.js'
+import { assertVersionedRelationshipTransaction, hasVersionedInverse, invalidateManyToManyVersions, manyToManyLinksOf } from './resource-version.js'
 
 // Advances the versions of parents linked to a record about to be deleted.
 // When there are such parents, `lockRow` first locks the record's row against
 // link writers, and answers not found when it has gone.
 export async function invalidateDeletedPivotTargets (api, scopeName, context, lockRow) {
-  const relationships = []
-  for (const [parentType, parent] of Object.entries(api.resources)) {
-    if (!parent.vars.schemaInfo?.versionField) continue
-    for (const relationship of Object.values(parent.vars.schemaInfo.schemaRelationships)) {
-      if (relationship.type !== 'manyToMany' || relationship.target !== scopeName) continue
-      relationships.push({ target: parentType, through: relationship.through, foreignKey: relationship.otherKey, otherKey: relationship.foreignKey })
-    }
-  }
+  const relationships = manyToManyLinksOf(api, scopeName).versionedOwners.map(({ ownerType, relationship }) =>
+    ({ target: ownerType, through: relationship.through, foreignKey: relationship.otherKey, otherKey: relationship.foreignKey }))
   if (!relationships.length) return
   assertVersionedRelationshipTransaction(api, relationships[0], context.transaction)
   await lockRow()
@@ -32,13 +26,10 @@ export async function invalidateDeletedPivotTargets (api, scopeName, context, lo
 // Removes the pivot rows of deleted records: context.id, or every id in `ids`.
 export async function deletePivotReferences (api, scopeName, context, ids = [context.id]) {
   const targets = new Map()
-  for (const [ownerType, owner] of Object.entries(api.resources)) {
-    for (const relationship of Object.values(owner.vars.schemaInfo?.schemaRelationships || {})) {
-      if (relationship.type !== 'manyToMany' || (ownerType !== scopeName && relationship.target !== scopeName)) continue
-      const pivot = getPivotStorage(api, relationship)
-      for (const column of [ownerType === scopeName ? pivot.foreignKey : null, relationship.target === scopeName ? pivot.otherKey : null]) {
-        if (column) targets.set(JSON.stringify([pivot.tableName, column]), { tableName: pivot.tableName, column })
-      }
+  for (const { ownerType, relationship } of manyToManyLinksOf(api, scopeName).links) {
+    const pivot = getPivotStorage(api, relationship)
+    for (const column of [ownerType === scopeName ? pivot.foreignKey : null, relationship.target === scopeName ? pivot.otherKey : null]) {
+      if (column) targets.set(JSON.stringify([pivot.tableName, column]), { tableName: pivot.tableName, column })
     }
   }
   const adapter = api.knex.helpers.getStorageAdapter(scopeName)

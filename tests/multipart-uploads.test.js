@@ -236,3 +236,61 @@ for (const parser of ['busboy', 'formidable']) {
     })
   })
 }
+
+for (const parser of ['busboy', 'formidable']) {
+  describe(`Real express multipart field maxSize while parsing (${parser}, ${storageMode.mode})`, () => {
+    let api, app, knex, directory, temporary, stored
+    before(async () => {
+      directory = await mkdtemp(path.join(tmpdir(), 'library-multipart-limit-'))
+      temporary = path.join(directory, 'temporary')
+      stored = path.join(directory, 'stored')
+      await mkdir(temporary)
+      await mkdir(stored)
+      app = express()
+      // SQLite on purpose: the subject is what the parser keeps of an upload, not storage.
+      knex = knexLib({ client: 'better-sqlite3', connection: { filename: ':memory:' }, useNullAsDefault: true })
+      api = await createFileUploadApi(knex, {
+        app,
+        apiName: `file-upload-limit-${parser}`,
+        fileParser: parser,
+        fileMaxSize: '100kb',
+        storage: new LocalStorage({ directory: stored, fileBaseUrl: '/uploads' }),
+        // The parsers' own per-file limit stays at its 10 MB default.
+        fileParserOptions: parser === 'busboy' ? {} : { uploadDir: temporary }
+      })
+    })
+    after(async () => {
+      try { await knex?.destroy() } finally {
+        storageMode.clearRegistry(knex)
+        await rm(directory, { recursive: true, force: true })
+      }
+    })
+
+    it('keeps no bytes of a file past its field\'s maxSize, at any size, and refuses it with its whole size', async () => {
+      const detector = api.rest.fileDetectors[0]
+      const parse = detector.parse
+      let kept
+      detector.parse = async (...args) => {
+        const parsed = await parse(...args)
+        kept = Object.values(parsed.files).map(file => file.data.length)
+        return parsed
+      }
+      const upload = async size => {
+        kept = undefined
+        const { body, contentType } = multipartBody([{ name: 'title', data: 'Large' }, { name: 'attachment', data: Buffer.alloc(size, 7), filename: 'large.png', mimetype: 'image/png' }])
+        const response = await request(app).post('/api/documents').set('Accept', 'application/vnd.api+json').set('Content-Type', contentType).send(body)
+        return { status: response.status, message: response.body.errors?.[0]?.detail ?? JSON.stringify(response.body), kept }
+      }
+      try {
+        assert.deepEqual({ small: await upload(200 * 1024), large: await upload(2 * 1024 * 1024) }, {
+          small: { status: 422, message: 'Maximum size is 100kb, got 200.0KB', kept: [0] },
+          large: { status: 422, message: 'Maximum size is 100kb, got 2.0MB', kept: [0] }
+        })
+        // A file within the limit keeps every byte.
+        const within = await upload(100 * 1024)
+        assert.deepEqual([within.status, within.kept], [201, [100 * 1024]])
+      } finally { detector.parse = parse }
+      assert.deepEqual(await readdir(temporary), [])
+    })
+  })
+}

@@ -1,5 +1,6 @@
 import { assertScalarQueryField } from '../querying-writing/field-utils.js'
 import { getOperationDiagnosticContext } from '../../../../lib/error-context.js'
+import { logLevelWrites } from '../../../../lib/log-levels.js'
 // Cross-table search helper functions that enable filtering across related database tables
 
 /**
@@ -15,7 +16,7 @@ import { getOperationDiagnosticContext } from '../../../../lib/error-context.js'
  * @throws {Error} If scope not found, field not found, field not indexed, or circular reference detected
    */
 export const validateCrossTableField = async (scopes, log, targetScopeName, fieldName, searchedScopes = new Set()) => {
-  log.trace('[VALIDATE] Starting validateCrossTableField:', { targetScopeName, fieldName, searchedScopes: Array.from(searchedScopes) })
+  if (logLevelWrites(log, 'trace')) log.trace('[VALIDATE] Starting validateCrossTableField:', { targetScopeName, fieldName, searchedScopes: Array.from(searchedScopes) })
 
   if (searchedScopes.has(targetScopeName)) {
     throw new Error(`Circular reference detected: ${targetScopeName} -> ${Array.from(searchedScopes).join(' -> ')}`)
@@ -25,7 +26,7 @@ export const validateCrossTableField = async (scopes, log, targetScopeName, fiel
   let targetSchemaInstance
   try {
     targetSchemaInstance = scopes[targetScopeName].vars.schemaInfo.schemaInstance
-    log.trace('[VALIDATE] Got target schema:', { scopeName: targetScopeName, schemaKeys: Object.keys(targetSchemaInstance || {}) })
+    if (logLevelWrites(log, 'trace')) log.trace('[VALIDATE] Got target schema:', { scopeName: targetScopeName, schemaKeys: Object.keys(targetSchemaInstance || {}) })
   } catch (error) {
     throw new Error(`Target scope '${targetScopeName}' not found`, { cause: error })
   }
@@ -51,6 +52,19 @@ export const validateCrossTableField = async (scopes, log, targetScopeName, fiel
   log.trace('[VALIDATE] Validation successful for field:', `${targetScopeName}.${fieldName}`)
 }
 
+// A join chain depends only on the schemas of the resources it passes through, so each is kept with the
+// schemaInfo objects it read and reused while every one of them is still its resource's: compiling a
+// resource again replaces its schemaInfo. Refusals are not kept: each call refuses, and logs, again.
+const joinChains = new WeakMap()
+const schemaInfoOf = (scopes, scopeName) => scopes[scopeName]?.vars?.schemaInfo
+const freezeDeep = value => {
+  if (value && typeof value === 'object' && !Object.isFrozen(value)) {
+    Object.freeze(value)
+    for (const entry of Object.values(value)) freezeDeep(entry)
+  }
+  return value
+}
+
 /**
  * Builds a chain of SQL JOINs to reach a field in a related table
  *
@@ -63,9 +77,28 @@ export const validateCrossTableField = async (scopes, log, targetScopeName, fiel
  * @returns {Promise<Object>} JOIN information for query builder
  * @throws {Error} If path is invalid or relationships not properly configured
    */
-export const buildJoinChain = async (scopes, log, fromScopeName, targetPath, searchedScopes = new Set()) => {
+export const buildJoinChain = async (scopes, log, fromScopeName, targetPath, searchedScopes) => {
   log.trace('[BUILD-JOIN] Starting buildJoinChain:', { fromScopeName, targetPath })
+  if (searchedScopes || !targetPath.includes('.')) return composeJoinChain(scopes, log, fromScopeName, targetPath, searchedScopes || new Set())
 
+  const fromSchemaInfo = schemaInfoOf(scopes, fromScopeName)
+  const chains = fromSchemaInfo && typeof fromSchemaInfo === 'object' ? joinChains.get(fromSchemaInfo) : undefined
+  const known = chains?.get(targetPath)
+  if (known && known.reads.every(([scopeName, schemaInfo]) => schemaInfoOf(scopes, scopeName) === schemaInfo)) {
+    log.trace('[BUILD-JOIN] Reusing the join chain built from these schemas:', { fromScopeName, targetPath })
+    return known.joinInfo
+  }
+
+  const reads = new Set([fromScopeName])
+  const joinInfo = freezeDeep(await composeJoinChain(scopes, log, fromScopeName, targetPath, new Set(), reads))
+  if (fromSchemaInfo && typeof fromSchemaInfo === 'object') {
+    if (!chains) joinChains.set(fromSchemaInfo, new Map())
+    joinChains.get(fromSchemaInfo).set(targetPath, { reads: [...reads].map(scopeName => [scopeName, schemaInfoOf(scopes, scopeName)]), joinInfo })
+  }
+  return joinInfo
+}
+
+const composeJoinChain = async (scopes, log, fromScopeName, targetPath, searchedScopes, reads = new Set()) => {
   const pathSegments = targetPath.split('.')
   if (pathSegments.length < 2) {
     throw new Error(`Invalid cross-table path '${targetPath}'. Must contain at least 'scope.field'`)
@@ -88,6 +121,7 @@ export const buildJoinChain = async (scopes, log, fromScopeName, targetPath, sea
       throw new Error(`Circular reference detected in path: ${Array.from(searchedScopes).join(' -> ')} -> ${currentScope}`)
     }
     searchedScopes.add(currentScope)
+    reads.add(targetScope)
 
     const schemaInfo = scopes[currentScope].vars.schemaInfo
     const currentSchema = schemaInfo.schemaInstance
@@ -192,6 +226,7 @@ export const buildJoinChain = async (scopes, log, fromScopeName, targetPath, sea
 
     if (relationshipType === 'manyToMany') {
       const { relationshipName, through, foreignKey, otherKey } = relationshipField
+      reads.add(through)
       const pivotTableName = scopes[through].vars.schemaInfo.tableName || through
       const previousAlias = i === 0 ? sourceTableName : joinChain.at(-1).joinAlias
 

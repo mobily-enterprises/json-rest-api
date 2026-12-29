@@ -1,7 +1,7 @@
 import { throwMissingPackage } from '../../../../lib/missing-package.js'
 import { RestApiPayloadError } from '../../../../lib/rest-api-errors.js'
 import { isMultipartContentType } from './transport-http-helpers.js'
-import { addMultipartField, multipartLimits } from './multipart-helpers.js'
+import { addMultipartField, fileFieldByteLimits, multipartLimits } from './multipart-helpers.js'
 
 let busboyFactory
 try { busboyFactory = (await import('busboy')).default } catch {
@@ -67,17 +67,20 @@ export function createBusboyDetector (options = {}) {
             return
           }
           fileNames.add(name)
-          const chunks = []
+          const fieldLimit = params[fileFieldByteLimits]?.get(name)
+          let chunks = []
           let size = 0
           stream.on('data', chunk => {
             if (failure) return
             size += chunk.length
             if (size > limits.fileSize) { fail(limitError(name)); return }
-            chunks.push(chunk)
+            // A file past its field's maxSize is refused after parsing; only its size is still counted.
+            if (size > fieldLimit) chunks = undefined
+            else chunks?.push(chunk)
           })
           stream.on('limit', () => fail(limitError(name)))
           stream.on('end', () => {
-            if (!failure) files.set(name, { filename, encoding, mimetype: mimeType, size, data: Buffer.concat(chunks) })
+            if (!failure) files.set(name, { filename, encoding, mimetype: mimeType, size, data: chunks ? Buffer.concat(chunks) : Buffer.alloc(0) })
           })
         })
         for (const event of ['partsLimit', 'filesLimit', 'fieldsLimit']) parser.on(event, () => fail(limitError(event)))

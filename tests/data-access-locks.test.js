@@ -99,6 +99,24 @@ describe(`Row locks and claims (${storageMode.mode})`, tableOnly, () => {
     assert.equal(large.statements, small.statements, `10 rows: ${small.sql.join(' | ')}\n200 rows: ${large.sql.join(' | ')}`)
   })
 
+  // The rows above all link account 1: here each locked row links an account of its own, so the
+  // lock read's link check names 10 and 200 distinct targets.
+  it('locks 10 and 200 rows linking as many distinct accounts with the same statements', async () => {
+    const lock = async count => {
+      await fixture.reset()
+      const ids = Array.from({ length: count }, (_, index) => String(index + 1))
+      await fixture.seed('da_accounts', ids.map(id => ({ id, name: `Account ${id}`, workspace_id: 'ws-a', access_group: 'g1' })))
+      await fixture.seed('da_entries', ids.map(id => ({ id, code: `E${id}`, amount: 10, status: 'open', workspace_id: 'ws-a', access_group: 'g1', account_id: Number(id), lock_version: 0 })))
+      return fixture.measure(() => fixture.api.transaction(transaction => fixture.api.resources.da_entries.lockByIds({ ids, transaction }, workspaceA())))
+    }
+    const small = await lock(10)
+    const large = await lock(200)
+    for (const [count, { result }] of [[10, small], [200, large]]) {
+      assert.deepEqual(result.data.map(record => [String(record.id), String(record.account?.id)]), Array.from({ length: count }, (_, index) => [String(index + 1), String(index + 1)]))
+    }
+    assert.equal(large.statements, small.statements, `10 accounts: ${small.sql.join(' | ')}\n200 accounts: ${large.sql.join(' | ')}`)
+  })
+
   it('holds the lock against other transactions', { skip: !serverDatabase && 'SQLite has one writer; its locks are scoped reads' }, async () => {
     await seedLedger(fixture)
     const entries = fixture.api.resources.da_entries
@@ -353,7 +371,10 @@ describe(`Row locks and claims (${storageMode.mode})`, tableOnly, () => {
       const locks = {
         lockByIds: transaction => entries.lockByIds({ ids: ['2'], transaction, queryParams: { fields } }, workspaceA()),
         'lockWhere limit 1': transaction => entries.lockWhere({ filters: { code: 'E2' }, limit: 1, transaction, queryParams: { fields } }, workspaceA()),
-        lockWhere: transaction => entries.lockWhere({ filters: { code: 'E2' }, transaction, queryParams: { fields } }, workspaceA())
+        lockWhere: transaction => entries.lockWhere({ filters: { code: 'E2' }, transaction, queryParams: { fields } }, workspaceA()),
+        // With the labels linkage, read after the lock.
+        'lockByIds with linkage': transaction => entries.lockByIds({ ids: ['2'], transaction }, workspaceA()),
+        'lockWhere with linkage': transaction => entries.lockWhere({ filters: { code: 'E2' }, transaction }, workspaceA())
       }
       const counts = {}
       for (const [name, lock] of Object.entries(locks)) {
@@ -372,9 +393,13 @@ describe(`Row locks and claims (${storageMode.mode})`, tableOnly, () => {
       sizes.push(counts)
     }
     // SQLite's first lock in a transaction takes the write lock first. Without
-    // a limit PostgreSQL reads again, for rows that start to match while it waits.
+    // a limit PostgreSQL locks again, for rows that start to match while it
+    // waits: that second read is of ids alone, and reads no linkage.
     const one = serverDatabase ? 1 : 2
-    const expected = { lockByIds: one, 'lockWhere limit 1': one, lockWhere: databaseClient === 'pg' ? 2 : one }
+    const again = databaseClient === 'pg' ? 1 : 0
+    const linked = sizes[0]['lockByIds with linkage']
+    assert.ok(linked > one, `the linkage is read: ${linked} statements`)
+    const expected = { lockByIds: one, 'lockWhere limit 1': one, lockWhere: one + again, 'lockByIds with linkage': linked, 'lockWhere with linkage': linked + again }
     assert.deepEqual(sizes, [expected, expected])
   })
 

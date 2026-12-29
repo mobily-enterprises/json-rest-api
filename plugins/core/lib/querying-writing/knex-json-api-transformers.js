@@ -1,9 +1,10 @@
 // @ts-check
 /** @import { ResourceConversionScope, StorageRow } from '../storage/storage-types.js' */
 /** @import { JsonApiResource, JsonApiRelationship } from '../../../../types/representations.js' */
-import { toJsonApiRecord } from '../querying/knex-json-api-transformers-querying.js'
+import { toJsonApiRecordFromLogical } from '../querying/knex-json-api-transformers-querying.js'
 import { translateRecordFromStorage } from '../storage/storage-mapping.js'
 import { getPolymorphicLinkage } from './relationship-contracts.js'
+import { belongsToFields, polymorphicRelationships } from './schema-link-facts.js'
 
 /** @overload @param {ResourceConversionScope} scope @param {StorageRow} record @param {string} scopeName @returns {JsonApiResource} */
 /** @overload @param {ResourceConversionScope} scope @param {StorageRow | null | undefined} record @param {string} scopeName @returns {JsonApiResource | null} */
@@ -22,7 +23,7 @@ export function toJsonApiRecordWithBelongsTo (scope, record, scopeName) {
   const logicalRecord = translateRecordFromStorage(record, schemaInfo)
 
   // Get the basic JSON:API structure (without relationships)
-  const jsonApiRecord = toJsonApiRecord(scope, record, scopeName)
+  const jsonApiRecord = toJsonApiRecordFromLogical(scope, logicalRecord, scopeName)
 
   // Extract schema info from scope
   const {
@@ -35,8 +36,8 @@ export function toJsonApiRecordWithBelongsTo (scope, record, scopeName) {
   const relationshipData = jsonApiRecord.relationships = {}
 
   // Process regular belongsTo relationships from schema
-  for (const [fieldName, fieldDef] of Object.entries(schemaStructure)) {
-    if (fieldDef.belongsTo && fieldDef.as) {
+  for (const [fieldName, fieldDef] of belongsToFields(schemaStructure)) {
+    if (fieldDef.as) {
       const fieldValue = logicalRecord[fieldName]
 
       relationshipData[fieldDef.as] = {
@@ -48,22 +49,20 @@ export function toJsonApiRecordWithBelongsTo (scope, record, scopeName) {
   }
 
   // Process polymorphic belongsTo relationships
-  Object.entries(relationships || {}).forEach(([relName, relDef]) => {
-    if (relDef.belongsToPolymorphic) {
-      const typeValue = logicalRecord[relDef.belongsToPolymorphic.typeField]
-      const idValue = logicalRecord[relDef.belongsToPolymorphic.idField]
+  for (const [relName, relDef] of polymorphicRelationships(relationships)) {
+    const typeValue = logicalRecord[relDef.belongsToPolymorphic.typeField]
+    const idValue = logicalRecord[relDef.belongsToPolymorphic.idField]
 
-      relationshipData[relName] = {
-        data: getPolymorphicLinkage({
-          type: typeValue,
-          id: idValue,
-          types: relDef.belongsToPolymorphic.types,
-          scopeName,
-          relationshipName: relName
-        })
-      }
+    relationshipData[relName] = {
+      data: getPolymorphicLinkage({
+        type: typeValue,
+        id: idValue,
+        types: relDef.belongsToPolymorphic.types,
+        scopeName,
+        relationshipName: relName
+      })
     }
-  })
+  }
 
   // Remove relationships object if empty
   if (Object.keys(jsonApiRecord.relationships).length === 0) {

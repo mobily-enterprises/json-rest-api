@@ -381,6 +381,41 @@ syncCase('loading every stored resource takes as many statements for 30 resource
   assert.equal(await statementsFor(30), await statementsFor(3))
 })
 
+syncCase('an unchanged restart reads each resource\'s config row once, the one it locks, at 60 resources as at 5', async (knex) => {
+  const configReads = /^\s*select\b[\s\S]*\bfrom\W+any_resource_configs\b/i
+  const restartFor = async extraResources => {
+    const tenantId = `restart_${extraResources}`
+    await server(knex, { tenantId, extraResources })
+    return countQueries(knex, configReads, () => server(knex, { tenantId, extraResources }))
+  }
+  const few = await restartFor(5)
+  const many = await restartFor(60)
+  // The start's own reads are the same at both sizes; each further resource adds its locked read alone.
+  assert.equal((many - few) / 55, 1, `config row reads: ${few} at 5 extra resources, ${many} at 60`)
+})
+
+syncCase('createKnexTable after the start reruns no schema check, at 10 resources as at 1', async (knex) => {
+  // Catalog reads, and the start's probe for records without a logical id.
+  const check = /information_schema|pragma|sqlite_master|\bpg_(index|indexes|class|proc|namespace|stat\w*)\b|logical_id\W*\s+is\s+null/i
+  const callsFor = async extraResources => {
+    const api = await server(knex, { tenantId: `tables_${extraResources}`, extraResources, createTable: false })
+    const calls = []
+    for (const name of Object.keys(api.resources)) {
+      const statements = []
+      const listener = ({ sql }) => statements.push(sql)
+      knex.on('query', listener)
+      try { await api.resources[name].createKnexTable() } finally { knex.off('query', listener) }
+      calls.push(statements)
+    }
+    return calls
+  }
+  const few = await callsFor(1)
+  const many = await callsFor(10)
+  assert.deepEqual(few.concat(many).flat().filter(sql => check.test(sql)), [])
+  const counts = calls => [...new Set(calls.map(statements => statements.length))]
+  assert.deepEqual(counts(many), counts(few))
+})
+
 syncCase('adding fields stores their configuration in as many statements for 18 fields as for 2', async (knex) => {
   const statementsFor = async count => {
     const api = await server(knex, { tenantId: `fields_${count}` })

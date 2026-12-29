@@ -5,6 +5,7 @@ import { INDEXED_STRING_LENGTH } from '../anyapi/schema-utils.js'
 import { RestApiValidationError } from '../../../../lib/rest-api-errors.js'
 import { databaseFamily } from '../querying-writing/database-capabilities.js'
 import { handledQueryError } from '../../../../lib/error-context.js'
+import { isDuplicateKeyError } from './unique-violation.js'
 
 /** @import { CanonicalDescriptor, StorageRow, StorageSchemaInfo, StorageWriteOptions } from './storage-types.js' */
 
@@ -182,6 +183,82 @@ export async function writeGeneratedLogicalIds (db, { rows, column, first, count
   }
 }
 
+// The canonical AnyAPI table's own row id, behind each row's logical id.
+export const CANONICAL_ROW_ID = 'id'
+
+/** A column's value as text, for a canonical row's logical id. @param {any} db @param {string} column */
+const textOf = (db, column) => db.raw(databaseFamily(db) === 'mysql' ? 'CAST(?? AS CHAR)' : 'CAST(?? AS TEXT)', [column])
+
+/**
+ * Gives new canonical rows their row ids as logical ids in one UPDATE, but
+ * not a row id a client already chose as an id: those rows get ids past the
+ * resource's largest integer id. A single create (dataPost) and a many-row
+ * insert both come here, so a generated id costs one statement after the
+ * insert, with no read first. PostgreSQL and SQLite leave such rows out of
+ * the UPDATE. MySQL and MariaDB cannot read the table an UPDATE writes, so
+ * there it meets the duplicate, which undoes that statement only, and every
+ * row takes the second way. Returns, by row id, the ids given that are not
+ * the row id.
+ * @param {any} db
+ * @param {{ rows: () => any, tableName: string, idColumn: string, canonical: { tenantColumn: string, resourceColumn: string }, rowIds: Array<string | number | undefined> }} request
+ *   rows: a new query of the resource's rows (its tenant and resource); idColumn: the logical id column
+ * @returns {Promise<Map<string, string>>}
+ */
+export async function copyRowIds (db, { rows: resourceRows, tableName, idColumn, canonical, rowIds }) {
+  const { tenantColumn, resourceColumn } = canonical
+  const rows = () => resourceRows().whereIn(CANONICAL_ROW_ID, rowIds)
+  let copied = 0
+  if (databaseFamily(db) === 'mysql') {
+    try {
+      copied = await rows().update({ [idColumn]: textOf(db, CANONICAL_ROW_ID) })
+    } catch (error) {
+      if (!isDuplicateKeyError(error)) throw error
+      handledQueryError(db, error)
+    }
+  } else {
+    const copy = () => rows()
+      .whereNotExists(/** @param {any} taken */ taken => taken.select(db.raw('1')).from({ taken: tableName })
+        .whereRaw('?? = ??', [`taken.${tenantColumn}`, `${tableName}.${tenantColumn}`])
+        .whereRaw('?? = ??', [`taken.${resourceColumn}`, `${tableName}.${resourceColumn}`])
+        .where(`taken.${idColumn}`, textOf(db, `${tableName}.${CANONICAL_ROW_ID}`)))
+      .update({ [idColumn]: textOf(db, CANONICAL_ROW_ID) })
+    // A row number another writer took as an id since this read meets the
+    // unique index: the statement is undone (on PostgreSQL its savepoint),
+    // and every row takes the second way.
+    try {
+      copied = await undoneAloneWhenRefused(db, copy)
+    } catch (error) {
+      if (!isLogicalIdClash(error)) throw error
+      handledQueryError(db, error)
+    }
+  }
+  /** @type {Map<string, string>} */
+  const assigned = new Map()
+  if (copied === rowIds.length) return assigned
+  /** @type {Array<string | number>} */
+  const pending = (await rows().whereNull(idColumn).orderBy(CANONICAL_ROW_ID).select(CANONICAL_ROW_ID)).map(/** @param {any} row */ row => row[CANONICAL_ROW_ID])
+  /** @param {bigint} next */
+  const idsFrom = next => pending.map((rowId, index) => /** @type {[string | number, string]} */ ([rowId, String(next + BigInt(index))]))
+  const next = await writeGeneratedLogicalIds(db, {
+    rows: resourceRows,
+    column: idColumn,
+    first: await nextIntegerLogicalId(db, resourceRows(), idColumn),
+    count: pending.length,
+    write: first => {
+      let sql = 'case ??'
+      /** @type {Array<string | number>} */
+      const bindings = [CANONICAL_ROW_ID]
+      for (const [rowId, id] of idsFrom(first)) {
+        sql += ' when ? then ?'
+        bindings.push(rowId, id)
+      }
+      return resourceRows().whereIn(CANONICAL_ROW_ID, pending).update({ [idColumn]: db.raw(`${sql} end`, bindings) })
+    }
+  })
+  for (const [rowId, id] of idsFrom(next)) assigned.set(String(rowId), id)
+  return assigned
+}
+
 /** @param {StorageRow | null} [row] @param {Partial<CanonicalDescriptor>} [descriptor] @returns {string | null} */
 export const getCanonicalResourceId = (row = {}, descriptor = {}) => {
   const logicalIdColumn = getCanonicalResourceIdColumn(descriptor)
@@ -199,36 +276,92 @@ export const getCanonicalResourceId = (row = {}, descriptor = {}) => {
 }
 
 /**
+ * How a descriptor's rows translate, found once per descriptor: every row of a
+ * resource reads the same slots and leaves out the same columns.
+ * @typedef {{
+ *   attributeSlots: Array<[string, string]>,
+ *   belongsTo: Array<[string, any]>,
+ *   polymorphicBelongsTo: Array<[string, any]>,
+ *   excludedColumns: Set<string>,
+ *   readColumns: string[]
+ * }} CanonicalTranslation
+ */
+/** @type {WeakMap<object, CanonicalTranslation>} */
+const canonicalTranslations = new WeakMap()
+/** @type {ReadonlySet<string>} */
+const NO_EXTRA_FIELDS = new Set()
+
+/** @param {unknown} column @returns {column is string} */
+const isColumn = column => typeof column === 'string' && column !== ''
+
+/** @param {Partial<CanonicalDescriptor>} descriptor @returns {CanonicalTranslation} */
+const canonicalTranslation = (descriptor) => {
+  const known = canonicalTranslations.get(descriptor)
+  if (known) return known
+  const logicalIdColumn = getCanonicalResourceIdColumn(descriptor)
+  const attributeSlots = Object.entries(descriptor.reverseAttributes || {})
+  const belongsTo = Object.entries(descriptor.belongsTo || {})
+  const polymorphicBelongsTo = Object.entries(descriptor.polymorphicBelongsTo || {})
+  // The columns a row's translation reads, in the order it reads them.
+  const readColumns = [...new Set([
+    'id',
+    logicalIdColumn,
+    ...attributeSlots.map(([slot]) => slot),
+    ...belongsTo.flatMap(([, info]) => [info.idColumn, info.typeColumn]),
+    ...polymorphicBelongsTo.flatMap(([, info]) => [info.typeColumn, info.idColumn])
+  ].filter(isColumn))]
+  /** @type {Partial<CanonicalDescriptor['canonical']>} */
+  const canonical = descriptor.canonical || {}
+  /** @type {CanonicalTranslation} */
+  const translation = {
+    attributeSlots,
+    belongsTo,
+    polymorphicBelongsTo,
+    excludedColumns: new Set([
+      ...readColumns,
+      ...[canonical.tenantColumn, canonical.resourceColumn, 'created_at', 'updated_at', 'deleted_at'].filter(isColumn)
+    ]),
+    readColumns
+  }
+  canonicalTranslations.set(descriptor, translation)
+  return translation
+}
+
+/**
+ * The columns of the canonical table a row's translation reads (the physical
+ * and logical ids, the descriptor's slots and its link columns), so a read
+ * that is translated selects them alone.
+ * @param {Partial<CanonicalDescriptor>} descriptor
+ * @returns {readonly string[]}
+ */
+export const getCanonicalReadColumns = (descriptor = {}) => canonicalTranslation(descriptor).readColumns
+
+/**
  * @param {StorageRow} [row]
  * @param {Partial<CanonicalDescriptor>} [descriptor]
- * @param {{ allowedExtraFields?: string[] }} [options]
+ * @param {{ allowedExtraFields?: Iterable<string> | ReadonlySet<string> }} [options]
  * @returns {{ attributes: StorageRow, relationships: Record<string, { data: { type: string, id: string } | null }> }}
  */
 export const translateCanonicalRecordFromStorage = (row = {}, descriptor = {}, options = {}) => {
   /** @type {StorageRow} */
   const attributes = {}
-  const logicalIdColumn = getCanonicalResourceIdColumn(descriptor)
-  const consumedColumns = new Set(['id', logicalIdColumn])
-  const allowedExtraFields = new Set(options.allowedExtraFields || [])
+  const translation = canonicalTranslation(descriptor)
+  const extra = options.allowedExtraFields
+  const allowedExtraFields = extra instanceof Set ? extra : extra ? new Set(extra) : NO_EXTRA_FIELDS
 
-  for (const [slot, logical] of Object.entries(descriptor.reverseAttributes || {})) {
+  for (const [slot, logical] of translation.attributeSlots) {
     if (slot in row) {
       attributes[logical] = row[slot]
-      consumedColumns.add(slot)
     }
   }
 
   /** @type {Record<string, { data: { type: string, id: string } | null }>} */
   const relationships = {}
 
-  for (const [alias, info] of Object.entries(descriptor.belongsTo || {})) {
+  for (const [alias, info] of translation.belongsTo) {
     const backingField = descriptor.reverseAttributes?.[info.idColumn]
     if (backingField !== undefined) delete attributes[backingField]
     const idValue = row[info.idColumn]
-    consumedColumns.add(info.idColumn)
-    if (info.typeColumn) {
-      consumedColumns.add(info.typeColumn)
-    }
     const relationshipData = idValue == null
       ? null
       : { type: info.target, id: String(idValue) }
@@ -236,17 +369,11 @@ export const translateCanonicalRecordFromStorage = (row = {}, descriptor = {}, o
     relationships[alias] = { data: relationshipData }
   }
 
-  for (const [alias, info] of Object.entries(descriptor.polymorphicBelongsTo || {})) {
+  for (const [alias, info] of translation.polymorphicBelongsTo) {
     delete attributes[info.typeField]
     delete attributes[info.idField]
     const typeValue = info.typeColumn ? row[info.typeColumn] : null
     const idValue = info.idColumn ? row[info.idColumn] : null
-    if (info.typeColumn) {
-      consumedColumns.add(info.typeColumn)
-    }
-    if (info.idColumn) {
-      consumedColumns.add(info.idColumn)
-    }
 
     relationships[alias] = {
       data: getPolymorphicLinkage({
@@ -259,24 +386,12 @@ export const translateCanonicalRecordFromStorage = (row = {}, descriptor = {}, o
     }
   }
 
-  /** @type {Partial<CanonicalDescriptor['canonical']>} */
-  const canonical = descriptor.canonical || {}
-  const internalColumns = new Set([
-    canonical.tenantColumn,
-    canonical.resourceColumn,
-    'created_at',
-    'updated_at',
-    'deleted_at'
-  ].filter(Boolean))
-
-  for (const [columnName, value] of Object.entries(row)) {
-    if (consumedColumns.has(columnName) || internalColumns.has(columnName)) {
-      continue
+  // Only a query field's own column can join the attributes.
+  if (allowedExtraFields.size > 0) {
+    for (const [columnName, value] of Object.entries(row)) {
+      if (translation.excludedColumns.has(columnName) || !allowedExtraFields.has(columnName)) continue
+      attributes[columnName] = value
     }
-    if (!allowedExtraFields.has(columnName)) {
-      continue
-    }
-    attributes[columnName] = value
   }
 
   return { attributes, relationships }

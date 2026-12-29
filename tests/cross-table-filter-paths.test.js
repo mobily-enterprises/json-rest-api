@@ -10,7 +10,7 @@ const tables = { people: 'cross_table_people', documents: 'cross_table_documents
 
 describe(`Cross-table filter paths (${storageMode.mode})`, () => {
   let fixture
-  before(async () => { fixture = await createConformanceFixture({ createApi: createCrossTableFilterApi, tables }) })
+  before(async () => { fixture = await createConformanceFixture({ createApi: createCrossTableFilterApi, tables, apiOptions: { searchPaths: true } }) })
   beforeEach(async () => { await fixture.reset() })
   after(async () => { await fixture?.close() })
 
@@ -59,6 +59,19 @@ describe(`Cross-table filter paths (${storageMode.mode})`, () => {
     await fixture.seed('remarks', { name: 'elsewhere' })
     const matching = await fixture.api.resources.remarks.query({ queryParams: { filters: { subjectId: String(person.id) } } })
     assert.deepEqual(matching.data.map(record => record.attributes.name), ['on-person'])
+  })
+
+  it('filters through a polymorphic subject kept as text to targets with numeric ids, and on through their belongsTo', async () => {
+    const ada = await fixture.seed('people', { name: 'Ada' })
+    const bob = await fixture.seed('people', { name: 'Bob' })
+    const note = await fixture.seed('notes', { name: 'Memo' }, { person: { data: { type: 'people', id: ada.id } } })
+    await fixture.seed('remarks', { name: 'on-note' }, { subject: { data: { type: 'notes', id: note.id } } })
+    await fixture.seed('remarks', { name: 'on-ada' }, { subject: { data: { type: 'people', id: ada.id } } })
+    await fixture.seed('remarks', { name: 'on-bob' }, { subject: { data: { type: 'people', id: bob.id } } })
+    const matching = async name => (await fixture.api.resources.remarks.query({ queryParams: { filters: { subjectPersonName: name } } }))
+      .data.map(record => record.attributes.name).sort()
+    assert.deepEqual(await matching('Ada'), ['on-ada', 'on-note'])
+    assert.deepEqual(await matching('Bob'), ['on-bob'])
   })
 })
 

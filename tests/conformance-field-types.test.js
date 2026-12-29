@@ -85,6 +85,56 @@ describe(`Field types and retired fields (${storageMode.mode})`, () => {
     for (const email of ['a@b.', 'a@.b', 'a@b', '@b.c', 'a@b@c.d', 'a b@c.d']) await rejectsWith(post({ name: 'Ann', email }), null, /validation failed/i)
   })
 
+  // The email pattern, as the transport schema exports it.
+  const emailPatternSource = () => {
+    let source
+    JSON.stringify(contacts().vars.schemaInfo.schemaInstance.toJsonSchema({ mode: 'patch' }), (key, value) => {
+      if (value?.format === 'email') source = value.pattern
+      return value
+    })
+    assert.equal(typeof source, 'string')
+    return source
+  }
+
+  it('refuses an email over 254 characters before its pattern runs', async t => {
+    const source = emailPatternSource()
+    // The test context restores RegExp.prototype.test when the test ends.
+    const spy = t.mock.method(RegExp.prototype, 'test')
+    const runs = () => spy.mock.calls.filter(call => call.this.source === source).length
+    await rejectsWith(post({ name: 'Ann', email: 'not-an-email' }), null, /validation failed/i)
+    assert.ok(runs() > 0, 'the pattern checks a short value')
+    spy.mock.resetCalls()
+    const hostile = 'a@' + 'a.'.repeat(30000) + ' x'
+    await rejectsWith(post({ name: 'Ann', email: hostile }), null, /validation failed/i)
+    await assert.rejects(names({ email: hostile }), RestApiValidationError)
+    assert.equal(runs(), 0, `${runs()} pattern runs for a 60 KB email`)
+  })
+
+  it('matches an email in one pass, so ten times the dots take about ten times as long', () => {
+    const pattern = new RegExp(emailPatternSource())
+    // Each dot after the @ is a place the domain could split; the space at the end fails every one.
+    const hostile = dots => 'a@' + 'a.'.repeat(dots) + ' x'
+    const fastest = (value, repeats) => {
+      let best = Infinity
+      for (let run = 0; run < 3; run++) {
+        const started = performance.now()
+        for (let index = 0; index < repeats; index++) assert.equal(pattern.test(value), false)
+        best = Math.min(best, performance.now() - started)
+      }
+      return best
+    }
+    const small = hostile(2000)
+    const large = hostile(20000)
+    fastest(small, 10)
+    // Enough repeats that the smaller input takes at least 20 ms, so timer noise does not decide the ratio.
+    let repeats = 1
+    while (fastest(small, repeats) < 20 && repeats < 1e6) repeats *= 2
+    const smallMs = fastest(small, repeats)
+    const largeMs = fastest(large, repeats)
+    // One pass grows about 10 times; trying every split grows about 100 times.
+    assert.ok(largeMs / smallMs < 30, `${repeats} runs: 4 KB in ${smallMs.toFixed(1)} ms, 40 KB in ${largeMs.toFixed(1)} ms`)
+  })
+
   it('exports formats for transport validation', () => {
     const exported = JSON.stringify(contacts().vars.schemaInfo.schemaInstance.toJsonSchema({ mode: 'patch' }))
     assert.match(exported, /"format":"email"/)

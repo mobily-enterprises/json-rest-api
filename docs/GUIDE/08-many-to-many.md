@@ -123,6 +123,14 @@ result still includes Terry as well. Filtering a parent does not filter the
 included collection to just matching children. The reverse title filter finds
 Neil alone.
 
+Both filters are `contains` matches across the pivot, and no index serves a
+substring match: each request reads every row of the joined `authors` (or
+`books`) table and its `book_authors` rows, so its cost grows with those tables,
+not with the page. An index serves equality matches, and prefix (`startsWith`)
+matches where it serves `LIKE` (see
+[indexes the library's reads need](21-schema-and-migrations.md#indexes-the-librarys-reads-need));
+declare those, or a full-text search of your own, for large tables.
+
 ## Work with pivot attributes directly
 
 ```javascript

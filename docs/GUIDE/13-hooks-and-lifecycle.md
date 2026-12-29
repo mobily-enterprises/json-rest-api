@@ -91,6 +91,34 @@ The input type is checked before using a string method because processing hooks
 run before validation. For an ordinary field transformation, prefer a schema
 setter; this example demonstrates communication between hook stages.
 
+These handlers, and the later ones in this chapter, are registered through
+`api.customize` for every resource and return early for any other, which keeps
+the example to one resource. In an application with several, a global handler
+on an event that can see records costs every resource even where it returns at
+once: a global `enrichRecord`, `enrichAttributes` or `finish` hook makes every
+get and query of every resource copy each of its records into `originalRecord`,
+and a global `finish` or `afterCommit` hook makes every single
+patch and delete of every resource read its stored row first, and every POST, PUT and
+PATCH read it again after writing (see [hooks that see no record](#hooks-that-see-no-record)).
+Register one resource's handlers with that resource, through the `hooks` option
+of `api.addResource`, which takes the same definitions, runs them for that
+resource alone and needs no scope check; keep `api.customize` for handlers that
+apply to every resource:
+
+```js
+await api.addResource('notes', {
+  schema: { title: { type: 'string', required: true }, canEdit: { type: 'boolean', virtual: true } },
+  hooks: {
+    enrichAttributes: {
+      functionName: 'show-note-edit-permission',
+      handler: ({ context }) => {
+        context.attributes.canEdit = context.parentContext.notePermissions?.canEdit ?? false
+      }
+    }
+  }
+})
+```
+
 ```javascript
 const noteContext = {}
 const fullNote = await api.resources.notes.post({
@@ -295,7 +323,7 @@ context or enforce ownership through proxies.
 | `responseRecord` | Selected write output, available at write finish; absent for `returning: 'none'`. | Finish hooks can adjust the response before final normalization and commit. A returned write result is copied before completion hooks; mutating this field in `afterCommit` does not change that result. |
 | `method`, `scopeName`, `id`, `relationshipName`, `isUpdate` | Library-owned operation identity and branch selection. Availability varies by method and stage. | Inspect rather than overwrite. Changing them does not select a different operation or safely retarget a write. POST's ID is available after storage; normalize it with `String(context.id)` when comparing it to public IDs. |
 | `schemaInfo`, `params`, `queryParams`, `format`, `returning`, `simplified` | Library-owned compiled schema, request parameters and selected response behavior. | Set public options in method arguments. Do not overwrite these fields to redirect processing. Use schema declarations, row policies and documented query hooks for customization. |
-| `minimalRecord`, `originalMinimalRecord`, `originalInputAttributes`, `originalRecord` | Library-owned stored data and snapshots; availability depends on the stage. A get or query sets `originalRecord`, a copy of its records before enrichment, only when an `enrichRecord`, `enrichAttributes`, `finish`, `finishGet` or `finishQuery`, `enrichRecordWithRelationships` (get) or `transport:response` hook is registered for the resource or globally, or an `enrichAttributes` hook for an included resource: copying every row is a read's largest CPU cost. | Inspect them when available. Do not change snapshots to influence validation, permissions or persistence. |
+| `minimalRecord`, `originalMinimalRecord`, `originalInputAttributes`, `originalRecord` | Library-owned stored data and snapshots; availability depends on the stage. A get or query sets `originalRecord`, a copy of its records before enrichment, only when an `enrichRecord`, `enrichAttributes`, `finish`, `finishGet` or `finishQuery`, `enrichRecordWithRelationships` (get) or `transport:response` hook not registered `recordBlind` is registered for the resource or globally, or an `enrichAttributes` hook for an included resource: copying every row is a read's largest CPU cost. | Inspect them when available. Do not change snapshots to influence validation, permissions or persistence. |
 | `transaction`, `db`, `shouldCommit`, `transactionOutcome`, `transactionCommitted`, `error`, `cleanupErrors` | Library-owned transaction and failure state. | Inspect through the documented transaction/error contract. Pass transaction handles through method arguments; do not replace these fields, forge outcomes or erase diagnostics. |
 | `knexQuery`, `storageAdapter` | Temporary state at native query hook boundaries, also visible to nested query permission checks. | `knexQuery` is a filtering envelope; its `query` property holds the native builder. Use the [documented filtering contract](29-writing-plugins.md#knexqueryfiltering), and do not retain a builder for a later operation. |
 
@@ -399,7 +427,8 @@ is `Post`, `Put` or `Patch`, for example `beforeDataCallPatch`.
 7. Run the method-specific `afterDataCall`, then `afterDataCall`.
 8. Apply relationship changes and refresh the minimal stored record when a
    `finish`, method-specific finish, `afterCommit`, `afterRollback` or
-   `transport:response` hook is registered to see it.
+   `transport:response` hook is registered to see it (one not registered
+   `recordBlind`, see below).
 9. Prepare the response; run `finish`, then its method-specific hook.
 10. Commit an owned transaction and await its `afterCommit` chain.
 
@@ -559,6 +588,27 @@ Method and hook handlers receive `perRecordHooks(events, scope)`, which lists
 the `{ event, name }` of the handlers that would block a resource. See
 [many-row writes](27-many-row-writes.md#hooks-and-refusals).
 
+### Hooks that see no record
+
+A registered hook can see the operation's records, so its presence costs work
+even when it does nothing: a single patch or delete reads the stored row before
+writing it, a POST, PUT or PATCH reads the row again after writing it, and a
+read copies its records into `originalRecord`. A handler that never reads or
+changes `record`, `originalRecord`, `minimalRecord`, `originalMinimalRecord` or
+`responseRecord` can say so with `recordBlind: true`, and then adds none of
+this work. `recordBlind` also takes a function of the resource, for a handler
+that sees no record on some resources only:
+
+```js
+addHook('afterCommit', 'publish-change', { recordBlind: true }, ({ context }) => publish(context.scopeName, context.id))
+```
+
+The library's own such hooks are registered this way: CORS, Socket.IO,
+Positioning on the resources it does not position, and file handling on the
+resources without file fields (on one with file fields a write still reads its
+row first, so a missing or hidden row uploads nothing). `hookNames(event,
+scope, { seesRecord: true })` lists the handlers that can see a record.
+
 ## Completion and failure
 
 ### Return values
@@ -618,5 +668,6 @@ rebuilds them. See the [computed enrichment contract and migration example](33-m
 
 For plugin installation, scope registration, custom methods and helpers, use
 [Writing Plugins](29-writing-plugins.md). Register resource-specific
-behavior explicitly and guard global hooks by scope and method. Keep request
+behavior with its resource (the `hooks` option of `api.addResource`), so other
+resources pay none of its cost, and guard global hooks by scope and method. Keep request
 state on its operation context rather than in shared plugin variables.

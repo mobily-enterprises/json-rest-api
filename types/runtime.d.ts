@@ -33,8 +33,8 @@ export interface RuntimeArguments<Context extends object = Record<string, unknow
   runHooks(event: string, context?: Record<string, unknown>): Promise<boolean>
   /** Whether runHooks(event) for this resource, or for scope when given, would call any handler. */
   hasHooks(event: string, scope?: RuntimeResource): boolean
-  /** Names of the handlers runHooks(event) for this resource (or scope) would call, in order. */
-  hookNames(event: string, scope?: RuntimeResource): string[]
+  /** Names of the handlers runHooks(event) for this resource (or scope) would call, in order; with seesRecord, only those not registered recordBlind. */
+  hookNames(event: string, scope?: RuntimeResource, options?: { seesRecord?: boolean }): string[]
   /** Handlers of these events that would run for this resource (or scope) without { batch: true }. */
   perRecordHooks(events: readonly string[], scope?: RuntimeResource): Array<{ event: string; name: string }>
 }
@@ -43,7 +43,10 @@ export type HookPlacement = { beforeFunction?: string; afterFunction?: never } |
 // batch: true marks a per-record handler that many-row operations may skip: its work
 // is done by a batch hook, or does not apply to them. Without it they refuse the resource.
 // guard: true marks a protection that runs even after an earlier handler of its list returned false.
-type HookDefinition<Handler> = Handler | (HookPlacement & { functionName?: string; batch?: boolean; guard?: boolean; handler: Handler })
+// recordBlind: true (or a function of the resource answering true) marks a handler that never reads
+// or changes the operation's records, so it makes no write read its row and no read copy its records.
+type HookRecordBlind = boolean | ((scope: RuntimeResource | undefined) => boolean)
+type HookDefinition<Handler> = Handler | (HookPlacement & { functionName?: string; batch?: boolean; guard?: boolean; recordBlind?: HookRecordBlind; handler: Handler })
 export type RuntimeHook<Context extends object = Record<string, unknown>> = HookDefinition<RuntimeMethod<Context>>
 export type RuntimeHooks<Context extends object = Record<string, unknown>> = {
   [Event in KnownHookName]?: HookDefinition<HookHandler<Event, Context>>
@@ -87,8 +90,8 @@ export interface PluginInstallation extends RuntimeArguments {
   pluginOptions: Record<string, unknown>
   addApiMethod(name: string, handler: RuntimeMethod): void
   addResourceMethod(name: string, handler: RuntimeMethod): void
-  // batch: true marks a per-record handler batch-safe; guard: true a protection (see HookDefinition).
-  addHook(event: string, name: string, placement: HookPlacement & { batch?: boolean; guard?: boolean }, handler: RuntimeMethod): void
+  // batch: true marks a per-record handler batch-safe; guard: true a protection; recordBlind one that sees no record (see HookDefinition).
+  addHook(event: string, name: string, placement: HookPlacement & { batch?: boolean; guard?: boolean; recordBlind?: HookRecordBlind }, handler: RuntimeMethod): void
 }
 export interface LibraryPlugin<Name extends string = string> {
   name: Name

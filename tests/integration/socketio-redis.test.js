@@ -194,6 +194,34 @@ for (const transport of ['websocket', 'polling']) {
       }
     }
 
+    // Each adapter fetchSockets or serverCount is a request to every server
+    // through Redis; a many-row write makes as many at 300 rows as at 3.
+    it('asks the other server as often for a 300-row patchMany as for a 3-row one', async t => {
+      const events = await subscribe(await connect(1))
+      const adapter = nodes[0].api.io.of('/').adapter
+      const requests = async size => {
+        const records = Array.from({ length: size }, (_, index) => ({ name: `Bulk ${size} ${index}`, access_group: 'group-a' }))
+        const created = await nodes[0].api.resources.policy_projects.postMany({ data: records, returning: 'minimal', format: 'plain' }, { ...seeded.admin })
+        await drain(0)
+        events.length = 0
+        const fetches = t.mock.method(adapter, 'fetchSockets')
+        const counts = t.mock.method(adapter, 'serverCount')
+        try {
+          await nodes[0].api.resources.policy_projects.patchMany({ data: created.data.map(({ id }) => ({ id, name: `Patched ${id}` })), format: 'plain' }, { ...seeded.admin })
+          await drain(0)
+        } finally {
+          fetches.mock.restore()
+          counts.mock.restore()
+        }
+        assert.deepEqual(events.map(event => event.type), Array(size).fill('resource.updated'), `${size} rows`)
+        return { fetchSockets: fetches.mock.callCount(), serverCount: counts.mock.callCount() }
+      }
+      const small = await requests(3)
+      const large = await requests(300)
+      assert.ok(small.fetchSockets >= 1, `the write fetches its room through the adapter: ${JSON.stringify(small)}`)
+      assert.deepEqual(large, small, `adapter requests at 3 rows ${JSON.stringify(small)}, at 300 ${JSON.stringify(large)}`)
+    })
+
     for (const node of [0, 1]) {
       for (const role of ['pubClient', 'subClient']) {
         it(`resumes notifications after node ${node}'s ${role} reconnects`, async () => {
