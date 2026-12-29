@@ -18,6 +18,11 @@
     "commit": "cf5b287a850e4b14ff4917362c8eccb5fafb1a91",
     "lastRun": "2026-12-26T09:05:20Z"
   },
+  "speed-pass": {
+    "commit": "2a25a700c698a09abb43dbac4738106ee7567c85",
+    "lastRun": "2026-12-29T04:12:22Z",
+    "verified": null
+  },
   "test-pass": {
     "commit": "4f44a8ec8915c1752e80ad6d83e52424cf5e8b0f",
     "lastRun": "2026-12-26T04:32:54Z"
