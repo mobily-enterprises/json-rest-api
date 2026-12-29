@@ -33,4 +33,5 @@ Resources need a storage backend that turns the REST core's data calls into SQL.
 
 - `createStorageAdapterLookup` caches one adapter per scope (keyed by `schemaInfo` identity) and stores it in `vars.storageAdapter`; `createStorageAdapter` returns a table adapter, or a canonical one when the schema has a canonical descriptor.
 - `observingCapabilities` wraps every data helper so provisional capabilities are retried through the call's `context.db`. Registration checks that need settled capabilities (the blob `max_allowed_packet` refusal) register with `checkWhenSettled` and run when they settle; a failing one refuses every call from then on.
+- `dataQuery` (`ordinary-data-helpers.js`) copies the query right after its `knexQueryFiltering` dispatch, before sort joins, paging and `FOR SHARE`, and a counted offset page counts DISTINCT ids on that copy, as canonical storage does; the filter hooks run once per list.
 - `many-row-data-helpers.js` chunks statements by per-dialect placeholder limits and takes a SQLite write lock before key lookups.

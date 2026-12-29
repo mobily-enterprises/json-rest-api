@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { Readable } from 'node:stream'
 import { LocalStorage } from '../plugins/storage/local-storage.js'
 
 let tempRoot
@@ -390,9 +391,24 @@ describe('LocalStorage name rules', () => {
 describe('LocalStorage upload and delete edges', () => {
   const storage = () => new LocalStorage({ directory: path.join(tempRoot, 'uploads'), fileBaseUrl: '/uploads', nameStrategy: 'original' })
 
-  it('refuses an upload with neither data nor a file path, writing nothing', async () => {
-    await assert.rejects(storage().upload({ filename: 'a.png', mimetype: 'image/png' }), { message: 'File has no data or filepath' })
+  it('refuses an upload with neither data, a stream nor a file path, writing nothing', async () => {
+    await assert.rejects(storage().upload({ filename: 'a.png', mimetype: 'image/png' }), { message: 'File has no data, stream or filepath' })
     await assert.rejects(fs.readdir(path.join(tempRoot, 'uploads')), { code: 'ENOENT' })
+  })
+
+  it('declares that it takes streams and writes a stream to its reserved file', async () => {
+    const local = storage()
+    assert.equal(local.acceptsStream, true)
+    const url = await local.upload({ filename: 'streamed.png', mimetype: 'image/png', stream: Readable.from([Buffer.from('str'), Buffer.from('eamed')]) })
+    assert.equal(url, '/uploads/streamed.png')
+    assert.equal(await fs.readFile(path.join(tempRoot, 'uploads', 'streamed.png'), 'utf8'), 'streamed')
+  })
+
+  it('removes its reserved destination when the stream fails part way', async () => {
+    const failure = new Error('client went away')
+    const stream = Readable.from((async function * () { yield Buffer.from('partial'); throw failure })())
+    await assert.rejects(storage().upload({ filename: 'broken.png', mimetype: 'image/png', stream }), error => error === failure)
+    assert.deepEqual(await fs.readdir(path.join(tempRoot, 'uploads')), [])
   })
 
   it('deletes by basename inside its directory, and a missing file deletes quietly', async () => {

@@ -4,7 +4,7 @@ import { createConformanceFixture } from './fixtures/conformance.js'
 import { createWebSocketApi, closeWebSocketApi } from './fixtures/api-configs.js'
 import { createJsonApiDocument } from './helpers/test-utils.js'
 import { storageMode } from './helpers/storage-mode.js'
-import { closeSockets, connectSocket, installSocketBarrier, drainSocketEvents } from './helpers/socketio.js'
+import { closeSockets, connectSocket, installSocketBarrier, drainSocketEvents, waitForSocketEvent } from './helpers/socketio.js'
 
 // The statements subscription matching adds to writes, on every database the native runner selects.
 describe(`Socket.IO subscription match costs (${storageMode.mode})`, () => {
@@ -155,6 +155,110 @@ describe(`Socket.IO subscription match costs (${storageMode.mode})`, () => {
       fetches[count] = { many, single }
     }
     assert.deepEqual(fetches, { 3: { many: 2, single: 3 + 1 }, 300: { many: 2, single: 300 + 1 } })
+  })
+
+  // Resolves once the server has dropped `room`, as it does when the room's last socket leaves or disconnects.
+  const roomGone = room => {
+    const adapter = api.io.sockets.adapter
+    if (!adapter.rooms.has(room)) return Promise.resolve()
+    return new Promise(resolve => {
+      const deleted = name => {
+        if (name !== room) return
+        adapter.off('delete-room', deleted)
+        resolve()
+      }
+      adapter.on('delete-room', deleted)
+    })
+  }
+  const unsubscribe = async (socket, subscriptionId) =>
+    assert.equal((await socket.timeout(5000).emitWithAck('unsubscribe', { subscriptionId })).success, true)
+  // One patch in a transaction: with a subscriber, one fetch to capture and one to deliver.
+  const patchBook = (t, id, title) => countFetches(t, () => api.transaction(transaction =>
+    api.resources.books.patch({ id, document: { data: { type: 'books', id, attributes: { title } } }, format: 'jsonapi', transaction })))
+
+  it('a write fetches no room while nobody subscribes to its resource, at 3 and at 300 rows', async t => {
+    await roomGone('books:updates')
+    const sockets = [await connectAs('user-0'), await connectAs('user-1')]
+    const events = sockets.map(listen)
+    // A subscription to another resource holds another room only.
+    await subscribe(sockets[0], 'authors', {})
+    const fetches = {}
+    for (const count of [3, 300]) {
+      await fixture.reset()
+      const ids = await seedBooks(count, 'Index')
+      const writes = {
+        many: () => api.resources.books.patchMany({ data: ids.map(id => ({ id, title: 'Index' })) }),
+        single: () => api.transaction(async transaction => {
+          for (const id of ids) await api.resources.books.patch({ id, document: { data: { type: 'books', id, attributes: { title: 'Index' } } }, format: 'jsonapi', transaction })
+        })
+      }
+      const measure = async () => {
+        const counted = {}
+        for (const [name, write] of Object.entries(writes)) counted[name] = await countFetches(t, write)
+        for (const socket of sockets) await drainSocketEvents(socket)
+        return counted
+      }
+      const nobody = await measure()
+      assert.deepEqual(events, [[], []], `${count} rows: nobody is notified`)
+      const subscriptionIds = []
+      for (const socket of sockets) subscriptionIds.push(await subscribe(socket, 'books', { title: 'Index' }))
+      const subscribed = await measure()
+      // Capture order: the patchMany's rows, then each single patch.
+      for (const received of events) assert.deepEqual(received.map(event => event.id), [...ids, ...ids], `${count} rows notify in capture order`)
+      for (const received of events) received.length = 0
+      for (const [index, socket] of sockets.entries()) await unsubscribe(socket, subscriptionIds[index])
+      fetches[count] = { nobody, subscribed }
+    }
+    const nobody = { many: 0, single: 0 }
+    assert.deepEqual(fetches, {
+      3: { nobody, subscribed: { many: 2, single: 3 + 1 } },
+      300: { nobody, subscribed: { many: 2, single: 300 + 1 } }
+    })
+  })
+
+  it('a room is fetched while any socket in it subscribes, and not once the last one leaves', async t => {
+    await roomGone('books:updates')
+    const [id] = await seedBooks(1, 'Shared')
+    const first = await connectAs('user-0')
+    const second = await connectAs('user-1')
+    const [firstEvents, secondEvents] = [listen(first), listen(second)]
+    const leaving = await subscribe(first, 'books', {})
+    const kept = await subscribe(second, 'books', {})
+    const dropped = await subscribe(second, 'books', { title: 'Shared' })
+    await unsubscribe(first, leaving)
+    await unsubscribe(second, dropped)
+    assert.equal(await patchBook(t, id, 'Shared'), 2, 'the second socket still subscribes')
+    await drainSocketEvents(first)
+    await drainSocketEvents(second)
+    assert.deepEqual([firstEvents.map(event => event.subscriptionId), secondEvents.map(event => event.subscriptionId)], [[], [kept]])
+    const gone = roomGone('books:updates')
+    second.disconnect()
+    await gone
+    assert.equal(await patchBook(t, id, 'Shared'), 0, 'the last subscriber disconnected')
+    await drainSocketEvents(first)
+    assert.deepEqual(firstEvents, [])
+  })
+
+  it('a reconnected socket that restores its subscription is fetched and notified again', async t => {
+    await roomGone('books:updates')
+    const [id] = await seedBooks(1, 'Again')
+    const socket = await connectAs('user-0')
+    const events = listen(socket)
+    const subscriptionId = await subscribe(socket, 'books', { title: 'Again' })
+    assert.equal(await patchBook(t, id, 'Again'), 2)
+    await drainSocketEvents(socket)
+    const gone = roomGone('books:updates')
+    socket.disconnect()
+    await gone
+    assert.equal(await patchBook(t, id, 'Again'), 0, 'while disconnected')
+    const connected = waitForSocketEvent(socket, 'connect', 3000, 'connect_error')
+    socket.connect()
+    await connected
+    const restored = await socket.timeout(5000).emitWithAck('restore-subscriptions', { subscriptions: [{ resource: 'books', filters: { title: 'Again' }, subscriptionId }] })
+    assert.deepEqual([restored.restored, restored.failed], [[subscriptionId], []])
+    assert.equal(await patchBook(t, id, 'Again'), 2, 'after the restore')
+    await drainSocketEvents(socket)
+    assert.deepEqual(events.map(event => [event.id, event.subscriptionId]), [[id, subscriptionId], [id, subscriptionId]])
   })
 
   it('a write costs the same statements with 1 and 50 identical subscriptions', async () => {

@@ -730,6 +730,40 @@ test machine, restoring it on 200,000 rows took about 1 s on PostgreSQL and 3 s
 on MariaDB; a write meanwhile waited about 0.15 s and 1 s (the in-place build's
 short metadata locks at its start and end).
 
+### AnyAPI key columns
+
+Every `any_records` index starts with `tenant_id` and `resource`, so tenant ids
+and resource names are limited to 64 characters (counted as characters, not
+bytes) on every database: a longer `tenantId` plugin option is refused at
+start, and a longer resource name at registration, each with an error naming
+the value and the limit. On MySQL and MariaDB new tables make both columns
+VARCHAR(64), so an index over them and two VARCHAR(255) slots (2,552 bytes in
+utf8mb4) fits InnoDB's 3,072-byte key; the positioning index over a belongs-to
+or string group slot is one ([Positioning](31-positioning.md)). PostgreSQL and
+SQLite keep their columns as they were.
+
+A MySQL or MariaDB `any_records` created by an earlier release keeps
+VARCHAR(255) columns and works as before, except that such an index does not
+fit; `ensureAnyApiSchema` and starting a server leave it alone. To narrow it,
+run `narrowAnyApiKeyColumns` from a migration:
+
+```js
+import { narrowAnyApiKeyColumns } from 'json-rest-api'
+
+export async function up (knex) {
+  await narrowAnyApiKeyColumns(knex)
+}
+```
+
+It resolves `true` when it narrowed the columns and `false` when there was
+nothing to do (already VARCHAR(64), or not MySQL or MariaDB), so it can run
+again. While any row holds a longer tenant id or resource name it refuses,
+naming the first five, and changes nothing; it alters the table in a strict
+session, so no value is ever cut short. Pass the Knex instance, not a
+transaction: MySQL commits DDL on its own. MySQL copies the table to narrow a
+column, and writes to every resource wait until it finishes, which takes time in
+proportion to `any_records`: on a big table run it in a maintenance window.
+
 ### AnyAPI unique fields
 
 A stored field declared `unique` refuses a value another live record of the same

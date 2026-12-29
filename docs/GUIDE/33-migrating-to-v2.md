@@ -2164,6 +2164,9 @@ The corrected parsers use Busboy 1.x and Formidable 3.x. Both return buffered
 files with `filename`, `mimetype`, `size` and `data`. If a custom storage adapter
 used Formidable's old `file.filepath` or `file.cleanup`, use `file.data` instead:
 the detector now removes its private request directory before returning.
+An adapter that declares `acceptsStream: true`, as `LocalStorage` does, gets
+`file.stream` instead and its files are not held in memory; see
+[storage adapters](26-file-uploads.md#storage-adapters).
 Custom detectors' cleanup callbacks are still supported.
 
 Repeated file fields now produce 400. Upload one file for each distinct declared

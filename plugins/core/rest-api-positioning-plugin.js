@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto'
 import { calculatePosition, getInitialPosition, isValidPosition } from './lib/fractional-positioning.js'
 import { createStorageAdapter } from './lib/storage/storage-adapter.js'
-import { listKnexIndexKeyColumns, readKnexColumnCollation, readKnexMysqlKeyBytes } from './lib/dbIntrospection.js'
-import { ensureIndexes } from './lib/anyapi/schema-utils.js'
+import { listKnexIndexKeyColumns, readKnexColumnCollation, readKnexMysqlCharacterColumns } from './lib/dbIntrospection.js'
+import { ANYAPI_NAME_LENGTH, ensureIndexes } from './lib/anyapi/schema-utils.js'
 import { getStorageColumn } from './lib/storage/storage-mapping.js'
 import { applyDatabaseReadOptions, databaseIdentityExpression } from './lib/querying-writing/database-value-normalizers.js'
 import { databaseFamily } from './lib/querying-writing/database-capabilities.js'
@@ -153,10 +153,20 @@ export const PositioningPlugin = {
       }
       if (adapter.isCanonical() && databaseFamily(knex) === 'mysql') {
         // A key too long for InnoDB would fail to build at every start, so it is not tried.
-        let bytes
-        try { bytes = await readKnexMysqlKeyBytes(knex, tableName, columns) } catch (error) { return failed(error) }
+        let characters
+        try { characters = await readKnexMysqlCharacterColumns(knex, tableName, columns) } catch (error) { return failed(error) }
+        const keyBytes = narrow => columns.reduce((total, column, index) => {
+          const character = characters.get(column)
+          if (!character) return total + 8
+          // tenant_id and resource lead the key; an older table keeps them wider than new installs.
+          return total + (narrow && index < 2 ? Math.min(character.length, ANYAPI_NAME_LENGTH) * (character.bytes / character.length) : character.bytes)
+        }, 0)
+        const bytes = keyBytes(false)
         if (bytes > innodbKeyBytes) {
-          return warn(`Positioning reads ${context.scopeName} by (${columns.join(', ')}) of ${tableName}, whose key takes up to ${bytes} bytes, over the ${innodbKeyBytes} an InnoDB index key holds, so no index is built: each positioned write reads its whole group`)
+          const fix = keyBytes(true) <= innodbKeyBytes
+            ? `; ${tableName}.${columns[0]} and ${columns[1]} predate the VARCHAR(${ANYAPI_NAME_LENGTH}) layout, so run narrowAnyApiKeyColumns(knex) from a migration and start again`
+            : ''
+          return warn(`Positioning reads ${context.scopeName} by (${columns.join(', ')}) of ${tableName}, whose key takes up to ${bytes} bytes, over the ${innodbKeyBytes} an InnoDB index key holds, so no index is built: each positioned write reads its whole group${fix}`)
         }
       }
       try {

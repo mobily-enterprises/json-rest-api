@@ -18,7 +18,7 @@ assert.deepEqual(Object.keys(library).sort(), [
   'RestApiRowLimitError', 'RestApiScopedQueryReadOnlyError', 'RestApiTemporalDataError',
   'RestApiUniqueViolationError', 'RestApiValidationError', 'RestApiVersionConflictError',
   'RestApiWriteError', 'RowPolicyPlugin', 'SocketIOPlugin', 'createSystemContext', 'ensureAnyApiSchema',
-  'getUrlPrefix', 'isSystemContext', 'moveAnyApiFieldSlot', 'readOnlyQueryBuilder'
+  'getUrlPrefix', 'isSystemContext', 'moveAnyApiFieldSlot', 'narrowAnyApiKeyColumns', 'readOnlyQueryBuilder'
 ])
 assert.equal((await import('json-rest-api/plugins/core/connectors/express-plugin.js')).ExpressPlugin, library.ExpressPlugin)
 assert.equal((await import('json-rest-api/plugins/storage/local-storage.js')).LocalStorage, library.LocalStorage)

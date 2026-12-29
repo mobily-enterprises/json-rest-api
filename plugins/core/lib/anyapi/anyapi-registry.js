@@ -1,6 +1,6 @@
 import { createKnexTransaction, readCommittedTransaction } from '../../../../lib/knex-transaction.js'
 import { applyInsertReturning, databaseFamily, getDatabaseCapabilities } from '../querying-writing/database-capabilities.js'
-import { DEFAULT_CANONICAL_CONFIG, INDEXED_STRING_LENGTH, TYPE_TO_POOL, ensureAnyApiSchema, readSlotPools } from './schema-utils.js'
+import { DEFAULT_CANONICAL_CONFIG, INDEXED_STRING_LENGTH, TYPE_TO_POOL, assertAnyApiNameLength, ensureAnyApiSchema, readSlotPools } from './schema-utils.js'
 import { toStoredJson } from './stored-definition.js'
 import { validateUniqueDeclarations } from './unique-declaration.js'
 import { UNIQUE_KEY_COUNT, UNIQUE_SCOPE_SLOTS, findDuplicateValue, uniqueKeyColumn, violatedUniqueKey } from './unique-keys.js'
@@ -712,6 +712,8 @@ export class AnyapiRegistry {
     if (!resource || typeof resource !== 'string') {
       throw new Error('AnyapiRegistry.registerResource requires a resource string')
     }
+    assertAnyApiNameLength('tenant id', tenant)
+    assertAnyApiNameLength('resource name', resource)
     if (!schema || typeof schema !== 'object') {
       throw new Error('AnyapiRegistry.registerResource requires a schema object')
     }

@@ -1398,24 +1398,24 @@ export async function listKnexMysqlIndexes (knex, schema, tableName) {
 }
 
 /**
- * The most bytes a MySQL or MariaDB index key over these columns of a table can
- * take, the measure InnoDB holds to its key limit: a character column's length
- * in its character set, and 8 for any other column (a double, datetime(6) or
- * bigint takes 8, a boolean 1).
+ * The character columns among these columns of a MySQL or MariaDB table: each
+ * maps to its length in characters and in bytes, and its collation. The bytes
+ * are what a column takes of an InnoDB index key; any other column takes at
+ * most 8 (a double, datetime(6) or bigint 8, a boolean 1).
  * @param {any} knex
  * @param {string} tableName
  * @param {string[]} columns
- * @returns {Promise<number>}
+ * @returns {Promise<Map<string, { length: number, bytes: number, collation: string }>>}
  */
-export async function readKnexMysqlKeyBytes (knex, tableName, columns) {
+export async function readKnexMysqlCharacterColumns (knex, tableName, columns) {
   const rows = normalizeRows(await knex.raw(`
-    select column_name, character_octet_length from information_schema.columns
-    where table_schema = database() and table_name = ? and column_name in (${columns.map(() => '?').join(', ')})`, [tableName, ...columns]))
-  const bytes = new Map(rows.map(raw => {
+    select column_name, character_maximum_length, character_octet_length, collation_name from information_schema.columns
+    where table_schema = database() and table_name = ? and column_name in (${columns.map(() => '?').join(', ')})
+    and character_octet_length is not null`, [tableName, ...columns]))
+  return new Map(rows.map(raw => {
     const row = Object.fromEntries(Object.entries(raw).map(([key, value]) => [key.toLowerCase(), value]))
-    return [row.column_name, row.character_octet_length == null ? 8 : Number(row.character_octet_length)]
+    return [row.column_name, { length: Number(row.character_maximum_length), bytes: Number(row.character_octet_length), collation: row.collation_name }]
   }))
-  return columns.reduce((total, column) => total + (bytes.get(column) ?? 8), 0)
 }
 
 /**

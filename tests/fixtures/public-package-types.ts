@@ -1,7 +1,7 @@
 import {
   JsonRestApi, RestApiError, RestApiPlugin, RestApiKnexPlugin, AutoFilterPlugin, FastifyPlugin,
   LocalStorage, RestApiWriteError, RestApiVersionConflictError, RestApiUniqueViolationError,
-  getUrlPrefix, REST_API_INCLUDE_ERROR_CODE, AnyapiRegistry, ensureAnyApiSchema, moveAnyApiFieldSlot, readOnlyQueryBuilder
+  getUrlPrefix, REST_API_INCLUDE_ERROR_CODE, AnyapiRegistry, ensureAnyApiSchema, moveAnyApiFieldSlot, narrowAnyApiKeyColumns, readOnlyQueryBuilder
 } from 'json-rest-api'
 import { BulkOperationsPlugin } from 'json-rest-api/plugins/core/bulk-operations-plugin.js'
 import { PositioningPlugin } from 'json-rest-api/plugins/core/rest-api-positioning-plugin.js'
@@ -44,6 +44,7 @@ await moveAnyApiFieldSlot(knex, { tenant: 'default', resource: 'contacts', field
 await moveAnyApiFieldSlot(knex, { tenant: 'default', resource: 'contacts', field: 'phone' })
 // @ts-expect-error JSON slots cannot be indexed.
 await ensureAnyApiSchema(knex, { indexedSlots: { json: 1 } })
+const narrowed: boolean = await narrowAnyApiKeyColumns(knex)
 const registry = new AnyapiRegistry({ knex, cacheSize: 1000 })
 const tenantOptions = {
   knex,
@@ -74,7 +75,7 @@ const totals = await books.aggregate({
   queryParams: { filters: { genre: 'fiction' }, sort: ['-pages'], page: { size: 10, number: 2 } }
 })
 const hasMore: boolean | undefined = totals.meta?.page.hasMore
-void [options, plugins, storage, prefix, code, writeError, conflict, taken, title, filters, policies, importedTitle, jsonPlain, tenantOptions, version, hasMore, registrationChanged, descriptor, storedResources]
+void [options, plugins, storage, prefix, code, writeError, conflict, taken, title, filters, policies, importedTitle, jsonPlain, tenantOptions, version, hasMore, registrationChanged, descriptor, storedResources, narrowed]
 // @ts-expect-error A measure names one aggregate function.
 await books.aggregate({ measures: { pages: { median: 'pages' } } })
 // @ts-expect-error Aggregates page by number, not cursor.

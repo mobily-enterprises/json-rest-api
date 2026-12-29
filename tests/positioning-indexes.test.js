@@ -8,6 +8,7 @@ import { databaseClient } from './helpers/test-database.js'
 import { PositioningPlugin } from '../plugins/core/rest-api-positioning-plugin.js'
 import { hasKnexTableIndex, introspectKnexTableSnapshot, listKnexIndexKeyColumns, normalizeRows } from '../plugins/core/lib/dbIntrospection.js'
 import { createStorageAdapter } from '../plugins/core/lib/storage/storage-adapter.js'
+import * as anyapiSchema from '../plugins/core/lib/anyapi/schema-utils.js'
 
 const tables = { tasks: 'positioning_tasks', categories: 'positioning_categories', projects: 'positioning_projects', items: 'positioning_items' }
 const taskTable = tables.tasks
@@ -260,19 +261,32 @@ describe(`Positioning indexes on canonical storage (${storageMode.mode})`, stora
   beforeEach(async () => { await fixture.reset() })
   after(async () => { await fixture?.close() })
 
-  it('builds an index on any_records over the group slot and the indexed position slot', async () => {
-    assert.match(slots()[3], /^indexed_string_\d+$/)
-    if (databaseClient === 'mysql2') {
-      // tenant_id, resource and the two VARCHAR(255) slots take 4,080 bytes in utf8mb4; an InnoDB key holds 3,072.
-      assert.equal(await positioningIndex(), undefined)
-      assert.deepEqual(warnings.filter(message => /^Could not create positioning index/.test(message)), [])
-      assert.deepEqual(warnings.filter(message => /over the 3072 an InnoDB index key holds/.test(message)).length, 1, warnings.join('\n'))
-      return
-    }
-    assert.ok(await positioningIndex(), `an index of any_records starts with (${slots().join(', ')})`)
+  // Characters each of any_records' tenant_id and resource holds; SQLite keeps no length.
+  const nameLengths = async () => {
+    if (databaseClient === 'better-sqlite3') return null
+    const rows = await fixture.knex('information_schema.columns')
+      .select({ column: 'column_name', length: 'character_maximum_length' })
+      .where('table_schema', fixture.knex.raw(databaseClient === 'pg' ? 'current_schema()' : 'database()'))
+      .where('table_name', 'any_records').whereIn('column_name', ['tenant_id', 'resource'])
+    return Object.fromEntries(rows.map(row => [row.column, Number(row.length)]))
+  }
+
+  it('creates tenant_id and resource with 64 characters on MySQL and MariaDB, 255 on PostgreSQL, and narrowing leaves them', async () => {
+    const expected = { mysql2: { resource: 64, tenant_id: 64 }, pg: { resource: 255, tenant_id: 255 }, 'better-sqlite3': null }[databaseClient]
+    assert.deepEqual(await nameLengths(), expected)
+    assert.equal(await anyapiSchema.narrowAnyApiKeyColumns(fixture.knex), false)
+    assert.deepEqual(await nameLengths(), expected)
   })
 
-  it('reads a write\'s neighbours through that index, the same few rows for a group of 20 and of 2,000', { skip: databaseClient === 'mysql2' && 'an InnoDB key cannot hold the belongs-to and position slots with tenant_id and resource' }, async t => {
+  it('builds an index on any_records over the group slot and the indexed position slot', async () => {
+    assert.match(slots()[2], /^rel_\d+_id$/)
+    assert.match(slots()[3], /^indexed_string_\d+$/)
+    // On MySQL and MariaDB tenant_id and resource take 256 bytes each in utf8mb4 and the two VARCHAR(255) slots 1,020 each: 2,552 of an InnoDB key's 3,072.
+    assert.ok(await positioningIndex(), `an index of any_records starts with (${slots().join(', ')})`)
+    assert.deepEqual(warnings.filter(message => /positioning index|InnoDB/.test(message)), [])
+  })
+
+  it('reads a write\'s neighbours through that index, the same few rows for a group of 20 and of 2,000', async t => {
     const indexName = (await positioningIndex())?.name
     const plans = {}
     for (const size of [20, 2000]) plans[size] = await neighbourPlans(fixture, size, { table: 'any_records', indexName })
@@ -299,17 +313,48 @@ describe(`Positioning indexes on canonical storage (${storageMode.mode})`, stora
     assert.match(plain[0], /indexed: true/)
   })
 
-  it('tries no index build at a start when the key cannot fit, and builds one that fits', async () => {
-    const long = await registerTenant('positioning-long-key', ['category'])
-    const short = await registerTenant('positioning-short-key', ['version'])
-    const shortSlots = slotsOf(short.api, 'version')
-    assert.match(shortSlots[2], /^number_\d+$/)
-    // A number slot takes 8 bytes, so tenant_id, resource, the number slot and the position slot fit an InnoDB key.
-    assert.ok(await indexStarting(shortSlots), `an index of any_records starts with (${shortSlots.join(', ')})`)
-    assert.deepEqual([...long.reported, ...short.reported].filter(message => /^Could not create positioning index/.test(message)), [])
-    if (databaseClient === 'mysql2') {
-      assert.deepEqual(long.builds, [])
-      assert.deepEqual(long.reported.filter(message => /InnoDB/.test(message)).length, 1, long.reported.join('\n'))
+  it('builds the index at a start for a belongs-to group and for a number group', async () => {
+    const belongsTo = await registerTenant('positioning-belongs-to-key', ['category'])
+    const number = await registerTenant('positioning-number-key', ['version'])
+    const numberSlots = slotsOf(number.api, 'version')
+    assert.match(numberSlots[2], /^number_\d+$/)
+    assert.ok(await indexStarting(slotsOf(belongsTo.api, 'category_id')), `an index of any_records starts with (${slotsOf(belongsTo.api, 'category_id').join(', ')})`)
+    assert.ok(await indexStarting(numberSlots), `an index of any_records starts with (${numberSlots.join(', ')})`)
+    assert.deepEqual([...belongsTo.reported, ...number.reported].filter(message => /positioning index|InnoDB/.test(message)), [])
+  })
+
+  it('on an older MySQL table names narrowAnyApiKeyColumns, which narrows tenant_id and resource once no row holds a longer value', { skip: databaseClient !== 'mysql2' && 'only MySQL and MariaDB narrowed these columns' }, async () => {
+    const { knex } = fixture
+    // The layout before 64-character names, over which the positioning index does not fit, so it goes first.
+    for (const { name } of (await listKnexIndexKeyColumns(knex, 'any_records')).filter(index => index.name.startsWith('any_records_positioning_'))) {
+      await knex.raw('alter table ?? drop index ??', ['any_records', name])
     }
+    await knex.raw('alter table ?? modify ?? varchar(255) not null, modify ?? varchar(255) not null', ['any_records', 'tenant_id', 'resource'])
+    let narrowedNow
+    try {
+      const old = await registerTenant('positioning-old-layout', ['category'])
+      assert.deepEqual(old.builds, [])
+      const named = old.reported.filter(message => /InnoDB/.test(message))
+      assert.equal(named.length, 1, old.reported.join('\n'))
+      assert.match(named[0], /takes up to 4080 bytes, over the 3072 an InnoDB index key holds, so no index is built: each positioned write reads its whole group; any_records\.tenant_id and resource predate the VARCHAR\(64\) layout, so run narrowAnyApiKeyColumns\(knex\) from a migration and start again$/)
+
+      const long = 't'.repeat(65)
+      await knex('any_records').insert({ tenant_id: long, resource: 'tasks', logical_id: 'long-tenant' })
+      await assert.rejects(anyapiSchema.narrowAnyApiKeyColumns(knex), {
+        message: `AnyAPI cannot narrow any_records.tenant_id and resource to 64 characters: rows hold longer values (tenant '${long}', resource 'tasks'). Rename those tenants and resources, then run it again.`
+      })
+      assert.deepEqual(await nameLengths(), { resource: 255, tenant_id: 255 })
+    } finally {
+      // Narrowing is the step under test, and it leaves the table as the other tests found it.
+      await knex('any_records').where({ logical_id: 'long-tenant' }).del()
+      narrowedNow = await anyapiSchema.narrowAnyApiKeyColumns(knex)
+    }
+    assert.equal(narrowedNow, true)
+    assert.deepEqual(await nameLengths(), { resource: 64, tenant_id: 64 })
+    assert.equal(await anyapiSchema.narrowAnyApiKeyColumns(knex), false)
+    const narrowed = await registerTenant('positioning-narrowed-layout', ['category'])
+    assert.equal(narrowed.builds.length, 1, narrowed.builds.join('\n'))
+    assert.ok(await indexStarting(slotsOf(narrowed.api, 'category_id')))
+    assert.deepEqual(narrowed.reported.filter(message => /positioning index|InnoDB/.test(message)), [])
   })
 })

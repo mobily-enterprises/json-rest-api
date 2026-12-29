@@ -168,6 +168,8 @@ for (const transport of ['websocket', 'polling']) {
     for (const writer of [0, 1]) {
       it(`delivers committed CRUD from node ${writer} to the other node exactly once`, async () => {
         const events = await subscribe(await connect(1 - writer))
+        // The writer's own rooms hold no subscriber; only the other server's do.
+        assert.equal(nodes[writer].api.io.of('/').adapter.rooms.has('policy_projects:updates'), false)
         const created = await post(writer, 'Created')
         await patch(writer, created.id, { name: 'Updated' })
         await nodes[writer].api.resources.policy_projects.delete({ id: created.id }, seeded.admin)
@@ -216,6 +218,7 @@ for (const transport of ['websocket', 'polling']) {
         assert.deepEqual(events.map(event => event.type), Array(size).fill('resource.updated'), `${size} rows`)
         return { fetchSockets: fetches.mock.callCount(), serverCount: counts.mock.callCount() }
       }
+      assert.equal(adapter.rooms.has('policy_projects:updates'), false, 'the writer holds no subscriber of its own')
       const small = await requests(3)
       const large = await requests(300)
       assert.ok(small.fetchSockets >= 1, `the write fetches its room through the adapter: ${JSON.stringify(small)}`)

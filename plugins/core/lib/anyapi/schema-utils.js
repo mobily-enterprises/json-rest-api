@@ -1,4 +1,4 @@
-import { listKnexTableColumns, listKnexTableIndexes } from '../dbIntrospection.js'
+import { listKnexTableColumns, listKnexTableIndexes, normalizeRows, readKnexMysqlCharacterColumns } from '../dbIntrospection.js'
 import { databaseFamily } from '../querying-writing/database-capabilities.js'
 import { UNIQUE_KEY_COLUMNS, UNIQUE_KEY_LENGTH, defineUniqueKeyTable, ensureUniqueKeyTriggers, uniqueKeyIndexName } from './unique-keys.js'
 
@@ -24,6 +24,25 @@ export const INDEXED_SLOT_LIMITS = Object.freeze({
 
 // Indexed string slots are VARCHAR so MySQL can index them whole.
 export const INDEXED_STRING_LENGTH = 255
+
+// Tenant ids and resource names lead every any_records key. On MySQL and MariaDB
+// they are VARCHAR(64), so tenant_id, resource and two VARCHAR(255) slots fit
+// InnoDB's 3,072-byte key in utf8mb4; the limit holds on every database.
+export const ANYAPI_NAME_LENGTH = 64
+const KEY_NAME_COLUMNS = ['tenant_id', 'resource']
+
+/**
+ * Refuse a tenant id or resource name longer than any_records holds.
+ * @param {string} label
+ * @param {string} value
+ */
+export const assertAnyApiNameLength = (label, value) => {
+  // Counted in code points, as MySQL and PostgreSQL count a VARCHAR's characters.
+  const length = [...value].length
+  if (length > ANYAPI_NAME_LENGTH) {
+    throw new Error(`AnyAPI ${label} '${value}' is ${length} characters long; AnyAPI ${label}s hold at most ${ANYAPI_NAME_LENGTH} characters`)
+  }
+}
 
 const SLOT_COLUMNS = {
   string: index => [`string_${index}`],
@@ -238,11 +257,12 @@ export const ensureAnyApiSchema = async (knex, { slots, indexedSlots } = {}) => 
   const counts = resolveSlotCounts(slots)
   const indexedCounts = resolveSlotCounts(indexedSlots, INDEXED_SLOT_LIMITS, { label: 'indexed slot', minimum: 0 })
   const layout = canonicalLayout(knex)
+  const nameLength = databaseFamily(knex) === 'mysql' ? ANYAPI_NAME_LENGTH : 255
   const created = await ensureTable(knex, layout, 'any_records', (table) => {
     table.increments('id').primary()
     table.string('logical_id')
-    table.string('tenant_id').notNullable()
-    table.string('resource').notNullable()
+    table.string('tenant_id', nameLength).notNullable()
+    table.string('resource', nameLength).notNullable()
 
     layoutColumns(counts, indexedCounts).forEach(column => addSlotColumn(table, column))
 
@@ -454,6 +474,49 @@ const dropMovedSlots = async (knex, layout) => {
       await trx.schema.dropTable('any_moved_slots')
     })
   } finally { layout.changed() }
+}
+
+/**
+ * Narrow any_records.tenant_id and resource to VARCHAR(64) on MySQL and MariaDB,
+ * the layout new installs get there, so a positioning index over them, a
+ * belongs-to or indexed string group and the position slot fits an InnoDB key.
+ * It refuses, naming them, while a row holds a longer value, and runs in a
+ * strict session, so no value is ever cut short. MySQL copies the table and
+ * holds its writes meanwhile: run it from a migration, in a maintenance window
+ * on a big table. Elsewhere, and on columns already narrow, it does nothing.
+ * @param {import('knex').Knex} knex
+ * @returns {Promise<boolean>} whether it narrowed the columns
+ */
+export const narrowAnyApiKeyColumns = async (knex) => {
+  if (databaseFamily(knex) !== 'mysql') return false
+  if (knex.isTransaction) throw new Error('narrowAnyApiKeyColumns runs DDL, which MySQL commits on its own; pass the Knex instance, not a transaction')
+  const columns = await readKnexMysqlCharacterColumns(knex, 'any_records', KEY_NAME_COLUMNS)
+  if (columns.size !== KEY_NAME_COLUMNS.length) throw new Error('AnyAPI storage tables are missing; run ensureAnyApiSchema in a migration')
+  const wide = KEY_NAME_COLUMNS.filter(column => columns.get(column).length > ANYAPI_NAME_LENGTH)
+  if (!wide.length) return false
+  const connection = await knex.client.acquireConnection()
+  const on = query => query.connection(connection)
+  try {
+    const [{ mode }] = normalizeRows(await on(knex.raw('select @@session.sql_mode as mode')))
+    await on(knex.raw("set session sql_mode = concat_ws(',', @@session.sql_mode, 'STRICT_ALL_TABLES')"))
+    try {
+      const longer = query => query.where(where => wide.forEach(column => where.orWhereRaw('char_length(??) > ?', [column, ANYAPI_NAME_LENGTH])))
+      const examples = await on(longer(knex('any_records')).distinct(KEY_NAME_COLUMNS).orderBy(KEY_NAME_COLUMNS).limit(6))
+      if (examples.length) {
+        const named = examples.slice(0, 5).map(row => `tenant '${row.tenant_id}', resource '${row.resource}'`)
+        throw new Error(`AnyAPI cannot narrow any_records.${wide.join(' and ')} to ${ANYAPI_NAME_LENGTH} characters: rows hold longer values (${named.join('; ')}${examples.length > 5 ? '; …' : ''}). Rename those tenants and resources, then run it again.`)
+      }
+      for (const column of wide) {
+        if (!/^\w+$/.test(columns.get(column).collation)) throw new Error(`Unexpected collation '${columns.get(column).collation}' on any_records.${column}`)
+      }
+      await on(knex.raw(`alter table ?? ${wide.map(column => `modify ?? varchar(${ANYAPI_NAME_LENGTH}) collate ${columns.get(column).collation} not null`).join(', ')}`, ['any_records', ...wide]))
+    } finally {
+      await on(knex.raw('set session sql_mode = ?', [mode]))
+    }
+  } finally {
+    await knex.client.releaseConnection(connection)
+  }
+  return true
 }
 
 // The default unindexed layout, for migrations written against it.

@@ -107,6 +107,46 @@ for (const connector of ['express', 'fastify']) {
       }
     })
 
+    it('answers ?returning=minimal with identifiers, reading no record back, at 10 and 500 rows', async () => {
+      const outline = sql => sql.map(statement => statement.slice(0, 80)).join(' | ')
+      const costs = {}
+      for (const size of [10, 500]) {
+        const ids = { full: [], minimal: [] }
+        for (const method of ['POST', 'PATCH', 'DELETE']) {
+          for (const returning of ['full', 'minimal']) {
+            const body = method === 'POST'
+              ? { data: Array.from({ length: size }, (_, index) => resource(`Bulk ${returning} ${index}`)) }
+              : { data: ids[returning].map(id => method === 'PATCH' ? resource(`Bulk ${returning} updated`, id) : { type: 'policy_tasks', id }) }
+            const { result: response, statements, sql } = await fixture.measure(() => send(method, body, returning === 'minimal' ? '?returning=minimal' : ''))
+            assert.equal(response.status, method === 'POST' ? 201 : 200, JSON.stringify(response.body).slice(0, 500))
+            assert.equal(response.body.data.length, size)
+            if (method === 'POST') ids[returning].push(...response.body.data.map(row => row.id))
+            if (returning === 'minimal' || method === 'DELETE') {
+              assert.deepEqual(response.body, { data: ids[returning].map(id => ({ type: 'policy_tasks', id })) })
+            } else {
+              assert.equal(response.body.data[0].attributes.title, method === 'POST' ? `Bulk ${returning} 0` : `Bulk ${returning} updated`)
+            }
+            if (method === 'PATCH') {
+              for (const id of [ids[returning][0], ids[returning].at(-1)]) {
+                assert.equal((await fixture.api.resources.policy_tasks.get({ id, format: 'plain' }, seeded.admin)).title, `Bulk ${returning} updated`)
+              }
+            }
+            ((costs[method] ??= {})[returning] ??= {})[size] = { statements, sql }
+          }
+        }
+        assert.deepEqual(await titles(), original)
+      }
+      for (const [method, { full, minimal }] of Object.entries(costs)) {
+        assert.equal(minimal[500].statements, minimal[10].statements, `${method}: 10 rows ${outline(minimal[10].sql)}\n500 rows ${outline(minimal[500].sql)}`)
+        for (const size of [10, 500]) {
+          const label = `${method} ${size}: full ${outline(full[size].sql)}\nminimal ${outline(minimal[size].sql)}`
+          // A bulk DELETE answers identifiers already, so minimal is its default.
+          if (method === 'DELETE') assert.equal(minimal[size].statements, full[size].statements, label)
+          else assert.ok(minimal[size].statements < full[size].statements, label)
+        }
+      }
+    })
+
     for (const method of ['POST', 'PATCH', 'DELETE']) {
       const bodyFor = () => method === 'POST'
         ? { data: [resource('Created')] }
@@ -161,7 +201,12 @@ for (const connector of ['express', 'fastify']) {
       return [
         ['POST', {}, '', empty],
         ['POST', { data: [] }, '', empty],
-        ['POST', { data: [resource('Unwritten')] }, '?atomic=false', ['Bulk routes take no query parameters: atomic', undefined]],
+        ['POST', { data: [resource('Unwritten')] }, '?atomic=false', ['Bulk routes take no query parameter but returning: atomic', undefined]],
+        ['POST', { data: [resource('Unwritten')] }, '?returning=minimal&fields[policy_tasks]=title', ['Bulk routes take no query parameter but returning: fields[policy_tasks]', undefined]],
+        ['POST', { data: [resource('Unwritten')] }, '?returning=ids', ["returning must be 'full' or 'minimal'", undefined]],
+        ['PATCH', { data: [resource('Unwritten', seeded.task.id)] }, '?returning=minimal&returning=full', ['returning takes one value', undefined]],
+        ['PATCH', { data: [resource('Unwritten', seeded.task.id)] }, '?returning=', ["returning must be 'full' or 'minimal'", undefined]],
+        ['DELETE', { data: [{ type: 'policy_tasks', id: seeded.task.id }] }, '?returning=full', ["A bulk delete answers identifiers: returning must be 'minimal'", undefined]],
         ['POST', { data: Array.from({ length: 1001 }, (_, index) => resource(`Row ${index}`)) }, '', ['Cannot process more than 1000 entries at once', { pointer: '/data' }]],
         ['POST', { data: [{ type: 'policy_tasks', attributes: { title: 5 } }] }, '', undefined],
         ['PATCH', { operations: [{ id: '1', data: resource('Old shape', '1') }] }, '', empty],

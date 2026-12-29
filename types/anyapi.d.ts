@@ -91,3 +91,9 @@ export function moveAnyApiFieldSlot(knex: Knex, params: AnyapiFieldSlotMove, opt
 
 /** Create or upgrade the canonical tables; counts only ever add slot columns. */
 export function ensureAnyApiSchema(knex: Knex, options?: AnyapiSchemaOptions): Promise<void>
+
+/**
+ * On MySQL and MariaDB, narrow an older `any_records.tenant_id` and `resource` to VARCHAR(64), refusing while a row
+ * holds a longer value. MySQL copies the table and holds its writes meanwhile. Resolves whether it changed them.
+ */
+export function narrowAnyApiKeyColumns(knex: Knex): Promise<boolean>

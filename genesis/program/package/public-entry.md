@@ -12,7 +12,7 @@ Consumers import everything from the package root. This boundary fixes what that
 ## Public contract
 
 - ESM only (`"type": "module"`, `main: index.js`, `types: index.d.ts`) with named exports only; there is no default export.
-- Runtime: `JsonRestApi`; core plugins `RestApiPlugin`, `AutoFilterPlugin`, `RowPolicyPlugin`, `QueryProjectionsPlugin`, `FileHandlingPlugin`, `CorsPlugin`, `LabelPlugin`, `SocketIOPlugin`; storage plugins `RestApiKnexPlugin`, `RestApiAnyapiKnexPlugin` with `AnyapiRegistry`, `moveAnyApiFieldSlot` and `ensureAnyApiSchema`; connectors `ExpressPlugin`, `FastifyPlugin`; file storage `LocalStorage`.
+- Runtime: `JsonRestApi`; core plugins `RestApiPlugin`, `AutoFilterPlugin`, `RowPolicyPlugin`, `QueryProjectionsPlugin`, `FileHandlingPlugin`, `CorsPlugin`, `LabelPlugin`, `SocketIOPlugin`; storage plugins `RestApiKnexPlugin`, `RestApiAnyapiKnexPlugin` with `AnyapiRegistry`, `moveAnyApiFieldSlot`, `ensureAnyApiSchema` and `narrowAnyApiKeyColumns`; connectors `ExpressPlugin`, `FastifyPlugin`; file storage `LocalStorage`.
 - Every error class and code constant from `lib/rest-api-errors.js`.
 - Helpers: `createSystemContext`, `isSystemContext`, `readOnlyQueryBuilder` (SELECT-only wrapper used by scoped queries) and `getUrlPrefix`.
 - Plugins not re-exported (e.g. the bulk operations plugin) are imported by their path under `plugins/`.

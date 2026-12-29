@@ -596,6 +596,9 @@ syncCase('the plugin refuses invalid options before touching storage', async (kn
     })
   }
   await assert.rejects(server(null, { pluginOptions: { ensureSchema: false } }), { message: 'AnyapiKnexPlugin requires a knex instance' })
+  await assert.rejects(server(knex, { tenantId: 't'.repeat(65), pluginOptions: { ensureSchema: false } }), {
+    message: `AnyAPI tenant id '${'t'.repeat(65)}' is 65 characters long; AnyAPI tenant ids hold at most 64 characters`
+  })
   // Its own empty database: the refusals come before any table is created.
   assert.equal(await knex.schema.hasTable('any_resource_configs'), false)
 }, { ownDatabase: {} })

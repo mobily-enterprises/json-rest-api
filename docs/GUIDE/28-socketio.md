@@ -239,17 +239,30 @@ their rows at once: one query per distinct subscription for each 1,000 changed
 ids, before and after the write. Each subscription receives one notification for
 every changed row that matched it.
 
-Once the socket server has started, every write, single or many-row, asks the
+Once the socket server has started, a write, single or many-row, asks the
 adapter for the sockets in its resource's room (`fetchSockets`) once before its
-data call, inside its transaction, whether or not anyone subscribes. After
+data call, inside its transaction, unless it knows the room is empty. With the
+default in-memory adapter it knows: the adapter's own room index, which
+socket.io keeps on every join, leave and disconnect, says whether any socket of
+this server is in the room, so a write to a resource nobody subscribes to makes
+no fetch at all, however many rows it changes. A socket that reconnects and
+restores its subscriptions rejoins the room, and a room with two subscribed
+sockets stays fetched until the last one unsubscribes or disconnects. After
 commit, a commit's notices share one more fetch per resource that has
 recipients, then go out one at a time in capture order, each with its query
 permission check per recipient. With the default in-memory adapter a fetch is a
-local lookup. With the Redis adapter it is a request to Redis and, when several
-servers share it, a request every other server answers, waited for up to the
-adapter's `requestsTimeout` (5 seconds by default): each write of a resource
-pays that round trip while it holds its locks, and a fetch that fails or times
-out fails the write before its data call.
+local lookup.
+
+With the Redis adapter every write still fetches, subscribed or not, because
+this server cannot know that no other server holds a subscriber: the adapter's
+room index lists this server's sockets only, and room changes on other servers
+would reach it over Redis pub/sub, which drops messages published while a
+connection is down, with no way to replay them. An index fed that way could
+miss a subscriber, so the write asks instead. The fetch is a request to Redis
+and, when several servers share it, a request every other server answers,
+waited for up to the adapter's `requestsTimeout` (5 seconds by default): each
+write of a resource pays that round trip while it holds its locks, and a fetch
+that fails or times out fails the write before its data call.
 
 ## Authentication and permissions
 

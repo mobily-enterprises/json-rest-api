@@ -1,4 +1,5 @@
 import type { writeFile } from 'node:fs/promises'
+import type { Readable } from 'node:stream'
 
 export type FileContents = Parameters<typeof writeFile>[1]
 export interface StorageFile {
@@ -7,10 +8,26 @@ export interface StorageFile {
   size?: number
   data?: FileContents
   filepath?: string
+  stream?: Readable
   cleanup?: () => unknown
 }
-export type UploadFile = StorageFile & ({ data: FileContents } | { filepath: string })
+export type UploadFile = StorageFile & ({ data: FileContents } | { filepath: string } | { stream: Readable })
+/** What FileHandlingPlugin hands an adapter declaring `acceptsStream: true`: the bytes as a stream, read once. */
+export interface StreamUploadFile extends StorageFile {
+  stream: Readable
+  mimetype: string
+  size: number
+  data?: never
+  filepath?: never
+  cleanup?: never
+}
 export interface FileStorage<File extends StorageFile = UploadFile> {
+  /**
+   * `true`: FileHandlingPlugin passes `upload()` a {@link StreamUploadFile}, whose `stream` it closes once
+   * `upload()` settles, and the built-in parsers hold none of the file in memory. Absent or `false`: `upload()`
+   * gets the parsed file, a `data` Buffer from the built-in parsers.
+   */
+  readonly acceptsStream?: boolean
   upload(file: File): string | PromiseLike<string>
   delete(url: string): void | PromiseLike<void>
 }
@@ -28,6 +45,7 @@ export type LocalStorageOptions = {
 
 export class LocalStorage implements FileStorage {
   constructor(options?: LocalStorageOptions)
+  readonly acceptsStream: true
   directory: string
   fileBaseUrl: string
   nameStrategy: 'hash' | 'timestamp' | 'original' | 'custom'

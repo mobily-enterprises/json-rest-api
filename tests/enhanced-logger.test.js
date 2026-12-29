@@ -329,3 +329,17 @@ it('writes through a writer put in place of the API logger\'s own, for a level t
   createEnhancedLogger(api.log).warn('Warning', { field: 'name' })
   assert.deepEqual(written, [['Warning', { field: 'name' }]])
 })
+
+it('writes through a writer put in place of an enhanced logger\'s own, for a level no logger beneath it writes', () => {
+  const api = new JsonRestApi({ name: 'level-writes-enhanced', logger: {} })
+  const enhanced = createEnhancedLogger(api.log)
+  let reads = 0
+  const counted = { get value () { reads++; return 'read' } }
+  createEnhancedLogger(enhanced).error('Unwritten', counted)
+  assert.equal(reads, 0)
+  const written = []
+  enhanced.error = (...args) => { written.push(args) }
+  createEnhancedLogger(enhanced).error('Error', counted)
+  assert.equal(reads, 1)
+  assert.deepEqual(written, [['Error', { value: 'read' }]])
+})

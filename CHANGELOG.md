@@ -327,9 +327,20 @@ These change behaviour an application may rely on; each was a defect or an unenf
   slot), named `any_records_positioning_<hash>` and shared by resources using the same slots, so a positioned write
   reads one index entry at any group size. Like every `any_records` index it adds work to each write of every resource,
   and its build reads the whole table: on a large `any_records` build it from a migration before deploying. A position
-  or string group field in a plain slot logs a warning instead (declare it `indexed: true`). MySQL and MariaDB cannot
-  hold the index beside a belongs-to or string group field (InnoDB's 3,072-byte key): registration reads the key's size, sends no index build and logs one warning; a key that fits is built.
+  or string group field in a plain slot logs a warning instead (declare it `indexed: true`). On MySQL and MariaDB a key
+  over InnoDB's 3,072 bytes (two string group slots, or any belongs-to or string group on an older table, see below)
+  is not built: registration reads the key's size, sends no index build and logs one warning; a key that fits is built.
   Before, canonical resources got no positioning index.
+- AnyAPI tenant ids and resource names hold at most 64 characters on every database: a longer `tenantId` plugin option
+  is refused at start and a longer resource name at registration, naming the value. On MySQL and MariaDB a new
+  `any_records` makes `tenant_id` and `resource` VARCHAR(64), so the positioning index with a belongs-to or string
+  group slot fits an InnoDB key (2,552 bytes); PostgreSQL and SQLite keep their columns. **Existing MySQL and MariaDB
+  installs** keep VARCHAR(255) columns and work as before, except that such a positioning index is not built and its
+  warning names the fix. To get it, from a migration run `await narrowAnyApiKeyColumns(knex)` (exported; pass the Knex
+  instance, not a transaction), then start again. It refuses, changing nothing and naming them, while a row holds a
+  longer tenant id or resource name; otherwise MySQL copies `any_records`, holding writes to every resource until it
+  finishes, so run it in a maintenance window on a big table. Nothing runs it at start. Applications whose tenant id
+  or resource name is longer than 64 characters must rename it before upgrading, on every database.
 - AnyAPI: `createKnexTable()` reuses the start's canonical schema check (one per registry and slot layout) instead of
   running `ensureAnyApiSchema` on every call, and still rereads and republishes the descriptor. It no longer restores a
   canonical table or index changed or dropped outside the process after start-up; run `ensureAnyApiSchema` for that.
@@ -341,9 +352,30 @@ These change behaviour an application may rely on; each was a defect or an unenf
   getters and computed fields no longer run for linkage.
 - Query projections: a many-row write logs one "Query projection input fields ignored" warning, naming each ignored
   field once with a new `rows` count, instead of one warning per row.
+- On table storage, a counted numbered page (`enablePaginationCounts`) calls the `knexQueryFiltering` hooks once per
+  list, as AnyAPI storage already did: the count is a copy of the filtered page query, taken before sorting and
+  paging, so autofilter resolvers, row policies, application filter hooks and the `search-join` hooks of a
+  cross-table filter run once instead of twice, and the total counts the same rows. Filter hooks and row policies no
+  longer see `queryPurpose: 'count'` in either storage mode: a page and its count share the one `'collection'` call.
+  A hook that set up its count through the `'count'` call must add the same predicate on the `'collection'` call
+  (which a policy should already do for every purpose).
+
+- `LocalStorage` now declares `acceptsStream: true`, so its `upload()` receives `file.stream` instead of `file.data`.
+  A subclass whose own `upload()` reads `file.data` or `file.filepath` must set `acceptsStream = false` to keep
+  receiving the buffered file (see Added).
 
 ### Added
 
+- File uploads: a storage adapter that declares `acceptsStream: true` receives `file.stream` (a `Readable`, closed by
+  the plugin once `upload()` settles) with `filename`, `mimetype` and `size`, and no `data`, `filepath` or `cleanup`.
+  For such a field Busboy writes the part to a temporary file beneath its new `uploadDir` option (default: the OS
+  temp directory) and Formidable keeps the file it wrote, so neither holds the file in memory: a 2 MiB and a 20 MiB
+  upload both leave 0 bytes of it in the parse result, read in 64 KiB chunks, where a buffered adapter is still
+  handed the whole file. `maxSize` (still refused with the whole size), `accepts`, temporary-file removal and the
+  rollback's `delete(url)` apply as before. Adapters without the flag, or with `false`, get the parsed file as
+  before; any other value fails `addResource`. `LocalStorage` declares it and writes streams; a subclass whose own
+  `upload()` reads `file.data` sets `acceptsStream = false`. Types: `FileStorage.acceptsStream`,
+  `StreamUploadFile`. See guide 26.
 - `aggregate` `sum` and `avg` take a product of numeric fields in place of a field,
   `{ sum: { multiply: ['quantity', 'cost'] } }`, computed in the same statement (also inside a
   measure's `where`), on table and AnyAPI storage. Each field passes the checks a summed field does;
@@ -364,12 +396,18 @@ These change behaviour an application may rely on; each was a defect or an unenf
   an index or foreign key under the same name; on other dialects it changes nothing and says so.
 - `generateKnexMigrationDiff` option `widenFloatColumns: true` alters single-precision `float(M,D)`/`real` columns
   behind number fields, made by earlier versions, to double precision.
+- AnyAPI: `narrowAnyApiKeyColumns(knex)` narrows an older MySQL or MariaDB `any_records.tenant_id` and `resource` to
+  VARCHAR(64) (see Changed); it resolves whether it changed them and does nothing elsewhere.
 - AnyAPI: `AnyapiRegistry#listDescriptors(tenant)` returns every stored descriptor of a tenant, read with one statement
   per registry table; `api.anyapi.loadResources()` uses it instead of one read per resource.
 - Hooks accept `recordBlind: true`, or a function of the resource, for a handler that never reads or changes the
   operation's records; such a handler adds no stored-row read to single patches and deletes, no read after a write and
   no copy of a read's records. `hookNames(event, scope, { seesRecord: true })` lists the other handlers. Any other
   `recordBlind` value throws a `TypeError`.
+- Bulk HTTP routes: `POST` and `PATCH /RESOURCE/bulk?returning=minimal` answer the written identifiers,
+  `{ data: [{ type, id }] }`, without reading the records back; the default stays full records.
+  `DELETE /RESOURCE/bulk` takes `returning=minimal`, its only answer. Another `returning` value, a repeated one or
+  another query parameter is refused with 422.
 
 ### Fixed
 
@@ -548,6 +586,11 @@ These change behaviour an application may rely on; each was a defect or an unenf
 - Socket.IO: after a commit, the notices of a many-row write or of a transaction share one `fetchSockets` per resource
   instead of one per changed row, so with the Redis adapter a 300-row `patchMany` no longer waits for 300 cross-server
   round trips. Notice order, per-notice permission checks and failure reporting are unchanged.
+- Socket.IO: with the default in-memory adapter, a write to a resource nobody subscribes to no longer fetches its
+  room (`fetchSockets`) inside its transaction; the adapter's room index, kept on subscribe, unsubscribe, reconnect
+  and disconnect, answers instead. A transaction of 300 single patches made 300 fetches with no subscriber, now 0. With
+  subscribers, the fetches, delivery, permission checks and notice order are unchanged. With the Redis adapter every
+  write still fetches, since another server's subscribers cannot be known reliably without asking (guide 28).
 - A hook run walks only the handlers of its own resource and the global ones; its cost no longer grows with the number
   of resources that declare the same event.
 - Express: route lookup tests only the routes of the request's first path segment after the mount path, so it no longer
@@ -560,7 +603,7 @@ These change behaviour an application may rely on; each was a defect or an unenf
   fieldset and enrichment plans and to-one link checks once per request and type instead of once per row. AnyAPI
   minimal reads (permission and relationship checks, write preparation) select the resource's own columns instead of
   every column of `any_records`. Diagnostics at a level the logger lacks are neither formatted nor built; a logger
-  method added later, or a writer put in place of `api.log`'s own, is still used.
+  method added later, or a writer put in place of `api.log`'s own or of a plugin `log`'s, is still used.
 - Filtered queries look up polymorphic references, `as` names, cross-table search fields, join chains and
   reference-sort column names once per compiled schema instead of reading the whole schema for every filter.
 - Many-row writes spend less CPU per row: `patchWhereIds` and `patchWhere` validate their shared record once instead of
@@ -651,8 +694,9 @@ These change behaviour an application may rely on; each was a defect or an unenf
   (API reference); the AnyAPI hierarchy policy builds its query from the storage adapter and indexes `parent_id` (17);
   the tenant-instance recipe builds each tenant's API once in a bounded map, `loadResource`'s cost for names not
   stored yet and `createKnexTable`'s reused check (21); the autofilter index ends with the sort column (16); upload
-  memory at the default limits (26); the adapter fetch every write makes before its data call, and its Redis cost
-  (28); the AnyAPI positioning index (31); the `lockWhere` recheck's cost (34).
+  memory at the default limits (26); the adapter fetch a write makes before its data call, none for an unsubscribed
+  resource with the in-memory adapter, and its Redis cost (28); the AnyAPI positioning index (31); the `lockWhere`
+  recheck's cost (34).
 - `scripts/measure-write-lifecycles.js` fails when a reverse child costs more than its PATCH and the read its pipeline
   runs; MySQL and MariaDB lock-wait detection in tests reads `SHOW ENGINE INNODB STATUS`, not the cached `innodb_trx`
   (test-only).

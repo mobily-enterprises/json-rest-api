@@ -291,8 +291,7 @@ Policies are reused for the resource selections that define externally visible d
 
 | `queryPurpose` | Selection |
 | --- | --- |
-| `collection` | Top-level collection query, before sorting and pagination. On AnyAPI this filtered builder is also cloned for the matching count. |
-| `count` | A separate count query, including native offset-pagination counts and standalone count helpers. |
+| `collection` | Top-level collection query, before sorting and pagination. In both storage modes a counted numbered page copies this filtered builder for its count, so the policy runs once per page and the total counts the rows it allows. |
 | `aggregate` | The records a resource `aggregate()` call groups and measures (a locking aggregate, with `lockMode`, uses `lock`). |
 | `single` | Minimal lookup used by `get`, and by existing-record preflights for `put`, `patch`, and `delete`. |
 | `include` | A target resource loaded into JSON:API `included` data. |

@@ -26,11 +26,21 @@ export const BulkOperationsPlugin = {
 
     log.info('Installing Bulk Operations plugin', { maxBulkOperations })
 
-    // The body's data array, checked against the limit once the caller may write.
-    const bodyRows = (body, queryString) => {
-      const query = [...new URLSearchParams(queryString).keys()]
-      if (query.length) {
-        throw new RestApiValidationError(`Bulk routes take no query parameters: ${query.join(', ')}`, { fields: query })
+    // The body's data array and the answer asked for (?returning=full|minimal), checked once the caller may write.
+    const bulkRequest = (body, queryString, { deletes = false } = {}) => {
+      const query = new URLSearchParams(queryString)
+      const unknown = [...new Set(query.keys())].filter(name => name !== 'returning')
+      if (unknown.length) {
+        throw new RestApiValidationError(`Bulk routes take no query parameter but returning: ${unknown.join(', ')}`, { fields: unknown })
+      }
+      const asked = query.getAll('returning')
+      if (asked.length > 1) throw new RestApiValidationError('returning takes one value', { fields: ['returning'] })
+      const returning = asked[0] ?? (deletes ? 'minimal' : 'full')
+      if (deletes && returning !== 'minimal') {
+        throw new RestApiValidationError("A bulk delete answers identifiers: returning must be 'minimal'", { fields: ['returning'] })
+      }
+      if (returning !== 'full' && returning !== 'minimal') {
+        throw new RestApiValidationError("returning must be 'full' or 'minimal'", { fields: ['returning'] })
       }
       const rows = body?.data
       if (!Array.isArray(rows) || rows.length === 0) {
@@ -45,7 +55,7 @@ export const BulkOperationsPlugin = {
           violations: [{ field: 'data', rule: 'max_items', message: `Cannot process more than ${maxBulkOperations} entries at once` }]
         })
       }
-      return rows
+      return { rows, returning }
     }
 
     addHook('resource:added', 'bulkOperationsRoutes', { beforeFunction: 'registerScopeRoutes' }, async ({ context: { scopeName } }) => {
@@ -53,39 +63,39 @@ export const BulkOperationsPlugin = {
       const path = `${urlPrefix}/${scopeName}/bulk`
       const resource = () => api.resources[scopeName]
 
-      // Body: { data: [resource objects] }; responds 201 { data: [records] }.
+      // Body: { data: [resource objects] }; responds 201 { data: [records] }, or identifiers with ?returning=minimal.
       await api.addRoute({
         method: 'POST',
         path,
         handler: async ({ context, body, queryString }) => {
           await checkManyRowRequest({ scope: resource(), helpers, context, scopeName, operation: 'postMany', method: 'post' })
-          bodyRows(body, queryString)
+          const { returning } = bulkRequest(body, queryString)
           passManyRowRequest(context, 'postMany')
-          const result = await resource().postMany({ document: body, format: 'jsonapi', returning: 'full' }, context)
+          const result = await resource().postMany({ document: body, format: 'jsonapi', returning }, context)
           return { statusCode: 201, body: result }
         }
       })
 
-      // Body: { data: [resource objects with id] }; responds 200 { data: [records] }.
+      // Body: { data: [resource objects with id] }; responds 200 { data: [records] }, or identifiers with ?returning=minimal.
       await api.addRoute({
         method: 'PATCH',
         path,
         handler: async ({ context, body, queryString }) => {
           await checkManyRowRequest({ scope: resource(), helpers, context, scopeName, operation: 'patchMany', method: 'patch' })
-          bodyRows(body, queryString)
+          const { returning } = bulkRequest(body, queryString)
           passManyRowRequest(context, 'patchMany')
-          const result = await resource().patchMany({ document: body, format: 'jsonapi', returning: 'full' }, context)
+          const result = await resource().patchMany({ document: body, format: 'jsonapi', returning }, context)
           return { statusCode: 200, body: result }
         }
       })
 
-      // Body: { data: [{ type, id }] }; responds 200 { data: [the deleted identifiers] }.
+      // Body: { data: [{ type, id }] }; responds 200 { data: [the deleted identifiers] } (?returning=minimal, its only answer).
       await api.addRoute({
         method: 'DELETE',
         path,
         handler: async ({ context, body, queryString }) => {
           await checkManyRowRequest({ scope: resource(), helpers, context, scopeName, operation: 'deleteMany', method: 'delete' })
-          const ids = bodyRows(body, queryString).map((identifier, index) => {
+          const ids = bulkRequest(body, queryString, { deletes: true }).rows.map((identifier, index) => {
             if (identifier?.type !== scopeName || identifier.id === undefined || identifier.id === null) {
               throw new RestApiValidationError(`data[${index}] must be a resource identifier { type: '${scopeName}', id }`, { fields: [`data.${index}`] })
             }

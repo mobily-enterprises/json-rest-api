@@ -450,6 +450,10 @@ export function createOrdinaryDataHelpers ({ api, scopes, knex, log, getScopeSto
 
     log.trace('[DATA-QUERY] Finished knexQueryFiltering hook')
 
+    // An offset page counts this filtered query, before sorting and paging, so
+    // the filter hooks run once per list, as on AnyAPI.
+    const filteredQuery = scope.vars.enablePaginationCounts ? query.clone() : null
+
     const sortDescriptors = await buildSortDescriptors({
       query,
       sort: queryParams.sort,
@@ -475,33 +479,11 @@ export function createOrdinaryDataHelpers ({ api, scopes, knex, log, getScopeSto
 
     if (readsLockedRows(context, scopeName, db)) query.forShare()
 
-    // The count of an offset page, built (its filter hooks run) before the
-    // page is sent, so both statements go out together (readTogether).
-    /** @type {any} */
-    let countQuery = null
-    if (paginationInfo.mode === 'offset' && scope.vars.enablePaginationCounts) {
-      // Build count query with same filters as main query
-      countQuery = db(tableName)
-      applyQueryConstraint({ query: countQuery, context, scopeName, storageAdapter, tableName })
-
-      // Mandatory server-side filters must also run when the client supplied no filters.
-      // Otherwise pagination metadata can disclose or count rows excluded from the page.
-      const countState = await withQueryFilteringContext(context, {
-        query: countQuery,
-        filters: queryParams.filters,
-        scopeName,
-        tableName,
-        schemaInfo,
-        db,
-        queryPurpose: 'count',
-        adapter: storageAdapter,
-        storageAdapter
-      }, async () => {
-        await runHooks('knexQueryFiltering')
-      })
-      countQuery = countState.query.clearSelect().clearOrder()
+    // The count goes out with the page (readTogether).
+    const countQuery = paginationInfo.mode === 'offset' && filteredQuery
+      ? filteredQuery.clearSelect().clearOrder()
         .countDistinct({ total: `${tableName}.${storageAdapter.getIdColumn()}` }).first()
-    }
+      : null
     const reads = await readTogether([
       () => applyDatabaseReadOptions(query),
       ...(countQuery ? [() => countQuery] : [])

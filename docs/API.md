@@ -1504,7 +1504,10 @@ versioned resources (and those whose writes advance a version),
 per-record write hooks not registered with `{ batch: true }`, rows that set
 many-to-many or reverse relationships, file fields, or positions.
 `BulkOperationsPlugin` exposes `postMany`, `patchMany` and `deleteMany` as
-`POST`, `PATCH` and `DELETE /RESOURCE/bulk`.
+`POST`, `PATCH` and `DELETE /RESOURCE/bulk`. POST and PATCH answer full records
+by default; `?returning=minimal` answers the written identifiers without reading
+the records back (DELETE always answers identifiers). Any other value or query
+parameter is refused with 422 ([guide](GUIDE/27-many-row-writes.md#http-routes)).
 
 ### lockByIds, lockWhere and claim - Row Locks
 

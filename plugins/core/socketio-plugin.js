@@ -502,6 +502,17 @@ export const SocketIOPlugin = {
 
     let io
     let starting = false
+    // The default in-memory adapter of the server this plugin started, while it is still in place.
+    let localAdapter
+
+    // With the in-memory adapter its rooms map is the index fetchSockets reads,
+    // kept by socket.io on join, leave and disconnect: no entry, no socket to
+    // fetch. Any other adapter (Redis) can hold the room on another server,
+    // and its room changes reach this one with no guarantee, so it fetches.
+    const roomIsEmpty = scopeName => {
+      const adapter = io.sockets.adapter
+      return adapter === localAdapter && !adapter.rooms.get(`${scopeName}:updates`)?.size
+    }
 
     async function logRedisWarning (message, details) {
       try { await log.warn(message, details) } catch { /* Diagnostic writers must not escape Redis event handlers. */ }
@@ -573,6 +584,7 @@ export const SocketIOPlugin = {
         }
         socketServer.attach(server)
         io = socketServer
+        localAdapter = redisClients ? undefined : io.sockets.adapter
         vars.socketIORedisClients = redisClients
         vars.socketIO = io
         api.io = io
@@ -600,6 +612,7 @@ export const SocketIOPlugin = {
       server.once('close', () => {
         if (io !== socketServer) return
         io = undefined
+        localAdapter = undefined
         delete api.io
         vars.socketIO = undefined
         vars.socketIORedisClients = undefined
@@ -767,7 +780,7 @@ export const SocketIOPlugin = {
       const { scopeName, id, transaction } = context
       const candidates = []
       const shared = sharedMatches()
-      const sockets = await io.in(`${scopeName}:updates`).fetchSockets()
+      const sockets = roomIsEmpty(scopeName) ? [] : await io.in(`${scopeName}:updates`).fetchSockets()
       for (const socket of sockets) {
         for (const subscription of socket.data.subscriptions || []) {
           if (subscription.resource !== scopeName) continue
@@ -808,6 +821,7 @@ export const SocketIOPlugin = {
     // record after commit.
     const subscriptionsOf = async scopeName => {
       const subscriptions = []
+      if (roomIsEmpty(scopeName)) return subscriptions
       for (const socket of await io.in(`${scopeName}:updates`).fetchSockets()) {
         for (const subscription of socket.data.subscriptions || []) {
           if (subscription.resource === scopeName) subscriptions.push({ socketId: socket.id, subscription })

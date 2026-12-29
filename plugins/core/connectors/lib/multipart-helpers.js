@@ -13,6 +13,10 @@ export const multipartLimits = Object.freeze({
 // plugin still refuses it, with its whole size.
 export const fileFieldByteLimits = Symbol('fileFieldByteLimits')
 
+// Set beside it: the file fields whose storage declares `acceptsStream: true`. The built-in parsers write such
+// a field's file to a temporary file and return its `filepath` and `cleanup()` instead of a `data` Buffer.
+export const fileFieldStreams = Symbol('fileFieldStreams')
+
 export function addMultipartField (fields, name, value) {
   if (typeof name !== 'string' || !name) throw new RestApiPayloadError('Multipart fields must have a name')
   const array = name.match(/^(.+)\[\d*\]$/)

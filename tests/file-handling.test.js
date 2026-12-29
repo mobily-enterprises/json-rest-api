@@ -1,6 +1,10 @@
 import { describe, it, before, after, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
 import knexLib from 'knex'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { Readable } from 'node:stream'
 import { assertWriteFailure, causesOf, cleanTables, refusalOf, refusedAt } from './helpers/test-utils.js'
 import { createFileUploadApi } from './fixtures/api-configs.js'
 import { RestApiPayloadError, RestApiResourceError, RestApiValidationError } from '../lib/rest-api-errors.js'
@@ -353,4 +357,90 @@ describe('File field settings', () => {
       wildcardState.payload = null
     }
   })
+})
+
+describe('File handling for a storage adapter that accepts streams', () => {
+  const streamKnex = knexLib({ client: 'better-sqlite3', connection: { filename: ':memory:' }, useNullAsDefault: true })
+  const state = { payload: null }
+  let streamApi, directory, failUpload
+  const received = []
+  const streams = []
+  const streamingStorage = {
+    acceptsStream: true,
+    async upload (file) {
+      streams.push(file.stream)
+      if (failUpload) throw new Error('Storage unavailable')
+      const chunks = []
+      for await (const chunk of file.stream) chunks.push(chunk)
+      received.push({ keys: Object.keys(file).sort(), filename: file.filename, size: file.size, isStream: file.stream instanceof Readable, bytes: Buffer.concat(chunks).toString() })
+      return `/streamed/${file.filename}`
+    },
+    async delete () {}
+  }
+  const post = async file => {
+    state.payload = { fields: { title: 'Upload' }, files: { attachment: file } }
+    try {
+      return await streamApi.resources.documents.post({ document: { data: { type: 'documents', attributes: {} } }, format: 'jsonapi' })
+    } finally { state.payload = null }
+  }
+
+  before(async () => {
+    directory = await mkdtemp(join(tmpdir(), 'file-handling-stream-'))
+    streamApi = await createFileUploadApi(streamKnex, {
+      apiName: 'file-stream-api',
+      tableName: 'file_stream_documents',
+      tablePrefix: 'file_stream',
+      detectorState: state,
+      storage: streamingStorage
+    })
+  })
+  beforeEach(() => {
+    failUpload = false
+    received.length = streams.length = 0
+  })
+  after(async () => {
+    try { await streamKnex.destroy() } finally { await rm(directory, { recursive: true, force: true }) }
+  })
+
+  it("hands a detector's Buffer to the adapter as a stream, without the Buffer", async () => {
+    const created = await post({ ...createTestFile({ filename: 'memory.png' }), data: Buffer.from('in memory'), size: 9 })
+    assert.equal(created.data.attributes.attachment, '/streamed/memory.png')
+    assert.deepEqual(received, [{ keys: ['filename', 'mimetype', 'size', 'stream'], filename: 'memory.png', size: 9, isStream: true, bytes: 'in memory' }])
+  })
+
+  it("hands a detector's temporary file to the adapter as a stream, then runs the file's cleanup", async () => {
+    const filepath = join(directory, 'spooled')
+    await writeFile(filepath, 'from disk')
+    let cleaned = 0
+    const created = await post({ filename: 'disk.png', mimetype: 'image/png', size: 9, filepath, cleanup: async () => { cleaned++; await rm(filepath, { force: true }) } })
+    assert.equal(created.data.attributes.attachment, '/streamed/disk.png')
+    assert.deepEqual(received, [{ keys: ['filename', 'mimetype', 'size', 'stream'], filename: 'disk.png', size: 9, isStream: true, bytes: 'from disk' }])
+    assert.equal(cleaned, 1)
+    assert.equal(streams[0].destroyed, true)
+  })
+
+  it('closes the stream an upload refused without reading it, and still runs the cleanup', async () => {
+    const filepath = join(directory, 'unread')
+    await writeFile(filepath, 'never read')
+    let cleaned = 0
+    failUpload = true
+    const rows = (await streamApi.resources.documents.query()).data.length
+    await assert.rejects(post({ filename: 'unread.png', mimetype: 'image/png', size: 10, filepath, cleanup: async () => { cleaned++; await rm(filepath, { force: true }) } }),
+      error => causesOf(error).some(cause => cause.message === 'Storage unavailable'))
+    assert.equal(streams.length, 1)
+    assert.equal(streams[0].destroyed, true)
+    assert.equal(cleaned, 1)
+    assert.equal((await streamApi.resources.documents.query()).data.length, rows)
+  })
+
+  for (const [index, acceptsStream] of ['yes', 1, null].entries()) {
+    it(`refuses a file field whose storage declares acceptsStream ${JSON.stringify(acceptsStream)} when the resource is added`, async () => {
+      await assert.rejects(createFileUploadApi(streamKnex, {
+        apiName: 'file-bad-stream-flag-api',
+        tableName: `file_bad_stream_flag_documents_${index}`,
+        tablePrefix: `file_bad_stream_flag_${index}`,
+        storage: { acceptsStream, upload: () => '/x', delete: () => {} }
+      }), { message: /acceptsStream of the storage of file field 'attachment' in resource 'documents' must be true or false/ })
+    })
+  }
 })

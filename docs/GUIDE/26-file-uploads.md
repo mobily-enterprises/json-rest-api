@@ -97,7 +97,7 @@ plain/JSON:API defaults.
 | File field option | Meaning |
 | --- | --- |
 | `type: 'file'` | Store the resulting URL in this attribute |
-| `storage` | Adapter implementing `upload(file)`; `delete(url)` enables rollback cleanup |
+| `storage` | Adapter implementing `upload(file)`; `delete(url)` enables rollback cleanup; `acceptsStream: true` hands it a stream (see [Storage Adapters](#storage-adapters)) |
 | `accepts` | Match the MIME type the client claims for the part; exact types, `image/*`, or `['*']` |
 | `maxSize` | Inclusive maximum in bytes, or a string such as `'10mb'` or `'1.5gb'`; a value that does not parse throws when the resource is added |
 | `required` | Ordinary resource schema requirement for creation/replacement; PATCH may omit it |
@@ -169,8 +169,12 @@ await api.use(ExpressPlugin, {
 })
 ```
 
-The detector uses the current Busboy factory and file-info event API. Files are
-buffered in memory. Limits are inclusive: a file of exactly `fileSize` bytes is
+The detector uses the current Busboy factory and file-info event API. A file
+whose field's storage takes streams is written to a temporary file of its own,
+in a private directory beneath `uploadDir` (default: the operating system's
+temp directory), and handed to the adapter from there; other files are
+buffered in memory. `uploadDir` is the detector's own option; the rest go to
+Busboy. Limits are inclusive: a file of exactly `fileSize` bytes is
 accepted; one extra byte is rejected. Truncated fields and parts/files/fields
 limit events reject the whole request. See [Busboy's API](https://github.com/mscdex/busboy#api)
 for parser options.
@@ -197,21 +201,32 @@ await api.use(ExpressPlugin, {
 ```
 
 Each request gets a private directory beneath `uploadDir`, which defaults to
-the operating system's temp directory. Completed files are read into buffers;
-the request directory is removed before parsing returns, including on error or
-cancellation. Other requests and unrelated files in the parent directory are
-preserved. The result has no persistent `filepath` or cleanup callback. See
+the operating system's temp directory. A file whose field's storage takes
+streams stays there and is handed to the adapter from there; the directory then
+goes with the parsed files' `cleanup()`, after the upload or when the write ends
+without it. Other completed files are read into buffers, and when no file stays
+the request directory is removed before parsing returns. On error or
+cancellation it is always removed before parsing returns. Other requests and
+unrelated files in the parent directory are preserved. See
 [Formidable's options](https://github.com/node-formidable/formidable#options).
 
-Both detectors buffer their final results; neither streams directly into the
-storage adapter, so a request holds every file it uploads in memory until its
-write ends: at the default limits, up to 10 files of 10 MiB, 100 MiB per
-request, and that times the uploads served at once. Set the parser limits to
-the largest upload you accept. A file larger than its field's `maxSize` is
-not held in memory: Busboy counts its bytes and drops them as they arrive, and
-Formidable, which still writes it to the request's temporary directory, does
-not read it back. The request is refused with the file's whole size. Empty files are accepted unless
-schema validation excludes them. Default limits are:
+What a request holds in memory depends on the storage of each file field. A
+file for an adapter that declares `acceptsStream: true`, such as `LocalStorage`,
+is not held: it goes to a temporary file while the request is parsed, and the
+adapter reads it from there in 64 KiB chunks once the write has passed
+validation and the record-stage permission check. Measured with Busboy and
+Formidable, a 2 MiB and a 20 MiB upload to such an adapter both left 0 bytes of
+the file in the parse result and in what the adapter was handed. Every other
+adapter is handed a `data` Buffer, so the request holds that file in memory
+until its write ends: at the default limits, up to 10 files of 10 MiB, 100 MiB
+per request, and that times the uploads served at once. Set the parser limits
+to the largest upload you accept, and give the temporary directory room for the
+streamed ones. A file larger than its field's `maxSize` is not held in memory
+either way: Busboy counts its bytes and drops them as they arrive, writing none
+past the limit, and Formidable, which still writes it to the request's
+temporary directory, does not read it back. The request is refused with the
+file's whole size. Empty files are accepted unless schema validation excludes
+them. Default limits are:
 
 | Limit | Busboy | Formidable |
 | --- | --- | --- |
@@ -229,7 +244,41 @@ returns a stored URL. Implement `delete(url)` to remove a newly uploaded file
 when the upload's managed transaction rolls back. That deletion should be
 idempotent for URLs produced by the adapter.
 
-`LocalStorage` writes actual files. Its URL option is `fileBaseUrl`; supported
+An adapter that sets `acceptsStream: true` receives the bytes as `file.stream`,
+a Node.js `Readable` to read once, instead of `data`: `upload(file)` gets
+`filename`, `mimetype`, `size`, `stream` (and Busboy's `encoding`), never
+`data`, `filepath` or `cleanup`. Read the stream to its end before the returned
+promise settles: `FileHandlingPlugin` closes it then, and then runs the parsed
+file's cleanup, which removes its temporary file. A stream that fails part way
+should make `upload()` reject and leave nothing stored. With the built-in parsers
+such an adapter's files are never held in memory (see
+[Formidable](#formidable)). A custom detector's `data` or `filepath` is turned
+into the stream the same way. Leave `acceptsStream` out, or set it to `false`,
+and the adapter gets the parsed file as before; any other value fails the
+resource's registration. Type such an adapter as `FileStorage<StreamUploadFile>`.
+
+```js
+import { pipeline } from 'node:stream/promises'
+
+const objectStorage = {
+  acceptsStream: true,
+  async upload ({ filename, mimetype, size, stream }) {
+    const key = `${crypto.randomUUID()}-${filename}`
+    await pipeline(stream, bucket.createWriteStream(key, { contentType: mimetype, size }))
+    return `/files/${key}`
+  },
+  async delete (url) { await bucket.remove(url.slice('/files/'.length)) }
+}
+```
+
+Here `bucket` stands for your object store's client. The upload still happens
+only once the write has passed validation and the record-stage permission
+check, so a refused write sends nothing to it; the rollback after a later
+failure calls `delete(url)` for a streamed upload as for any other.
+
+`LocalStorage` writes actual files and declares `acceptsStream: true`; called
+directly, it also takes `data` or a `filepath`. A subclass whose own `upload()`
+reads `file.data` sets `acceptsStream = false`. Its URL option is `fileBaseUrl`; supported
 naming strategies are `hash`, `timestamp`, `original` and `custom`. Use `nameGenerator` with the custom naming strategy.
 `allowedExtensions` (lower-case, such as `['.jpg', '.png']`) applies to the stored
 extension, whether it is the original one or one taken from the MIME type
@@ -252,8 +301,9 @@ Concurrent uploads therefore cannot overwrite one another, including with
 `original` or custom names. Availability/permission errors propagate instead
 of being treated as evidence that a filename is unused.
 
-Buffer uploads write to the reserved file; temporary-file uploads stream into
-it and remove their source only after writing and closing succeed. A failed
+Buffer and stream uploads write to the reserved file; a stream that fails part
+way fails the upload, which removes the reserved file. Temporary-file uploads
+stream into it and remove their source only after writing and closing succeed. A failed
 upload attempts to close and remove only its reserved destination. If that
 cleanup also fails, an `AggregateError` retains the original failure in `cause`
 and lists it followed by cleanup failures in `errors`; the destination may
@@ -264,8 +314,9 @@ For remote object storage, provide an adapter implementing the same `upload`
 and `delete` methods. The library includes `LocalStorage` only.
 
 Custom detectors can still return `file.cleanup()`. `FileHandlingPlugin` awaits
-those callbacks after processing, including validation failures. Built-in
-Formidable cleanup now happens inside the detector instead.
+those callbacks after processing, including validation failures. The built-in
+detectors return one only for a file kept on disk for a streaming adapter;
+their other temporary files are removed inside the detector.
 
 ## Errors and cleanup
 

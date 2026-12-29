@@ -35,6 +35,8 @@ export class LocalStorage {
     this.preserveExtension = options.preserveExtension !== false
     this.allowedExtensions = options.allowedExtensions // Whitelist
     this.maxFilenameLength = options.maxFilenameLength || 255
+    // FileHandlingPlugin hands this adapter file.stream, so an upload is never held in memory.
+    this.acceptsStream = true
   }
 
   hasPathSegments (filename) {
@@ -212,10 +214,11 @@ export class LocalStorage {
   }
 
   /**
-   * Upload file with secure filename
+   * Upload file with secure filename, from its data, its stream or its temporary file
    */
   async upload (file) {
-    if (!file.data && !file.filepath) throw new Error('File has no data or filepath')
+    if (!file.data && !file.stream && !file.filepath) throw new Error('File has no data, stream or filepath')
+    const fromPath = !file.data && !file.stream
     // Ensure directory exists
     await fs.mkdir(this.directory, { recursive: true })
 
@@ -232,13 +235,13 @@ export class LocalStorage {
         continue
       }
       try {
-        if (!file.data && await moveSourceFile(file.filepath, filepath, handle)) {
+        if (fromPath && await moveSourceFile(file.filepath, filepath, handle)) {
           await handle.close()
           return `${this.fileBaseUrl}/${filename}`
         }
-        await handle.writeFile(file.data || createReadStream(file.filepath))
+        await handle.writeFile(file.data || file.stream || createReadStream(file.filepath))
         await handle.close()
-        if (!file.data) await fs.unlink(file.filepath)
+        if (fromPath) await fs.unlink(file.filepath)
         return `${this.fileBaseUrl}/${filename}`
       } catch (error) {
         // Only this upload's exclusively reserved destination may be removed.

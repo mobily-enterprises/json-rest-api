@@ -466,6 +466,21 @@ describe(`AnyAPI registry failures (${databaseClient}, canonical storage)`, () =
     await assert.rejects(fixture.api.resources.items.alterKnexFields({ fields: { name: { type: 'string' } } }), { message: 'alterKnexFields is not supported by AnyAPI Knex plugin yet' })
   })
 
+  it('refuses a tenant id or resource name longer than any_records holds, counting characters', async () => {
+    const before = await snapshot()
+    await assert.rejects(registry.registerResource({ tenant: 't'.repeat(65), resource: 'r', schema }), {
+      message: `AnyAPI tenant id '${'t'.repeat(65)}' is 65 characters long; AnyAPI tenant ids hold at most 64 characters`
+    })
+    await assert.rejects(registry.registerResource({ tenant, resource: 'r'.repeat(65), schema }), {
+      message: `AnyAPI resource name '${'r'.repeat(65)}' is 65 characters long; AnyAPI resource names hold at most 64 characters`
+    })
+    assert.deepEqual(await snapshot(), before)
+    // 64 characters outside the Basic Multilingual Plane: 128 UTF-16 units, 64 characters to the database.
+    const resource = '\u{1F600}'.repeat(64)
+    await registry.registerResource({ tenant: 't'.repeat(64), resource, schema })
+    assert.ok(await fixture.knex('any_resource_configs').where({ tenant_id: 't'.repeat(64), resource }).first())
+  })
+
   it('refuses to read slots before the AnyAPI tables exist', async () => {
     const empty = await createTestDatabase()
     try {

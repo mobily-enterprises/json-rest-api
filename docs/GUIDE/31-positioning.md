@@ -181,13 +181,31 @@ in the same slots share it. Each neighbour read then reads one index entry at
 any group size. Like every index of `any_records`, it adds work to each write
 of every resource, and its build reads the whole table, so on a large
 `any_records` build it from a reviewed migration before the deploy. On MySQL
-and MariaDB an InnoDB key holds at most 3,072 bytes, and `tenant_id`,
-`resource` and each VARCHAR(255) slot take 1,020 bytes each in utf8mb4, so
-beside the position's slot the index has 12 bytes left: room for one number or
-date group slot (8 bytes) and a few boolean ones (1 byte each). With a
-belongs-to or string group field, registration reads the key's size, builds no
+and MariaDB an InnoDB key holds at most 3,072 bytes. There `tenant_id` and
+`resource` are VARCHAR(64), 256 bytes each in utf8mb4, and each VARCHAR(255)
+slot takes 1,020, so the index fits a belongs-to or string group slot beside the
+position's slot (2,552 bytes), or one number or date group slot (8 bytes each)
+with a few boolean ones (1 byte each) beside that. A longer key, such as two
+string group slots, is not built: registration reads the key's size, builds no
 index and logs a warning saying so, and each positioned write reads and sorts
 its group.
+
+A MySQL or MariaDB `any_records` created before this release keeps
+VARCHAR(255) `tenant_id` and `resource` (1,020 bytes each), so a belongs-to or
+string group does not fit; its warning names `narrowAnyApiKeyColumns`. Run it
+from a migration, then start again, and registration builds the index:
+
+```js
+import { narrowAnyApiKeyColumns } from 'json-rest-api'
+
+await narrowAnyApiKeyColumns(knex)
+```
+
+It narrows both columns to VARCHAR(64), the layout of new installs, and refuses,
+changing nothing and naming them, while a row holds a longer tenant id or
+resource name; nothing starting a server runs it. See
+[AnyAPI key columns](21-schema-and-migrations.md#anyapi-key-columns) for its
+cost.
 
 `api.positioning.getConfig()` returns the configuration, and
 `api.positioning.isEnabled(resourceName)` reports whether a registered resource

@@ -5,6 +5,7 @@ import { createCanonicalRelationshipReader } from './lib/anyapi/canonical-relati
 import { createKnexTransaction } from '../../lib/knex-transaction.js'
 import { createEnhancedLogger } from '../../lib/enhanced-logger.js'
 import { AnyapiRegistry } from './lib/anyapi/anyapi-registry.js'
+import { assertAnyApiNameLength } from './lib/anyapi/schema-utils.js'
 import { composeResourceOptions, relatedResources } from './lib/anyapi/stored-definition.js'
 import { validateUniqueDeclarations } from './lib/anyapi/unique-declaration.js'
 import { validateReverseRelationshipKeys } from './lib/anyapi/reverse-relationship-keys.js'
@@ -56,6 +57,7 @@ export const RestApiAnyapiKnexPlugin = {
       throw new Error('AnyapiKnexPlugin requires a knex instance')
     }
     assertSupportedKnexClient(knex)
+    assertAnyApiNameLength('tenant id', String(tenantId))
     if (options.registry !== undefined && (!(options.registry instanceof AnyapiRegistry) || options.registry.knex !== knex)) {
       throw new Error('AnyapiKnexPlugin registry must be an AnyapiRegistry for the same knex instance')
     }

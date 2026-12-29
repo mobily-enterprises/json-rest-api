@@ -4411,6 +4411,8 @@ export async function createFileUploadApi (knex, pluginOptions = {}) {
         fileParserOptions: pluginOptions.fileParserOptions
       })
       api.http.express.mount(pluginOptions.app)
+    } else if (pluginOptions.fastify) {
+      await api.use(FastifyPlugin, { app: pluginOptions.fastify, mountPath: '/api' })
     } else {
       api.rest.registerFileDetector({
         name: 'test-file-detector',

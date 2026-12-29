@@ -5,7 +5,9 @@ import { getOperationDiagnosticContext, wrapUnexpectedError } from '../../lib/er
 import { createEnhancedLogger } from '../../lib/enhanced-logger.js'
 import { refusedFileRuleMessage } from './lib/querying-writing/field-types.js'
 import { randomUUID } from 'node:crypto'
-import { fileFieldByteLimits } from './connectors/lib/multipart-helpers.js'
+import { createReadStream } from 'node:fs'
+import { Readable } from 'node:stream'
+import { fileFieldByteLimits, fileFieldStreams } from './connectors/lib/multipart-helpers.js'
 
 /** The value a file field holds from parsing until its upload in beforeDataCall. */
 const PENDING_FILE_PREFIX = 'pending-file:'
@@ -105,6 +107,7 @@ export const FileHandlingPlugin = {
         }
       }
       fileFields.byteLimits = new Map(fileFields.filter(config => config.maxBytes !== undefined).map(config => [config.field, config.maxBytes]))
+      fileFields.streamed = new Set(fileFields.filter(config => config.storage?.acceptsStream === true).map(config => config.field))
       fileFieldsBySchema.set(schemaInfo, fileFields)
       return fileFields
     }
@@ -124,6 +127,10 @@ export const FileHandlingPlugin = {
           } catch (error) {
             throw new Error(`Invalid maxSize of ${where}: ${error.message}. Use bytes or a size such as '10mb' (b, kb, mb, gb).`)
           }
+        }
+        const acceptsStream = fieldConfig.storage?.acceptsStream
+        if (acceptsStream !== undefined && typeof acceptsStream !== 'boolean') {
+          throw new Error(`acceptsStream of the storage of ${where} must be true or false, got ${acceptsStream === null ? 'null' : typeof acceptsStream}.`)
         }
         const { accepts } = fieldConfig
         if (accepts !== undefined && (!Array.isArray(accepts) || !accepts.every(pattern => typeof pattern === 'string'))) {
@@ -153,6 +160,7 @@ export const FileHandlingPlugin = {
         boundedLog.debug(`Detector '${detector.name}' matched for scope '${scopeName}'`)
         try {
           params[fileFieldByteLimits] = fileFields.byteLimits
+          params[fileFieldStreams] = fileFields.streamed
           parsed = await detector.parse(params, context)
         } catch (error) {
           throw wrapUnexpectedError(error, {
@@ -161,6 +169,7 @@ export const FileHandlingPlugin = {
           })
         } finally {
           delete params[fileFieldByteLimits]
+          delete params[fileFieldStreams]
         }
         detectorUsed = detector.name
         break
@@ -261,14 +270,22 @@ export const FileHandlingPlugin = {
         for (const { field, storage, file, marker } of state.pending) {
           // A hook that replaced the marker decided the value; its file is not stored.
           if (attributes[field] !== marker) continue
-          let storedUrl
+          let storedUrl, stream
           try {
-            storedUrl = await storage.upload(file)
+            // An adapter declaring acceptsStream reads the bytes from file.stream; any other gets the parsed file.
+            if (storage.acceptsStream === true) {
+              const { data, filepath, cleanup, ...described } = file
+              stream = openFileStream(file, field)
+              storedUrl = await storage.upload({ ...described, stream })
+            } else storedUrl = await storage.upload(file)
           } catch (error) {
             throw wrapUnexpectedError(error, {
               message: `Failed to upload file for field '${field}'`,
               context: { scopeName: state.scopeName, field, phase: 'fileUpload' }
             })
+          } finally {
+            // Closes a temporary file the adapter did not read to its end, before the file's cleanup removes it.
+            stream?.destroy()
           }
           const uploads = context.fileHandlingUploads ||= []
           uploads.push({ field, storage, url: storedUrl, transaction: context.transaction })
@@ -332,6 +349,15 @@ export const FileHandlingPlugin = {
 
     boundedLog.info('File handling plugin initialized successfully')
   }
+}
+
+/** A parsed file's bytes as a stream: its temporary file, or its data. */
+function openFileStream (file, field) {
+  if (typeof file.filepath === 'string') return createReadStream(file.filepath)
+  const { data } = file
+  if (data === undefined || data === null) throw new Error(`File for field '${field}' has no data or filepath`)
+  const whole = typeof data === 'string' || ArrayBuffer.isView(data)
+  return Readable.from(whole ? [data] : data, { objectMode: false })
 }
 
 /**

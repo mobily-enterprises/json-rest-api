@@ -531,8 +531,8 @@ entries fail with 422 before anything runs.
 
 | Request | Body | Runs | Response |
 | --- | --- | --- | --- |
-| `POST /api/books/bulk` | `{ data: [resource objects] }` | `postMany` | 201, `{ data: [records] }` |
-| `PATCH /api/books/bulk` | `{ data: [resource objects with id] }` | `patchMany` | 200, `{ data: [records] }` |
+| `POST /api/books/bulk` | `{ data: [resource objects] }` | `postMany` | 201, `{ data: [records] }` (`?returning=minimal`: identifiers) |
+| `PATCH /api/books/bulk` | `{ data: [resource objects with id] }` | `patchMany` | 200, `{ data: [records] }` (`?returning=minimal`: identifiers) |
 | `DELETE /api/books/bulk` | `{ data: [{ type, id }] }` | `deleteMany` | 200, `{ data: [identifiers] }` |
 
 ```json
@@ -544,8 +544,24 @@ entries fail with 422 before anything runs.
 }
 ```
 
-Responses are full JSON:API records. The routes take no query parameters and
-no `If-Match`. The request's authenticated context reaches every permission
+Responses are full JSON:API records, which a POST or PATCH reads back after
+writing (one query per 1,000 rows). A client that needs only the ids asks for
+`?returning=minimal`, as a program passes `returning: 'minimal'` to a write:
+the response is the written identifiers in input order, the status stays 201 or
+200, and no record is read back.
+
+```http
+PATCH /api/books/bulk?returning=minimal
+```
+
+```json
+{ "data": [{ "type": "books", "id": "1" }, { "type": "books", "id": "2" }] }
+```
+
+`returning` takes `full` (the default) or `minimal`; a DELETE answers
+identifiers only, so it takes `minimal` alone. Another value, a repeated
+`returning` or any other query parameter fails with 422. The routes take no
+`If-Match`. The request's authenticated context reaches every permission
 check. Access is decided first: a caller the request-stage check refuses gets
 403 before the query string, the body's shape, its size limit, identifiers or
 rows are checked. Ids the caller cannot see give 404, a permission denial 403,

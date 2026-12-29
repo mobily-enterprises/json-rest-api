@@ -8,13 +8,14 @@ import path from 'node:path'
 import request from 'supertest'
 import { createBusboyDetector } from '../plugins/core/connectors/lib/busboy-detector.js'
 import { createFormidableDetector, formidableFileSystem } from '../plugins/core/connectors/lib/formidable-detector.js'
-import { multipartLimits } from '../plugins/core/connectors/lib/multipart-helpers.js'
+import { fileFieldByteLimits, fileFieldStreams, multipartLimits } from '../plugins/core/connectors/lib/multipart-helpers.js'
 import { multipartBody, waitForPartialUpload } from './helpers/multipart.js'
 
 for (const parser of ['busboy', 'formidable']) {
   describe(`Real ${parser} multipart detector`, () => {
-    let server, directory, options, result, error, started, finished
-    const makeDetector = () => parser === 'busboy' ? createBusboyDetector(options) : createFormidableDetector({ ...options, uploadDir: directory })
+    let server, directory, options, result, error, started, finished, fieldParams
+    const makeDetector = () => createDetector({ ...options, uploadDir: directory })
+    const createDetector = parser === 'busboy' ? createBusboyDetector : createFormidableDetector
     const send = async (parts, raw) => {
       const { body, contentType } = raw || multipartBody(parts)
       return request(server).post('/').set('Content-Type', contentType).send(body).timeout({ response: 3000, deadline: 5000 })
@@ -25,7 +26,7 @@ for (const parser of ['busboy', 'formidable']) {
       await writeFile(path.join(directory, 'unrelated'), 'keep')
       server = createServer(async (req, res) => {
         try {
-          const parsing = makeDetector().parse({ _httpReq: req })
+          const parsing = makeDetector().parse({ _httpReq: req, ...fieldParams })
           started.resolve()
           result = await parsing
           res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(result))
@@ -40,6 +41,7 @@ for (const parser of ['busboy', 'formidable']) {
     beforeEach(() => {
       result = error = undefined
       options = {}
+      fieldParams = {}
       started = Promise.withResolvers()
       finished = Promise.withResolvers()
     })
@@ -90,6 +92,45 @@ for (const parser of ['busboy', 'formidable']) {
         assert.equal(responses[index].status, 200)
         assert.equal(responses[index].body.fields.title, value)
         assert.deepEqual(responses[index].body.files.attachment.data.data, [...Buffer.from(value)])
+      }
+      assert.deepEqual(await readdir(directory), ['unrelated'])
+    })
+
+    it('spools a file whose storage takes streams to a temporary file, which its cleanup removes', async () => {
+      const bytes = Buffer.from([0, 255, 1, 2])
+      fieldParams = { [fileFieldStreams]: new Set(['attachment']) }
+      assert.equal((await send([{ name: 'title', data: 'Photo' }, file('attachment', bytes), file('other', Buffer.from('kept'))])).status, 200, error?.stack)
+      const { attachment, other } = result.files
+      assert.deepEqual([attachment.filename, attachment.mimetype, attachment.size, attachment.data], ['photo.png', 'image/png', 4, undefined])
+      assert.equal(path.dirname(path.dirname(attachment.filepath)), directory)
+      assert.deepEqual(await readFile(attachment.filepath), bytes)
+      // A field whose storage does not take streams is buffered as before.
+      assert.deepEqual([other.data, other.filepath, other.size], [Buffer.from('kept'), undefined, 4])
+      await attachment.cleanup()
+      await other.cleanup?.()
+      assert.deepEqual(await readdir(directory), ['unrelated'])
+      await attachment.cleanup()
+    })
+
+    it("keeps no temporary file of a streamed file past its field's maxSize, and reports its whole size", async () => {
+      fieldParams = { [fileFieldStreams]: new Set(['attachment']), [fileFieldByteLimits]: new Map([['attachment', 2]]) }
+      assert.equal((await send([file('attachment', Buffer.alloc(4096, 1))])).status, 200, error?.stack)
+      assert.deepEqual([result.files.attachment.size, result.files.attachment.filepath, result.files.attachment.data?.length], [4096, undefined, 0])
+      await result.files.attachment.cleanup?.()
+      assert.deepEqual(await readdir(directory), ['unrelated'])
+    })
+
+    it('removes the temporary file of a streamed file when a limit refuses the request', async () => {
+      options = parser === 'busboy' ? { limits: { fileSize: 8 } } : { maxFileSize: 8 }
+      fieldParams = { [fileFieldStreams]: new Set(['attachment']) }
+      assert.equal((await send([file('attachment', Buffer.alloc(8))])).status, 200, error?.stack)
+      await result.files.attachment.cleanup()
+      result = undefined
+      assert.equal((await send([file('attachment', Buffer.alloc(9))])).status, 413)
+      assert.equal(result, undefined)
+      for (const parts of [[file(), file()], [file(), { name: '', data: 'x' }]]) {
+        assert.equal((await send(parts)).status, 400)
+        assert.equal(result, undefined)
       }
       assert.deepEqual(await readdir(directory), ['unrelated'])
     })
@@ -217,24 +258,27 @@ for (const parser of ['busboy', 'formidable']) {
       })
     }
 
-    it('settles an aborted real HTTP upload and removes partial temp files', { timeout: 5000 }, async () => {
-      const controller = new AbortController()
-      const partialWritten = parser === 'formidable'
-        ? waitForPartialUpload(directory, AbortSignal.any([controller.signal, AbortSignal.timeout(3000)]))
-        : Promise.resolve()
-      const raw = multipartBody([file('attachment', Buffer.alloc(128))])
-      const req = httpRequest({ method: 'POST', hostname: '127.0.0.1', port: server.address().port, headers: { 'content-type': raw.contentType, 'content-length': raw.body.length } })
-      req.on('error', () => {})
-      try {
-        req.write(raw.body.subarray(0, raw.body.length - 30))
-        await started.promise
-        await partialWritten
-        req.destroy()
-        await finished.promise
-        assert.equal(error?.code, 'REST_API_PAYLOAD')
-        assert.deepEqual(await readdir(directory), ['unrelated'])
-      } finally { controller.abort(); req.destroy() }
-    })
+    for (const streamed of [false, true]) {
+      it(`settles an aborted real HTTP upload and removes partial temp files${streamed ? ', spooling it for a streaming adapter' : ''}`, { timeout: 5000 }, async () => {
+        if (streamed) fieldParams = { [fileFieldStreams]: new Set(['attachment']) }
+        const controller = new AbortController()
+        const partialWritten = parser === 'formidable' || streamed
+          ? waitForPartialUpload(directory, AbortSignal.any([controller.signal, AbortSignal.timeout(3000)]))
+          : Promise.resolve()
+        const raw = multipartBody([file('attachment', Buffer.alloc(128))])
+        const req = httpRequest({ method: 'POST', hostname: '127.0.0.1', port: server.address().port, headers: { 'content-type': raw.contentType, 'content-length': raw.body.length } })
+        req.on('error', () => {})
+        try {
+          req.write(raw.body.subarray(0, raw.body.length - 30))
+          await started.promise
+          await partialWritten
+          req.destroy()
+          await finished.promise
+          assert.equal(error?.code, 'REST_API_PAYLOAD')
+          assert.deepEqual(await readdir(directory), ['unrelated'])
+        } finally { controller.abort(); req.destroy() }
+      })
+    }
   })
 }
 
