@@ -10,6 +10,11 @@
       "review"
     ]
   },
+  "quality-pass": {
+    "commit": "357ad1d49d9bdd2baea696967cc74907ac1bec6c",
+    "lastRun": "2026-12-29T12:59:24Z",
+    "verified": null
+  },
   "review": {
     "commit": "5363f866bbb0e11b0859d357280702e11999a8c1",
     "lastRun": "2026-12-24T23:02:27Z"
