@@ -109,7 +109,9 @@ describe(`Reused write context transaction ownership (${storageMode.mode})`, () 
         const related = method.endsWith('Relationship')
         const params = related
           ? { id: group.id, relationshipName: 'items', relationshipData: [{ type: item.type, id: method === 'deleteRelationship' ? item.id : other.id }] }
-          : { id: method === 'post' ? undefined : item.id, format: 'plain', returning: 'none', data: { name: 'Changed', ...(method === 'post' ? { id: '99' } : {}), ...(method === 'put' ? { active: true, score: 0, group: group.id } : {}) } }
+          : method === 'delete'
+            ? { id: item.id, format: 'plain' }
+            : { id: method === 'post' ? undefined : item.id, format: 'plain', returning: 'none', data: { name: 'Changed', ...(method === 'post' ? { id: '99' } : {}), ...(method === 'put' ? { active: true, score: 0, group: group.id } : {}) } }
         failMethod = method
         try {
           const checkFailure = async transaction => {

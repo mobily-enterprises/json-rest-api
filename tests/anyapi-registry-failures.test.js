@@ -420,14 +420,14 @@ describe(`AnyAPI registry failures (${databaseClient}, canonical storage)`, () =
     const before = await snapshot()
     const register = (fields, canonicalFieldMap) => registry.registerResource({ tenant, resource: 'mapped', schema: { ...schema, ...fields }, ...(canonicalFieldMap ? { canonicalFieldMap } : {}) })
     const cases = [
-      [{ total: { type: 'number', computed: true } }, { name: 'string_1', total: 'number_1' }, "canonicalFieldsMap should not include computed field 'total'"],
-      [{ shown: { type: 'string', virtual: true } }, { name: 'string_1', shown: 'string_2' }, "canonicalFieldsMap should not include virtual field 'shown'"],
-      [{ groupId: extra }, { name: 'string_1', groupId: {} }, "canonicalFieldsMap for belongsTo field 'groupId' requires idSlot"],
-      [{}, { name: {} }, "canonicalFieldsMap for field 'name' must provide a slot column"],
+      [{ total: { type: 'number', computed: true } }, { name: 'string_1', total: 'number_1' }, "canonicalFieldMap should not include computed field 'total'"],
+      [{ shown: { type: 'string', virtual: true } }, { name: 'string_1', shown: 'string_2' }, "canonicalFieldMap should not include virtual field 'shown'"],
+      [{ groupId: extra }, { name: 'string_1', groupId: {} }, "canonicalFieldMap for belongsTo field 'groupId' requires idSlot"],
+      [{}, { name: {} }, "canonicalFieldMap for field 'name' must provide a slot column"],
       [{}, { name: 'number_1' }, /^Canonical slot 'number_1' does not match expected type 'string' for field /],
-      [{ odd: { type: 'weird' } }, null, "Unsupported field type 'weird'"],
+      [{ odd: { type: 'weird' } }, null, "Field 'mapped.odd' has the type 'weird', which AnyAPI storage cannot keep; use one of string, uuid, email, file, number, integer, boolean, date, dateTime, time, epochMilliseconds, epochSeconds, object, array, id, or keep the resource on Knex table storage"],
       [{ subject: { belongsToPolymorphic: { types: ['groups'], typeField: 'subject_type', idField: 'subject_id' } } }, { name: 'string_1', subject: 'string_2' },
-        "canonicalFieldsMap should not include polymorphic field 'subject'"]
+        "canonicalFieldMap should not include polymorphic field 'subject'"]
     ]
     for (const [fields, map, message] of cases) {
       await assert.rejects(register(fields, map), error => {
@@ -437,6 +437,20 @@ describe(`AnyAPI registry failures (${databaseClient}, canonical storage)`, () =
       })
       assert.deepEqual(await snapshot(), before)
     }
+  })
+
+  it('refuses allocation slots that name non-stored fields or no slot, in the option a direct caller wrote', async () => {
+    const before = await snapshot()
+    for (const [fieldName, definition, canonicalField, message] of [
+      ['total', { type: 'number', computed: true }, 'number_1', "canonicalField for non-stored field 'total' is not allowed: computed, virtual and polymorphic fields have no slot"],
+      ['shown', { type: 'string', virtual: true }, 'string_2', "canonicalField for non-stored field 'shown' is not allowed: computed, virtual and polymorphic fields have no slot"],
+      ['groupId', extra, {}, "canonicalField for belongsTo field 'groupId' requires idSlot"],
+      ['note', { type: 'string' }, {}, "canonicalField for field 'note' must provide a slot column"]
+    ]) {
+      await assert.rejects(registry.allocateField({ tenant, resource: 'items', fieldName, definition, canonicalField }), { message })
+      await assert.rejects(registry.allocateFields({ tenant, resource: 'items', fields: { [fieldName]: { definition, canonicalField } } }), { message })
+    }
+    assert.deepEqual(await snapshot(), before)
   })
 
   it('refuses direct registry calls missing what they need', async () => {
@@ -463,7 +477,13 @@ describe(`AnyAPI registry failures (${databaseClient}, canonical storage)`, () =
     await registry.allocateField({ tenant, resource: 'items', fieldName: 'groupId', definition: extra })
     await assert.rejects(registry.retireFields({ tenant, resource: 'items', fields: ['groupId'] }), { message: "Field 'items.groupId' is a relationship and cannot be retired" })
     assert.deepEqual((await snapshot()).any_resource_configs.map(row => row.resource), before.any_resource_configs.map(row => row.resource))
-    await assert.rejects(fixture.api.resources.items.alterKnexFields({ fields: { name: { type: 'string' } } }), { message: 'alterKnexFields is not supported by AnyAPI Knex plugin yet' })
+    await assert.rejects(fixture.api.resources.items.alterKnexFields({ fields: { name: { type: 'string' } } }), {
+      message: 'AnyAPI storage cannot alter a stored field in place: copy it into a new field with migrateField, move it between indexed and unindexed slots with moveAnyApiFieldSlot, or retire it with retireKnexFields'
+    })
+    // The same refusal as table storage gives a field helper called without fields.
+    for (const params of [undefined, {}, { fields: [] }]) {
+      await assert.rejects(fixture.api.resources.items.addKnexFields(params), { message: "fields parameter is required for addKnexFields: pass { fields: { name: { type: 'string' } } }" })
+    }
   })
 
   it('refuses a tenant id or resource name longer than any_records holds, counting characters', async () => {

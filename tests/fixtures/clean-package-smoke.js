@@ -12,12 +12,14 @@ assert.deepEqual(Object.keys(library).sort(), [
   'AnyapiRegistry', 'AutoFilterPlugin', 'CorsPlugin', 'ExpressPlugin', 'FastifyPlugin', 'FileHandlingPlugin',
   'JsonRestApi', 'LabelPlugin', 'LocalStorage', 'QueryProjectionsPlugin', 'REST_API_FIELDSET_ERROR_CODE',
   'REST_API_INCLUDE_ERROR_CODE', 'REST_API_TEMPORAL_DATA_ERROR_CODE', 'RestApiAnyapiKnexPlugin',
-  'RestApiBulkInsertIdsError', 'RestApiBulkWriteUnsupportedError', 'RestApiError', 'RestApiFieldsetError',
-  'RestApiIncludeError', 'RestApiKnexPlugin', 'RestApiLockOutsideTransactionError', 'RestApiPayloadError',
-  'RestApiPlugin', 'RestApiPreconditionFailedError', 'RestApiRecordsNotFoundError', 'RestApiResourceError',
+  'RestApiBulkInsertIdsError', 'RestApiBulkWriteUnsupportedError', 'RestApiConfigurationError',
+  'RestApiDatabaseUnavailableError', 'RestApiError', 'RestApiFieldsetError', 'RestApiIncludeError',
+  'RestApiKnexPlugin', 'RestApiLockOutsideTransactionError', 'RestApiPayloadError', 'RestApiPlugin',
+  'RestApiPreconditionFailedError', 'RestApiRecordsNotFoundError', 'RestApiReferencedError', 'RestApiResourceError',
   'RestApiRowLimitError', 'RestApiScopedQueryReadOnlyError', 'RestApiTemporalDataError',
-  'RestApiUniqueViolationError', 'RestApiValidationError', 'RestApiVersionConflictError',
-  'RestApiWriteError', 'RowPolicyPlugin', 'SocketIOPlugin', 'createSystemContext', 'ensureAnyApiSchema',
+  'RestApiTransactionRolledBackError', 'RestApiUniqueViolationError', 'RestApiValidationError',
+  'RestApiVersionConflictError', 'RestApiWriteConflictError', 'RestApiWriteError', 'RowPolicyPlugin',
+  'SocketIOPlugin', 'createSystemContext', 'ensureAnyApiSchema',
   'getUrlPrefix', 'isSystemContext', 'moveAnyApiFieldSlot', 'narrowAnyApiKeyColumns', 'readOnlyQueryBuilder'
 ])
 assert.equal((await import('json-rest-api/plugins/core/connectors/express-plugin.js')).ExpressPlugin, library.ExpressPlugin)
@@ -26,19 +28,21 @@ assert.equal((await import('json-rest-api/plugins/storage/local-storage.js')).Lo
 await assert.rejects(import('json-rest-api/plugins/core/rest-api-positioning-plugin.js'),
   { message: /^Plugin 'positioning' requires 'fractional-indexing'\. Install it with npm install fractional-indexing\./ })
 await assert.rejects(import('json-rest-api/plugins/core/connectors/lib/busboy-detector.js'),
-  { message: /^Plugin 'express-connector' requires 'busboy'\. Install it with npm install busboy\./ })
+  { message: /^Plugin 'express' requires 'busboy'\. Install it with npm install busboy\./ })
 await assert.rejects(import('json-rest-api/plugins/core/connectors/lib/formidable-detector.js'),
-  { message: /^Plugin 'express-connector' requires 'formidable'\. Install it with npm install formidable\./ })
+  { message: /^Plugin 'express' requires 'formidable'\. Install it with npm install formidable\./ })
 
 if (process.argv[2] === 'core') {
   assert.throws(() => require.resolve('knex'), { code: 'MODULE_NOT_FOUND' })
   const api = new JsonRestApi({ name: 'clean-core' })
   await api.use(library.RestApiPlugin)
-  await assert.rejects(api.use(library.ExpressPlugin), /express/i)
+  await assert.rejects(api.use(library.ExpressPlugin), {
+    message: "Plugin 'express' requires 'express'. Install it with npm install express. Express.js is required for HTTP server functionality. This is a peer dependency."
+  })
   // Uploads load their parser on import; without the optional peer the import names the package to install.
   for (const [file, peer, name] of [['busboy-detector.js', 'busboy', 'Busboy'], ['formidable-detector.js', 'formidable', 'Formidable']]) {
     await assert.rejects(import(`json-rest-api/plugins/core/connectors/lib/${file}`), {
-      message: `Plugin 'express-connector' requires '${peer}'. Install it with npm install ${peer}. ${name} is required for multipart uploads. Install the optional ${peer} peer.`
+      message: `Plugin 'express' requires '${peer}'. Install it with npm install ${peer}. ${name} parses multipart uploads (fileParser: '${peer}').`
     })
   }
   // Storage and sockets load their peer when installed; without it the install names the package.

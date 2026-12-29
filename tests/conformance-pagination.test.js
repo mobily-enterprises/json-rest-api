@@ -150,25 +150,48 @@ for (const counts of [true, false]) {
       assert.equal(countQueries(), 0)
     })
 
-    it('returns empty cursor pages without a next link or count', async () => {
+    it('returns empty cursor pages without a next link or count, linking back to the first page', async () => {
       for (const page of [{ after: 'id:7' }, { before: 'id:1' }]) {
         const result = await query(page)
         assert.deepEqual(result.data, [])
         assert.equal(result.meta.pagination.pageSize, 2)
         assert.equal(result.meta.pagination.hasMore, false)
         assert.equal(result.links?.next, undefined)
+        assert.deepEqual(fromLink(result.links.first).page, { size: 2 })
+        assert.deepEqual(fromLink(result.links.self).page, { ...page, size: 2 })
       }
       assert.equal(countQueries(), 0)
     })
 
+    if (counts) {
+      it('links a numbered page past the end back to the last page that holds rows', async () => {
+        const result = await query({ number: 50, size: 2 })
+        assert.deepEqual(result.data, [])
+        assert.equal(result.meta.pagination.pageCount, 4)
+        assert.deepEqual(fromLink(result.links.prev).page, { number: 4, size: 2 })
+        assert.deepEqual(fromLink(result.links.last).page, { number: 4, size: 2 })
+        assert.equal(result.links.next, undefined)
+        // Inside the range, prev is the page before.
+        assert.deepEqual(fromLink((await query({ number: 3, size: 2 })).links.prev).page, { number: 2, size: 2 })
+      })
+    }
+
     for (const direction of ['after', 'before']) {
       it(`rejects malformed ${direction} cursor syntax before SQL with a typed error`, async () => {
-        for (const cursor of ['invalid', 'id:%invalid', 'id:1,id:2', ':1']) {
+        for (const [cursor, reason] of [
+          ['invalid', "missing ':' between field and value"],
+          ['id:%invalid', "the value of 'id' is not valid percent-encoding"],
+          ['id:1,id:2', "field 'id' appears twice"],
+          [':1', "a value has no field name before ':'"]
+        ]) {
           await assert.rejects(query({ [direction]: cursor }), error => {
             assert.ok(error instanceof RestApiValidationError)
             assert.equal(error.message, `Invalid cursor format in page[${direction}] parameter`)
-            assert.deepEqual(error.details.fields, [`page.${direction}`])
+            assert.deepEqual(error.details.fields, [`queryParams.page.${direction}`])
             assert.equal(error.details.violations[0].rule, 'invalid_cursor')
+            // One statement of the fault, and where a valid cursor comes from.
+            assert.equal(error.details.violations[0].message,
+              `page[${direction}] is not a cursor this API issued (${reason}); use meta.pagination.cursor.next or links.next from the previous page`)
             return true
           })
         }
@@ -197,6 +220,10 @@ for (const counts of [true, false]) {
         assert.ok(error instanceof RestApiValidationError)
         assert.equal(error.message, "Cursor is missing a value for sort field 'name'.")
         assert.equal(error.details.violations[0].rule, 'missing_cursor_value')
+        assert.deepEqual(error.details.fields, ['queryParams.page.after'])
+        assert.equal(error.details.violations[0].field, 'queryParams.page.after')
+        assert.equal(error.details.violations[0].message,
+          "page[after] has no value for sort field 'name': this cursor was made for another sort; request the first page again with this sort.")
         return true
       })
       assert.deepEqual(queries, [])
@@ -213,7 +240,7 @@ for (const counts of [true, false]) {
       assert.deepEqual(queries, [])
     })
 
-    it('reads the last page whose offset is a safe integer, and names page.number when past it', async () => {
+    it('reads the last page whose offset is a safe integer, and names queryParams.page.number when past it', async () => {
       // (last - 1) * 3 is 9007199254740990; one page further is past Number.MAX_SAFE_INTEGER.
       const last = Math.floor(Number.MAX_SAFE_INTEGER / 3) + 1
       const result = await query({ number: last, size: 3 })
@@ -221,7 +248,7 @@ for (const counts of [true, false]) {
       assert.equal(result.meta.pagination.page, last)
       await assert.rejects(query({ number: last + 1, size: 3 }), error => {
         assert.ok(error instanceof RestApiValidationError)
-        assert.deepEqual(error.details.fields, ['page.number'])
+        assert.deepEqual(error.details.fields, ['queryParams.page.number'])
         assert.equal(error.details.violations[0].rule, 'max_value')
         return true
       })

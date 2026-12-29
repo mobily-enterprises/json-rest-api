@@ -288,6 +288,13 @@ describe(`Resource aggregates (${storageMode.mode})`, () => {
       assert.deepEqual(answers, Object.fromEntries(Object.keys(probes).map(name => [name, refused])))
     })
 
+    it('caps a page size above queryMaxLimit, as query does, and reports the size applied', async () => {
+      const request = size => aggregate({ groupBy: ['salesperson'], measures: { rows: { count: '*' } }, queryParams: { page: { size } } })
+      const capped = await request(5)
+      assert.equal(capped.meta.page.size, 4)
+      assert.deepEqual(capped, await request(4))
+    })
+
     it('rejects fields and options it cannot aggregate faithfully', async () => {
       const cases = [
         [{ measures: { x: { sum: 'secret' } } }, /secret/],
@@ -304,10 +311,9 @@ describe(`Resource aggregates (${storageMode.mode})`, () => {
         [{ measures: { x: { count: '*' } }, format: 'plain' }, /Unknown aggregate parameter/],
         [{ measures: { x: { count: '*' } }, queryParams: { include: ['customer'] } }, /queryParams.include/],
         [{ measures: { x: { count: '*' } }, queryParams: { page: { size: 1 } } }, /without groupBy/],
-        [{ groupBy: ['region'], measures: { x: { count: '*' } }, queryParams: { page: { size: 5 } } }, /cannot exceed 4/],
         [{ groupBy: ['region'], measures: { x: { count: '*' } }, queryParams: { page: { after: 'x' } } }, /size and number/],
         [{ groupBy: ['region'], measures: { x: { count: '*' } }, queryParams: { sort: ['amount'] } }, /grouped field or a measure/],
-        [{ measures: { x: { count: '*' } }, queryParams: { filters: { unknown: 1 } } }, /not allowed/],
+        [{ measures: { x: { count: '*' } }, queryParams: { filters: { unknown: 1 } } }, /Unknown filter 'unknown'; sales filters are: /],
         [{ measures: { x: { count: 'loggedAt' } } }, /transforms its stored values/],
         [{ groupBy: ['loggedAt'], measures: { x: { count: '*' } } }, /transforms its stored values/],
         [{ measures: { x: { count: '*', where: {} } } }, /map fields to conditions/],
@@ -315,6 +321,12 @@ describe(`Resource aggregates (${storageMode.mode})`, () => {
         [{ measures: { x: { count: '*', where: { region: { gt: null } } } } }, /cannot compare with null/],
         [{ measures: { x: { count: '*', where: { region: { in: [] } } } } }, /non-empty array/],
         [{ measures: { x: { count: '*', where: { cents: 1 } } } }, /transforms its stored values/],
+        // A condition's value must hold its field's type, as a filter's does: PostgreSQL would refuse it raw.
+        [{ measures: { x: { sum: 'amount', where: { amount: { gt: 'abc' } } } } }, /^"abc" is not a valid number for 'amount'$/],
+        [{ measures: { x: { count: '*', where: { units: { in: [1, 'two'] } } } } }, /^"two" is not a valid integer for 'units'$/],
+        [{ measures: { x: { count: '*', where: { closed: 'maybe' } } } }, /^"maybe" is not a valid boolean for 'closed'$/],
+        [{ measures: { x: { count: '*', where: { closedAt: { gte: 'yesterday' } } } } }, /^"yesterday" is not a valid dateTime for 'closedAt'$/],
+        [{ measures: { x: { count: '*', where: { closedOn: { lt: '2026-02-30' } } } } }, /^"2026-02-30" is not a valid date for 'closedOn'$/],
         [{ measures: { x: { count: '*', where: { loggedAt: null } } } }, /transforms its stored values/],
         [{ groupBy: [{ field: 'region', bucket: 'day' }], measures: { x: { count: '*' } } }, /date or dateTime/],
         [{ groupBy: [{ field: 'closedAt', bucket: 'hour' }], measures: { x: { count: '*' } } }, /bucket must be one of/],

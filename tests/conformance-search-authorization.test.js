@@ -502,7 +502,7 @@ for (const connector of ['express', 'fastify']) {
         const body = connector === 'express' ? response.body : response.json()
         answers[url] = { status: response.statusCode, errors: body.errors, data: Object.hasOwn(body, 'data'), statements }
       }
-      const refused = { status: 403, errors: [{ status: '403', title: 'Forbidden', detail: 'Reads denied' }], data: false, statements: 0 }
+      const refused = { status: 403, errors: [{ status: '403', code: 'REST_API_RESOURCE', title: 'Forbidden', detail: 'Reads denied', meta: { subtype: 'forbidden' } }], data: false, statements: 0 }
       assert.deepEqual(answers, Object.fromEntries(urls.map(url => [url, refused])))
     })
     it('refuses a caller who may not query a type the request names before validating its fields or relationships', async () => {

@@ -98,7 +98,11 @@ const normalizeFilterValueForDefinition = (value, definition = {}, { isRelations
 
   if (type === 'xid8') {
     const text = xid8Text(value)
-    if (text === undefined) throw new RestApiValidationError(`${parameter} must be an xid8: decimal digits below 2^64`, { fields: [parameter] })
+    if (text === undefined) {
+      // Named by its field; the filter hooks and the cursor predicate place it at the parameter sent.
+      const message = `${parameter === 'page' ? "The cursor's value for" : 'A filter on'} '${fieldName}' must be an xid8: decimal digits below 2^64`
+      throw new RestApiValidationError(message, { fields: [parameter], violations: [{ field: parameter, rule: 'xid8', message }] })
+    }
     return text
   }
 
@@ -106,7 +110,9 @@ const normalizeFilterValueForDefinition = (value, definition = {}, { isRelations
     return normalizeValueForDatabaseStorage(value, type, {
       databaseClient,
       textStorage,
-      temporalPrecision: definition?.temporalPrecision
+      temporalPrecision: definition?.temporalPrecision,
+      fieldName,
+      parameter
     })
   }
 

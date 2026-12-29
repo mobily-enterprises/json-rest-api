@@ -137,7 +137,12 @@ join and the filter both read through an index (see
 Each path segment names a resource, so a resource that reaches the next one
 through two relationships or foreign keys (say `author_id` and `editor_id`,
 both `belongsTo: 'people'`) cannot use `people.name`: the filter is refused as
-ambiguous rather than joined through either one.
+ambiguous rather than joined through either one. A dotted path is checked once
+every resource it passes through is registered, in any order: the `addResource`
+call that completes it fails naming the filter and its path when the path is
+ambiguous, reaches an unindexed or structured field, or names no relationship.
+A path through a resource that is never registered is refused by the first
+query using the filter (HTTP 500, `REST_API_CONFIGURATION`).
 Filtering does not automatically include the related record's attributes.
 
 ## Change or clear the relationship

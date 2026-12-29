@@ -50,6 +50,11 @@ The record's `population` field is searchable through `populationRange` only.
 Filter names need not be column names. `actualField` maps an alias to a logical
 resource field. `oneOf` applies a filter across several fields. Search schemas
 are an allowlist and input-validation contract, not arbitrary client-supplied SQL.
+A `between` filter takes `[lower, upper]`; any other value, such as one bound or
+a null bound, is refused with 422 at its parameter (`filter[populationRange]`)
+before any SQL runs. `splitBy` trims each term and drops empty ones, so
+`words: 'Fran, It'` searches `Fran` and `It`; a value of only separators adds no
+condition.
 
 Each filter costs what its comparison lets the database do. Equality on an
 indexed column, such as the unique `code`, reads only the matching index

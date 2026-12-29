@@ -1,5 +1,11 @@
 // @ts-check
 import { RestApiValidationError } from '../../../lib/rest-api-errors.js'
+import { describeOptionValue } from '../../../lib/plugin-options.js'
+
+/** Names the route by the members it has, so the refusal says which one is missing or wrong. */
+const refuse = (/** @type {string[]} */ named, /** @type {string} */ member, /** @type {string} */ takes, /** @type {unknown} */ value) => {
+  throw new RestApiValidationError(`Route ${named.join(' ')} requires a ${member}, ${takes} (got ${describeOptionValue(value)})`, { fields: [member] })
+}
 
 /**
  * addRoute
@@ -9,9 +15,13 @@ import { RestApiValidationError } from '../../../lib/rest-api-errors.js'
 export default async ({ params, context, runHooks }) => {
   const { method, path, handler } = params
 
-  if (!method || !path || !handler) {
-    throw new RestApiValidationError('Route requires method, path, and handler')
-  }
+  const validMethod = typeof method === 'string' && /^[A-Za-z]+$/.test(method)
+  // The connectors' match-all path ('*') is the one path without a leading '/'.
+  const validPath = typeof path === 'string' && (path.startsWith('/') || path === '*')
+  const named = [validMethod ? method : undefined, validPath ? path : undefined].filter(part => part !== undefined)
+  if (!validMethod) refuse(named, 'method', 'an HTTP method name such as GET', method)
+  if (!validPath) refuse(named, 'path', "a string starting with '/'", path)
+  if (typeof handler !== 'function') refuse(named, 'handler', 'a function', handler)
 
   Object.assign(context, params)
 

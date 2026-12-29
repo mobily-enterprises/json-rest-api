@@ -9,38 +9,38 @@
  */
 export const defaultDataHelpers = {
   dataExists: async function (request) {
-    throw new Error('No storage implementation for exists. Install a storage plugin.')
+    throw new Error('No storage implementation for exists: install RestApiKnexPlugin or RestApiAnyapiKnexPlugin before adding resources')
   },
 
   dataGet: async function (request) {
-    throw new Error('No storage implementation for get. Install a storage plugin.')
+    throw new Error('No storage implementation for get: install RestApiKnexPlugin or RestApiAnyapiKnexPlugin before adding resources')
   },
 
   dataGetMinimal: async function (request) {
-    throw new Error('No storage implementation for getMinimal. Install a storage plugin.')
+    throw new Error('No storage implementation for getMinimal: install RestApiKnexPlugin or RestApiAnyapiKnexPlugin before adding resources')
   },
 
   dataQuery: async function (request) {
-    throw new Error('No storage implementation for query. Install a storage plugin.')
+    throw new Error('No storage implementation for query: install RestApiKnexPlugin or RestApiAnyapiKnexPlugin before adding resources')
   },
 
   dataAggregate: async function (request) {
-    throw new Error('No storage implementation for aggregate. Install a storage plugin.')
+    throw new Error('No storage implementation for aggregate: install RestApiKnexPlugin or RestApiAnyapiKnexPlugin before adding resources')
   },
 
   dataPost: async function (request) {
-    throw new Error('No storage implementation for post. Install a storage plugin.')
+    throw new Error('No storage implementation for post: install RestApiKnexPlugin or RestApiAnyapiKnexPlugin before adding resources')
   },
 
   dataPatch: async function (request) {
-    throw new Error('No storage implementation for patch. Install a storage plugin.')
+    throw new Error('No storage implementation for patch: install RestApiKnexPlugin or RestApiAnyapiKnexPlugin before adding resources')
   },
 
   dataPut: async function (request) {
-    throw new Error('No storage implementation for put. Install a storage plugin.')
+    throw new Error('No storage implementation for put: install RestApiKnexPlugin or RestApiAnyapiKnexPlugin before adding resources')
   },
 
   dataDelete: async function (request) {
-    throw new Error('No storage implementation for delete. Install a storage plugin.')
+    throw new Error('No storage implementation for delete: install RestApiKnexPlugin or RestApiAnyapiKnexPlugin before adding resources')
   }
 }

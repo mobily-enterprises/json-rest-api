@@ -14,7 +14,7 @@ describe(`Inverse resource revisions (${storageMode.mode})`, () => {
       tables: { items: 'conformance_items', groups: 'conformance_groups', memberships: 'conformance_memberships' },
       apiOptions: {
         groupOptions: {
-          schema: { id: { type: 'id' }, name: { type: 'string', required: true }, revision: { type: 'string', required: true } },
+          schema: { id: { type: 'id' }, name: { type: 'string', required: true, indexed: true }, revision: { type: 'string', required: true } },
           versionField: 'revision'
         }
       }
@@ -270,7 +270,7 @@ describe(`Inverse resource revisions (${storageMode.mode})`, () => {
     const token = await revision(first)
     await assert.rejects(fixture.api.resources.items.delete({ id: child.id }, { vanish: true }), error => {
       const cause = error.cause ?? error
-      return cause.subtype === 'not_found' && cause.message === 'Resource not found'
+      return cause.subtype === 'not_found' && cause.message === `items '${child.id}' not found`
     })
     assert.equal(await fixture.count('items'), 1, 'the vanished row came back with the rollback')
     assert.equal(await revision(first), token)

@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto'
 
 const MAX_HEADER_LENGTH = 8192
 const MAX_LIST_ITEMS = 128
-const invalidIfMatch = () => new RestApiValidationError('Invalid or oversized If-Match header', { fields: ['headers.if-match'] })
+const invalidIfMatch = () => new RestApiValidationError(`If-Match must be * or a comma-separated list of quoted entity tags (at most ${MAX_LIST_ITEMS} tags and ${MAX_HEADER_LENGTH} characters)`, { fields: ['headers.if-match'] })
 
 // Hash serialized bytes only; callers must send these same bytes without reserialization.
 /**

@@ -1,7 +1,8 @@
 import { after, before, beforeEach, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { createConformanceFixture } from './fixtures/conformance.js'
-import { createSchemaEnrichmentApi } from './fixtures/api-configs.js'
+import { createSchemaEnrichmentApi, registerResourceDeclarations } from './fixtures/api-configs.js'
+import { RestApiValidationError } from '../lib/rest-api-errors.js'
 import { storageMode } from './helpers/storage-mode.js'
 import { useRefusalDatabase } from './helpers/test-database.js'
 import { parseJsonApiQuery } from '../plugins/core/lib/querying-writing/connectors-query-parser.js'
@@ -169,4 +170,75 @@ describe(`Invalid default sorts (${storageMode.mode})`, () => {
       await assert.rejects(createSchemaEnrichmentApi(database.knex, { resourceOptions: { defaultSort } }), /defaultSort.*string/i)
     })
   }
+})
+
+// AnyAPI storage checks once the stored descriptor's fields are merged: anyapi-schema-sync sorts by stored-only fields and aliases.
+describe(`Sort declarations naming no field (${storageMode.mode})`, () => {
+  // Each declaration fails while its resource registers, so one database serves every case.
+  const database = useRefusalDatabase()
+  const refusedAt = (option, rule, message) => error => {
+    assert.ok(error instanceof RestApiValidationError, `${error?.name}: ${error?.message}`)
+    assert.equal(error.message, message)
+    assert.deepEqual(error.details.violations.map(({ field, rule }) => [field, rule]), [[option, rule]])
+    return true
+  }
+  const fields = 'id, name, amount, obsolete'
+  // The AnyAPI tables appear with the first registration that reaches the registry.
+  const storedDeclarations = async () => storageMode.isAnyApi() && await database.knex.schema.hasTable('any_resource_configs')
+    ? database.knex('any_resource_configs').orderBy('id').select('tenant_id', 'resource', 'schema_version', 'definition_json')
+    : []
+  for (const [label, resourceOptions, option, rule, message] of [
+    ['a sortable field that is not a field', { sortableFields: ['id', 'titel'] }, 'sortableFields', 'unknown_sort_field',
+      `sortableFields in 'items' names 'titel', which is not a field of 'items'. Name a stored field, query field or search alias, such as: ${fields}.`],
+    ['a sortable related attribute', { sortableFields: ['id', 'author.name'] }, 'sortableFields', 'unknown_sort_field',
+      "sortableFields in 'items' names 'author.name', which is not a field of 'items'. A related attribute is sorted through a query field (queryFields) that selects it. " +
+      `Name a stored field, query field or search alias, such as: ${fields}.`],
+    ['a default sort that is not a field', { defaultSort: ['-missing'] }, 'defaultSort', 'unknown_sort_field',
+      `defaultSort in 'items' names 'missing', which is not a field of 'items'. Name a stored field, query field or search alias, such as: ${fields}.`],
+    ['a default sort outside sortableFields', { sortableFields: ['name'], defaultSort: ['-amount'] }, 'defaultSort', 'unsortable_default_sort',
+      "defaultSort in 'items' names 'amount', which is not a sortable field of 'items' (sortable: id, name). Add it to sortableFields or change defaultSort."]
+  ]) {
+    it(`refuses ${label} at registration`, async () => {
+      const before = await storedDeclarations()
+      await assert.rejects(createSchemaEnrichmentApi(database.knex, { resourceOptions, createTable: false }), refusedAt(option, rule, message))
+      // A refused start stores nothing: AnyAPI checks before the registry writes the declaration.
+      assert.deepEqual(await storedDeclarations(), before)
+    })
+  }
+
+  it('refuses an include orderBy naming no field of the target, in either order', async () => {
+    const groups = ['groups', { relationships: { items: { type: 'hasMany', target: 'items', foreignKey: 'groupId', include: { orderBy: ['-nope'] } } } }]
+    const items = ['items', { schema: { groupId: { type: 'id', belongsTo: 'groups', as: 'group', nullable: true } } }]
+    for (const order of [[groups, items], [items, groups]]) {
+      await assert.rejects(registerResourceDeclarations(database.knex, order), refusedAt('relationships.items.include.orderBy', 'unknown_sort_field',
+        "The include orderBy of groups.items names 'nope', which is not a field of 'items'. Name a stored field, query field or search alias, such as: id, name, groupId."))
+    }
+  })
+
+  it('registers sorts by stored fields, aliases and relationship names', async () => {
+    const api = await createSchemaEnrichmentApi(database.knex, { resourceOptions: { sortableFields: ['id', 'name', 'amount'], defaultSort: ['-amount', 'name'] }, createTable: false })
+    assert.deepEqual(api.resources.items.vars.defaultSort, ['-amount', 'name'])
+    const related = await registerResourceDeclarations(database.knex, [
+      ['groups', { relationships: { items: { type: 'hasMany', target: 'items', foreignKey: 'groupId', include: { orderBy: ['group', '-name'] } } } }],
+      ['items', { schema: { groupId: { type: 'id', belongsTo: 'groups', as: 'group', nullable: true } }, sortableFields: ['name', 'group'], defaultSort: ['group'] }]
+    ])
+    assert.deepEqual(Object.keys(related.resources), ['groups', 'items'])
+  })
+
+  it('accepts sorts and include orders by a field only the stored descriptor has', storageMode.only('anyapi', 'only AnyAPI storage keeps fields another server added'), async () => {
+    const first = await createSchemaEnrichmentApi(database.knex, { createTable: false })
+    await first.resources.items.addKnexFields({ fields: { extra: { type: 'string', nullable: true } } })
+    const second = await createSchemaEnrichmentApi(database.knex, { resourceOptions: { sortableFields: ['name', 'extra'], defaultSort: ['extra'] }, createTable: false })
+    assert.deepEqual(second.resources.items.vars.defaultSort, ['extra'])
+    const groups = await registerResourceDeclarations(database.knex, [
+      ['items', { schema: { groupId: { type: 'id', belongsTo: 'groups', as: 'group', nullable: true } } }],
+      ['groups', { relationships: { items: { type: 'hasMany', target: 'items', foreignKey: 'groupId', include: { orderBy: ['-name'] } } } }]
+    ])
+    await groups.resources.items.addKnexFields({ fields: { rank: { type: 'integer', nullable: true } } })
+    const restarted = await registerResourceDeclarations(database.knex, [
+      ['items', { schema: { groupId: { type: 'id', belongsTo: 'groups', as: 'group', nullable: true } } }],
+      ['groups', { relationships: { items: { type: 'hasMany', target: 'items', foreignKey: 'groupId', include: { orderBy: ['-rank'] } } } }]
+    ])
+    assert.deepEqual(Object.keys(restarted.resources), ['items', 'groups'])
+  })
 })

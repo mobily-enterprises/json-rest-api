@@ -12,7 +12,7 @@ const knex = knexLib({
 })
 const api = new JsonRestApi({ name: 'url-override-demo' })
 const publicUrls = new Set(['https://cdn.example.com/api', 'https://public.api.com/api'])
-api.customize({
+await api.customize({
   hooks: {
     'transport:request': {
       functionName: 'select-public-url',

@@ -24,7 +24,18 @@ describe(`Version conflict visibility (${storageMode.mode})`, () => {
       apiOptions: {
         hooks: {
           afterDataCall: { functionName: 'observe-version-success', handler: ({ context }) => { successfulWrites.push(context.method) } },
-          afterCommit: { functionName: 'observe-version-commit', handler: ({ context }) => { commits.push(context.method) } }
+          afterCommit: { functionName: 'observe-version-commit', handler: ({ context }) => { commits.push(context.method) } },
+          // A write whose context asks for it loses its row just before the version update, as a concurrent delete would.
+          beforeDataCall: {
+            functionName: 'vanish-versioned-row',
+            handler: async ({ context }) => {
+              if (!context.vanish) return
+              const removed = fixture.storage === 'anyapi'
+                ? context.transaction('any_records').where({ tenant_id: fixture.api.anyapi.tenantId, resource: 'items', logical_id: String(context.id) }).delete()
+                : context.transaction('schema_enrichment_items').where('id', context.id).delete()
+              assert.equal(await removed, 1, 'the hook removed the row')
+            }
+          }
         },
         fields: { revision: { type: 'string', required: true }, parentId: { type: 'id', belongsTo: 'items', as: 'parent', nullable: true } },
         resourceOptions: { versionField: 'revision', rowPolicy: 'visible', relationships: { children: { type: 'hasMany', target: 'items', foreignKey: 'parentId' } } },
@@ -71,11 +82,22 @@ describe(`Version conflict visibility (${storageMode.mode})`, () => {
       const http = mapRestApiErrorToHttp(error)
       assert.equal(http.status, 409)
       assert.equal(http.body.errors[0].code, 'REST_API_VERSION_CONFLICT')
+      // What changed, and what to do: read the record again for its current version.
+      assert.equal(http.body.errors[0].detail, `items '${item.id}' changed since the version this write expected; read it again and retry with its current version`)
       assert.ok(!JSON.stringify(http).includes(item.attributes.revision))
       assert.ok(!JSON.stringify(http).includes('stale-token'))
       const stored = (await fixture.api.resources.items.get({ id: item.id, format: 'jsonapi' })).data
       assert.equal(stored.attributes.revision, item.attributes.revision)
       assert.equal(stored.attributes.name, 'Original')
+    })
+
+    it(`answers not found, not a version conflict, when the ${method} row is deleted before its unconditional write`, async () => {
+      const error = await failureOf(change(item.id, undefined, { vanish: true }))
+      const failure = error.cause ?? error
+      assert.deepEqual([failure.code, failure.subtype, failure.message, failure.details.resourceType, String(failure.details.resourceId)],
+        ['REST_API_RESOURCE', 'not_found', `items '${item.id}' not found`, 'items', String(item.id)])
+      assert.deepEqual([successfulWrites, commits], [[], []])
+      assert.equal(await fixture.count('items'), 1, 'the deleted row came back with the rollback')
     })
 
     it(`does not distinguish a policy-hidden ${method} target from the same missing target`, async () => {

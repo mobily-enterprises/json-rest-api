@@ -3,6 +3,7 @@ import onHeaders from 'on-headers'
 import { getOperationDiagnosticContext } from '../../../lib/error-context.js'
 import { createContext } from './lib/request-helpers.js'
 import { createEnhancedLogger } from '../../../lib/enhanced-logger.js'
+import { checkExpressOptions } from './lib/connector-options.js'
 import {
   isWriteMethod,
   isAllowedWriteContentType,
@@ -25,6 +26,7 @@ import {
   logHttpRequestError,
   handleConnectorError
 } from './lib/connector-core.js'
+import { takesFileUploads } from './lib/multipart-helpers.js'
 
 export const ExpressPlugin = {
   name: 'express',
@@ -35,31 +37,37 @@ export const ExpressPlugin = {
     let express
     try {
       express = (await import('express')).default
-    } catch (e) {
+    } catch (error) {
       throwMissingPackage('express', 'express',
-        'Express.js is required for HTTP server functionality. This is a peer dependency.')
+        'Express.js is required for HTTP server functionality. This is a peer dependency.', error)
     }
+    const expressOptions = pluginOptions || {}
+    const httpValidators = expressOptions.httpValidators ?? false
+    checkExpressOptions(expressOptions)
+
     // Initialize express namespace
     if (!api.http) {
       api.http = {}
     }
     api.http.express = {}
 
-    const expressOptions = pluginOptions || {}
-    const httpValidators = expressOptions.httpValidators ?? false
-    if (typeof httpValidators !== 'boolean') throw new TypeError('httpValidators must be a boolean')
-
-    const mountPath = (expressOptions.mountPath || '').replace(/\/+$/, '')
-    const publicBaseUrl = expressOptions.publicBaseUrl || ''
+    const mountPath = (expressOptions.mountPath ?? '').replace(/\/+$/, '')
+    const publicBaseUrl = expressOptions.publicBaseUrl ?? ''
     const strictContentType = expressOptions.strictContentType !== false
-    const requestSizeLimit = expressOptions.requestSizeLimit || '1mb'
+    const requestSizeLimit = expressOptions.requestSizeLimit ?? '1mb'
+
+    if (expressOptions.enableFileUploads === true && !api.rest?.registerFileDetector) {
+      throw new Error('ExpressPlugin: enableFileUploads: true needs FileHandlingPlugin, installed before ExpressPlugin')
+    }
 
     // Set transport information for other plugins
     vars.transport = {
       type: 'express',
       matchAll: '*', // Express wildcard pattern for matching all routes
       mountPath, // Resource routes start with it
-      publicBaseUrl
+      publicBaseUrl,
+      // FileHandlingPlugin refuses to install after a connector that would have parsed uploads.
+      fileUploads: expressOptions.enableFileUploads !== false
     }
 
     // Register file detector if enabled
@@ -192,7 +200,7 @@ export const ExpressPlugin = {
     if (strictContentType) {
       router.use((req, res, next) => {
         if (isWriteMethod(req.method) && !isAllowedWriteContentType(req.get('Content-Type'), { allowMultipart: allowsMultipart() })) {
-          sendResponse(req, res, 415, getUnsupportedMediaTypeErrorBody({ allowMultipart: allowsMultipart() })).catch(next)
+          sendResponse(req, res, 415, getUnsupportedMediaTypeErrorBody({ allowMultipart: allowsMultipart(), contentType: req.get('Content-Type') })).catch(next)
           return
         }
         next()
@@ -286,9 +294,22 @@ export const ExpressPlugin = {
       const { method, path, handler, routeMeta } = context
 
       try {
-        const expressHandler = async (req, res) => {
+        // Never rejects: Express 4 ignores a handler's promise, and the match-all middleware does not await it.
+        const expressHandler = async (req, res, next) => {
           try {
             const { context, transportData } = ensureContext(req, res)
+            const multipart = allowsMultipart() && isMultipartContentType(req.get('Content-Type'))
+            const hasFileFields = multipart && api.rest[takesFileUploads]?.(routeMeta?.scopeName) === true
+            const uploadRoute = hasFileFields && routeMeta.kind === 'resource' && ['post', 'put', 'patch'].includes(routeMeta.operation)
+            // Only a write to a resource with file fields parses a multipart body; any other route of the API would
+            // drop the form unread, so it refuses multipart as Fastify does. A custom route may read the body itself.
+            if (multipart && !uploadRoute && strictContentType && routeMeta && isWriteMethod(req.method)) {
+              // The refusal names a resource without file fields; one with them takes uploads on its own writes only.
+              await sendResponse(req, res, 415, getUnsupportedMediaTypeErrorBody(hasFileFields
+                ? {}
+                : { contentType: req.get('Content-Type'), resourceType: routeMeta.scopeName }))
+              return
+            }
 
             const outcome = await executeConnectorRoute({
               api,
@@ -298,9 +319,7 @@ export const ExpressPlugin = {
               queryString: extractQueryString(req.url),
               headers: req.headers,
               params: req.params,
-              body: allowsMultipart() && isMultipartContentType(req.get('Content-Type')) && routeMeta?.kind === 'resource' && ['post', 'put', 'patch'].includes(routeMeta.operation)
-                ? { data: { type: routeMeta.scopeName, attributes: {} } }
-                : req.body,
+              body: uploadRoute ? { data: { type: routeMeta.scopeName, attributes: {} } } : req.body,
               context,
               transportData,
               routeMeta,
@@ -325,7 +344,8 @@ export const ExpressPlugin = {
               res.status(outcome.status).json(outcome.body)
             }
           } catch (error) {
-            await handleError(error, req, res, routeMeta)
+            // A failure of the error response itself (a hook's unserializable body) goes to the final handler.
+            await handleError(error, req, res, routeMeta).catch(next)
           }
         }
 
@@ -333,7 +353,7 @@ export const ExpressPlugin = {
           // CORS must also match unknown paths; router.use needs an explicit method check.
           const methodSpecificMiddleware = (req, res, next) => {
             if (req.method.toLowerCase() === method.toLowerCase()) {
-              expressHandler(req, res)
+              expressHandler(req, res, next)
             } else {
               next()
             }

@@ -6,6 +6,7 @@ import { setImmediate } from 'node:timers/promises'
 import { createRowPolicyApi, seedQueryPolicyApi } from '../tests/fixtures/api-configs.js'
 import { createTestDatabase, databaseClient } from '../tests/helpers/test-database.js'
 import { storageMode } from '../tests/helpers/storage-mode.js'
+import { refuse } from './refuse.js'
 
 function integerOption (name, fallback, maximum) {
   const key = `JSON_REST_API_STRESS_${name}`
@@ -13,7 +14,7 @@ function integerOption (name, fallback, maximum) {
   if (raw === undefined) return fallback
   const value = Number(raw)
   if (!/^\d+$/.test(raw) || !Number.isSafeInteger(value) || value < 1 || value > maximum) {
-    throw new Error(`${key} must be an integer between 1 and ${maximum}`)
+    refuse(`${key} must be an integer between 1 and ${maximum} (got '${raw}')`)
   }
   return value
 }
@@ -26,11 +27,11 @@ const config = {
   batches: integerOption('BATCHES', 1, 100),
   pageSize: integerOption('PAGE_SIZE', 20, 100)
 }
-if (process.argv.length > 2) throw new Error('Configure stress-resources.js with JSON_REST_API_STRESS_* environment variables')
+if (process.argv.length > 2) refuse('stress-resources.js takes no arguments: configure it with JSON_REST_API_STRESS_* environment variables')
 if (config.reads * config.batches > 100000 || config.writes * config.batches > 20000) {
-  throw new Error('Stress totals must not exceed 100000 reads or 20000 writes')
+  refuse('Stress totals (READS or WRITES times BATCHES) must not exceed 100000 reads or 20000 writes')
 }
-if (config.reads < 2 || config.writes < 4) throw new Error('Stress coverage requires at least 2 reads and 4 writes per batch')
+if (config.reads < 2 || config.writes < 4) refuse('Stress coverage requires at least 2 reads and 4 writes per batch (JSON_REST_API_STRESS_READS, JSON_REST_API_STRESS_WRITES)')
 
 const sqlContext = new AsyncLocalStorage()
 const queryBudgets = {

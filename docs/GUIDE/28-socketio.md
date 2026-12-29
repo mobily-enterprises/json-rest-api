@@ -60,9 +60,15 @@ after Socket.IO shuts down. Do not separately quit those plugin-created Redis
 clients after closing Socket.IO.
 
 Only one Socket.IO startup may be active per API instance. Overlapping or
-duplicate starts reject instead of replacing the active server. With Redis
-enabled, both connections must succeed before Socket.IO attaches to the HTTP
-server. Failed Redis startup closes partial connections, preserves the caller's
+duplicate starts reject instead of replacing the active server: `Socket.IO
+server is already starting; wait for that startSocketServer call to finish`, or
+`Socket.IO server is already started; close api.io before starting it again`.
+With Redis enabled, both connections must succeed before Socket.IO attaches to
+the HTTP server. A connection that fails rejects with `Socket.IO could not
+connect to Redis with the redis option: <the driver's message>; check redis.url
+or redis.socket and the credentials`, the driver's error as its `cause` and its
+`code` (such as `ENOENT` for a missing socket path) kept. Failed Redis startup
+closes partial connections, preserves the caller's
 HTTP listeners and authentication configuration, and permits a subsequent retry.
 Redis's configured reconnection policy is retained; set
 `redis.socket.reconnectStrategy: false` when startup should fail on its first
@@ -106,18 +112,60 @@ Subscription input accepts these fields:
 An acknowledgement is either `{ success: true, data }` or `{ error: { code,
 message } }`. Successful data contains `subscriptionId`, `resource`, normalized
 `filters` and `status: 'active'`. Without an acknowledgement callback, subscribe
-emits `subscription.created` or `subscription.error` instead.
+emits `subscription.created` or `subscription.error` instead; unsubscribe emits
+`unsubscribe.error` for a refusal (and nothing on success), and
+`restore-subscriptions` emits `subscriptions.restored` with `{ restored, failed }`,
+or `restore-subscriptions.error` when the whole message is refused.
 
 Refusals by the library (its own codes below, and any `RestApi*Error` a hook
-or policy throws) carry their code and message. Any other error, such as a
+or policy throws) carry their code and message, and what HTTP would tell by its
+status and pointer: a resource refusal's `subtype` (`forbidden`, `not_found`,
+`conflict`, ...) and a validation refusal's `details: { fields, violations }`,
+each violation `{ field, rule, message }`. A filter value the search schema
+refuses answers, for example:
+
+```json
+{
+  "code": "INVALID_FILTERS",
+  "message": "Invalid filter 'name': Value could not be cast to the required type.",
+  "details": {
+    "fields": ["filters.name"],
+    "violations": [{ "field": "filters.name", "rule": "TYPE_CAST_FAILED", "message": "Value could not be cast to the required type." }]
+  }
+}
+```
+
+An error's other details (a resource refusal's `resourceType` and `resourceId`,
+an application's own) never reach the client. Any other error, such as a
 database failure inside a hook (also when a failed write wraps it in its
 `RestApiWriteError`), answers `{ code: 'SUBSCRIBE_ERROR', message:
 'Subscription failed' }` (`UNSUBSCRIBE_ERROR` / `Unsubscribe failed`,
-`RESTORE_ERROR` / `Subscription restore failed`, and `Authentication failed`
-for a refused connection), as the HTTP connectors answer such errors; the
-details stay in the server log. Refuse with a library error, for example
-`RestApiResourceError` with `subtype: 'forbidden'`, when the client should
-see why.
+`RESTORE_ERROR` / `Subscription restore failed`, and `AUTHENTICATION_FAILED` /
+`Authentication failed` for a refused connection), as the HTTP connectors answer
+such errors; the details stay in the server log. Refuse with a library error,
+for example `RestApiResourceError` with `subtype: 'forbidden'`, when the client
+should see why.
+
+The plugin's own codes:
+
+| Code | Answers |
+| --- | --- |
+| `AUTHENTICATION_REQUIRED` | a connection nothing authenticated under `requireAuth` (in `connect_error`'s `data`) |
+| `AUTHENTICATION_FAILED` | a connection whose `authenticate` threw an error that is not the library's |
+| `INVALID_SUBSCRIPTION` | a subscription that is not an object, or a `subscriptionFilters` hook that changed its resource or ID |
+| `UNSUPPORTED_OPTION` | a subscription option other than `resource`, `filters` and `subscriptionId` |
+| `RESOURCE_REQUIRED` | a missing or non-string `resource` |
+| `INVALID_SUBSCRIPTION_ID` | a `subscriptionId` that is not a nonempty string |
+| `INVALID_FILTERS` | filters that are not an object, an unknown filter, or a value the search schema refuses |
+| `RESOURCE_NOT_FOUND` | a resource that is not declared |
+| `INVALID_SUBSCRIPTION_CONTEXT` | a `subscriptionFilters` hook that set a context that is not an object |
+| `SUBSCRIPTION_EXISTS` | an ID already active on the socket |
+| `SUBSCRIPTION_LIMIT` | a subscription past a limit (below) |
+| `SOCKET_DISCONNECTED` | a socket that disconnected while its subscription was admitted |
+| `MISSING_SUBSCRIPTION_ID` | an unsubscribe without `subscriptionId` |
+| `SUBSCRIPTION_NOT_FOUND` | an unsubscribe for an ID the socket does not hold |
+| `INVALID_DATA` | a restore whose `subscriptions` is not an array |
+| `SUBSCRIBE_ERROR`, `UNSUBSCRIBE_ERROR`, `RESTORE_ERROR` | a failure that is not the library's |
 
 `include` and `fields` are not subscription options: notifications never return
 full records. Keep those options in the client's subsequent GET/query. Unknown
@@ -129,7 +177,7 @@ IDs must be unique among the socket's active subscriptions. Reusing one returns
 
 Three limits bound the active subscriptions, each a positive integer that
 `api.use` checks when the plugin installs (an unknown `subscriptions` option
-is refused too):
+is refused too; see [Option checks](#option-checks)):
 
 | Option | Default | Counts |
 | --- | --- | --- |
@@ -284,7 +332,21 @@ await api.use(SocketIOPlugin, {
 `verifyToken` is application code. A failed authentication rejects the connection.
 `requireAuth` defaults to true: a socket that `authenticate` (or, without
 `authenticate`, `anonymousContext`) gives no identity is refused with
-`Authentication required`.
+`Authentication required`. The client's `connect_error` carries the code in
+`data`, so it can tell "sign in" from "not allowed" from a server failure
+without reading the message:
+
+```js
+socket.on('connect_error', error => {
+  if (error.data?.code === 'AUTHENTICATION_REQUIRED') showSignIn()
+})
+```
+
+`data` is `{ code: 'AUTHENTICATION_REQUIRED' }`, the library error's code (and
+`subtype`, or `details`) when `authenticate` throws one, as for
+`RestApiResourceError('Account suspended', { subtype: 'forbidden' })`, or
+`{ code: 'AUTHENTICATION_FAILED' }` with the message `Authentication failed`
+for any other error.
 Set `requireAuth: false` to admit anonymous sockets with `auth: null`.
 Handshake fields do not become trusted identity unless the application explicitly
 enables `allowClientProvidedAuth`; the default is false. `anonymousContext` can
@@ -292,6 +354,25 @@ supply a deliberate public context when there is no `authenticate`; that
 context satisfies `requireAuth`.
 `onAuthenticationFailed` can observe a failure; an error from that observer does
 not authorize the connection.
+
+### Option checks
+
+`api.use` refuses, with a `RestApiValidationError` whose message and
+`details.fields` name the option, any option it does not know (at the top
+level: `auth`, `subscriptions`, `transport`, `redis`, `redisAdapter`; under
+`auth`: `authenticate`, `requireAuth`, `allowClientProvidedAuth`,
+`anonymousContext`, `onAuthenticationFailed`; under `transport`: `path`, `cors`)
+and any of the wrong kind: `authenticate` and `onAuthenticationFailed` must be
+functions or null, `requireAuth` and `allowClientProvidedAuth` true or false
+(a string `'false'` is refused, not read as false), `anonymousContext` an
+object or null, `transport.path` a nonempty string, `transport.cors` an object,
+`redis` an object of `createClient` options, or null or false for none (false
+in `startSocketServer` options also turns the plugin's off), `redisAdapter` an object.
+For example `{ auth: { requireAuh: false } }` is refused with
+`Unsupported auth options: requireAuh (supported: authenticate, requireAuth,
+allowClientProvidedAuth, anonymousContext, onAuthenticationFailed)`.
+`startSocketServer(server, options)` reads its options (`auth`, `path`, `cors`,
+`redis`, `redisAdapter`) by the same rules before it starts anything.
 
 ### Allowed origins
 

@@ -1,6 +1,6 @@
 import { after, before, beforeEach, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import { RestApiValidationError } from '../lib/rest-api-errors.js'
+import { RestApiTransactionRolledBackError, RestApiValidationError } from '../lib/rest-api-errors.js'
 import { createIdConformanceApi, createManagedTransactionApi, createQueryConformanceApi } from './fixtures/api-configs.js'
 import { createConformanceFixture } from './fixtures/conformance.js'
 import { assertWriteFailure, cleanTables } from './helpers/test-utils.js'
@@ -16,6 +16,11 @@ const operations = [
   { name: 'DELETE', method: 'delete' },
   ...['postRelationship', 'patchRelationship', 'deleteRelationship'].map(method => ({ name: method, method, relationship: true }))
 ]
+
+// A delete takes its id alone: it refuses returning and reads no document.
+const recordParams = (operation, id, data) => operation.method === 'delete'
+  ? { id, format: 'jsonapi' }
+  : { id, document: { data }, format: 'jsonapi', returning: 'full' }
 
 describe(`Write outcome snapshots (${storageMode.mode})`, () => {
   let fixture, phase, inspectFailure
@@ -137,7 +142,7 @@ describe(`Aborted PostgreSQL commits (${storageMode.mode})`, { skip: databaseCli
       const id = operation.creates || operation.method === 'post' ? '99' : operation.method === 'delete' ? other.id : item.id
       const params = operation.relationship
         ? { id: group.id, relationshipName: 'members', relationshipData: [{ type: 'items', id: operation.method === 'deleteRelationship' ? item.id : other.id }] }
-        : { id, document: { data: record(id, 'Changed') }, format: 'jsonapi', returning: 'full' }
+        : recordParams(operation, id, record(id, 'Changed'))
       const resource = fixture.api.resources[operation.relationship ? 'groups' : 'items']
       const context = {}
       enabled = true
@@ -157,7 +162,9 @@ describe(`Aborted PostgreSQL commits (${storageMode.mode})`, { skip: databaseCli
       assert.equal((await fixture.api.resources.items.get({ id: item.id, format: 'plain' })).name, 'Original')
       assert.deepEqual((await fixture.api.resources.groups.getRelationship({ id: group.id, relationshipName: 'members' })).data, [{ type: 'items', id: item.id }])
       assert.ok(error instanceof Error, 'The API must reject a write that PostgreSQL rolled back')
-      assert.match(error.message, /rolled back instead of committed/i)
+      assert.equal(error.message, 'The transaction was rolled back instead of committed: an earlier statement in it failed, so nothing was saved')
+      assert.ok(error.cause instanceof RestApiTransactionRolledBackError, String(error.cause))
+      assert.deepEqual([error.code, error.transactionOutcome], ['REST_API_TRANSACTION_ROLLED_BACK', 'rolledBack'])
       assert.equal(context.error, error.cause)
       assert.equal(afterCommit, 0)
       assert.equal(afterRollback, participants.size)
@@ -215,7 +222,7 @@ describe(`Driver completion failures (${storageMode.mode})`, () => {
           const record = (id, name) => ({ type: 'items', id, attributes: { name, ...(operation.method === 'put' ? { active: true, score: 0 } : {}) } })
           const params = operation.relationship
             ? { id: group.id, relationshipName: 'members', relationshipData: [{ type: 'items', id: operation.method === 'deleteRelationship' ? item.id : other.id }] }
-            : { id, document: { data: record(id, 'Changed') }, format: 'jsonapi', returning: 'full' }
+            : recordParams(operation, id, record(id, 'Changed'))
           const resource = fixture.api.resources[operation.relationship ? 'groups' : 'items']
           const context = {}
           enabled = true
@@ -255,6 +262,26 @@ describe(`Driver completion failures (${storageMode.mode})`, () => {
       }
     }
   }
+
+  // The COMMIT may have been applied: "retry shortly" would create the record twice.
+  it('POST whose connection drops after its COMMIT ran keeps the outcome unknown, not a database-unavailable retry', async () => {
+    const dropped = () => Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET', errno: -104, syscall: 'read' })
+    failure = { phase: 'commit', afterExecution: true, lostWith: dropped }
+    const context = {}
+    enabled = true
+    try {
+      await assert.rejects(fixture.api.resources.items.post({ id: '99', document: { data: { type: 'items', id: '99', attributes: { name: 'Changed' } } }, format: 'jsonapi', returning: 'full' }, context), error => {
+        assertWriteFailure(error, { cause: state.error, outcome: 'unknown' })
+        assert.equal(error.code, 'ECONNRESET')
+        return true
+      })
+      assert.equal(state.executed, true)
+    } finally {
+      enabled = false
+      await state?.close()
+    }
+    assert.equal(await fixture.count('items'), 3)
+  })
 })
 
 describe(`Owned savepoint rejection (${storageMode.mode})`, () => {
@@ -304,7 +331,7 @@ describe(`Owned savepoint rejection (${storageMode.mode})`, () => {
               ? { document: { data: [item.id, other.id].map(id => record(id, 'Changed')) } }
               : operation.method === 'deleteMany'
                 ? { ids: [item.id, other.id] }
-                : { id, document: { data: record(id, 'Changed') }, format: 'jsonapi', returning: 'full' }
+                : recordParams(operation, id, record(id, 'Changed'))
         const resource = fixture.api.resources[operation.relationship ? 'groups' : 'items']
         enabled = true
         await assert.rejects(resource[operation.method](params, context), error => {
@@ -445,12 +472,7 @@ describe(`Secondary write failures (${storageMode.mode})`, () => {
                 relationshipName: 'members',
                 relationshipData: [{ type: 'items', id: operation.method === 'deleteRelationship' ? item.id : other.id }]
               }
-            : {
-                id,
-                document: { data: { type: 'items', id, attributes: { name: 'Changed', ...(operation.method === 'put' ? { active: true, score: 0 } : {}) } } },
-                format: 'jsonapi',
-                returning: 'full'
-              }
+            : recordParams(operation, id, { type: 'items', id, attributes: { name: 'Changed', ...(operation.method === 'put' ? { active: true, score: 0 } : {}) } })
           const resource = fixture.api.resources[operation.relationship ? 'groups' : 'items']
           enabled = true
           try {

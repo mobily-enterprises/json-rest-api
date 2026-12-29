@@ -2,11 +2,10 @@
 /** @import {
  * RelationshipArguments, RelationshipContext
  * } from './lifecycle-types.js' */
-import { rejectRemovedOptions, resolveFormat } from '../lib/querying-writing/response-options.js'
-import { RestApiResourceError } from '../../../lib/rest-api-errors.js'
+import { rejectRemovedOptions, rejectReturning, resolveFormat } from '../lib/querying-writing/response-options.js'
 import { requireRelationshipDefinition } from '../lib/querying-writing/relationship-contracts.js'
 import { buildRelationshipUrl } from '../lib/querying/url-helpers.js'
-import { normalizeResourceId, requireExistingResourceId } from '../lib/querying-writing/resource-id-normalization.js'
+import { normalizeResourceId, requireExistingResourceId, resourceNotFound } from '../lib/querying-writing/resource-id-normalization.js'
 import { linkageOf } from '../lib/querying/query-constraint.js'
 import { askedNamedTypes, relationshipTargetTypes } from './common.js'
 
@@ -18,6 +17,7 @@ import { askedNamedTypes, relationshipTargetTypes } from './common.js'
  */
 export default async function getRelationshipMethod ({ params, context: callerContext, vars, scope, scopes, runHooks, scopeOptions, scopeName, api }) {
   rejectRemovedOptions(params)
+  rejectReturning(params, 'getRelationship')
   if (params.format !== undefined) resolveFormat(params.format)
   callerContext.method = 'getRelationship'
   callerContext.scopeName = scopeName
@@ -58,7 +58,7 @@ export default async function getRelationshipMethod ({ params, context: callerCo
   }, { ...context })
 
   if (!fullRecord || !fullRecord.data) {
-    throw new RestApiResourceError('Resource not found', { subtype: 'not_found' })
+    throw resourceNotFound(scopeName, context.id)
   }
 
   // Extract just the relationship data

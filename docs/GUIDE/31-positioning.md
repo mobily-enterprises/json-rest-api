@@ -46,9 +46,11 @@ await api.resources.tasks.createKnexTable()
 ```
 
 Declare the position field yourself. The plugin validates its presence; it does
-not add the field or migrate an existing database. Install the plugin before
-registering participating resources. Each resource not excluded by configuration
-must also declare the grouping fields.
+not add the field or migrate an existing database. Each resource not excluded by
+configuration must also declare the grouping fields. The plugin may be installed
+before or after the resources: installed after them, it checks the resources
+already registered (refusing the install as it would refuse their registration,
+before it creates its lock table or any index) and builds their index, as it does for each resource registered later.
 
 Validation uses the compiled schema after `schema:enrich`, so a setup hook may
 supply the position field. Its final definition must be a string without a setter.
@@ -56,7 +58,9 @@ supply the position field. Its final definition must be a string without a sette
 Installation creates the internal `json_rest_api_positioning_locks` table when
 it is absent. It stores one coordinator row per physical resource, including
 the tenant/resource identity for canonical storage. Provision that table during
-deployment if the runtime database account cannot create tables:
+deployment if the runtime database account cannot create tables; otherwise
+`api.use()` rejects with an error that names the table, carries the database's
+refusal as its `cause` and gives this statement:
 
 ```javascript
 await knex.schema.createTable('json_rest_api_positioning_locks', table => {
@@ -148,6 +152,10 @@ HTTP document contract.
 | `strategy` | `fractional` | The implemented strategy; `integer` rejects |
 | `autoIndex` | `true` | Declares and builds the positioning index of each ordinary-table resource, and builds the `any_records` index of each canonical one whose fields sit in indexed slots |
 
+Installation refuses an option name outside this table, such as `filter` for
+`filters`, and a value of the wrong type (a string for `filters` or
+`excludeResources`), naming the option.
+
 Positioned writes read their neighbours by the group fields and the position,
 and the default sort orders by position, so each positioned resource needs an
 index on `(filters..., position)`, the group fields first in `filters` order:
@@ -214,15 +222,26 @@ use resource PATCH operations with `beforeId` inside one `api.transaction`: one
 write per moved row, and the first one holds the resource's coordinator lock
 until the transaction ends. Positions are
 computed per row against their neighbours, so [many-row writes](27-many-row-writes.md)
-refuse to create positioned records, to change positions, or to change a
-grouping field (a row moved to another group needs a position there).
+refuse to create positioned records, and refuse rows that set the position,
+`beforeId` or a grouping field (a row moved to another group needs a position
+there). The refusal comes before any row is read, so it applies even when the
+value equals the stored one: omit those fields from a many-row patch.
 The formerly inert `rebalanceThreshold` option now rejects.
 
-There is no automatic rebalancing. Keys that exceed the tighter of the schema's
-`max` and `maxLength` (default physical length: 255) reject before storage, so a
-database cannot silently truncate a newly allocated key. The
-`rebalancePositions()` utility calculates replacement keys in memory; it does
-not persist them. It numbers the rows it is given from the start of the key
+There is no automatic rebalancing. Keys longer than the position field's
+`maxLength` (default 255) reject before storage, so a database cannot silently
+truncate a newly allocated key. Such a write, and one whose neighbours hold a
+key that is not a valid fractional key, fails with
+`RestApiPositionMaintenanceError` (`REST_API_POSITION_MAINTENANCE`, HTTP 409,
+`details.reason` `key_too_long` or `invalid_key`), whose message tells the
+caller "This list needs maintenance (an offline rebalance); try again later";
+the plugin logs the repair, naming the field and its `maxLength`, at error
+level. The
+`rebalancePositions(items, positionField, maxLength = 50)` utility calculates
+replacement keys in memory; it does not persist them. It rebalances only when
+some key is longer than `maxLength`, and otherwise returns the same `items`
+array unchanged; pass `0` to rebalance whatever the key lengths. It numbers the
+rows it is given from the start of the key
 space, so give it every row of one position group, in position order: a
 default `query()` returns one page, and rebalancing a page gives its rows keys
 that sort among the rows left out. Read the whole group by following every

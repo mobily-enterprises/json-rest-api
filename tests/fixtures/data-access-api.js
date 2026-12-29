@@ -1,6 +1,6 @@
 import { JsonRestApi } from '../../lib/runtime/json-rest-api.js'
 import { AutoFilterPlugin, RestApiAnyapiKnexPlugin, RestApiPlugin, RowPolicyPlugin } from '../../index.js'
-import { createTestDatabase } from '../helpers/test-database.js'
+import { createTestDatabase, movePastExplicitIds } from '../helpers/test-database.js'
 import { storageMode } from '../helpers/storage-mode.js'
 import { cleanTables } from '../helpers/test-utils.js'
 import { measureStatements } from '../helpers/measure-statements.js'
@@ -163,11 +163,7 @@ export async function createDataAccessFixture (options = {}) {
       for (let offset = 0; offset < records.length; offset += 500) {
         await seedStorageAdapterRecords(knex, api.resources[type].vars.schemaInfo, records.slice(offset, offset + 500))
       }
-      // PostgreSQL sequences do not see explicit ids: move them past the seed.
-      if (knex.client.config.client === 'pg' && storage === 'knex') {
-        const table = api.resources[type].vars.schemaInfo.tableName
-        await knex.raw("select setval(pg_get_serial_sequence(?, 'id'), coalesce((select max(id) from ??), 0) + 1, false)", [table, table])
-      }
+      if (storage === 'knex') await movePastExplicitIds(knex, api.resources[type].vars.schemaInfo.tableName)
     }
     // The ledger's tables, then those addLedgerResources adds, emptied in reverse.
     const tables = Object.values(DATA_ACCESS_TABLES)

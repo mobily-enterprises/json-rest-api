@@ -175,6 +175,9 @@ describe('Query Operations', () => {
           assert.equal(err.code, 'REST_API_VALIDATION')
           refusedAt('queryParams.filters.invalid_field', { rule: 'FIELD_NOT_ALLOWED' })(err)
           assert.deepEqual(err.details?.violations?.map(({ field, rule }) => ({ field, rule })), [{ field: 'queryParams.filters.invalid_field', rule: 'FIELD_NOT_ALLOWED' }])
+          // The refusal lists the filters the resource takes.
+          assert.match(err.details.violations[0].message, /^Unknown filter 'invalid_field'; countries filters are: \S/)
+          assert.equal(err.message, err.details.violations[0].message)
           return true
         },
         'Should throw validation error for invalid filter field'

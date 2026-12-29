@@ -1,4 +1,5 @@
 import { getForeignKeyFields } from './lib/querying-writing/field-utils.js'
+import { checkOption, givenOptions, isBoolean, isStringArray, rejectUnknownOptions } from '../../lib/plugin-options.js'
 
 export const LabelPlugin = {
   name: 'rest-api-label',
@@ -10,11 +11,19 @@ export const LabelPlugin = {
    * @param {function} deps.addHook - Register hooks
    * @param {object} deps.pluginOptions - Plugin options
    */
-  async install ({ addHook, pluginOptions = {} }) {
+  async install ({ addHook, api, pluginOptions = {} }) {
+    rejectUnknownOptions('LabelPlugin', pluginOptions, ['preferNameFields', 'disable'])
+    checkOption('LabelPlugin', 'preferNameFields', pluginOptions.preferNameFields, isStringArray, "an array of field names such as ['name', 'title']")
+    checkOption('LabelPlugin', 'disable', pluginOptions.disable, isBoolean, 'true or false')
+    // Labels are added while a resource's schema compiles, so resources declared earlier would silently get none.
+    const declared = Object.keys(api.resources)
+    if (declared.length) {
+      throw new Error(`Install LabelPlugin before declaring resources: resources declared earlier get no label (already declared: ${declared.join(', ')})`)
+    }
     const opts = {
       preferNameFields: ['name', 'title'],
       disable: false,
-      ...pluginOptions
+      ...givenOptions(pluginOptions)
     }
 
     function labelFields (fields, searchSchema, idProperty, relationships) {

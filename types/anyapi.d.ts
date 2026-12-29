@@ -38,6 +38,8 @@ export interface AnyapiResourceRegistration {
   schema: Record<string, unknown>
   relationships?: Record<string, unknown>
   canonicalFieldMap?: Record<string, unknown> | null
+  // The option name refusals of canonicalFieldMap cite; a plugin passes the resource option it maps onto it.
+  canonicalFieldMapLabel?: string
   idProperty?: string
   // The uncompiled declaration stored for servers that load the resource.
   declaration?: Record<string, unknown>
@@ -61,9 +63,10 @@ export class AnyapiRegistry {
   getSlotPools(options?: { db?: Knex | Knex.Transaction; refresh?: boolean }): Promise<Record<string, unknown>>
   register(definition: AnyapiResourceRegistration, options?: AnyapiTransactionOptions): Promise<{ descriptor: AnyapiDescriptor; changed: boolean }>
   registerResource(definition: AnyapiResourceRegistration, options?: AnyapiTransactionOptions): Promise<AnyapiDescriptor>
-  allocateField(params: { tenant: string; resource: string; fieldName: string } & AnyapiFieldAllocation, options?: AnyapiTransactionOptions): Promise<AnyapiDescriptor>
+  allocateField(params: { tenant: string; resource: string; fieldName: string; canonicalFieldLabel?: string } & AnyapiFieldAllocation, options?: AnyapiTransactionOptions): Promise<AnyapiDescriptor>
   // Several fields under one lock and one schema version.
-  allocateFields(params: { tenant: string; resource: string; fields: Record<string, AnyapiFieldAllocation>; searchSchema?: Record<string, unknown> }, options?: AnyapiTransactionOptions): Promise<AnyapiDescriptor>
+  // `canonicalFieldLabel` is the option name refusals of a field's canonicalField cite (default 'canonicalField'); a plugin passes its own.
+  allocateFields(params: { tenant: string; resource: string; fields: Record<string, AnyapiFieldAllocation>; searchSchema?: Record<string, unknown>; canonicalFieldLabel?: string }, options?: AnyapiTransactionOptions): Promise<AnyapiDescriptor>
   getDescriptor(tenant: string, resource: string, options?: AnyapiTransactionOptions & { bypassCache?: boolean }): Promise<AnyapiDescriptor | null>
   listResources(tenant?: string): Promise<Array<{ tenant: string; resource: string }>>
   getSchemaVersion(tenant: string, resource: string, options?: AnyapiTransactionOptions): Promise<number | null>

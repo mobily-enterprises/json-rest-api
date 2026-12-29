@@ -4,8 +4,8 @@
 // by the filter hooks) as a subquery on PostgreSQL and SQLite; on MySQL it locks
 // the matching ids first and writes by id, so MySQL never sees an UPDATE or
 // DELETE whose subquery reads its own table.
-import { RestApiBulkInsertIdsError, RestApiBulkWriteUnsupportedError, RestApiResourceError, RestApiValidationError } from '../../../../lib/rest-api-errors.js'
-import { handledQueryError } from '../../../../lib/error-context.js'
+import { RestApiBulkInsertIdsError, RestApiBulkWriteUnsupportedError, RestApiResourceError, RestApiUniqueViolationError, RestApiValidationError } from '../../../../lib/rest-api-errors.js'
+import { atIndex, handledQueryError } from '../../../../lib/error-context.js'
 import { withQueryFilteringContext } from '../querying/query-builder-utils.js'
 import { lockConditionSubqueries, readByPrimaryKey } from '../querying/subquery-locks.js'
 import { ANY_OWNER, applyWriteConditions, writeConditions } from '../querying/query-constraint.js'
@@ -20,7 +20,7 @@ import { measuredFields, runAggregateQuery } from '../querying/aggregate-query.j
 import { buildJsonApiResponse } from '../querying/knex-json-api-transformers-querying.js'
 import { deletePivotReferences } from '../writing/many-to-many-manipulations.js'
 import { CANONICAL_ROW_ID, copyRowIds as copyCanonicalRowIds } from './canonical-storage-mapping.js'
-import { isDuplicateKeyError } from './unique-violation.js'
+import { isDuplicateKeyError, locateUniqueViolation } from './unique-violation.js'
 
 // Bound parameters one statement may carry, with headroom for predicates.
 const PLACEHOLDER_LIMITS = { sqlite: 32000, pg: 65000, mysql: 65000 }
@@ -34,14 +34,19 @@ const FOUND_ROWS = 0x2
 const LOCK_MODES = new Set(['update', 'noKeyUpdate', 'share'])
 
 /**
- * The refusal of a row that clashes with a stored record on a unique index
- * narrower than the onConflict keys, without matching it by the keys.
- * @param {string} scopeName @param {{ columns: string[] }} arbiter @param {string[]} keys
+ * The first of `indexes` that `test` holds for, found by halves: `test` is a
+ * statement over a list of rows, held by the whole list, and a refusal names
+ * its row this way in a few statements, whatever the chunk's size.
+ * @param {number[]} indexes @param {(indexes: number[]) => Promise<boolean>} test
  */
-const unmatchedClash = (scopeName, arbiter, keys) => new RestApiResourceError(
-  `A ${scopeName} row clashes with a stored record on the unique index (${arbiter.columns.join(', ')}) without matching it by the onConflict keys (${keys.join(', ')})`,
-  { subtype: 'conflict', resourceType: scopeName }
-)
+async function firstRowWhere (indexes, test) {
+  let candidates = indexes
+  while (candidates.length > 1) {
+    const half = candidates.slice(0, Math.ceil(candidates.length / 2))
+    candidates = await test(half) ? half : candidates.slice(half.length)
+  }
+  return candidates[0]
+}
 
 /**
  * Refuses a selection write on MySQL or MariaDB whose scope joins a derived
@@ -186,6 +191,28 @@ export function createManyRowDataHelpers ({ api, getScopeStorageAdapter, scopes,
     const { tenantColumn, resourceColumn } = canonical.canonical
     return { ...row, [tenantColumn]: canonical.tenant, [resourceColumn]: canonical.resource, ...(attributes.id != null ? { [storageAdapter.getIdColumn()]: String(attributes.id) } : {}) }
   }
+  // Rows `rows` as stored, a row's refusal placed at its row of the batch
+  // (`positions` maps each to it when `rows` are some of the batch's).
+  const newStorageRows = (scopeName, storageAdapter, rows, context, positions) => rows.map((attributes, index) => {
+    try {
+      return newStorageRow(scopeName, storageAdapter, attributes, context)
+    } catch (error) { throw atIndex(error, positions?.[index] ?? index) }
+  })
+
+  // The refusal of row `index` (`attributes`) that clashes with a stored record
+  // on a unique index narrower than the onConflict keys, without matching it by
+  // the keys: the index's unique violation, as a plain insert meets it.
+  const unmatchedClash = (scopeName, storageAdapter, arbiter, index, attributes) => {
+    const schemaInfo = scopes[scopeName].vars.schemaInfo
+    const structure = schemaInfo.schemaStructure || {}
+    const fieldOf = column => Object.keys(structure).find(field => !structure[field]?.virtual && storageAdapter.translateColumn(field) === column) ?? column
+    const located = locateUniqueViolation({ fields: arbiter.columns.map(fieldOf), schemaInfo, batch: true, index })
+    return new RestApiUniqueViolationError({
+      resourceType: scopeName,
+      ...located,
+      ...(located.field === undefined ? {} : { value: attributes[located.field] ?? null })
+    })
+  }
 
   // The unique index found to cover each table's key columns. A missing index is
   // looked for again on the next call, so adding one needs no restart.
@@ -289,28 +316,36 @@ export function createManyRowDataHelpers ({ api, getScopeStorageAdapter, scopes,
    * @param {{ scopeName: string, context: any, rows: Record<string, unknown>[], keys: string[], chunkSize: number, lock?: boolean }} request
    * @returns {Promise<Array<string | number | undefined>>}
    */
-  const dataIdsByKeys = async ({ scopeName, context, rows, keys, chunkSize, lock = true }) => {
+  const dataIdsByKeys = async ({ scopeName, context, rows, keys, chunkSize, lock = true, positions }) => {
     const storageAdapter = adapterFor(scopeName)
     const db = context.transaction
     const tableName = storageAdapter.getTableName()
+    const idColumn = storageAdapter.getIdColumn()
     const keyColumns = keys.map(field => storageAdapter.translateColumn(field))
     await requireUniqueKeys({ scopeName, db, tableName, keyColumns, canonical: canonicalOf(scopeName, storageAdapter) })
-    if (lock) await takeSqliteWriteLock(db, tableName, storageAdapter.getIdColumn())
-    const storageRows = rows.map(attributes => newStorageRow(scopeName, storageAdapter, attributes, context))
+    if (lock) await takeSqliteWriteLock(db, tableName, idColumn)
+    const storageRows = newStorageRows(scopeName, storageAdapter, rows, context, positions)
     const matcher = conflictKeyMatcher(scopes[scopeName].vars.schemaInfo.schemaStructure, keys, keyColumns)
     const inputKeys = rows.map((attributes, index) => matcher.input(attributes, storageRows[index]))
     const wanted = new Set(inputKeys)
     const found = new Map()
-    for (const part of chunk(storageRows, rowsPerStatement(db, chunkSize, keyColumns.length))) {
+    const keysOf = indexes => indexes.map(index => keyColumns.map(column => storageRows[index][column] ?? null))
+    for (const part of chunk(rows.map((_row, index) => index), rowsPerStatement(db, chunkSize, keyColumns.length))) {
       const query = rowsOf(storageAdapter, db)
-        .whereIn(keyColumns, part.map(row => keyColumns.map(column => row[column] ?? null)))
-        .select({ id: databaseIdentityExpression(db, storageAdapter.getIdColumn()) }, ...keyColumns)
+        .whereIn(keyColumns, keysOf(part))
+        .select({ id: databaseIdentityExpression(db, idColumn) }, ...keyColumns)
       for (const row of await applyDatabaseReadOptions(lock ? lockRows(query, db) : query)) {
         const key = matcher.stored(row)
         // The database matched by its own comparison (a collation, say); merging or skipping would guess.
         if (!wanted.has(key)) {
+          // The row the database matched it to, by halves of the statement's rows.
+          const index = await firstRowWhere(part, async indexes => Boolean(await rowsOf(storageAdapter, db)
+            .where(idColumn, row.id).whereIn(keyColumns, keysOf(indexes)).first(db.raw('1'))))
+          const at = positions?.[index] ?? index
+          // Pointed at as a unique clash on the keys is: the member the caller sent, the filled-in owner left out.
+          const { path } = locateUniqueViolation({ fields: keys, schemaInfo: scopes[scopeName].vars.schemaInfo, batch: true, index: at })
           throw new RestApiResourceError(`A stored ${scopeName} record matches the onConflict keys (${keys.join(', ')}) only as the database compares them, for example ignoring letter case; upsert keys must match exactly`, {
-            subtype: 'conflict', resourceType: scopeName
+            subtype: 'conflict', resourceType: scopeName, index: at, path
           })
         }
         found.set(key, row.id)
@@ -347,7 +382,7 @@ export function createManyRowDataHelpers ({ api, getScopeStorageAdapter, scopes,
    * @param {{ scopeName: string, context: any, rows: Record<string, unknown>[], chunkSize: number, needIds: boolean, keys: string[] }} request
    * @returns {Promise<Array<string | number | undefined> | undefined>}
    */
-  const insertIgnoringOnMysql = async ({ scopeName, context, rows, chunkSize, needIds, keys }) => {
+  const insertIgnoringOnMysql = async ({ scopeName, context, rows, chunkSize, needIds, keys, positions }) => {
     /** @type {Array<string | number | undefined>} */
     const ids = new Array(rows.length)
     const storageAdapter = adapterFor(scopeName)
@@ -355,6 +390,7 @@ export function createManyRowDataHelpers ({ api, getScopeStorageAdapter, scopes,
     const arbiter = await requireUniqueKeys({
       scopeName, db, tableName: storageAdapter.getTableName(), keyColumns: keys.map(field => storageAdapter.translateColumn(field)), canonical: canonicalOf(scopeName, storageAdapter)
     })
+    const at = index => positions?.[index] ?? index
     /** @param {number[]} indexes */
     const clashesOnArbiter = async indexes => {
       const values = indexes.map(index => newStorageRow(scopeName, storageAdapter, rows[index], context)).map(row => arbiter.columns.map(column => row[column] ?? null))
@@ -362,26 +398,27 @@ export function createManyRowDataHelpers ({ api, getScopeStorageAdapter, scopes,
     }
     /** @param {number[]} indexes */
     const lockThenInsert = async indexes => {
-      const existing = await dataIdsByKeys({ scopeName, context, rows: indexes.map(index => rows[index]), keys, chunkSize })
+      const existing = await dataIdsByKeys({ scopeName, context, rows: indexes.map(index => rows[index]), keys, chunkSize, positions: indexes.map(at) })
       const missing = indexes.filter((_index, position) => existing[position] === undefined)
       let inserted = []
       try {
-        if (missing.length) inserted = await dataInsertMany({ scopeName, context, rows: missing.map(index => rows[index]), chunkSize, needIds })
+        if (missing.length) inserted = await dataInsertMany({ scopeName, context, rows: missing.map(index => rows[index]), chunkSize, needIds, positions: missing.map(at) })
       } catch (error) {
         if (!isDuplicateKeyError(error) || arbiter.exact || !await clashesOnArbiter(missing)) throw error
         handledQueryError(context.transaction, error)
-        throw unmatchedClash(scopeName, arbiter, keys)
+        const index = await firstRowWhere(missing, clashesOnArbiter)
+        throw unmatchedClash(scopeName, storageAdapter, arbiter, at(index), rows[index])
       }
       missing.forEach((index, position) => { ids[index] = inserted?.[position] })
     }
-    const seen = await dataIdsByKeys({ scopeName, context, rows, keys, chunkSize, lock: false })
+    const seen = await dataIdsByKeys({ scopeName, context, rows, keys, chunkSize, lock: false, positions })
     const stored = rows.flatMap((_row, index) => seen[index] === undefined ? [] : [index])
     const fresh = rows.flatMap((_row, index) => seen[index] === undefined ? [index] : [])
     if (stored.length) await lockThenInsert(stored)
     if (fresh.length) {
       const written = new Map()
       try {
-        await dataInsertMany({ scopeName, context, rows: fresh.map(index => rows[index]), chunkSize, needIds, written })
+        await dataInsertMany({ scopeName, context, rows: fresh.map(index => rows[index]), chunkSize, needIds, written, positions: fresh.map(at) })
       } catch (error) {
         if (!isDuplicateKeyError(error)) throw error
         handledQueryError(context.transaction, error)
@@ -403,7 +440,7 @@ export function createManyRowDataHelpers ({ api, getScopeStorageAdapter, scopes,
    * @param {{ scopeName: string, context: any, rows: Record<string, unknown>[], chunkSize: number, needIds: boolean, onConflict?: { keys: string[], action: 'ignore' }, written?: Map<number, string | number | undefined> }} request
    * @returns {Promise<Array<string | number | undefined> | undefined>}
    */
-  const dataInsertMany = async ({ scopeName, context, rows, chunkSize, needIds, onConflict, written }) => {
+  const dataInsertMany = async ({ scopeName, context, rows, chunkSize, needIds, onConflict, written, positions }) => {
     const storageAdapter = adapterFor(scopeName)
     const db = context.transaction
     const tableName = storageAdapter.getTableName()
@@ -412,10 +449,10 @@ export function createManyRowDataHelpers ({ api, getScopeStorageAdapter, scopes,
     /** @type {Array<string | number | undefined>} */
     const ids = new Array(rows.length)
 
-    if (onConflict && family === 'mysql') return insertIgnoringOnMysql({ scopeName, context, rows, chunkSize, needIds, keys: onConflict.keys })
+    if (onConflict && family === 'mysql') return insertIgnoringOnMysql({ scopeName, context, rows, chunkSize, needIds, keys: onConflict.keys, positions })
 
     const canonical = canonicalOf(scopeName, storageAdapter)
-    const storageRows = rows.map(attributes => newStorageRow(scopeName, storageAdapter, attributes, context))
+    const storageRows = newStorageRows(scopeName, storageAdapter, rows, context, positions)
     const keyColumns = onConflict?.keys.map(field => storageAdapter.translateColumn(field))
     // ON CONFLICT names the unique index on the keys. When the only one is on
     // fewer columns (the keys add an ownership column, say), a row it skips
@@ -496,8 +533,10 @@ export function createManyRowDataHelpers ({ api, getScopeStorageAdapter, scopes,
     }
     if (arbiter && !arbiter.exact) {
       const skipped = rows.flatMap((_row, index) => ids[index] === undefined ? [index] : [])
-      const matched = skipped.length ? await dataIdsByKeys({ scopeName, context, rows: skipped.map(index => rows[index]), keys: onConflict.keys, chunkSize }) : []
-      if (matched.some(id => id === undefined)) throw unmatchedClash(scopeName, arbiter, onConflict.keys)
+      const at = index => positions?.[index] ?? index
+      const matched = skipped.length ? await dataIdsByKeys({ scopeName, context, rows: skipped.map(index => rows[index]), keys: onConflict.keys, chunkSize, positions: skipped.map(at) }) : []
+      const unmatched = skipped.find((_index, position) => matched[position] === undefined)
+      if (unmatched !== undefined) throw unmatchedClash(scopeName, storageAdapter, arbiter, at(unmatched), rows[unmatched])
     }
     return needIds ? ids : undefined
   }

@@ -471,7 +471,7 @@ for (const transport of ['websocket', 'polling']) {
       const socket = await connect('missing-context')
       const subscription = { resource: 'policy_projects', subscriptionId: 'no-context' }
       // The owner refusal is the library's, so it keeps its code and message, as over HTTP.
-      const refusal = { code: 'REST_API_AUTOFILTER_CONTEXT', message: "Missing autofilter value for resolver 'workspace' on resource 'policy_projects'" }
+      const refusal = { code: 'REST_API_AUTOFILTER_CONTEXT', subtype: 'forbidden', message: "'policy_projects' records belong to an owner, and none was found for this caller (autofilter resolver 'workspace')" }
       assert.deepEqual((await socket.timeout(3000).emitWithAck('subscribe', subscription)).error, refusal)
       const restored = await socket.timeout(3000).emitWithAck('restore-subscriptions', { subscriptions: [subscription] })
       assert.deepEqual([restored.restored, restored.failed.map(item => item.error)], [[], [refusal]])
@@ -604,6 +604,19 @@ for (const transport of ['websocket', 'polling']) {
         ])
       })
     }
+
+    itOver(false, 'refuses a between filter without two bounds as the same query is refused', async () => {
+      for (const [key, value] of [['range', [1]], ['range', [null, 1]], ['eitherRange', [0, 1, 2]]]) {
+        const message = `filter[${key}] needs two values, a lower and an upper bound.`
+        const subscribed = await socket.timeout(3000).emitWithAck('subscribe', { resource: 'items', filters: { [key]: value } })
+        assert.deepEqual(subscribed.error, {
+          code: 'INVALID_FILTERS',
+          message: `Invalid filter '${key}': ${message}`,
+          details: { fields: [`filters.${key}`], violations: [{ field: `filters.${key}`, rule: 'BETWEEN_BOUNDS', message }] }
+        }, JSON.stringify(value))
+      }
+      assert.equal((await socket.timeout(3000).emitWithAck('subscribe', { resource: 'items', filters: { range: [0, 1] } })).success, true)
+    })
 
     itOver(false, 'captures relationship filter membership before removing the last matching child', async () => {
       const subscribed = await socket.timeout(3000).emitWithAck('subscribe', { resource: 'groups', filters: { childName: 'Alpha' } })

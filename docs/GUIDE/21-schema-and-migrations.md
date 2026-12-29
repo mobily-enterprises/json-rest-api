@@ -72,9 +72,14 @@ await api.addResource('memberships', {
 
 Generated migrations are JavaScript source, so the values they write are
 checked first: `maxLength`, `precision` and `scale` must be non-negative
-integers, and a non-unique index's `indexType` one of `BTREE`, `HASH`,
+integers (a `number` field declares both `precision` and `scale`, or neither),
+a non-unique index's `indexType` one of `BTREE`, `HASH`,
 `FULLTEXT`, `SPATIAL` (MySQL) or `GIN`, `GIST`, `SPGIST`, `BRIN` (PostgreSQL),
-in any case. Other values are refused before any code or DDL is produced.
+in any case, and a foreign key's `onDelete`/`onUpdate` (or `deleteRule`/`updateRule`)
+one of `CASCADE`, `RESTRICT`, `SET NULL`, `SET DEFAULT` or `NO ACTION`; a field's
+`references` names its `table`. `indexes`, `foreignKeys` and `checkConstraints`
+are arrays, refused in any other shape when the resource is added. Other values
+are refused before any code or DDL is produced.
 
 ## Default Column Naming
 
@@ -277,6 +282,13 @@ Important:
 - these helpers are field-only: they reject top-level `indexes`, `foreignKeys`
   and `checkConstraints` passed beside `fields`, before changing the table
 - use `createKnexTable()`, `generateKnexMigration()`, or `generateKnexMigrationDiff()` for table metadata
+- both refuse a call without a `fields` object, on either storage
+- `alterKnexFields` refuses a column the table does not have, on every
+  database, before changing any column (add it with `addKnexFields`); when
+  stored rows hold a value the new definition refuses (an enum narrowed below
+  them, or NULLs in a field made required), it refuses naming the column, with
+  the database's error as `cause`,
+  and the table keeps its earlier definition
 
 Both regular-table helpers use the resource's `storage.naming` setting and each
 supplied field's `storage.column`. For example, with `storage: { naming: 'exact' }`,
@@ -844,14 +856,17 @@ try {
 } catch (error) {
   error.code    // 'REST_API_UNIQUE_VIOLATION'
   error.subtype // 'conflict'
-  error.details // { resourceType: 'contacts', resourceId: '7', field: 'email', value: 'Ann@Example.com' }
+  error.details // { resourceType: 'contacts', resourceId: '7', field: 'email', value: 'Ann@Example.com', path: 'data.attributes.email' }
 }
 ```
 
 `value` is the value the write gave the field: for a many-row write, only when
 exactly one row names the field; for a write that does not name it, such as
-clearing `obsolete_at`, the stored value; otherwise null. HTTP connectors answer
-409:
+clearing `obsolete_at`, the stored value; otherwise null. `path` is where the
+field is in the request: in a many-row write, only when exactly one row names
+the field, as `data.<index>.attributes.email`, with that row as `index`; a
+belongs-to field's is its linkage, `data.relationships.<relationship>.data`.
+HTTP connectors answer 409, pointing at `path`:
 
 ```json
 {
@@ -926,6 +941,13 @@ PostgreSQL inspection reads the current schema's
 It recognizes serial/identity allocation, mapped integer/string IDs, native temporal
 precision, JSON/binary types and Knex's inline enum checks. Table and schema
 names are bound in catalog queries.
+
+A snapshot of a table that does not exist yet is refused with `Table "<name>"
+does not exist`, naming `createKnexTable()` and `generateKnexMigration()`; diff
+a resource only once its table is created. Snapshots read the current schema,
+so a schema-qualified `tableName` (`app.memberships`) is refused; change such a
+table with a hand-written migration. Each refusal of what a snapshot cannot
+represent names the table and that same way forward.
 
 The snapshot requires a single, non-null integer or string primary key.
 Database allocation/default is optional: application-supplied IDs are supported,
@@ -1029,6 +1051,12 @@ const diff = await api.resources.memberships.generateKnexMigrationDiff({
   }
 })
 ```
+
+The method takes only `options`, which takes `allowDropColumns`,
+`allowDropIndexes`, `allowDropForeignKeys`, `widenFloatColumns`, `online`,
+`autoIncrement` and `timestamps`: a flag passed beside `options`, or a
+misspelled one, is refused with a `TypeError` naming it, rather than left at
+its default.
 
 A resource declared with `timestamps: true` diffs with the `created_at` and
 `updated_at` columns `createKnexTable()` adds: they are neither reported as

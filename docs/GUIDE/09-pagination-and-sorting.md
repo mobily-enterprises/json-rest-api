@@ -34,6 +34,12 @@ await api.resources.countries.postMany({
 })
 ```
 
+`queryDefaultLimit` and `queryMaxLimit`, on the resource or on `RestApiPlugin`,
+are positive integers; any other value is refused when the resource is added or
+the plugin installed, naming the option. A default above the maximum is refused
+the same way, on `RestApiPlugin` against the built-in default (20) or maximum
+(100) when only one of them is given.
+
 The resource default sorts by name. A query may override it using
 `queryParams.sort`, for example `['-name']` for descending order. An ID tie-breaker
 provides stable ordering where the selected values are equal; unless the sort
@@ -94,7 +100,11 @@ Page 10 returns an empty array. `enablePaginationCounts: false` suppresses the
 count query and count-derived metadata (`total`, `pageCount` and the `last`
 link); do not assume every collection response contains totals. The page then
 reads one extra row, so `hasMore` and the `next` link remain, and a numbered
-page costs one statement. Every mode respects `queryMaxLimit`.
+page costs one statement. Every mode respects `queryMaxLimit`: a larger
+`page[size]` is not refused but lowered to it (with `queryMaxLimit: 3`,
+`page[size]=1000` reads 3 rows), and `meta.pagination.pageSize` and the
+generated links carry the size used, so read the size from the response, not
+from the request.
 
 Server code that reads every row, for example an export or a nightly job, can
 raise the cap for one call with `pageSizeLimit`, a parameter beside
@@ -127,6 +137,17 @@ Use `after` or `before` with a returned cursor. Do not combine either boundary
 with `number`, supply both boundaries, or use an empty cursor string. Omitted
 page sizes use the resource default; explicitly keep the chosen size when
 constructing the next call yourself.
+
+Refused page parameters answer 422 naming the member at fault
+(`queryParams.page.size`, over HTTP `"source": { "parameter": "page[size]" }`):
+a size or number that is not a whole number of at least 1, a page member other
+than `size`, `number`, `after` and `before` (an offset/limit client's
+`page[offset]` is refused, not ignored), a cursor this API did not issue, and a
+cursor made for another sort, whose detail says to request the first page again
+with the new sort. Over HTTP an unknown page member is a query parameter the
+API does not read, answered 400 at `page[<member>]` with the same detail. An
+empty page after a cursor still carries a `first` link,
+and a numbered page past the end links `prev` to the last page with rows.
 
 ## Sparse fields and ordering
 

@@ -1,11 +1,12 @@
 import { after, before, beforeEach, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import { createTestDatabase } from './helpers/test-database.js'
+import { createTestDatabase, useRefusalDatabase } from './helpers/test-database.js'
 import { createConformanceFixture } from './fixtures/conformance.js'
-import { createMisconfiguredRelationshipApi, createReverseRelationshipApi, seedReverseRelationshipRecord, seedStorageAdapterRecords } from './fixtures/api-configs.js'
+import { createMisconfiguredRelationshipApi, createReverseRelationshipApi, registerResourceDeclarations, seedReverseRelationshipRecord, seedStorageAdapterRecords } from './fixtures/api-configs.js'
 import { causesOf, countRecords, refusalOf } from './helpers/test-utils.js'
 import { storageMode } from './helpers/storage-mode.js'
-import { RestApiResourceError } from '../lib/rest-api-errors.js'
+import { RestApiConfigurationError, RestApiResourceError } from '../lib/rest-api-errors.js'
+import { connectorClient, createConnectorApp } from './helpers/http.js'
 import { holdManagedTransaction } from './helpers/transaction-completion.js'
 
 for (const childIdProperty of ['id', 'key']) {
@@ -296,12 +297,16 @@ for (const childIdProperty of ['id', 'key']) {
 describe(`Relationships a call cannot follow (${storageMode.mode})`, () => {
   let database
   let api
+  let http
   const records = {}
   before(async () => {
     database = await createTestDatabase()
-    api = await createMisconfiguredRelationshipApi(database.knex)
+    api = await createMisconfiguredRelationshipApi(database.knex, { connector: 'express' })
+    const app = await createConnectorApp('express')
+    api.http.express.mount(app.app)
+    http = connectorClient(app.app, 'express')
     // A full answer would read the misconfigured relationships back.
-    for (const type of ['mis_haunted', 'mis_via', 'mis_keyed', 'mis_parents', 'mis_children', 'mis_notes']) {
+    for (const type of Object.keys(api.resources)) {
       records[type] = (await api.resources[type].post({ document: { data: { type, attributes: { name: type } } }, returning: 'minimal' })).data
     }
   })
@@ -310,43 +315,86 @@ describe(`Relationships a call cannot follow (${storageMode.mode})`, () => {
   })
 
   const refused = (subtype, message) => error => {
-    const failure = refusalOf(error, RestApiResourceError)
-    assert.ok(failure, `expected a RestApiResourceError, got ${error?.name}: ${error?.message}`)
+    const failure = refusalOf(error, RestApiConfigurationError)
+    assert.ok(failure, `expected a RestApiConfigurationError, got ${error?.name}: ${error?.message}`)
+    assert.ok(failure instanceof RestApiResourceError)
+    assert.equal(failure.code, 'REST_API_CONFIGURATION')
     assert.equal(failure.subtype, subtype)
     assert.equal(failure.message, message)
     return true
   }
-  const child = () => ({ type: 'mis_children', id: records.mis_children.id })
-  const unchanged = async () => {
-    assert.equal((await api.resources.mis_children.get({ id: records.mis_children.id })).data.relationships.parent.data, null)
+  // The server's declaration is at fault, so HTTP answers 500 with the code, never a 400 or 422 the client cannot fix.
+  const answersConfiguration = async (method, url, body, detail) => {
+    const response = await http.send(method, url, { body, headers: { accept: 'application/vnd.api+json', 'content-type': 'application/vnd.api+json' } })
+    assert.equal(response.status, 500, JSON.stringify(response.body))
+    assert.deepEqual(response.body.errors.map(({ status, code, title, detail }) => ({ status, code, title, detail })),
+      [{ status: '500', code: 'REST_API_CONFIGURATION', title: 'Server Configuration Error', detail }])
   }
 
-  it('names a related type that was never registered, on reads and writes', async () => {
-    const missing = refused('related_type_not_found', "Related resource type 'mis_ghosts' not found")
-    await assert.rejects(api.resources.mis_haunted.getRelated({ id: records.mis_haunted.id, relationshipName: 'ghost' }), missing)
-    await assert.rejects(api.resources.mis_haunted.postRelationship({ id: records.mis_haunted.id, relationshipName: 'ghosts', relationshipData: [{ type: 'mis_ghosts', id: '1' }] }), missing)
+  it('names a related type that was never registered, on reads and writes, in JS and over HTTP', async () => {
+    const ghost = "Relationship 'mis_haunted.ghost' names 'mis_ghosts' as its belongsTo, but no resource 'mis_ghosts' is registered. Add resource 'mis_ghosts' or correct belongsTo."
+    const ghosts = "Relationship 'mis_haunted.ghosts' names 'mis_ghosts' as its target, but no resource 'mis_ghosts' is registered. Add resource 'mis_ghosts' or correct target."
+    await assert.rejects(api.resources.mis_haunted.getRelated({ id: records.mis_haunted.id, relationshipName: 'ghost' }), refused('related_type_not_found', ghost))
+    await assert.rejects(api.resources.mis_haunted.postRelationship({ id: records.mis_haunted.id, relationshipName: 'ghosts', relationshipData: [{ type: 'mis_ghosts', id: '1' }] }),
+      refused('related_type_not_found', ghosts))
+    await assert.rejects(api.resources.mis_haunted.deleteRelationship({ id: records.mis_haunted.id, relationshipName: 'ghosts', relationshipData: [{ type: 'mis_ghosts', id: '1' }] }),
+      refused('related_type_not_found', ghosts))
+    for (const [name, message] of [['ghost', ghost], ['ghosts', ghosts]]) {
+      await assert.rejects(api.resources.mis_haunted.get({ id: records.mis_haunted.id, queryParams: { include: [name] } }), refused('related_type_not_found', message), `include ${name}`)
+    }
+    await answersConfiguration('GET', `/api/mis_haunted/${records.mis_haunted.id}/ghost`, undefined, ghost)
+    await answersConfiguration('POST', `/api/mis_haunted/${records.mis_haunted.id}/relationships/ghosts`, { data: [{ type: 'mis_ghosts', id: '1' }] }, ghosts)
+    await answersConfiguration('GET', `/api/mis_haunted/${records.mis_haunted.id}?include=ghosts`, undefined, ghosts)
+    // A relationship the resource does not declare stays the caller's refusal.
+    await assert.rejects(api.resources.mis_haunted.get({ id: records.mis_haunted.id, queryParams: { include: ['phantoms'] } }),
+      { code: 'REST_API_INCLUDE_INVALID', message: "Unsupported include path 'phantoms' requested for 'mis_haunted'" })
   })
 
-  it('names a via that is not a polymorphic belongsTo listing the parent', async () => {
-    await assert.rejects(api.resources.mis_via.getRelated({ id: records.mis_via.id, relationshipName: 'plainVia' }),
-      refused('invalid_via_relationship', "Via relationship 'parent' not found or not polymorphic in 'mis_children'"))
-    for (const method of ['postRelationship', 'patchRelationship']) {
-      await assert.rejects(api.resources.mis_via[method]({ id: records.mis_via.id, relationshipName: 'plainVia', relationshipData: [child()] }),
-        refused('invalid_via_relationship', "Invalid reverse polymorphic relationship 'parent' on 'mis_children'"), method)
+  it('names a many-to-many pivot that was never registered, the same on every path', storageMode.only('knex', 'AnyAPI keeps many-to-many links itself and needs no pivot resource'), async () => {
+    const pivot = refused('missing_pivot_resource', "Relationship 'mis_grouped.members' names 'mis_memberships' as its through, but no resource 'mis_memberships' is registered. Add resource 'mis_memberships' or correct through.")
+    const id = records.mis_grouped.id
+    const members = [{ type: 'mis_children', id: records.mis_children.id }]
+    await assert.rejects(api.resources.mis_grouped.post({
+      document: { data: { type: 'mis_grouped', attributes: { name: 'Another' }, relationships: { members: { data: members } } } }, returning: 'minimal'
+    }), pivot, 'post')
+    for (const method of ['postRelationship', 'patchRelationship', 'deleteRelationship']) {
+      await assert.rejects(api.resources.mis_grouped[method]({ id, relationshipName: 'members', relationshipData: members }), pivot, method)
     }
-    await unchanged()
+    await assert.rejects(api.resources.mis_grouped.get({ id, queryParams: { include: ['members'] } }), pivot, 'include')
+    await assert.rejects(api.resources.mis_grouped.get({ id }), pivot, 'default linkage')
+    assert.equal(await countRecords(database.knex, 'mis_grouped'), 1, 'the refused post rolled back')
+    await answersConfiguration('POST', '/api/mis_grouped', { data: { type: 'mis_grouped', attributes: { name: 'Another' }, relationships: { members: { data: members } } } },
+      "Relationship 'mis_grouped.members' names 'mis_memberships' as its through, but no resource 'mis_memberships' is registered. Add resource 'mis_memberships' or correct through.")
   })
 
-  it('names a foreign key the target does not have', async () => {
-    const wrongKey = refused('invalid_foreign_key', "Foreign key 'missingId' not found on 'mis_children'")
-    for (const method of ['postRelationship', 'patchRelationship']) {
-      await assert.rejects(api.resources.mis_keyed[method]({ id: records.mis_keyed.id, relationshipName: 'wrongKey', relationshipData: [child()] }), wrongKey, method)
+  it('names a many-to-many target that was never registered, the same on every path', storageMode.only('anyapi', 'table storage refuses the unregistered pivot first'), async () => {
+    const message = "Relationship 'mis_tagged.ghostTags' names 'mis_ghosts' as its target, but no resource 'mis_ghosts' is registered. Add resource 'mis_ghosts' or correct target."
+    const id = records.mis_tagged.id
+    const tags = [{ type: 'mis_ghosts', id: '1' }]
+    const relationship = { id, relationshipName: 'ghostTags' }
+    const calls = {
+      'default linkage': () => api.resources.mis_tagged.get({ id }),
+      include: () => api.resources.mis_tagged.get({ id, queryParams: { include: ['ghostTags'] } }),
+      getRelationship: () => api.resources.mis_tagged.getRelationship(relationship),
+      getRelated: () => api.resources.mis_tagged.getRelated(relationship),
+      postRelationship: () => api.resources.mis_tagged.postRelationship({ ...relationship, relationshipData: tags }),
+      patchRelationship: () => api.resources.mis_tagged.patchRelationship({ ...relationship, relationshipData: tags }),
+      deleteRelationship: () => api.resources.mis_tagged.deleteRelationship({ ...relationship, relationshipData: tags }),
+      listMany: () => api.anyapi.links.listMany({ context: { id }, scopeName: 'mis_tagged', relName: 'ghostTags' }),
+      fetchManyToManyRows: () => api.anyapi.links.fetchManyToManyRows({ context: {}, scopeName: 'mis_tagged', relName: 'ghostTags', parentIds: [id] })
     }
-    await assert.rejects(api.resources.mis_keyed.post({
-      document: { data: { type: 'mis_keyed', attributes: { name: 'Another' }, relationships: { wrongKey: { data: [child()] } } } }, returning: 'minimal'
-    }), wrongKey)
-    await unchanged()
-    assert.equal(await countRecords(database.knex, 'mis_keyed'), 1, 'the refused post rolled back')
+    const answers = []
+    for (const [path, call] of Object.entries(calls)) {
+      try {
+        await call()
+        answers.push([path, 'answered'])
+      } catch (error) {
+        const failure = refusalOf(error, RestApiConfigurationError)
+        answers.push([path, failure ? `${failure.code} ${failure.subtype}: ${failure.message}` : `${error?.name}: ${error?.message}`])
+      }
+    }
+    assert.deepEqual(answers, Object.keys(calls).map(path => [path, `REST_API_CONFIGURATION related_type_not_found: ${message}`]))
+    await answersConfiguration('GET', `/api/mis_tagged/${id}/relationships/ghostTags`, undefined, message)
   })
 
   it('links a child whose foreign key has no belongsTo back to the parent through the attribute', async () => {
@@ -357,6 +405,64 @@ describe(`Relationships a call cannot follow (${storageMode.mode})`, () => {
     assert.equal(String(await stored()), String(parent.id))
     await api.resources.mis_parents.deleteRelationship({ id: parent.id, relationshipName: 'notes', relationshipData: [{ type: 'mis_notes', id: note.id }] })
     assert.equal(await stored(), null)
+  })
+})
+
+describe(`Relationship declarations checked once both resources are registered (${storageMode.mode})`, () => {
+  // Every API here registers declarations only, so they share one database.
+  const database = useRefusalDatabase()
+  const both = (first, second) => [[first, second], [second, first]]
+  const children = ['children', { schema: { parentId: { type: 'id', belongsTo: 'parents', as: 'parent', nullable: true } } }]
+  const posts = relationship => ['posts', { relationships: { comments: relationship } }]
+  const comments = types => ['comments', {
+    schema: { subjectType: { type: 'string', nullable: true }, subjectId: { type: 'id', nullable: true } },
+    relationships: { subject: { belongsToPolymorphic: { types, typeField: 'subjectType', idField: 'subjectId' } } }
+  }]
+  const refusedAs = (option, message) => error => {
+    const failure = refusalOf(error, RestApiConfigurationError)
+    assert.ok(failure, `expected a RestApiConfigurationError, got ${error?.name}: ${error?.message}`)
+    assert.equal(failure.message, message)
+    assert.equal(failure.details.option, option)
+    return true
+  }
+  const cases = [
+    ['a via naming a plain belongsTo', both(['parents', { relationships: { kids: { type: 'hasMany', target: 'children', via: 'parent' } } }], children),
+      refusedAs('via', "Relationship 'parents.kids' has via 'parent', but 'children' has no belongsToPolymorphic relationship 'parent' (it has: none). Name one of them in via, or declare 'parent' in the relationships of 'children'.")],
+    // The polymorphic child lists registered types, so a third resource lets it register first.
+    ['a via naming another polymorphic relationship', both(posts({ type: 'hasMany', target: 'comments', via: 'commentable' }), comments(['others'])).map(order => [['others', {}], ...order]),
+      refusedAs('via', "Relationship 'posts.comments' has via 'commentable', but 'comments' has no belongsToPolymorphic relationship 'commentable' (it has: subject). Name one of them in via, or declare 'commentable' in the relationships of 'comments'.")],
+    ['a foreign key the target does not have', both(['parents', { relationships: { kids: { type: 'hasMany', target: 'children', foreignKey: 'missingId' } } }], children),
+      refusedAs('foreignKey', "Relationship 'parents.kids' has foreignKey 'missingId', but 'children' has no field 'missingId'. Declare 'missingId' on 'children' (belongsTo: 'parents') or correct foreignKey.")],
+    ['a pivot without the other key', both(
+      ['parents', { relationships: { kids: { type: 'manyToMany', target: 'parents', through: 'links', foreignKey: 'parentId', otherKey: 'kidId' } } }],
+      ['links', { schema: { parentId: { type: 'id', belongsTo: 'parents', as: 'parent' } } }]),
+    refusedAs('otherKey', "Relationship 'parents.kids' goes through 'links', but 'links' has no field 'kidId' (its otherKey). Declare 'kidId' on 'links' or correct otherKey.")]
+  ]
+  for (const [label, orders, refusal] of cases) {
+    for (const order of orders) {
+      it(`refuses ${label} when ${order.at(-1)[0]} registers after ${order.at(-2)[0]}`, async () => {
+        await assert.rejects(registerResourceDeclarations(database.knex, order), refusal)
+      })
+    }
+  }
+
+  it('refuses a via whose polymorphic relationship does not list the parent', async () => {
+    await assert.rejects(registerResourceDeclarations(database.knex, [['others', {}], comments(['others']), posts({ type: 'hasMany', target: 'comments', via: 'subject' })]),
+      refusedAs('via', "Relationship 'posts.comments' has via 'subject', but 'comments.subject' does not list 'posts' in its types (others). Add 'posts' to its types or correct via."))
+  })
+
+  it('registers correct declarations in either order', async () => {
+    for (const order of [
+      ...both(['parents', { relationships: { kids: { type: 'hasMany', target: 'children', foreignKey: 'parentId' } } }], children),
+      ...both(['parents', { relationships: { kids: { type: 'manyToMany', target: 'parents', through: 'links', foreignKey: 'parentId', otherKey: 'kidId' } } }],
+        ['links', { schema: { parentId: { type: 'id', belongsTo: 'parents', as: 'parent' }, kidId: { type: 'id', belongsTo: 'parents', as: 'kid' } } }])
+    ]) {
+      const api = await registerResourceDeclarations(database.knex, order)
+      assert.deepEqual(Object.keys(api.resources).sort(), order.map(([name]) => name).sort())
+    }
+    // A polymorphic child lists registered types, so it registers after the parent naming it in via.
+    const api = await registerResourceDeclarations(database.knex, [posts({ type: 'hasMany', target: 'comments', via: 'subject' }), comments(['posts'])])
+    assert.deepEqual(Object.keys(api.resources).sort(), ['comments', 'posts'])
   })
 })
 
@@ -382,7 +488,7 @@ describe(`Plain relationship input refusals (${storageMode.mode})`, () => {
   it('refuses a physical foreign key in plain input and names the relationship to use', async () => {
     const parent = await seedReverseRelationshipRecord(api, 'parents', 'Parent')
     await assert.rejects(api.resources.children.post({ data: { name: 'Child', parentId: parent.id } }),
-      refused('parentId', 'deprecated_foreign_key', "Foreign key field 'parentId' is no longer supported for relationship input. Use the relationship name 'parent' instead."))
+      refused('data.attributes.parentId', 'foreign_key_in_attributes', "Foreign key field 'parentId' cannot be set directly. Use the relationship name 'parent' instead: { parent: <id> }"))
     assert.equal(await countRecords(database.knex, 'reverse_children'), 0)
     const child = await api.resources.children.post({ data: { name: 'Child', parent: parent.id }, format: 'plain', returning: 'full' })
     assert.equal(String(child.parent.id), String(parent.id))

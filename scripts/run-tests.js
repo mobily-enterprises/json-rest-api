@@ -14,6 +14,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { SELECTIONS, SQLITE_RUN_TIMEOUT, defaultTestFiles, refuseUnmatchedFiles, storageDependent, testConcurrency, testEnvironment } from './test-config.js'
 import { filesWithoutTests, patternsWithoutTests, printSlowest, readReport, reportArguments } from './test-report.js'
+import { refuse } from './refuse.js'
 
 const options = {}
 const requestedFiles = []
@@ -26,10 +27,10 @@ for (const argument of process.argv.slice(2)) {
   else requestedFiles.push(argument.split(path.sep).join('/'))
 }
 const selection = options.selection ? SELECTIONS[options.selection] : {}
-if (!selection) throw new Error(`Unknown selection ${options.selection}; one of ${Object.keys(SELECTIONS).join(', ')}`)
+if (!selection) refuse(`Unknown selection '${options.selection}': use one of ${Object.keys(SELECTIONS).join(', ')}`)
 // No storage given: one run in the storage the environment selects (table storage by default).
 const modes = (options.storage?.split(',') ?? selection.storage ?? [undefined])
-if (modes.some(mode => mode !== undefined && !['knex', 'anyapi'].includes(mode))) throw new Error('--storage takes knex, anyapi or knex,anyapi')
+if (modes.some(mode => mode !== undefined && !['knex', 'anyapi'].includes(mode))) refuse(`--storage takes knex, anyapi or knex,anyapi (got '${options.storage}')`)
 
 const suite = await defaultTestFiles()
 const selected = mode => {
@@ -55,6 +56,7 @@ if (options.list) {
   console.log(`Total: ${files.length} file(s)`)
   process.exit(0)
 }
+const concurrency = testConcurrency()
 
 let child
 // node --test runs each file in a process of its own: a stop signals the whole group.
@@ -97,7 +99,7 @@ try {
       '--test',
       ...reportArguments(report),
       ...(selection.namePatterns ?? []).map(pattern => `--test-name-pattern=${pattern}`),
-      `--test-concurrency=${testConcurrency()}`,
+      `--test-concurrency=${concurrency}`,
       ...runnerArguments,
       ...files
     ], env)

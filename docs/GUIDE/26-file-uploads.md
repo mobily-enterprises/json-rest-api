@@ -8,7 +8,10 @@ chapter_label: "26"
 
 `FileHandlingPlugin` connects declared file fields to storage adapters. The
 Express connector supports real Busboy 1.x and Formidable 3.x multipart parsers.
-Fastify currently accepts JSON resource documents and rejects multipart with 415.
+It takes a multipart body only on a POST, PUT or PATCH of a resource that declares
+file fields; any other write of the API (a resource without file fields, a
+relationship, a bulk route) answers multipart with 415, as Fastify does everywhere: Fastify
+currently accepts JSON resource documents and rejects multipart with 415.
 
 File attributes contain the storage adapter's URL or handle as a string.
 Ordinary file columns currently use binary SQL storage; their UTF-8 bytes are
@@ -32,8 +35,7 @@ The following example uses an in-memory database and a local upload directory:
 import { JsonRestApi } from 'json-rest-api'
 import express from 'express'
 import knex from 'knex'
-import { RestApiPlugin, RestApiKnexPlugin, FileHandlingPlugin, ExpressPlugin } from 'json-rest-api'
-import { LocalStorage } from 'json-rest-api/plugins/storage/local-storage.js'
+import { RestApiPlugin, RestApiKnexPlugin, FileHandlingPlugin, ExpressPlugin, LocalStorage } from 'json-rest-api'
 
 const app = express()
 const db = knex({ client: 'better-sqlite3', connection: { filename: ':memory:' }, useNullAsDefault: true })
@@ -69,8 +71,9 @@ const server = app.listen(3000)
 ```
 
 Install `FileHandlingPlugin` before `ExpressPlugin`, then declare resources.
-An unavailable parser or invalid detector factory fails setup; it no longer
-silently disables uploads. Close the HTTP server and destroy `db` during your
+The reverse order is refused when `FileHandlingPlugin` installs, as is
+`enableFileUploads: true` without file handling. An unavailable parser or
+invalid detector factory fails setup; it no longer silently disables uploads. Close the HTTP server and destroy `db` during your
 application's shutdown.
 
 An uploaded file holds whatever the uploader sent. Served inline from the API's
@@ -97,7 +100,7 @@ plain/JSON:API defaults.
 | File field option | Meaning |
 | --- | --- |
 | `type: 'file'` | Store the resulting URL in this attribute |
-| `storage` | Adapter implementing `upload(file)`; `delete(url)` enables rollback cleanup; `acceptsStream: true` hands it a stream (see [Storage Adapters](#storage-adapters)) |
+| `storage` | Adapter implementing `upload(file)`; `delete(url)` enables rollback cleanup; `acceptsStream: true` hands it a stream (see [Storage Adapters](#storage-adapters)). An `upload` or `delete` that is not a function throws when the resource is added. A field with no storage, or storage without `upload`, holds URLs written as JSON and refuses an upload with 422 |
 | `accepts` | Match the MIME type the client claims for the part; exact types, `image/*`, or `['*']` |
 | `maxSize` | Inclusive maximum in bytes, or a string such as `'10mb'` or `'1.5gb'`; a value that does not parse throws when the resource is added |
 | `required` | Ordinary resource schema requirement for creation/replacement; PATCH may omit it |
@@ -129,6 +132,17 @@ parsed files' `cleanup()` runs after the upload, or when the write's
 transaction completes without it.
 Parser limits bound the data accepted during parsing. A numeric `maxSize` of
 zero permits only an empty file.
+
+Each refusal of a file points at its field, as `source.pointer`
+`/data/attributes/<field>`, with a violation `rule` for JavaScript callers:
+`file_type` (`Expected image/png, got text/plain`, or `got no type` for a part
+without one), `file_size` (`Maximum size is 8 bytes, got 9 bytes`; from 1 KiB
+on, a size also reads in units, `Maximum size is 1.0KB (1024 bytes), got 2.0KB
+(2048 bytes)`), `FIELD_NOT_ALLOWED` for a file sent to a field that is no file
+field, and `file_upload` for one sent to a file field without upload storage.
+A storage adapter that refuses a file by throwing a `RestApiValidationError`,
+as `LocalStorage` does for an extension outside `allowedExtensions`, gets the
+same 422 at the same pointer.
 
 The MIME check is not a content check. It compares the type the client sent
 with the part, which the client chooses: a part claiming `image/png` can hold
@@ -176,7 +190,23 @@ temp directory), and handed to the adapter from there; other files are
 buffered in memory. `uploadDir` is the detector's own option; the rest go to
 Busboy. Limits are inclusive: a file of exactly `fileSize` bytes is
 accepted; one extra byte is rejected. Truncated fields and parts/files/fields
-limit events reject the whole request. See [Busboy's API](https://github.com/mscdex/busboy#api)
+limit events reject the whole request.
+
+Both parsers refuse in the same words, naming the limit: `File 'attachment' is
+larger than the 10485760-byte upload limit` and `Text field 'title' is longer
+than the 65536-byte limit` (both with `source.pointer`
+`/data/attributes/<part>`), `A multipart request may carry at most 100 text
+fields` (or files, or parts; with no pointer), `Malformed multipart body: it is
+cut short or not valid multipart/form-data`, and `Invalid multipart
+Content-Type: multipart/form-data needs a boundary parameter`. A repeated file
+field points at its field. Both also tell a file from a text field alike, as
+Busboy does: a part with a file name, or of type `application/octet-stream`, is a
+file; its type is the lower-case media type without parameters, `text/plain`
+when the part names none (RFC 7578), and a file part without a file name has
+the name `''`. A file part with neither a file name nor any bytes is what a
+browser sends for a file input left empty: both parsers leave it out, so a form
+submitted without choosing a file keeps the stored file (PATCH) or sets none
+(POST). See [Busboy's API](https://github.com/mscdex/busboy#api)
 for parser options.
 
 ### Formidable
@@ -280,9 +310,26 @@ failure calls `delete(url)` for a streamed upload as for any other.
 directly, it also takes `data` or a `filepath`. A subclass whose own `upload()`
 reads `file.data` sets `acceptsStream = false`. Its URL option is `fileBaseUrl`; supported
 naming strategies are `hash`, `timestamp`, `original` and `custom`. Use `nameGenerator` with the custom naming strategy.
-`allowedExtensions` (lower-case, such as `['.jpg', '.png']`) applies to the stored
+The constructor checks its options and throws a `TypeError` naming the one that
+is wrong: an unknown option name (a subclass may take its own), an unknown
+`nameStrategy`, `custom` without a `nameGenerator` function, an empty
+`directory` or `fileBaseUrl`, a `preserveExtension` that is not a boolean, an
+`allowedExtensions` entry that is not a lower-case extension with its dot, or a
+`maxFilenameLength` that is not a positive whole number.
+`allowedExtensions` (lower-case, such as `['.jpg', '.png']`; `''` allows a file
+without an extension) applies to the stored
 extension, whether it is the original one or one taken from the MIME type
-(`.bin` for an unmapped type).
+(`.bin` for an unmapped type). A file outside it is refused with 422 at its
+field's pointer: `File extension '.exe' is not allowed; allowed: .jpg, .png`.
+`maxFilenameLength` (default 255) counts UTF-8 bytes, which is what file systems
+limit, so a name in another script is shortened to fit, never split inside a
+character. The `original` strategy normalises the client's name to NFC and
+keeps its letters, combining marks and digits in any script, `_`, `.`, `-` and
+spaces: each run of other characters (symbols, punctuation, control and format
+characters such as a right-to-left override) becomes `_`, so `履歴書.pdf` and
+`résumé.pdf` keep their names and `a#b.png` is stored as `a_b.png`. The returned
+URL percent-encodes the stored name (`/uploads/r%C3%A9sum%C3%A9.pdf`), and
+`delete(url)` takes that URL.
 An original extension is kept, lower-cased, only when it is a dot followed by 1
 to 10 ASCII letters or digits; any other (`.ht ml`, `.<svg>`, a quote or control
 character, a longer one) is dropped and the file is stored without an extension.
@@ -324,7 +371,10 @@ their other temporary files are removed inside the detector.
 | --- | ---: |
 | Malformed multipart, missing boundary, repeated file field | 400 |
 | Parser byte/count/part limit | 413 |
+| Multipart to an Express write other than a resource with file fields | 415 |
 | Declared MIME/size requirement or resource schema violation | 422 |
+| Unknown file field, or a file field without upload storage | 422 |
+| A storage validation refusal, such as an extension outside `allowedExtensions` | 422 |
 | Unexpected detector, parser or storage failure | 500 |
 | Typed access failure from storage | 403 |
 

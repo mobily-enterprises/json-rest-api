@@ -6,11 +6,13 @@
 // Parts run one after another, since each test part already fills the machine's test budget; --parallel
 // runs them side by side, as many at a time as the budget, for parts that are each one small process.
 import { spawn } from 'node:child_process'
+import { refuse } from './refuse.js'
 import { testConcurrency } from './test-config.js'
 
 const parallel = process.argv.includes('--parallel')
 const parts = process.argv.slice(2).filter(argument => argument !== '--parallel')
-if (!parts.length) throw new Error('Usage: node scripts/run-parts.js [--parallel] <npm script>...')
+if (!parts.length) refuse('Usage: node scripts/run-parts.js [--parallel] <npm script>...')
+const concurrency = parallel ? Math.min(testConcurrency(), parts.length) : 1
 const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm'
 
 const children = new Set()
@@ -49,7 +51,7 @@ async function worker () {
     results.push(await runPart(queue.shift()))
   }
 }
-await Promise.all(Array.from({ length: parallel ? Math.min(testConcurrency(), parts.length) : 1 }, worker))
+await Promise.all(Array.from({ length: concurrency }, worker))
 
 const failed = parts.map(part => results.find(result => result.part === part)).filter(result => result && (result.error || result.code !== 0))
 const skipped = parts.filter(part => !results.some(result => result.part === part))

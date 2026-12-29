@@ -25,6 +25,7 @@ describe('Positioning Plugin Tests', { timeout: 30000 }, () => {
     await api.use(PositioningPlugin, {
       field: 'position',
       filters: ['category'], // Tasks will be grouped by category
+      excludeResources: ['categories', 'projects', 'items'], // the resources without a position field or a category
       defaultPosition: 'last',
       autoIndex: true
     })
@@ -206,6 +207,7 @@ describe('Positioning Plugin Tests', { timeout: 30000 }, () => {
       await multiFilterApi.use(PositioningPlugin, {
         field: 'position',
         filters: ['project', 'status'], // Multiple filters
+        excludeResources: ['categories', 'tasks', 'projects'],
         defaultPosition: 'last'
       })
     })
@@ -241,7 +243,7 @@ describe('Positioning Plugin Tests', { timeout: 30000 }, () => {
       await excludeApi.use(PositioningPlugin, {
         field: 'position',
         filters: [],
-        excludeResources: ['categories'] // Exclude categories from positioning
+        excludeResources: ['categories', 'projects'] // Exclude categories (and projects, which declare no position) from positioning
       })
     })
     beforeEach(() => cleanTables(knex, tablesOf('pos_exclude')))

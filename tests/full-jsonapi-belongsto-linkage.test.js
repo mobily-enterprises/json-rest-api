@@ -99,8 +99,7 @@ describe(`Full JSON:API belongsTo linkage (${storageMode.mode})`, () => {
       queryParams: {
         include: ['country']
       },
-      format: 'jsonapi',
-      returning: 'full'
+      format: 'jsonapi'
     })
 
     assertResourceRelationship(

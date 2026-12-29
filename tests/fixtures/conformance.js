@@ -1,7 +1,7 @@
 import { createConformanceApi } from './api-configs.js'
 import { cleanTables, countRecords, createJsonApiDocument } from '../helpers/test-utils.js'
 import { storageMode } from '../helpers/storage-mode.js'
-import { createTestDatabase } from '../helpers/test-database.js'
+import { createTestDatabase, movePastExplicitIds } from '../helpers/test-database.js'
 import { measureStatements } from '../helpers/measure-statements.js'
 
 export async function createConformanceFixture ({
@@ -42,7 +42,10 @@ export async function createConformanceFixture ({
           returning: 'full',
           document: inputRecord
         }, context)).data
-        if (!generatedId) nextIds.set(type, id)
+        if (!generatedId) {
+          nextIds.set(type, id)
+          if (actualStorage === 'knex') await movePastExplicitIds(knex, api.resources[type].vars.schemaInfo.tableName)
+        }
         return created
       },
       // A read-only test calls ensure() first: it resets and seeds only when a test changed the data. The

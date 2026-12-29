@@ -7,9 +7,62 @@
 import { createReadStream, promises as fs } from 'fs'
 import path from 'path'
 import crypto from 'crypto'
+import { RestApiValidationError } from '../../lib/rest-api-errors.js'
+import { describeOptionValue } from '../../lib/plugin-options.js'
 
 // The client's extension lands in the stored name and URL, so it is kept only as plain letters and digits.
 const SAFE_EXTENSION = /^\.[a-z0-9]{1,10}$/
+const NAME_STRATEGIES = ['hash', 'timestamp', 'original', 'custom']
+const OPTIONS = ['directory', 'fileBaseUrl', 'nameStrategy', 'nameGenerator', 'preserveExtension', 'allowedExtensions', 'maxFilenameLength']
+
+/** A misconfigured LocalStorage fails here, where it is built, rather than as a server error on every upload. */
+function checkOptions (options, direct) {
+  if (options === null || typeof options !== 'object') throw new TypeError(`LocalStorage options must be an object, got ${describeOptionValue(options)}`)
+  // A subclass may take options of its own.
+  const unknown = direct && Object.keys(options).find(name => !OPTIONS.includes(name))
+  if (unknown) throw new TypeError(`Unknown LocalStorage option '${unknown}'; the options are ${OPTIONS.join(', ')}`)
+  for (const name of ['directory', 'fileBaseUrl']) {
+    if (options[name] !== undefined && (typeof options[name] !== 'string' || options[name] === '')) {
+      throw new TypeError(`LocalStorage ${name} must be a non-empty string, got ${describeOptionValue(options[name])}`)
+    }
+  }
+  const { nameStrategy, nameGenerator, preserveExtension, allowedExtensions, maxFilenameLength } = options
+  if (nameStrategy !== undefined && !NAME_STRATEGIES.includes(nameStrategy)) {
+    throw new TypeError(`LocalStorage nameStrategy must be one of ${NAME_STRATEGIES.join(', ')}, got ${describeOptionValue(nameStrategy)}`)
+  }
+  if (nameGenerator !== undefined && typeof nameGenerator !== 'function') {
+    throw new TypeError(`LocalStorage nameGenerator must be a function, got ${describeOptionValue(nameGenerator)}`)
+  }
+  if (nameStrategy === 'custom' && nameGenerator === undefined) {
+    throw new TypeError("LocalStorage nameStrategy 'custom' needs a nameGenerator function that returns the stored basename")
+  }
+  if (preserveExtension !== undefined && typeof preserveExtension !== 'boolean') {
+    throw new TypeError(`LocalStorage preserveExtension must be true or false, got ${describeOptionValue(preserveExtension)}`)
+  }
+  if (allowedExtensions !== undefined) {
+    if (!Array.isArray(allowedExtensions)) throw new TypeError(`LocalStorage allowedExtensions must be an array such as ['.jpg', '.png'], got ${describeOptionValue(allowedExtensions)}`)
+    // The stored extension is lower-case with its dot, or '' for none; an entry of another shape never matches.
+    const invalid = allowedExtensions.find(entry => entry !== '' && !(typeof entry === 'string' && SAFE_EXTENSION.test(entry)))
+    if (invalid !== undefined) {
+      throw new TypeError(`LocalStorage allowedExtensions entries must be lower-case extensions with a leading dot, such as '.png', got ${describeOptionValue(invalid)}`)
+    }
+  }
+  if (maxFilenameLength !== undefined && !(Number.isInteger(maxFilenameLength) && maxFilenameLength > 0)) {
+    throw new TypeError(`LocalStorage maxFilenameLength must be a positive whole number of bytes, got ${describeOptionValue(maxFilenameLength)}`)
+  }
+}
+
+const utf8Length = text => Buffer.byteLength(text)
+// The longest start of `text` within `bytes` UTF-8 bytes, never splitting a character.
+function truncateBytes (text, bytes) {
+  if (utf8Length(text) <= bytes) return text
+  let kept = ''
+  for (const character of text) {
+    if (utf8Length(kept) + utf8Length(character) > bytes) break
+    kept += character
+  }
+  return kept
+}
 
 // A temporary source file is renamed over the reserved destination instead of copied, keeping the mode the
 // reservation got. Only a plain file with no other link, owned by the user and group the reservation got,
@@ -28,6 +81,7 @@ async function moveSourceFile (source, destination, reservation) {
 
 export class LocalStorage {
   constructor (options = {}) {
+    checkOptions(options, new.target === LocalStorage)
     this.directory = path.resolve(options.directory || './uploads')
     this.fileBaseUrl = options.fileBaseUrl || '/uploads'
     this.nameStrategy = options.nameStrategy || 'hash' // 'hash', 'timestamp', 'original', 'custom'
@@ -84,8 +138,10 @@ export class LocalStorage {
   async generateFilename (file) {
     let basename, extension
 
+    // A file handed over without a client name (by a direct call or another detector) has none to keep.
+    const clientName = typeof file.filename === 'string' ? file.filename : ''
     // Extract and validate extension
-    const filenameExt = path.extname(file.filename)
+    const filenameExt = path.extname(clientName)
     const originalExt = filenameExt.toLowerCase()
     if (this.preserveExtension && originalExt) {
       extension = SAFE_EXTENSION.test(originalExt) ? originalExt : ''
@@ -95,7 +151,10 @@ export class LocalStorage {
     }
     // The whitelist covers the stored extension, wherever it came from.
     if (this.allowedExtensions && !this.allowedExtensions.includes(extension)) {
-      throw new Error(`File extension '${extension}' is not allowed`)
+      const allowed = this.allowedExtensions.map(entry => entry || 'no extension').join(', ') || 'none'
+      const message = `${extension ? `File extension '${extension}'` : 'A file without an extension'} is not allowed; allowed: ${allowed}`
+      // The file-handling plugin points the refusal at the file's field.
+      throw new RestApiValidationError(message, { violations: [{ field: 'filename', rule: 'file_extension', message }] })
     }
 
     // Generate basename based on strategy
@@ -113,7 +172,7 @@ export class LocalStorage {
       case 'original':
         // Sanitized original filename
         basename = this.sanitizeFilename(
-          path.basename(file.filename, filenameExt)
+          path.basename(clientName, filenameExt)
         )
         break
 
@@ -131,11 +190,9 @@ export class LocalStorage {
     // Combine basename and extension
     let filename = extension ? `${basename}${extension}` : basename
 
-    // Ensure filename doesn't exceed max length
-    if (filename.length > this.maxFilenameLength) {
-      // Truncate basename to fit
-      const maxBasename = this.maxFilenameLength - (extension?.length || 0)
-      basename = basename.substring(0, maxBasename)
+    // File systems limit a name in bytes, so the basename is truncated to fit in UTF-8 bytes.
+    if (utf8Length(filename) > this.maxFilenameLength) {
+      basename = truncateBytes(basename, this.maxFilenameLength - (extension?.length || 0))
       filename = extension ? `${basename}${extension}` : basename
     }
 
@@ -149,12 +206,14 @@ export class LocalStorage {
    * Sanitize filename for safe storage
    */
   sanitizeFilename (filename) {
-    return filename
+    // One spelling per name: a decomposed é and a precomposed one store the same name.
+    return filename.normalize('NFC')
       // Remove path traversal attempts
       .replace(/\.\./g, '')
       .replace(/[/\\]/g, '')
-      // Replace control characters, special characters and whitespace other than a space
-      .replace(/[^\w .-]/g, '_')
+      // Keep letters, combining marks and digits of any script, '_', '.', '-' and the space; replace the rest
+      // (control and format characters, symbols, punctuation and whitespace other than a space)
+      .replace(/[^\p{L}\p{M}\p{N}_ .-]/gu, '_')
       // Remove leading/trailing dots and spaces
       .replace(/^[\s.]+|[\s.]+$/g, '')
       // Collapse multiple underscores
@@ -171,7 +230,7 @@ export class LocalStorage {
     const ext = path.extname(filename)
     const base = path.basename(filename, ext)
     // The suffix shortens the base, so the name stays within maxFilenameLength.
-    const withSuffix = suffix => `${base.slice(0, Math.max(0, this.maxFilenameLength - ext.length - suffix.length))}${suffix}${ext}`
+    const withSuffix = suffix => `${truncateBytes(base, Math.max(0, this.maxFilenameLength - utf8Length(ext) - suffix.length))}${suffix}${ext}`
     const first = withSuffix('_1')
     if (!await this.fileExists(this.resolveStoragePath(first))) return first
     // Probing _2, _3, ... would cost one check per stored copy; a random suffix costs none, and the
@@ -237,12 +296,12 @@ export class LocalStorage {
       try {
         if (fromPath && await moveSourceFile(file.filepath, filepath, handle)) {
           await handle.close()
-          return `${this.fileBaseUrl}/${filename}`
+          return this.urlFor(filename)
         }
         await handle.writeFile(file.data || file.stream || createReadStream(file.filepath))
         await handle.close()
         if (fromPath) await fs.unlink(file.filepath)
-        return `${this.fileBaseUrl}/${filename}`
+        return this.urlFor(filename)
       } catch (error) {
         // Only this upload's exclusively reserved destination may be removed.
         const cleanupErrors = []
@@ -254,11 +313,19 @@ export class LocalStorage {
     }
   }
 
+  /** The stored name is percent-encoded in its URL, so a space, a '#' or another script reaches the browser intact. */
+  urlFor (filename) {
+    return `${this.fileBaseUrl}/${encodeURIComponent(filename)}`
+  }
+
   /**
-   * Delete a file
+   * Delete a file, by the URL upload() returned
    */
   async delete (url) {
-    const filename = path.basename(url)
+    const encoded = path.basename(url)
+    // A URL that is not percent-encoding names its file as written.
+    let filename
+    try { filename = decodeURIComponent(encoded) } catch { filename = encoded }
     const filepath = this.resolveStoragePath(filename)
 
     try {

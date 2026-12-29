@@ -5,6 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { Readable } from 'node:stream'
 import { LocalStorage } from '../plugins/storage/local-storage.js'
+import { RestApiValidationError } from '../lib/rest-api-errors.js'
 
 let tempRoot
 
@@ -275,19 +276,32 @@ describe('LocalStorage path containment', () => {
 })
 
 describe('LocalStorage file names', () => {
+  // A refused extension is a validation refusal the file-handling plugin answers as a 422 on the file's field.
+  const refusedExtension = message => error => {
+    assert.ok(error instanceof RestApiValidationError, `${error?.name}: ${error?.message}`)
+    assert.equal(error.message, message)
+    assert.deepEqual(error.details.violations.map(({ rule, message }) => ({ rule, message })), [{ rule: 'file_extension', message }])
+    return true
+  }
+
   it('applies allowedExtensions to an extension taken from the MIME type', async () => {
     const directory = path.join(tempRoot, 'uploads')
     for (const options of [{}, { preserveExtension: false }]) {
       const storage = new LocalStorage({ directory, allowedExtensions: ['.jpg'], ...options })
       await assert.rejects(
         storage.upload({ filename: 'payload', mimetype: 'application/zip', data: Buffer.from('x') }),
-        { message: "File extension '.zip' is not allowed" }
+        refusedExtension("File extension '.zip' is not allowed; allowed: .jpg")
       )
     }
     const renamed = new LocalStorage({ directory, allowedExtensions: ['.jpg'], preserveExtension: false })
     await assert.rejects(
       renamed.upload({ filename: 'photo.jpg', mimetype: 'application/zip', data: Buffer.from('x') }),
-      { message: "File extension '.zip' is not allowed" }
+      refusedExtension("File extension '.zip' is not allowed; allowed: .jpg")
+    )
+    const withoutExtension = new LocalStorage({ directory, allowedExtensions: ['.jpg', '.png'] })
+    await assert.rejects(
+      withoutExtension.upload({ filename: 'photo.x y', mimetype: 'image/png', data: Buffer.from('x') }),
+      refusedExtension('A file without an extension is not allowed; allowed: .jpg, .png')
     )
     assert.deepEqual(await fs.readdir(directory), [])
     assert.match(await renamed.upload({ filename: 'photo', mimetype: 'image/jpeg', data: Buffer.from('x') }), /^\/uploads\/[0-9a-f]{32}\.jpg$/)
@@ -358,6 +372,43 @@ describe('LocalStorage file names', () => {
     for (const name of long) assert.ok(name.length <= 255, `${name.length} characters`)
   })
 
+  it('keeps a custom name within maxFilenameLength in UTF-8 bytes, which is what file systems limit', async () => {
+    const directory = path.join(tempRoot, 'uploads')
+    // 200 characters of three bytes each: 600 bytes, far over the 255 most file systems take.
+    const storage = new LocalStorage({ directory, nameStrategy: 'custom', nameGenerator: () => '履'.repeat(200) })
+    const names = []
+    // The URL percent-encodes the stored name.
+    for (let index = 0; index < 3; index++) names.push(decodeURIComponent(path.basename(await storage.upload(createFile('photo.png')))))
+    assert.equal(names[0], `${'履'.repeat(83)}.png`)
+    assert.equal(names[1], `${'履'.repeat(83)}_1.png`)
+    assert.match(names[2], /^履{80}_[0-9a-f]{8}\.png$/)
+    for (const name of names) assert.ok(Buffer.byteLength(name) <= 255, `${Buffer.byteLength(name)} bytes`)
+    assert.deepEqual((await fs.readdir(directory)).sort(), [...names].sort())
+  })
+
+  it('stores a file without a client name under its MIME extension', async () => {
+    const directory = path.join(tempRoot, 'uploads')
+    const unnamed = { mimetype: 'image/png', data: Buffer.from('x') }
+    assert.match(await new LocalStorage({ directory }).upload(unnamed), /^\/uploads\/[0-9a-f]{32}\.png$/)
+    assert.equal(await new LocalStorage({ directory, nameStrategy: 'original' }).upload(unnamed), '/uploads/unnamed.png')
+    assert.equal((await fs.readdir(directory)).length, 2)
+  })
+
+  it('keeps the letters, marks and digits of any script in an original name, NFC-normalised, and percent-encodes its URL', async () => {
+    const directory = path.join(tempRoot, 'uploads')
+    const storage = new LocalStorage({ directory, nameStrategy: 'original' })
+    // [client file name, stored name]: 'résumé' arrives decomposed (e and a combining acute accent).
+    const cases = [['履歴書.pdf', '履歴書.pdf'], ['re\u0301sume\u0301.pdf', 'r\u00e9sum\u00e9.pdf'], ['Отчёт 2024.pdf', 'Отчёт 2024.pdf'], ['a b#?.png', 'a b_.png']]
+    for (const [filename, stored] of cases) {
+      const url = await storage.upload(createFile(filename))
+      assert.equal(url, `/uploads/${encodeURIComponent(stored)}`, filename)
+      assert.equal(await fs.readFile(path.join(directory, stored), 'utf8'), 'x', filename)
+      // delete() takes the URL it returned.
+      await storage.delete(url)
+      await assert.rejects(fs.stat(path.join(directory, stored)), { code: 'ENOENT' })
+    }
+  })
+
   it('drops an upper-case original extension from an original name', async () => {
     const storage = new LocalStorage({ directory: path.join(tempRoot, 'uploads'), nameStrategy: 'original' })
     assert.equal(await storage.upload({ filename: 'Photo.JPG', mimetype: 'image/jpeg', data: Buffer.from('x') }), '/uploads/Photo.jpg')
@@ -375,6 +426,10 @@ describe('LocalStorage name rules', () => {
     assert.equal(sanitize.sanitizeFilename('...'), 'unnamed')
     // Spaces stay; other whitespace (line breaks, tabs, Unicode separators) does not reach a file name.
     assert.equal(sanitize.sanitizeFilename('a b\nc\rd\te\u2028f'), 'a b_c_d_e_f')
+    // Letters, marks and digits of any script stay; format characters such as a right-to-left override do not.
+    assert.equal(sanitize.sanitizeFilename('履歴書'), '履歴書')
+    assert.equal(sanitize.sanitizeFilename('cv\u202egnp'), 'cv_gnp')
+    assert.equal(sanitize.sanitizeFilename('٣ ₂📄'), '٣ ₂_')
   })
 
   it('names an original upload by its sanitized basename and truncates it to fit, keeping the extension', async () => {
@@ -382,9 +437,30 @@ describe('LocalStorage name rules', () => {
     assert.equal(await storage({ nameStrategy: 'original', maxFilenameLength: 20 }).generateFilename(createFile(`${'x'.repeat(300)}.png`)), `${'x'.repeat(16)}.png`)
   })
 
-  it('refuses a custom strategy without a generator and an unknown strategy', async () => {
-    await assert.rejects(async () => storage({ nameStrategy: 'custom' }).generateFilename(createFile()), { message: 'nameGenerator function required for custom strategy' })
-    await assert.rejects(async () => storage({ nameStrategy: 'bogus' }).generateFilename(createFile()), { message: 'Unknown name strategy: bogus' })
+  it('refuses a custom strategy without a generator and an unknown strategy when it is built', () => {
+    assert.throws(() => storage({ nameStrategy: 'custom' }), { name: 'TypeError', message: "LocalStorage nameStrategy 'custom' needs a nameGenerator function that returns the stored basename" })
+    assert.throws(() => storage({ nameStrategy: 'bogus' }), { name: 'TypeError', message: "LocalStorage nameStrategy must be one of hash, timestamp, original, custom, got 'bogus'" })
+  })
+
+  it('refuses every other option that would fail or misfile each upload when it is built, naming it', () => {
+    for (const [options, message] of [
+      [{ nameStrategy: 'custom', nameGenerator: 'avatar' }, "LocalStorage nameGenerator must be a function, got 'avatar'"],
+      [{ allowedExtensions: '.png' }, "LocalStorage allowedExtensions must be an array such as ['.jpg', '.png'], got '.png'"],
+      [{ allowedExtensions: ['.png', 'jpg'] }, "LocalStorage allowedExtensions entries must be lower-case extensions with a leading dot, such as '.png', got 'jpg'"],
+      [{ allowedExtensions: ['.PNG'] }, "LocalStorage allowedExtensions entries must be lower-case extensions with a leading dot, such as '.png', got '.PNG'"],
+      [{ maxFilenameLength: 0 }, 'LocalStorage maxFilenameLength must be a positive whole number of bytes, got 0'],
+      [{ maxFilenameLength: -1 }, 'LocalStorage maxFilenameLength must be a positive whole number of bytes, got -1'],
+      [{ preserveExtension: 'no' }, "LocalStorage preserveExtension must be true or false, got 'no'"],
+      [{ directory: '' }, "LocalStorage directory must be a non-empty string, got ''"],
+      [{ fileBaseUrl: 42 }, 'LocalStorage fileBaseUrl must be a non-empty string, got 42'],
+      [{ baseUrl: '/files' }, "Unknown LocalStorage option 'baseUrl'; the options are directory, fileBaseUrl, nameStrategy, nameGenerator, preserveExtension, allowedExtensions, maxFilenameLength"]
+    ]) {
+      assert.throws(() => new LocalStorage({ directory: path.join(tempRoot, 'uploads'), ...options }), { name: 'TypeError', message }, JSON.stringify(options))
+    }
+    // A subclass may take options of its own; an extension-less file can be allowed with ''.
+    class BucketStorage extends LocalStorage {}
+    assert.equal(new BucketStorage({ directory: path.join(tempRoot, 'uploads'), bucket: 'photos' }).fileBaseUrl, '/uploads')
+    assert.deepEqual(storage({ allowedExtensions: ['', '.png'] }).allowedExtensions, ['', '.png'])
   })
 })
 

@@ -71,7 +71,11 @@ describe(`Relationship mapping name types (${storageMode.mode})`, () => {
           }, new RegExp(`relationship.*items\\.owner.*${option}.*must be a string`, 'i'))
           if (!enriched) {
             const validDefinition = { ...definition, [option]: definition[option][0] }
-            const validOptions = { resourceOptions: { relationships: { owner: validDefinition } } }
+            // Registration checks a relationship against its target: items declares the key and the polymorphic subject.
+            const validOptions = {
+              fields: { ownerId: { type: 'id', nullable: true }, subjectType: { type: 'string', nullable: true }, subjectId: { type: 'id', nullable: true } },
+              resourceOptions: { relationships: { owner: validDefinition, subject: { belongsToPolymorphic: { types: ['items'], typeField: 'subjectType', idField: 'subjectId' } } } }
+            }
             fixture = await createConformanceFixture({ createApi: createSchemaEnrichmentApi, tables, apiOptions: validOptions })
             assert.equal(fixture.api.resources.items.vars.schemaInfo.schemaRelationships.owner[option], validDefinition[option])
           }
@@ -430,7 +434,7 @@ describe(`Nested JSON property names (${storageMode.mode})`, () => {
       const created = await fixture.api.resources.items.post({ format, returning: 'full', [format === 'plain' ? 'data' : 'document']: inputRecord })
       const id = format === 'plain' ? created.id : created.data.id
       for (const method of ['get', 'patch', 'put']) {
-        const result = await fixture.api.resources.items[method]({ id, format, returning: 'full', ...(method === 'get' ? {} : { [format === 'plain' ? 'data' : 'document']: inputRecord }) })
+        const result = await fixture.api.resources.items[method]({ id, format, ...(method === 'get' ? {} : { returning: 'full', [format === 'plain' ? 'data' : 'document']: inputRecord }) })
         const attributes = format === 'plain' ? result : result.data.attributes
         assert.deepEqual(attributes.payload, payload)
         assert.deepEqual(attributes.entries, [payload])
@@ -484,7 +488,7 @@ describe(`Relationship and projection declaration refusals (${storageMode.mode})
   const polymorphic = override => relationship('subject', { belongsToPolymorphic: { types: ['items'], typeField: 'subjectType', idField: 'subjectId', ...override } })
   for (const [label, options, message] of [
     ['a belongsTo without as', { schema: { ownerId: { type: 'id', belongsTo: 'items', nullable: true } } },
-      "Field 'ownerId' in resource 'items' has belongsTo: 'items' but is missing the required 'as' property."],
+      "Field 'ownerId' in resource 'items' has belongsTo: 'items' but is missing the required 'as' property. The 'as' property defines the relationship name used in JSON:API payloads. Example: ownerId: { type: 'id', belongsTo: 'items', as: 'ownerId' }"],
     // The namespace check refuses it before compileQueryFields would.
     ['queryFields that are not an object', { queryFields: [] }, "Invalid query fields in 'items': Expected an object with own field declarations and a plain or null prototype."],
     ['a query field that is not an object', { queryFields: { total: 5 } }, "Query field 'total' in scope 'items' must be an object."],
@@ -495,6 +499,14 @@ describe(`Relationship and projection declaration refusals (${storageMode.mode})
       "Invalid hasMany relationship 'kids' in scope 'items': hasMany relationship requires 'target' to be specified."],
     ['a hasMany without foreignKey', relationship('kids', { type: 'hasMany', target: 'items' }),
       "Invalid hasMany relationship 'kids' in scope 'items': hasMany relationship requires foreignKey to be specified. Add foreignKey: '<field_name>' to the relationship definition."],
+    ['a relationship type that is not one', relationship('kids', { type: 'hasmany', target: 'items', foreignKey: 'parentId' }),
+      "Invalid relationship 'items.kids': type must be one of hasOne, hasMany, manyToMany, got 'hasmany'. A belongsTo is declared on its foreign key field (belongsTo with as), and a polymorphic one with belongsToPolymorphic."],
+    ['a belongsTo declared among relationships', relationship('owner', { type: 'belongsTo', target: 'items' }),
+      "Invalid relationship 'items.owner': type must be one of hasOne, hasMany, manyToMany, got 'belongsTo'. A belongsTo is declared on its foreign key field (belongsTo with as), and a polymorphic one with belongsToPolymorphic."],
+    ['a relationship without a type', relationship('kids', { target: 'items', foreignKey: 'parentId' }),
+      "Invalid relationship 'items.kids': type must be one of hasOne, hasMany, manyToMany, got none."],
+    ['a relationship that is not an object', relationship('owner', null),
+      "Invalid relationship 'items.owner': its definition must be an object, such as { type: 'hasMany', target: '<resource>', foreignKey: '<field>' }"],
     ['a hasOne without target', relationship('kid', { type: 'hasOne', foreignKey: 'parentId' }),
       "Invalid hasOne relationship 'kid' in scope 'items': hasOne relationship requires 'target' to be specified."],
     ['a hasOne without foreignKey', relationship('kid', { type: 'hasOne', target: 'items' }),

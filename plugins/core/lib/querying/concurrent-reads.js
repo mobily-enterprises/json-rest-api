@@ -32,7 +32,7 @@ export async function readTogether (reads, db) {
     while (next < reads.length && !failed) {
       const index = next++
       try {
-        results[index] = await reads[index]()
+        results[index] = await /** @type {() => T} */ (reads[index])()
       } catch (error) {
         failures[index] = { error }
         failed = true

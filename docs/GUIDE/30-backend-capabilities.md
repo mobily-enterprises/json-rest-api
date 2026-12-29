@@ -33,6 +33,12 @@ Neither storage choice changes the database's transaction or collation behavior.
 Dedicated collation tests cover selected cases, not arbitrary database collations.
 Other server versions and Windows remain unverified.
 
+A resource with `versionField` needs a Knex client whose revision tokens the
+library compares byte for byte: `pg`, `mysql2` or `better-sqlite3` (or the names
+`postgresql`, `mysql`, `sqlite3`). On any other client it is refused when the
+resource is added, naming the client, since every `expectedVersion` write would
+fail.
+
 Per-parent include limits require window-function capability. Capability detection
 does not establish support for every query on an otherwise unverified dialect.
 See [contributing](../contributing.md#real-databases-and-redis) for native
@@ -97,8 +103,10 @@ the documented data migration, not just a package update. See
 [Many-row writes](27-many-row-writes.md) work on both storages; on AnyAPI their
 upserts take only the id as key ([AnyAPI storage](27-many-row-writes.md#anyapi-storage)).
 Row locks, claims and `lockVersionField` ([chapter 34](34-scoped-reads-and-locks.md))
-need table storage (`RestApiKnexPlugin`). Resources on AnyAPI storage refuse
-them with `RestApiBulkWriteUnsupportedError`. `queryAll`, `aggregate` without date
+need table storage (`RestApiKnexPlugin`). On AnyAPI storage a lock or claim is
+refused with `RestApiBulkWriteUnsupportedError` when it is called, and a
+`lockVersionField` already when the resource is added (`addResource` throws,
+naming the resource and saying it needs table storage). `queryAll`, `aggregate` without date
 buckets, shared rows and system contexts work on both storages; so does
 `scopedQuery`, though on AnyAPI it reads canonical rows whose fields live in
 storage slots.
@@ -106,7 +114,7 @@ storage slots.
 | | PostgreSQL | MySQL 8 / MariaDB | SQLite |
 | --- | --- | --- | --- |
 | Ids of inserted rows | `RETURNING` | `RETURNING` on MariaDB 10.5+; on MySQL the first `insertId` and `auto_increment_increment`, read back and verified (`RestApiBulkInsertIdsError` on a mismatch) | `RETURNING` |
-| Upsert | `ON CONFLICT` | `ON DUPLICATE KEY UPDATE`; a conflict on another unique index fails the batch | `ON CONFLICT` |
+| Upsert | `ON CONFLICT` | `ON DUPLICATE KEY UPDATE`; a conflict on another unique index fails the batch; on AnyAPI refused for a resource with a `unique` field | `ON CONFLICT` |
 | `lockByIds` | `FOR UPDATE` | `FOR UPDATE` | write lock, then a scoped read |
 | `lockWhere` | `FOR UPDATE`, read again until no new row appears (or `limit` rows are held) | `FOR UPDATE`; with `sort` or `limit`, on an index that reads in that order | write lock, then a scoped read |
 | A locking read's long IN list | as given | on MariaDB an OR of lists below `in_predicate_conversion_threshold` (999 values at its default; `dbInfo.inPredicateConversionThreshold`), so it stays ranges on the key; on MySQL as given | as given |

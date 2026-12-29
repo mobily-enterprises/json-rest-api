@@ -209,7 +209,7 @@ describe(`Sparse resource fields (${storageMode.mode})`, () => {
         const failure = error?.cause ?? error
         assert.equal(failure.code, 'REST_API_VALIDATION', failure.stack)
         assert.deepEqual(failure.details.violations.map(violation => [violation.field, violation.rule, violation.message]),
-          [['queryParams.fields', 'INVALID_MAP_VALUE', "Value for key 'items' must be a string."]])
+          [['queryParams.fields.items', 'INVALID_MAP_VALUE', 'fields[items] must be a comma-separated string of field names.']])
         return true
       }, JSON.stringify(value))
     }

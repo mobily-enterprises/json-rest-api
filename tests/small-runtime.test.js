@@ -1,9 +1,10 @@
 import { before, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import { addProbeResource, createRegistrationProbeApi, createRouteProbeApi, createRuntimeProbeApi } from './fixtures/runtime-api.js'
+import { addProbeResource, createLatePluginInstallApi, createRegistrationProbeApi, createRouteProbeApi, createRuntimeProbeApi } from './fixtures/runtime-api.js'
 import knexLib from 'knex'
 import { RestApiResourceError, RestApiValidationError } from '../lib/rest-api-errors.js'
 import { installStorageOnKnex } from './fixtures/api-configs.js'
+import { useRefusalDatabase } from './helpers/test-database.js'
 import { Hooks } from '../lib/runtime/json-rest-api.js'
 
 // This is the new assembly contract; operation regressions exercise its SQL users.
@@ -78,9 +79,35 @@ describe('Small resource runtime', () => {
     await assert.rejects(api.customize({ apiMethods: {} }), /Unsupported customization/)
   })
 
+  it('refuses constructor options it does not know, naming them and the known ones', async () => {
+    for (const [options, unknown] of [[{ loggr: {} }, 'loggr'], [{ name: 'x', logLevel: 'debug', format: 'plain' }, 'logLevel, format']]) {
+      await assert.rejects(createRuntimeProbeApi(options), {
+        name: 'TypeError',
+        message: `Unsupported JsonRestApi option(s): ${unknown}; the options are name and logger`
+      })
+    }
+    assert.deepEqual(api.options, {})
+  })
+
+  it('names an unknown hook option instead of reporting a placement conflict', async () => {
+    const handler = () => {}
+    await assert.rejects(api.customize({ hooks: { afterDataCallPost: { functionName: 'audit', bacth: true, handler } } }), {
+      name: 'TypeError',
+      message: "Hook 'audit' has unknown option(s) bacth; supported: handler, functionName, beforeFunction, afterFunction, batch, guard, recordBlind"
+    })
+    for (const definition of [null, 'audit']) {
+      await assert.rejects(api.customize({ hooks: { afterDataCallPost: definition } }), {
+        name: 'TypeError',
+        message: "Hook 'afterDataCallPost' needs a function or an object with a handler"
+      })
+    }
+  })
+
   it('rejects missing dependencies and duplicate installations', async () => {
     let installed = false
-    await assert.rejects(api.use({ name: 'missing', dependencies: ['absent'], install () { installed = true } }), /requires absent/)
+    await assert.rejects(api.use({ name: 'missing', dependencies: ['absent'], install () { installed = true } }), {
+      message: "Plugin 'missing' requires 'absent': install the 'absent' plugin first"
+    })
     assert.equal(installed, false)
     await assert.rejects(api.use({ name: 'probe', install () {} }), /already installed/)
     await api.use({ name: 'alternative', dependencies: [['absent', 'probe']], install () { installed = true } })
@@ -110,21 +137,92 @@ describe('Resource registration failures', () => {
   })
 })
 
+describe('Plugins installed after resources', () => {
+  const database = useRefusalDatabase()
+  for (const [storage, plugin, advice] of [
+    [false, 'RestApiPlugin', 'install RestApiPlugin and a storage plugin, then call addResource'],
+    ['knex', 'RestApiKnexPlugin', 'install the storage plugin, then call addResource'],
+    ['anyapi', 'RestApiAnyapiKnexPlugin', 'install the storage plugin, then call addResource']
+  ]) {
+    it(`refuses ${plugin} after a resource was added, naming the resource and the order`, async () => {
+      await assert.rejects(createLatePluginInstallApi(database.knex, storage), {
+        message: `${plugin} must be installed before resources: late_books; ${advice}`
+      })
+    })
+  }
+})
+
 describe('Custom routes', () => {
   it('refuses a route without method, path or handler and reports a registered one', async () => {
     const { api, routes } = await createRouteProbeApi()
     const handler = async () => ({ ok: true })
     const route = { method: 'GET', path: '/health', handler }
-    for (const missing of ['method', 'path', 'handler']) {
-      await assert.rejects(api.addRoute({ ...route, [missing]: undefined }), error => {
+    const refusals = [
+      ['method', undefined, 'Route /health requires a method, an HTTP method name such as GET (got undefined)'],
+      ['method', 7, 'Route /health requires a method, an HTTP method name such as GET (got 7)'],
+      ['path', undefined, "Route GET requires a path, a string starting with '/' (got undefined)"],
+      ['path', 'health', "Route GET requires a path, a string starting with '/' (got 'health')"],
+      ['handler', undefined, 'Route GET /health requires a handler, a function (got undefined)'],
+      ['handler', 'health', "Route GET /health requires a handler, a function (got 'health')"]
+    ]
+    for (const [member, value, message] of refusals) {
+      await assert.rejects(api.addRoute({ ...route, [member]: value }), error => {
         assert.ok(error instanceof RestApiValidationError)
-        assert.equal(error.message, 'Route requires method, path, and handler')
+        assert.equal(error.message, message)
+        assert.deepEqual(error.details.fields, [member])
         return true
       })
     }
     assert.deepEqual(routes, [])
     assert.deepEqual(await api.addRoute(route), { registered: true, method: 'GET', path: '/health' })
     assert.deepEqual(routes, [{ method: 'GET', path: '/health', handler }])
+  })
+})
+
+// Registration without storage is allowed for resources that only carry custom methods (guide 14).
+describe('Resource methods without a storage plugin', () => {
+  const message = method => `Resource 'catalog' has no storage: install RestApiKnexPlugin or RestApiAnyapiKnexPlugin before adding resources; ${method}() needs one`
+  let api
+  before(async () => {
+    ({ api } = await createRouteProbeApi())
+    await addProbeResource(api, 'catalog', { schema: { sku: { type: 'string' } }, methods: { ping: () => 'pong' } })
+  })
+
+  it('refuses each read with a setup error naming the storage plugins, not a caller error', async () => {
+    for (const [method, call] of [
+      ['query', () => api.resources.catalog.query({})],
+      ['get', () => api.resources.catalog.get({ id: '1' })],
+      ['getRelated', () => api.resources.catalog.getRelated({ id: '1', relationshipName: 'x' })],
+      ['queryAll', () => api.resources.catalog.queryAll({})]
+    ]) {
+      await assert.rejects(call(), error => {
+        assert.ok(!(error instanceof RestApiValidationError), `${error?.name}: ${error?.message}`)
+        assert.equal(error.code, 'REST_API_CONFIGURATION')
+        assert.equal(error.message, message(method))
+        return true
+      }, method)
+    }
+  })
+
+  it('refuses each write with the same setup error as its cause, having started nothing', async () => {
+    for (const [method, call] of [
+      ['post', () => api.resources.catalog.post({ data: { sku: 'x' } })],
+      ['patch', () => api.resources.catalog.patch({ id: '1', data: { sku: 'x' } })],
+      ['postMany', () => api.resources.catalog.postMany({ data: [{ sku: 'x' }] })]
+    ]) {
+      await assert.rejects(call(), error => {
+        assert.equal(error.transactionOutcome, 'none', `${error?.name}: ${error?.message}`)
+        assert.equal(error.message, message(method))
+        assert.ok(!(error.cause instanceof RestApiValidationError), String(error.cause))
+        assert.equal(error.cause.message, message(method))
+        assert.equal(error.cause.code, 'REST_API_CONFIGURATION')
+        return true
+      }, method)
+    }
+  })
+
+  it('keeps the resource\'s own methods working', async () => {
+    assert.equal(await api.resources.catalog.ping(), 'pong')
   })
 })
 
@@ -298,7 +396,9 @@ describe('Sequential named hooks', () => {
 
   it('rejects unknown ordering options and missing anchors', () => {
     const hooks = new Hooks()
-    assert.throws(() => hooks.add('event', 'bad', { sequence: 50 }, () => {}), /beforeFunction/)
+    assert.throws(() => hooks.add('event', 'bad', { sequence: 50 }, () => {}),
+      { name: 'TypeError', message: "Hook 'bad' has unknown option(s) sequence; supported: beforeFunction, afterFunction, batch, guard, recordBlind" })
+    assert.throws(() => hooks.add('event', 'bad', null, () => {}), { name: 'TypeError', message: "Hook 'bad' options must be an object" })
     assert.throws(() => hooks.add('event', 'bad', { beforeFunction: 'missing' }, () => {}), /no handler/)
   })
 })
@@ -315,9 +415,9 @@ describe('Routes of a resource whose registration failed', () => {
     for (const route of scopeRoutes) {
       await assert.rejects(route.handler({ queryString: '', headers: {}, params: { id: '1' }, body: { data: { type: 'broken' } }, context: {} }), error => {
         assert.ok(error instanceof RestApiResourceError, `${route.method} ${route.path}: ${error.name}: ${error.message}`)
-        assert.equal(error.message, "Scope 'broken' not found")
+        assert.equal(error.message, "Resource 'broken' not found")
         assert.equal(error.subtype, 'not_found')
-        assert.equal(error.details.resourceType, 'scope')
+        assert.equal(error.details.resourceType, 'broken')
         return true
       }, `${route.method} ${route.path}`)
     }

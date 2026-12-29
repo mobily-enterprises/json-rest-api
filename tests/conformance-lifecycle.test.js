@@ -105,7 +105,9 @@ describe(`Resource write lifecycle (${storageMode.mode})`, () => {
     const inputRecord = format === 'plain' ? { ...identifier, ...attributes } : { data: { type: 'items', ...identifier, attributes } }
     operationContext = context
     enabled = true
-    return fixture.api.resources.items[operation.method]({ ...identifier, [format === 'plain' ? 'data' : 'document']: inputRecord, format, returning, transaction }, operationContext)
+    // A delete takes its id alone: it refuses returning and reads no document.
+    const input = operation.method === 'delete' ? {} : { [format === 'plain' ? 'data' : 'document']: inputRecord, returning }
+    return fixture.api.resources.items[operation.method]({ ...identifier, ...input, format, transaction }, operationContext)
   }
 
   for (const format of ['jsonapi', 'plain']) {

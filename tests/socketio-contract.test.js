@@ -251,11 +251,17 @@ for (const transport of ['websocket', 'polling']) {
 
     const sqlFailure = () => Object.assign(new Error('select * from `secret_table` - SQLITE_ERROR: no such column: x'), { code: 'SQLITE_ERROR' })
 
-    onceIt('answers an internal handshake failure generically and a library refusal with its message', async () => {
+    onceIt('answers an internal handshake failure generically and a library refusal with its code and message', async () => {
+      const refusal = async () => {
+        const error = await connect('valid', true)
+        return { message: error.message, data: error.data }
+      }
       authFailure = sqlFailure()
-      assert.equal((await connect('valid', true)).message, 'Authentication failed')
+      assert.deepEqual(await refusal(), { message: 'Authentication failed', data: { code: 'AUTHENTICATION_FAILED' } })
       authFailure = new RestApiValidationError('Session expired')
-      assert.equal((await connect('valid', true)).message, 'Session expired')
+      assert.deepEqual(await refusal(), { message: 'Session expired', data: { code: 'REST_API_VALIDATION' } })
+      authFailure = new RestApiResourceError('Account suspended', { subtype: 'forbidden' })
+      assert.deepEqual(await refusal(), { message: 'Account suspended', data: { code: 'REST_API_RESOURCE', subtype: 'forbidden' } })
     })
 
     for (const admission of ['subscribe', 'restore-subscriptions']) {
@@ -271,10 +277,29 @@ for (const transport of ['websocket', 'polling']) {
         const internal = await admit('internal')
         assert.deepEqual(internal, { code: 'SUBSCRIBE_ERROR', message: 'Subscription failed' })
         resourceFailure = new RestApiResourceError('Countries are closed', { subtype: 'forbidden' })
-        assert.deepEqual(await admit('library'), { code: 'REST_API_RESOURCE', message: 'Countries are closed' })
+        assert.deepEqual(await admit('library'), { code: 'REST_API_RESOURCE', subtype: 'forbidden', message: 'Countries are closed' })
         assert.deepEqual(api.io.sockets.sockets.get(socket.id).data.subscriptions, [])
       })
     }
+
+    onceIt('gives a library refusal\'s subtype, fields and violation texts, never its other details', async () => {
+      const socket = await connect()
+      rejectNotification = true
+      // A resource refusal's resourceType and resourceId, and a violation's stored value, stay on the server.
+      resourceFailure = new RestApiResourceError('Country is closed', { subtype: 'forbidden', resourceType: 'countries', resourceId: 'PRIVATE_ID' })
+      assert.deepEqual((await subscribe(socket, { resource: 'countries' })).error, { code: 'REST_API_RESOURCE', subtype: 'forbidden', message: 'Country is closed' })
+      resourceFailure = new RestApiValidationError('Name is taken', {
+        fields: ['data.attributes.name'],
+        violations: [{ field: 'data.attributes.name', rule: 'unique', message: 'Name is taken', value: 'PRIVATE_VALUE' }]
+      })
+      resourceFailure.details.value = 'PRIVATE_VALUE'
+      assert.deepEqual((await subscribe(socket, { resource: 'countries' })).error, {
+        code: 'REST_API_VALIDATION',
+        message: 'Name is taken',
+        details: { fields: ['data.attributes.name'], violations: [{ field: 'data.attributes.name', rule: 'unique', message: 'Name is taken' }] }
+      })
+      assert.deepEqual(api.io.sockets.sockets.get(socket.id).data.subscriptions, [])
+    })
 
     // What a failed write inside a hook throws: the library's write error, carrying the driver's message.
     const failedWrite = () => new RestApiWriteError(sqlFailure().message, { cause: sqlFailure(), transactionOutcome: 'rolledBack' })
@@ -295,14 +320,14 @@ for (const transport of ['websocket', 'polling']) {
     onceIt('answers a permission refusal before resource-specific filter validation', async () => {
       const socket = await connect()
       refuseQuery = true
-      const refusal = { code: 'REST_API_RESOURCE', message: 'The operation is not permitted' }
+      const refusal = { code: 'REST_API_RESOURCE', subtype: 'forbidden', message: "query on 'countries' is not permitted for this caller" }
       for (const filters of [{}, { missing: 1 }, { __proto__: null, constructor: 'x' }]) {
         assert.deepEqual((await subscribe(socket, { resource: 'countries', filters })).error, refusal, JSON.stringify(filters))
       }
       const restored = await socket.timeout(3000).emitWithAck('restore-subscriptions', {
         subscriptions: [{ resource: 'countries', subscriptionId: 'a', filters: { missing: 1 } }, { resource: 'books', subscriptionId: 'b', filters: { missing: 1 } }]
       })
-      assert.deepEqual(restored.failed.map(item => item.error), [refusal, refusal])
+      assert.deepEqual(restored.failed.map(item => item.error), [refusal, { ...refusal, message: "query on 'books' is not permitted for this caller" }])
       const serverSocket = api.io.sockets.sockets.get(socket.id)
       assert.deepEqual(serverSocket.data.subscriptions, [])
       assert.equal(serverSocket.rooms.has('countries:updates'), false)
@@ -313,7 +338,7 @@ for (const transport of ['websocket', 'polling']) {
     onceIt('answers a refusal made at the request stage before filter validation', async () => {
       const socket = await connect()
       refuseQuery = 'request'
-      const refusal = { code: 'REST_API_RESOURCE', message: 'The operation is not permitted' }
+      const refusal = { code: 'REST_API_RESOURCE', subtype: 'forbidden', message: "query on 'countries' is not permitted for this caller" }
       assert.deepEqual((await subscribe(socket, { resource: 'countries', filters: { missing: 1 } })).error, refusal)
       const restored = await socket.timeout(3000).emitWithAck('restore-subscriptions', {
         subscriptions: [{ resource: 'countries', subscriptionId: 'a', filters: { missing: 1 } }]
@@ -647,6 +672,21 @@ for (const transport of ['websocket', 'polling']) {
       assert.equal((await subscribe(socket, { resource: 'countries' })).success, true)
     })
 
+    onceIt('names a refused filter value with its field and rule, as HTTP does', async () => {
+      const socket = await connect()
+      const reason = 'Value could not be cast to the required type.'
+      const refusal = {
+        code: 'INVALID_FILTERS',
+        message: `Invalid filter 'name': ${reason}`,
+        details: { fields: ['filters.name'], violations: [{ field: 'filters.name', rule: 'TYPE_CAST_FAILED', message: reason }] }
+      }
+      const filters = { name: { nested: true } }
+      assert.deepEqual((await subscribe(socket, { resource: 'countries', filters })).error, refusal)
+      const restored = await socket.timeout(3000).emitWithAck('restore-subscriptions', { subscriptions: [{ resource: 'countries', subscriptionId: 'typed', filters }] })
+      assert.deepEqual(restored.failed, [{ subscriptionId: 'typed', error: refusal }])
+      assert.deepEqual(api.io.sockets.sockets.get(socket.id).data.subscriptions, [])
+    })
+
     onceIt('refuses incomplete subscribe, unsubscribe and restore requests by code and message', async () => {
       const socket = await connect()
       const ask = async (event, payload) => (await socket.timeout(3000).emitWithAck(event, payload)).error
@@ -851,6 +891,41 @@ for (const transport of ['websocket', 'polling']) {
         })
       }
     }
+
+    onceIt('answers unsubscribe and restore without an acknowledgement with events of their own', async () => {
+      const socket = await connect()
+      const answer = async (event, payload, reply) => {
+        const arrived = waitForSocketEvent(socket, reply)
+        socket.emit(event, payload)
+        return arrived
+      }
+      assert.deepEqual(await answer('unsubscribe', { subscriptionId: 'never-subscribed' }, 'unsubscribe.error'),
+        { code: 'SUBSCRIPTION_NOT_FOUND', message: 'Subscription not found' })
+      assert.deepEqual(await answer('unsubscribe', {}, 'unsubscribe.error'), { code: 'MISSING_SUBSCRIPTION_ID', message: 'Subscription ID is required' })
+      assert.deepEqual(await answer('restore-subscriptions', { subscriptions: 'countries' }, 'restore-subscriptions.error'),
+        { code: 'INVALID_DATA', message: 'Subscriptions must be an array' })
+      const restore = { subscriptions: [{ resource: 'countries', subscriptionId: 'kept' }, { resource: 'missing', subscriptionId: 'gone' }] }
+      assert.deepEqual(await answer('restore-subscriptions', restore, 'subscriptions.restored'), {
+        restored: ['kept'],
+        failed: [{ subscriptionId: 'gone', error: { code: 'RESOURCE_NOT_FOUND', message: "Resource 'missing' not found" } }]
+      })
+    })
+
+    onceIt('keeps a library error\'s code when unsubscribe or restore fails', async () => {
+      const socket = await connect()
+      const serverSocket = api.io.sockets.sockets.get(socket.id)
+      await subscribe(socket, { resource: 'countries', subscriptionId: 'closing' })
+      const originalLeave = serverSocket.leave
+      serverSocket.leave = async () => { throw new RestApiResourceError('Rooms are closing', { subtype: 'conflict' }) }
+      try {
+        const result = await socket.timeout(3000).emitWithAck('unsubscribe', { subscriptionId: 'closing' })
+        assert.deepEqual(result.error, { code: 'REST_API_RESOURCE', subtype: 'conflict', message: 'Rooms are closing' })
+      } finally { serverSocket.leave = originalLeave }
+      const handler = serverSocket.listeners('restore-subscriptions')[0]
+      const responses = []
+      await handler({ get subscriptions () { throw new RestApiValidationError('Restore refused') } }, response => responses.push(response))
+      assert.deepEqual(responses, [{ error: { code: 'REST_API_VALIDATION', message: 'Restore refused' } }])
+    })
 
     it('does not mistake a non-function event argument for an acknowledgement', async () => {
       const socket = await connect()
@@ -1072,13 +1147,46 @@ describe('Socket.IO identity without an authenticator', storageMode.only('knex',
     await withIdentityServer('start-claims', {}, async ({ server, seen }) => {
       await subscribeAs(server)
       assert.deepEqual(seen, [null])
-    }, { requireAuth: false, allowClientProvidedAuth: 'false' })
+    }, { requireAuth: false, allowClientProvidedAuth: false })
+  })
+
+  it('refuses ill-typed and unknown startSocketServer options, naming each, and starts once they are right', async () => {
+    const knex = knexLib({ client: 'better-sqlite3', connection: { filename: ':memory:' }, useNullAsDefault: true })
+    let api, server
+    try {
+      ({ api, server } = await createWebSocketApi(knex, { apiName: 'socket-start-options', startSockets: false, socketio: { auth: { authenticate: null, requireAuth: false } } }))
+      for (const [field, options, pattern] of [
+        ['auth.allowClientProvidedAuth', { auth: { allowClientProvidedAuth: 'false' } }, /^auth\.allowClientProvidedAuth must be true or false$/],
+        ['auth.requireAuh', { auth: { requireAuh: false } }, /^Unsupported auth options: requireAuh \(supported: authenticate, requireAuth, allowClientProvidedAuth, anonymousContext, onAuthenticationFailed\)$/],
+        ['auth', { auth: 'token' }, /^auth must be an object$/],
+        ['paht', { paht: '/events/socket.io' }, /^Unsupported startSocketServer options: paht \(supported: auth, path, cors, redis, redisAdapter\)$/],
+        ['path', { path: 7 }, /^path must be a nonempty string$/],
+        ['cors', { cors: 'https://app.example.com' }, /^cors must be an object, such as \{ origin: \['https:\/\/app\.example\.com'\] \}$/],
+        ['redis', { redis: 'redis://localhost:6379' }, /^redis must be an object of Redis createClient options, such as \{ url: 'redis:\/\/localhost:6379' \}, or null$/]
+      ]) {
+        await assert.rejects(api.startSocketServer(server, options), error => {
+          assert.ok(error instanceof RestApiValidationError, field)
+          assert.deepEqual(error.details.fields, [field])
+          assert.match(error.message, pattern)
+          return true
+        })
+        assert.equal(api.io, undefined, field)
+      }
+      await api.startSocketServer(server, { auth: { allowClientProvidedAuth: false }, path: '/api/socket.io' })
+      assert.ok(api.io)
+    } finally {
+      closeSockets()
+      try { if (api) await closeWebSocketApi(api, server) } finally {
+        try { await knex.destroy() } finally { storageMode.clearRegistry(knex) }
+      }
+    }
   })
 
   it('refuses every connection under requireAuth when nothing authenticates', async () => {
     await withIdentityServer('required', { requireAuth: true }, async ({ server, seen }) => {
       const error = await connectSocket(server, { auth: claimed, expectError: true })
       assert.equal(error.message, 'Authentication required')
+      assert.deepEqual(error.data, { code: 'AUTHENTICATION_REQUIRED' })
       assert.deepEqual(seen, [])
     })
   })
@@ -1255,6 +1363,39 @@ describe('Socket.IO subscription caps across sockets', storageMode.only('knex', 
         await assert.rejects(
           createWebSocketApi(knex, { apiName: `socket-caps-invalid-${option}`, startSockets: false, socketio: { subscriptions: { [option]: value } } }),
           error => error instanceof RestApiValidationError && error.details?.fields?.[0] === `subscriptions.${option}`
+        )
+      } finally {
+        try { await knex.destroy() } finally { storageMode.clearRegistry(knex) }
+      }
+    })
+  }
+
+  for (const [field, socketio, pattern] of [
+    ['auth.authenticate', { auth: { authenticate: 'verifyToken' } }, /^auth\.authenticate must be a function or null$/],
+    ['auth.requireAuth', { auth: { requireAuth: 'yes' } }, /^auth\.requireAuth must be true or false$/],
+    ['auth.allowClientProvidedAuth', { auth: { allowClientProvidedAuth: 'true' } }, /^auth\.allowClientProvidedAuth must be true or false$/],
+    ['auth.anonymousContext', { auth: { anonymousContext: 'guest' } }, /^auth\.anonymousContext must be an object, such as \{ userId: 'guest' \}, or null$/],
+    ['auth.onAuthenticationFailed', { auth: { onAuthenticationFailed: true } }, /^auth\.onAuthenticationFailed must be a function or null$/],
+    ['auth.requireAuh', { auth: { requireAuh: false } }, /^Unsupported auth options: requireAuh \(supported: /],
+    ['subscription', { subscription: { maxPerSocket: 5 } }, /^Unsupported SocketIOPlugin options: subscription \(supported: auth, subscriptions, transport, redis, redisAdapter\)$/],
+    ['subscriptions', { subscriptions: 5 }, /^subscriptions must be an object$/],
+    ['transport.corss', { transport: { corss: {} } }, /^Unsupported transport options: corss \(supported: path, cors\)$/],
+    ['transport.path', { transport: { path: '' } }, /^transport\.path must be a nonempty string$/],
+    ['transport.cors', { transport: { cors: true } }, /^transport\.cors must be an object/],
+    ['redis', { redis: 'redis://localhost:6379' }, /^redis must be an object of Redis createClient options/],
+    ['redisAdapter', { redisAdapter: 'billing' }, /^redisAdapter must be an object, such as \{ key: 'billing' \}$/]
+  ]) {
+    it(`refuses ${field} = ${JSON.stringify(socketio)} at install, naming the option`, async () => {
+      const knex = knexLib({ client: 'better-sqlite3', connection: { filename: ':memory:' }, useNullAsDefault: true })
+      try {
+        await assert.rejects(
+          createWebSocketApi(knex, { apiName: `socket-invalid-${field}`, startSockets: false, socketio }),
+          error => {
+            assert.ok(error instanceof RestApiValidationError, String(error))
+            assert.deepEqual(error.details.fields, [field])
+            assert.match(error.message, pattern)
+            return true
+          }
         )
       } finally {
         try { await knex.destroy() } finally { storageMode.clearRegistry(knex) }

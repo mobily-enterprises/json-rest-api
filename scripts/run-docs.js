@@ -11,6 +11,7 @@ const docsRoot = path.join(projectRoot, 'docs')
 const bundlerEnv = { ...process.env, BUNDLE_PATH: process.env.BUNDLE_PATH || path.join(docsRoot, 'vendor/bundle') }
 const LOCAL_URL = 'http://localhost:4000/json-rest-api/'
 const BROWSER_DELAY_MS = 3000
+const BUNDLER_MISSING = 'bundle was not found on PATH: the documentation needs Ruby 3.2 and Bundler 2.6.9 (gem install bundler -v 2.6.9); npm run docs then installs the site\'s gems into docs/vendor/bundle, or BUNDLE_PATH'
 
 function parseMode (argv = []) {
   if (argv.includes('--serve') || argv.includes('--dev')) {
@@ -31,14 +32,17 @@ async function runCommand (command, args, options = {}) {
       ...options
     })
 
-    proc.on('error', reject)
+    const commandLine = [command, ...args].join(' ')
+    proc.on('error', error => {
+      reject(error.code === 'ENOENT' && command === 'bundle' ? new Error(BUNDLER_MISSING) : new Error(`${commandLine}: ${error.message}`, { cause: error }))
+    })
     proc.on('close', (code, signal) => {
       if (code === 0) {
         resolve()
         return
       }
 
-      reject(new Error(`Command failed ${signal ? `with signal ${signal}` : `with code ${code}`}`))
+      reject(new Error(`${commandLine} failed ${signal ? `with signal ${signal}` : `with code ${code}`}`))
     })
   })
 }
@@ -46,7 +50,8 @@ async function runCommand (command, args, options = {}) {
 async function ensureBundlerDependencies () {
   try {
     await runCommand('bundle', ['check'], { cwd: docsRoot })
-  } catch {
+  } catch (error) {
+    if (error.message === BUNDLER_MISSING) throw error
     console.log('Installing Jekyll dependencies...')
     await runCommand('bundle', ['install'], { cwd: docsRoot })
   }
@@ -116,7 +121,7 @@ async function serveDocs () {
   process.once('SIGTERM', shutdown)
 
   jekyll.on('error', (err) => {
-    console.error('Jekyll server error:', err)
+    console.error(`Error: ${err.code === 'ENOENT' ? BUNDLER_MISSING : `bundle exec jekyll serve --watch: ${err.message}`}`)
     clearTimeout(browserTimer)
     process.exitCode = 1
   })

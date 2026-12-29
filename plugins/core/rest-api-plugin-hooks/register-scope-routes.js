@@ -11,14 +11,8 @@ export default async function registerScopeRoutes ({ context, api, vars, log }) 
     return async ({ queryString, headers, params, body, context, transaction, precondition }) => {
       const scope = api.resources[scopeName]
       if (!scope) {
-        throw new RestApiResourceError(
-          `Scope '${scopeName}' not found`,
-          {
-            subtype: 'not_found',
-            resourceType: 'scope',
-            resourceId: scopeName
-          }
-        )
+        // A resource removed after its routes were registered.
+        throw new RestApiResourceError(`Resource '${scopeName}' not found`, { subtype: 'not_found', resourceType: scopeName })
       }
 
       // Build parameters for the scope method

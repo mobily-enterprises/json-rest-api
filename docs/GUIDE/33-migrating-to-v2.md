@@ -1384,7 +1384,10 @@ per move, never one per record. Every record it writes stays locked until the
 caller's one transaction commits. It requires an explicit source/target mapping and a
 conversion callback for each field. It checks the persisted field type and source
 mapping, rejects occupied targets (including unassigned slots containing data),
-validates converted strings against the declared temporal precision, and leaves
+validates converted strings against the declared temporal precision (each
+mapping refusal names the move by its position in `moves` and the part that is
+wrong: a missing name, a slot outside `date_1`–`date_5` or `string_1`–`string_10`,
+a field or target taken by an earlier move, or a target another field holds), and leaves
 old slots and unrelated metadata intact. Nulls stay null in the empty target
 without invoking the callback. Soft-deleted records are included. Its
 `clearAnyApiTemporalSourceSlots(transaction, results)` function implements step 7
@@ -2081,7 +2084,7 @@ count-filter hook invocation have been removed. Collection predicates still
 run for every cursor page. Keep mandatory filters in the collection path.
 
 Malformed cursor syntax now has the same error message in either storage mode,
-with code `REST_API_VALIDATION`, a `page.after` or `page.before` field, and rule
+with code `REST_API_VALIDATION`, a `queryParams.page.after` or `queryParams.page.before` field, and rule
 `invalid_cursor`. Prefer the typed code/details when handling errors instead of
 matching a former backend-specific message. No call-site migration is needed
 for applications already using the page options above.
@@ -3826,6 +3829,9 @@ JSON:API update document. Supply application headers and `credentials: 'include'
 when your cross-origin session requires them. Each returned object retains the
 original read's ETag: after saving, read again before another edit. The example
 returns the write's `Response` so the caller can handle 412 and other errors.
+A refused read throws an `Error` whose message holds the status and the server's
+first error `detail` (`Read failed: 404 items '999' not found`), with `status`,
+`code` and `errors` on it.
 Run `node --test tests/http-validator-client-example.test.js` on Node 24 to
 exercise it against real Express and Fastify HTTP servers.
 
@@ -3849,7 +3855,10 @@ and representation-selecting request headers for the read and write:
 const url = '/api/articles/42?include=author'
 const selectedHeaders = { Accept: 'application/vnd.api+json' }
 const current = await fetch(url, { headers: selectedHeaders })
-if (!current.ok) throw new Error(`Read failed: ${current.status}`)
+if (!current.ok) {
+  const { errors = [] } = await current.json().catch(() => ({}))
+  throw new Error(`Read failed: ${current.status} ${errors[0]?.detail ?? ''}`.trim())
+}
 const etag = current.headers.get('ETag')
 if (!etag) throw new Error('The selected response has no ETag')
 
@@ -3872,11 +3881,12 @@ if (updated.status === 412) {
 ```
 
 A matching strong tag permits registered resource PUT/PATCH/DELETE. A stale tag
-returns 412 with code `REST_API_PRECONDITION_FAILED`. When two writes send the
+returns 412 with code `REST_API_PRECONDITION_FAILED`, `source.header` `If-Match`
+and a detail naming the resource and id and saying to GET it again. When two writes send the
 same current tag at once, one succeeds and the other also returns that 412: the
 database refuses the second as a serialization failure, deadlock or busy
 database, and its tag is no longer current. Weak tags cannot match;
-malformed headers return 422. `If-Match: *` checks visible existence only and
+malformed headers return 422 with `source.header` `If-Match`. `If-Match: *` checks visible existence only and
 does not detect intervening edits. Omitting the header leaves writes
 unconditional. Conditional PUT cannot create a missing resource. Collection
 POST, relationship mutations and bulk routes currently reject `If-Match` with
@@ -3928,5 +3938,5 @@ answers 412 as described above, with no automatic retry: read again before
 resubmitting. An `If-Match: *` write that SQLite refuses because its snapshot
 predates another connection's commit starts once more from the committed state.
 
-See the [API reference](../API.md) for conditional request options and
+See the [API reference](../API.md#http-validators) for conditional request options and
 [version-field migrations](22-version-field-migrations.md) for database preparation.

@@ -6,7 +6,9 @@ chapter_label: "18"
 
 # 18. Labels
 
-Install `LabelPlugin` after `RestApiPlugin` and before adding resources:
+Install `LabelPlugin` after `RestApiPlugin` and before adding resources (installing
+it later is refused, naming the resources already declared, since they would get no
+label):
 
 ```js
 import { LabelPlugin } from 'json-rest-api'

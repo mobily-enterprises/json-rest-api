@@ -16,7 +16,7 @@ for (const [method, operation] of placeholders) {
   it(`${method} rejects missing storage without examining caller data`, async () => {
     const request = new Proxy({}, { get () { throw new Error('Caller data inspected') } })
     await assert.rejects(defaultDataHelpers[method](request), {
-      message: `No storage implementation for ${operation}. Install a storage plugin.`
+      message: `No storage implementation for ${operation}: install RestApiKnexPlugin or RestApiAnyapiKnexPlugin before adding resources`
     })
   })
 }

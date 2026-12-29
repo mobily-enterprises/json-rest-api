@@ -1,9 +1,12 @@
 import { validateRelationships } from './lib/querying-writing/scope-validations.js'
 import { transactionMethod, withAvailableContext, withWriteOutcome } from '../../lib/error-context.js'
+import { RestApiConfigurationError, RestApiValidationError } from '../../lib/rest-api-errors.js'
 
 // Import hook functions
 import compileResourceSchemas from './rest-api-plugin-hooks/compile-resource-schemas.js'
-import { validateIncludeConfigurations } from './rest-api-plugin-hooks/validate-include-configurations.js'
+import { checkIncludeOrder, validateIncludeConfigurations } from './rest-api-plugin-hooks/validate-include-configurations.js'
+import { validateRelationshipReferences } from './lib/querying-writing/relationship-declarations.js'
+import { validateSearchPaths } from './lib/querying/knex-cross-table-search.js'
 import turnScopeInitIntoVars from './rest-api-plugin-hooks/turn-scope-init-into-vars.js'
 import registerScopeRoutes from './rest-api-plugin-hooks/register-scope-routes.js'
 import registerRelationshipRoutes from './rest-api-plugin-hooks/register-relationship-routes.js'
@@ -28,7 +31,8 @@ import releaseMethod from './rest-api-plugin-methods/release.js'
 import { defaultDataHelpers } from './lib/querying-writing/default-data-helpers.js'
 import { DEFAULT_QUERY_LIMIT, DEFAULT_MAX_QUERY_LIMIT, DEFAULT_INCLUDE_DEPTH_LIMIT } from './lib/querying-writing/knex-constants.js'
 import { rejectRemovedOptions, resolveFormat, resolveReturning } from './lib/querying-writing/response-options.js'
-import { assertIncludeDepthLimit } from './lib/querying-writing/request-contracts.js'
+import { assertIncludeDepthLimit, checkQueryOptions } from './lib/querying-writing/request-contracts.js'
+import { checkOption, isFunction, isNonEmptyString, rejectUnknownOptions } from '../../lib/plugin-options.js'
 
 import getRelatedMethod from './rest-api-plugin-methods/get-related.js'
 import postRelationshipMethod from './rest-api-plugin-methods/post-relationship.js'
@@ -38,10 +42,18 @@ import deleteRelationshipMethod from './rest-api-plugin-methods/delete-relations
 import { defaultNormalizeResourceId } from './lib/querying-writing/resource-id-normalization.js'
 import { buildResourceUrl } from './lib/querying/url-helpers.js'
 
+const REST_API_PLUGIN_OPTIONS = ['format', 'returning', 'queryDefaultLimit', 'queryMaxLimit', 'includeDepthLimit', 'enablePaginationCounts', 'idProperty', 'normalizeId']
+
 export const RestApiPlugin = {
   name: 'rest-api',
 
   install ({ helpers, addResourceMethod, addApiMethod, vars, addHook, pluginOptions, api }) {
+    // Resources added earlier never compile their schema or get their routes.
+    const added = Object.keys(api.resources)
+    if (added.length) {
+      throw new Error(`RestApiPlugin must be installed before resources: ${added.join(', ')}; install RestApiPlugin and a storage plugin, then call addResource`)
+    }
+
     // **************
     // Initial setup
     // **************
@@ -56,11 +68,23 @@ export const RestApiPlugin = {
     // Initialize default vars for the plugin from pluginOptions
     const restApiOptions = pluginOptions || {}
     rejectRemovedOptions(restApiOptions)
+    rejectUnknownOptions('RestApiPlugin', restApiOptions, REST_API_PLUGIN_OPTIONS)
+    checkQueryOptions('RestApiPlugin', restApiOptions)
+    checkOption('RestApiPlugin', 'idProperty', restApiOptions.idProperty, isNonEmptyString, 'a non-empty string')
+    checkOption('RestApiPlugin', 'normalizeId', restApiOptions.normalizeId, isFunction, 'a function')
 
     // These will be used as default fallbacks by resource vars if
     // they are not set in the scope options
-    vars.queryDefaultLimit = restApiOptions.queryDefaultLimit || DEFAULT_QUERY_LIMIT
-    vars.queryMaxLimit = restApiOptions.queryMaxLimit || DEFAULT_MAX_QUERY_LIMIT
+    vars.queryDefaultLimit = restApiOptions.queryDefaultLimit ?? DEFAULT_QUERY_LIMIT
+    vars.queryMaxLimit = restApiOptions.queryMaxLimit ?? DEFAULT_MAX_QUERY_LIMIT
+    // Checked here, against the default when one side is not given, so it does not wait for the first addResource.
+    if (vars.queryDefaultLimit > vars.queryMaxLimit) {
+      throw new RestApiValidationError(
+        `RestApiPlugin: queryDefaultLimit (${vars.queryDefaultLimit}) cannot exceed queryMaxLimit (${vars.queryMaxLimit}); ` +
+        `raise queryMaxLimit or set queryDefaultLimit to ${vars.queryMaxLimit} or less`,
+        { fields: ['queryDefaultLimit', 'queryMaxLimit'] }
+      )
+    }
     vars.includeDepthLimit = restApiOptions.includeDepthLimit === undefined
       ? DEFAULT_INCLUDE_DEPTH_LIMIT
       : assertIncludeDepthLimit(restApiOptions.includeDepthLimit)
@@ -69,10 +93,8 @@ export const RestApiPlugin = {
     vars.format = resolveFormat(restApiOptions.format)
     vars.returning = resolveReturning(restApiOptions.returning)
 
-    vars.idProperty = restApiOptions.idProperty || 'id'
-    vars.normalizeId = typeof restApiOptions.normalizeId === 'function'
-      ? restApiOptions.normalizeId
-      : defaultNormalizeResourceId
+    vars.idProperty = restApiOptions.idProperty ?? 'id'
+    vars.normalizeId = restApiOptions.normalizeId ?? defaultNormalizeResourceId
 
     // Schema cache vars
     vars.schemaProcessed = false
@@ -84,6 +106,11 @@ export const RestApiPlugin = {
 
     addHook('resource:added', 'validateRelationships', {}, validateRelationships)
     addHook('resource:added', 'compileResourceSchemas', {}, compileResourceSchemas)
+    // Resources register in any order: a relationship or search path is checked against the resources it names once
+    // they are. AnyAPI checks them itself, against the schema it publishes, which holds the fields other servers added.
+    addHook('resource:added', 'validateRelationshipReferences', {}, ({ api, context, scopes }) =>
+      api.anyapi ? undefined : validateRelationshipReferences(scopes, context.scopeName, checkIncludeOrder))
+    addHook('resource:added', 'validateSearchPaths', {}, ({ api, context, scopes }) => api.anyapi ? undefined : validateSearchPaths(scopes, context.scopeName))
     addHook('schema:compiled', 'validateIncludeConfigurations', {}, validateIncludeConfigurations)
     addHook('resource:added', 'turnScopeInitIntoVars', {}, turnScopeInitIntoVars)
 
@@ -91,40 +118,51 @@ export const RestApiPlugin = {
     // Methods
     // *********
 
+    // A resource may be registered without storage for its own methods (guide 14); its built-in methods then say what to install.
+    const needsStorage = (name, method) => request => {
+      if (!api.knex) {
+        throw new RestApiConfigurationError(
+          `Resource '${request.scopeName}' has no storage: install RestApiKnexPlugin or RestApiAnyapiKnexPlugin before adding resources; ${name}() needs one`,
+          { subtype: 'missing_storage', resourceType: request.scopeName }
+        )
+      }
+      return method(request)
+    }
+
     addApiMethod('addRoute', addRouteMethod)
 
     addApiMethod('release', releaseMethod)
     addApiMethod('transaction', withWriteOutcome(transactionMethod))
 
     // Main REST methods
-    addResourceMethod('query', withAvailableContext(queryMethod))
-    addResourceMethod('aggregate', withAvailableContext(aggregateMethod))
-    addResourceMethod('get', withAvailableContext(getMethod))
-    addResourceMethod('post', withWriteOutcome(postMethod))
-    addResourceMethod('put', withWriteOutcome(putMethod))
-    addResourceMethod('patch', withWriteOutcome(patchMethod))
-    addResourceMethod('delete', withWriteOutcome(deleteMethod))
+    addResourceMethod('query', withAvailableContext(needsStorage('query', queryMethod)))
+    addResourceMethod('aggregate', withAvailableContext(needsStorage('aggregate', aggregateMethod)))
+    addResourceMethod('get', withAvailableContext(needsStorage('get', getMethod)))
+    addResourceMethod('post', withWriteOutcome(needsStorage('post', postMethod)))
+    addResourceMethod('put', withWriteOutcome(needsStorage('put', putMethod)))
+    addResourceMethod('patch', withWriteOutcome(needsStorage('patch', patchMethod)))
+    addResourceMethod('delete', withWriteOutcome(needsStorage('delete', deleteMethod)))
 
     // Many-row writes, every-row reads, the scoped builder and row locks
-    addResourceMethod('postMany', withWriteOutcome(postManyMethod))
-    addResourceMethod('patchMany', withWriteOutcome(patchManyMethod))
-    addResourceMethod('patchWhereIds', withWriteOutcome(patchWhereIdsMethod))
-    addResourceMethod('patchWhere', withWriteOutcome(patchWhereMethod))
-    addResourceMethod('deleteMany', withWriteOutcome(deleteManyMethod))
-    addResourceMethod('deleteWhere', withWriteOutcome(deleteWhereMethod))
-    addResourceMethod('queryAll', withAvailableContext(queryAllMethod))
-    addResourceMethod('scopedQuery', withAvailableContext(scopedQueryMethod))
-    addResourceMethod('distinctValues', withAvailableContext(distinctValuesMethod))
-    addResourceMethod('lockByIds', withAvailableContext(lockByIdsMethod))
-    addResourceMethod('lockWhere', withAvailableContext(lockWhereMethod))
-    addResourceMethod('claim', withAvailableContext(claimMethod))
+    addResourceMethod('postMany', withWriteOutcome(needsStorage('postMany', postManyMethod)))
+    addResourceMethod('patchMany', withWriteOutcome(needsStorage('patchMany', patchManyMethod)))
+    addResourceMethod('patchWhereIds', withWriteOutcome(needsStorage('patchWhereIds', patchWhereIdsMethod)))
+    addResourceMethod('patchWhere', withWriteOutcome(needsStorage('patchWhere', patchWhereMethod)))
+    addResourceMethod('deleteMany', withWriteOutcome(needsStorage('deleteMany', deleteManyMethod)))
+    addResourceMethod('deleteWhere', withWriteOutcome(needsStorage('deleteWhere', deleteWhereMethod)))
+    addResourceMethod('queryAll', withAvailableContext(needsStorage('queryAll', queryAllMethod)))
+    addResourceMethod('scopedQuery', withAvailableContext(needsStorage('scopedQuery', scopedQueryMethod)))
+    addResourceMethod('distinctValues', withAvailableContext(needsStorage('distinctValues', distinctValuesMethod)))
+    addResourceMethod('lockByIds', withAvailableContext(needsStorage('lockByIds', lockByIdsMethod)))
+    addResourceMethod('lockWhere', withAvailableContext(needsStorage('lockWhere', lockWhereMethod)))
+    addResourceMethod('claim', withAvailableContext(needsStorage('claim', claimMethod)))
 
     // Relationship methods
-    addResourceMethod('getRelationship', withAvailableContext(getRelationshipMethod))
-    addResourceMethod('getRelated', withAvailableContext(getRelatedMethod))
-    addResourceMethod('postRelationship', withWriteOutcome(postRelationshipMethod))
-    addResourceMethod('patchRelationship', withWriteOutcome(patchRelationshipMethod))
-    addResourceMethod('deleteRelationship', withWriteOutcome(deleteRelationshipMethod))
+    addResourceMethod('getRelationship', withAvailableContext(needsStorage('getRelationship', getRelationshipMethod)))
+    addResourceMethod('getRelated', withAvailableContext(needsStorage('getRelated', getRelatedMethod)))
+    addResourceMethod('postRelationship', withWriteOutcome(needsStorage('postRelationship', postRelationshipMethod)))
+    addResourceMethod('patchRelationship', withWriteOutcome(needsStorage('patchRelationship', patchRelationshipMethod)))
+    addResourceMethod('deleteRelationship', withWriteOutcome(needsStorage('deleteRelationship', deleteRelationshipMethod)))
 
     addHook('resource:added', 'registerRelationshipRoutes', {}, registerRelationshipRoutes)
     addHook('resource:added', 'registerScopeRoutes', {}, registerScopeRoutes)

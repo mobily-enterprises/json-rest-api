@@ -61,6 +61,8 @@ export class LocalStorage implements FileStorage {
   ensureUnique(filename: string): Promise<string>
   fileExists(filepath: string): Promise<boolean>
   getExtensionFromMimeType(mimetype?: string): string
+  /** `${fileBaseUrl}/` and the stored name, percent-encoded. */
+  urlFor(filename: string): string
   upload(file: UploadFile): Promise<string>
   delete(url: string): Promise<void>
 }

@@ -1,11 +1,11 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import { RestApiError, RestApiValidationError, RestApiWriteError } from '../lib/rest-api-errors.js'
+import { RestApiBulkInsertIdsError, RestApiError, RestApiResourceError, RestApiRowLimitError, RestApiScopedQueryReadOnlyError, RestApiValidationError, RestApiWriteError } from '../lib/rest-api-errors.js'
 import { beginWriteTransaction, causeChain, commitTransaction, getBinaryDiagnostic, isRestApiError, withWriteOutcome, wrapUnexpectedError, wrapWriteError } from '../lib/error-context.js'
 import { formatDiagnosticValue, formatError } from '../lib/error-formatter.js'
 import { throwMissingPackage } from '../lib/missing-package.js'
 import { createSystemContext } from '../lib/system-context.js'
-import { mapRestApiErrorToHttp } from '../plugins/core/connectors/lib/transport-http-helpers.js'
+import { getUnsupportedMediaTypeErrorBody, mapRestApiErrorToHttp } from '../plugins/core/connectors/lib/transport-http-helpers.js'
 import { buildTransportData, handleConnectorError } from '../plugins/core/connectors/lib/connector-core.js'
 
 describe('HTTP mapping of absent thrown values', () => {
@@ -125,8 +125,11 @@ describe('Write error snapshots', () => {
   }
 
   it('refuses a write error whose transaction outcome is unknown or missing', () => {
-    for (const options of [{ transactionOutcome: 'done' }, {}, undefined]) {
-      assert.throws(() => new RestApiWriteError('Operation failed', options), { name: 'TypeError', message: 'Invalid transaction outcome' })
+    for (const [options, received] of [[{ transactionOutcome: 'done' }, "'done'"], [{}, 'undefined'], [undefined, 'undefined'], [{ transactionOutcome: {} }, 'an object']]) {
+      assert.throws(() => new RestApiWriteError('Operation failed', options), {
+        name: 'TypeError',
+        message: `RestApiWriteError transactionOutcome must be one of none, pending, committed, rolledBack, unknown; got ${received}`
+      })
     }
     for (const transactionOutcome of ['none', 'pending', 'committed', 'rolledBack', 'unknown']) {
       assert.equal(new RestApiWriteError('Operation failed', { transactionOutcome }).transactionOutcome, transactionOutcome)
@@ -267,10 +270,64 @@ describe('HTTP error documents', () => {
     }
   })
 
+  it('says a multipart body is refused because the API, or the named resource, takes no file uploads', () => {
+    const multipart = 'multipart/form-data; boundary=x'
+    assert.deepEqual([
+      getUnsupportedMediaTypeErrorBody({ contentType: multipart }),
+      getUnsupportedMediaTypeErrorBody({ contentType: multipart, allowMultipart: true, resourceType: 'countries' })
+    ].map(body => body.errors[0].detail), [
+      'multipart/form-data is not accepted: this API takes no file uploads; send application/vnd.api+json or application/json',
+      "multipart/form-data is not accepted: 'countries' has no file fields; send application/vnd.api+json or application/json"
+    ])
+  })
+
+  it('words a framework body-size refusal one way, naming the limit where it is known', () => {
+    const express = Object.assign(new Error('request entity too large'), { status: 413, statusCode: 413, type: 'entity.too.large', limit: 2048 })
+    const fastify = Object.assign(new Error('Request body is too large'), { statusCode: 413, code: 'FST_ERR_CTP_BODY_TOO_LARGE' })
+    const details = [express, wrapWriteError(express, {}), fastify].map(error => mapRestApiErrorToHttp(error).body.errors[0].detail)
+    details.push(mapRestApiErrorToHttp(fastify, { bodyLimit: 4096 }).body.errors[0].detail)
+    assert.deepEqual(details, [
+      'The request body is larger than this API accepts (2048 bytes); send a smaller body',
+      'The request body is larger than this API accepts (2048 bytes); send a smaller body',
+      'The request body is larger than this API accepts; send a smaller body',
+      'The request body is larger than this API accepts (4096 bytes); send a smaller body'
+    ])
+  })
+
+  it('carries a library error\'s code at every status, and no code for any other error', () => {
+    const driver = Object.assign(new Error('UNIQUE constraint failed: items.name'), { code: 'SQLITE_CONSTRAINT', errno: 19 })
+    const answers = [
+      new RestApiRowLimitError({ resourceType: 'items', rowLimit: 5 }),
+      wrapWriteError(new RestApiBulkInsertIdsError({ resourceType: 'items', expected: 3, verified: 2 }), { transactionOutcome: 'rolledBack' }),
+      new RestApiScopedQueryReadOnlyError({ resourceType: 'items', method: 'update' }),
+      wrapWriteError(new RestApiResourceError('Gone', { subtype: 'gone' }), {}),
+      Object.assign(new RestApiError('Library refusal', 'REST_API_CUSTOM'), { statusCode: 409 }),
+      driver,
+      wrapWriteError(driver, {}),
+      Object.assign(new Error('Upstream failed'), { statusCode: 403, code: 'UPSTREAM' })
+    ].map(error => {
+      const { status, body: { errors: [item] } } = mapRestApiErrorToHttp(error)
+      return [status, item.code, item.meta?.subtype]
+    })
+    // The rolled-back insert says the caller may retry it.
+    assert.equal(mapRestApiErrorToHttp(new RestApiBulkInsertIdsError({ resourceType: 'items', expected: 3, verified: 2 })).body.errors[0].detail,
+      'Could not verify the identifiers of 3 inserted items record(s); the write was rolled back and can be retried')
+    assert.deepEqual(answers, [
+      [500, 'REST_API_ROW_LIMIT', undefined],
+      [500, 'REST_API_BULK_INSERT_IDS', undefined],
+      [500, 'REST_API_SCOPED_QUERY_READ_ONLY', undefined],
+      [400, 'REST_API_RESOURCE', 'gone'],
+      [409, 'REST_API_CUSTOM', undefined],
+      [500, undefined, undefined],
+      [500, undefined, undefined],
+      [403, undefined, undefined]
+    ])
+  })
+
   it('keeps the message of a library or HTTP framework 4xx refusal and of no other error with a 4xx status', () => {
     const kept = [
       Object.assign(new RestApiError('Library refusal', 'REST_API_CUSTOM'), { statusCode: 409 }),
-      Object.assign(new Error('request entity too large'), { status: 413, statusCode: 413, type: 'entity.too.large' }),
+      Object.assign(new Error('request aborted'), { status: 400, statusCode: 400, type: 'request.aborted' }),
       Object.assign(new Error('Unexpected end of JSON input'), { status: 400, type: 'entity.parse.failed' }),
       Object.assign(new Error('Body cannot be empty when content-type is set'), { statusCode: 400, code: 'FST_ERR_CTP_EMPTY_JSON_BODY' })
     ]
@@ -300,6 +357,12 @@ describe('HTTP error documents', () => {
       ['fields.countries', { parameter: 'fields[countries]' }],
       ['sort', { parameter: 'sort' }],
       ['include', { parameter: 'include' }],
+      // A route's own query parameter, outside the JSON:API families, is named as sent.
+      ['queryParams.returning', { parameter: 'returning' }],
+      ['queryParams.fields[policy_tasks]', { parameter: 'fields[policy_tasks]' }],
+      ['queryParams', undefined],
+      ['queryParams.simplified', { parameter: 'simplified' }],
+      ['headers.if-match', { header: 'If-Match' }],
       ['lockMode', undefined]
     ]
     const error = new RestApiValidationError('Invalid', { violations: sources.map(([field]) => ({ field, message: field })) })
@@ -319,8 +382,14 @@ describe('Transaction ownership refusals', () => {
     return true
   }
 
-  it('refuses to own a write without a transaction factory', async () => {
-    await assert.rejects(beginWriteTransaction({}, null, undefined), refusal('No transaction factory is installed', []))
+  // A storage plugin that sets no transaction factory is a setup fault, not the caller's input.
+  it('refuses to own a write without a transaction factory, naming the storage plugins', async () => {
+    await assert.rejects(beginWriteTransaction({}, null, undefined), error => {
+      assert.ok(!(error instanceof RestApiValidationError), String(error))
+      assert.equal(error.code, 'REST_API_CONFIGURATION')
+      assert.equal(error.message, 'No transaction factory is installed (helpers.newTransaction): install RestApiKnexPlugin or RestApiAnyapiKnexPlugin, or a storage plugin that provides one')
+      return true
+    })
   })
 
   it('refuses a factory that hands back a transaction another context owns, and completion by a non-owner', async () => {
@@ -349,6 +418,28 @@ describe('Small runtime helpers', () => {
     assert.throws(() => throwMissingPackage('busboy', 'express', 'It parses multipart uploads.'), {
       message: "Plugin 'express' requires 'busboy'. Install it with npm install busboy. It parses multipart uploads."
     })
+    const notFound = Object.assign(new Error("Cannot find package 'busboy' imported from /app/busboy-detector.js"), { code: 'ERR_MODULE_NOT_FOUND' })
+    assert.throws(() => throwMissingPackage('busboy', 'express', 'It parses multipart uploads.', notFound), error => {
+      assert.equal(error.message, "Plugin 'express' requires 'busboy'. Install it with npm install busboy. It parses multipart uploads.")
+      assert.equal(error.cause, notFound)
+      return true
+    })
+  })
+
+  it('reports an installed peer that fails to load with its own error, not as missing', () => {
+    const failures = [
+      new SyntaxError("The requested module 'engine.io' does not provide an export named 'Server'"),
+      // A dependency of the peer is missing, not the peer itself.
+      Object.assign(new Error("Cannot find package 'engine.io' imported from /app/node_modules/socket.io/dist/index.js"), { code: 'ERR_MODULE_NOT_FOUND' }),
+      Object.assign(new Error("Cannot find package 'socket.io-parser' imported from /app/node_modules/socket.io/dist/index.js"), { code: 'ERR_MODULE_NOT_FOUND' })
+    ]
+    for (const failure of failures) {
+      assert.throws(() => throwMissingPackage('socket.io', 'socketio', 'Socket.IO is required for WebSocket support.', failure), error => {
+        assert.equal(error.message, `Plugin 'socketio' could not load 'socket.io': ${failure.message}`)
+        assert.equal(error.cause, failure)
+        return true
+      }, failure.message)
+    }
   })
 
   it('refuses system context values that are not an object', () => {

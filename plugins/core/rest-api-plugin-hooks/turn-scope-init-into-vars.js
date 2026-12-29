@@ -1,7 +1,7 @@
 import { RestApiValidationError } from '../../../lib/rest-api-errors.js'
 import { snapshotResourceConfiguration } from '../lib/querying-writing/schema-helpers.js'
 import { rejectRemovedOptions, resolveFormat, resolveReturning } from '../lib/querying-writing/response-options.js'
-import { assertIncludeDepthLimit } from '../lib/querying-writing/request-contracts.js'
+import { assertIncludeDepthLimit, checkQueryOptions } from '../lib/querying-writing/request-contracts.js'
 
 export default async function turnScopeInitIntoVars ({ context, scopes, vars: apiVars }) {
   // Refer to the scope's vars
@@ -14,6 +14,7 @@ export default async function turnScopeInitIntoVars ({ context, scopes, vars: ap
   vars.defaultSort = snapshotResourceConfiguration(scopeOptions.defaultSort || null)
 
   // The general ones that are also set at api level, but overrideable
+  checkQueryOptions(`Resource '${context.scopeName}'`, scopeOptions)
   if (typeof scopeOptions.queryDefaultLimit !== 'undefined') vars.queryDefaultLimit = scopeOptions.queryDefaultLimit
   if (typeof scopeOptions.queryMaxLimit !== 'undefined') vars.queryMaxLimit = scopeOptions.queryMaxLimit
   if (typeof scopeOptions.includeDepthLimit !== 'undefined') vars.includeDepthLimit = assertIncludeDepthLimit(scopeOptions.includeDepthLimit)
@@ -28,13 +29,11 @@ export default async function turnScopeInitIntoVars ({ context, scopes, vars: ap
   if (typeof scopeOptions.normalizeId === 'function') vars.normalizeId = scopeOptions.normalizeId
 
   // Add validation for query limits
-  if (vars.queryDefaultLimit && vars.queryMaxLimit) {
-    if (vars.queryDefaultLimit > vars.queryMaxLimit) {
-      throw new RestApiValidationError(
-        `Invalid scope '${context.scopeName}' configuration: ` +
-        `queryDefaultLimit (${vars.queryDefaultLimit}) cannot exceed queryMaxLimit (${vars.queryMaxLimit})`,
-        { fields: ['queryDefaultLimit', 'queryMaxLimit'] }
-      )
-    }
+  if (vars.queryDefaultLimit > vars.queryMaxLimit) {
+    throw new RestApiValidationError(
+      `Invalid scope '${context.scopeName}' configuration: ` +
+      `queryDefaultLimit (${vars.queryDefaultLimit}) cannot exceed queryMaxLimit (${vars.queryMaxLimit})`,
+      { fields: ['queryDefaultLimit', 'queryMaxLimit'] }
+    )
   }
 }

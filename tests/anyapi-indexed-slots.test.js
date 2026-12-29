@@ -1,7 +1,7 @@
 import { after, before, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { createTestDatabase, databaseClient } from './helpers/test-database.js'
-import { createJsonApiDocument, createRelationship, createToManyRelationship, resourceIdentifier } from './helpers/test-utils.js'
+import { createJsonApiDocument, createRelationship, createToManyRelationship, resourceIdentifier, writeConflict } from './helpers/test-utils.js'
 import { storageMode } from './helpers/storage-mode.js'
 import { createAnyApiFieldEvolutionApi, emptyAnyApiTables, seedCanonicalLinkRows, seedStorageAdapterRecords } from './fixtures/api-configs.js'
 import { AnyapiRegistry } from '../plugins/core/lib/anyapi/anyapi-registry.js'
@@ -203,7 +203,7 @@ layoutCase('indexed pools refuse what they cannot hold', async (knex) => {
   const register = schema => registry.registerResource({ tenant, resource: 'items', schema: { id: { type: 'id' }, ...schema } })
   const strings = count => Object.fromEntries(Array.from({ length: count }, (_, index) => [`code${index}`, { type: 'string', indexed: true }]))
 
-  await assert.rejects(register(strings(21)), /No available indexed string slots remaining; add them with ensureAnyApiSchema/)
+  await assert.rejects(register(strings(21)), { message: /^No available indexed string slots remaining for field 'items\.code\d+'; add them with ensureAnyApiSchema\(knex, \{ indexedSlots: \{ string: count \} \}\) from a migration$/ })
   await assert.rejects(register({ done: { type: 'boolean', indexed: true } }), /No available indexed boolean slots remaining/)
   await assert.rejects(register({ tags: { type: 'array', indexed: true } }), /json slots cannot be indexed/)
   await assert.rejects(register({ code: { type: 'string', indexed: true, maxLength: 300 } }), /allows 300 characters, but indexed string slots hold at most 255/)
@@ -234,6 +234,17 @@ sharedCase('indexed strings hold 255 characters on every database', async (knex)
     id: created.data.id, document: { data: { type: 'items', id: created.data.id, attributes: { code: '😀'.repeat(256) } } }
   }), rejected)
   assert.equal((await api.resources.items.get({ id: created.data.id })).data.attributes.code, widest)
+
+  // A many-row write's refusal names the row its value is in.
+  const rejectedAt = index => error => rejected(error) && error.details.index === index &&
+    error.details.violations[0].field === `data.${index}.attributes.code`
+  const other = await post(api, { name: 'Other', code: 'other' })
+  await assert.rejects(api.resources.items.postMany({ data: [{ name: 'Fine', code: 'fine' }, { name: 'Long', code: 'a'.repeat(256) }] }), rejectedAt(1))
+  await assert.rejects(api.resources.items.patchMany({
+    data: [{ id: other.data.id, code: 'changed' }, { id: created.data.id, code: '😀'.repeat(256) }]
+  }), rejectedAt(1))
+  const stored = await api.resources.items.query({ queryParams: { sort: ['name'] } })
+  assert.deepEqual(stored.data.map(record => [record.attributes.name, record.attributes.code]), [['Other', 'other'], ['Wide', widest]])
 })
 
 sharedCase('filters on indexed fields and parent ids use their indexes', async (knex) => {
@@ -433,12 +444,10 @@ layoutCase('concurrent servers never share an indexed slot', async (knex) => {
   const results = await Promise.allSettled(Array.from({ length: 4 }, (_, index) => new AnyapiRegistry({ knex }).allocateField({
     tenant, resource: 'items', fieldName: `key${index}`, definition: { type: 'string', indexed: true }
   })))
-  // SQLite refuses concurrent writers instead of queueing them.
+  // SQLite refuses concurrent writers instead of queueing them: a write conflict, the driver's busy error its cause.
   if (native) assert.deepEqual(results.map(result => result.reason?.message ?? result.status), Array(4).fill('fulfilled'))
   else {
-    for (const result of results.filter(result => result.status === 'rejected')) {
-      assert.match(String(result.reason?.cause?.code || result.reason?.code), /SQLITE_BUSY/, result.reason?.message)
-    }
+    for (const result of results.filter(result => result.status === 'rejected')) writeConflict(['SQLITE_BUSY', 'SQLITE_BUSY_SNAPSHOT'], 'busy')(result.reason)
   }
   const keys = Object.entries(await slotsOf(knex)).filter(([name]) => name.startsWith('key')).map(([, slot]) => slot)
   assert.ok(keys.length >= 1)

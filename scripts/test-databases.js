@@ -8,6 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import knexLib from 'knex'
 import { DATABASE_RUN_TIMEOUT, refuseUnmatchedFiles, storageDependent, testConcurrency, testEnvironment } from './test-config.js'
 import { printSlowest, readReport, reportArguments } from './test-report.js'
+import { refuse } from './refuse.js'
 
 const exec = promisify(execFile)
 const listing = process.argv.includes('--list')
@@ -18,10 +19,11 @@ const storageModes = process.env.JSON_REST_API_RUNNER_STORAGE
   ? [process.env.JSON_REST_API_RUNNER_STORAGE]
   : ['knex', 'anyapi']
 if (storageModes.some(storage => !['knex', 'anyapi'].includes(storage))) {
-  throw new Error('JSON_REST_API_RUNNER_STORAGE must be knex or anyapi')
+  refuse(`JSON_REST_API_RUNNER_STORAGE must be knex or anyapi (got '${storageModes[0]}'); unset it to run both`)
 }
-if (clients.some(client => !['better-sqlite3', 'pg', 'mysql2', 'mariadb', 'redis'].includes(client))) {
-  throw new Error('Usage: node scripts/test-databases.js [all|better-sqlite3|pg|mysql2|mariadb|redis, or a comma-separated list] [--list] [test files...]')
+const unknownClients = clients.filter(client => !['better-sqlite3', 'pg', 'mysql2', 'mariadb', 'redis'].includes(client))
+if (unknownClients.length) {
+  refuse(`Unknown database client ${unknownClients.map(client => `'${client}'`).join(', ')}\nUsage: node scripts/test-databases.js [all|better-sqlite3|pg|mysql2|mariadb|redis, or a comma-separated list] [--list] [test files...]`)
 }
 // Test files run side by side, each in databases of its own, within the machine's test budget.
 const concurrency = testConcurrency()
@@ -57,6 +59,10 @@ if (listing) {
   console.log(`Total: ${files.length} file(s)`)
   process.exit(0)
 }
+// After the first storage mode, a run repeats only the files whose work depends on the mode; a mode left
+// with none is skipped, saying so, and is not counted as a run.
+const modePlan = storageModes.map((storage, index) => ({ storage, files: index === 0 ? files : files.filter(storageDependent) }))
+const plannedModes = modePlan.filter(mode => mode.files.length)
 const jobs = new Set()
 let interrupted
 let temporaryRoot
@@ -68,7 +74,22 @@ function signal (job, value) {
   }
 }
 
-function launch (command, args, { log, env = process.env } = {}) {
+// Where each server's programs come from, for the message when one cannot be started.
+const SERVER_PROGRAMS = {
+  pg: { name: 'PostgreSQL', fix: 'set JSON_REST_API_POSTGRES_BIN to the folder holding initdb and postgres, or put postgres on PATH' },
+  mariadb: { name: 'MariaDB', fix: 'set JSON_REST_API_MARIADB_BASE to an unpacked MariaDB release, or put mariadbd on PATH' },
+  mysql2: { name: 'MySQL', fix: 'set JSON_REST_API_MYSQL_BIN to the mysqld program, or put mysqld on PATH' },
+  redis: { name: 'Redis', fix: 'set JSON_REST_API_REDIS_BIN to the redis-server program, or put redis-server on PATH' }
+}
+function programError (server, command, error) {
+  const problem = { ENOENT: 'was not found', EACCES: 'is not executable' }[error.code]
+  if (!SERVER_PROGRAMS[server] || !problem) return error
+  const where = command.includes(path.sep) ? `at ${command}` : 'on PATH'
+  return new Error(`${SERVER_PROGRAMS[server].name}'s ${path.basename(command)} ${problem} ${where}: ${SERVER_PROGRAMS[server].fix}`, { cause: error })
+}
+
+// A started program; `server` names the database whose program it is, so a missing one says what to set.
+function launch (command, args, { log, env = process.env, server } = {}) {
   if (interrupted) throw interrupted
   const fd = log ? openSync(log, 'a', 0o600) : undefined
   let child
@@ -82,7 +103,7 @@ function launch (command, args, { log, env = process.env } = {}) {
       jobs.delete(job)
       resolve(result)
     }
-    child.once('error', error => finish({ error }))
+    child.once('error', error => finish({ error: programError(server, command, error) }))
     child.once('exit', (code, signal) => finish({ code, signal }))
   })
   jobs.add(job)
@@ -124,7 +145,7 @@ async function startRedis (directory) {
   const server = launch(process.env.JSON_REST_API_REDIS_BIN || 'redis-server', [
     '--port', '0', '--unixsocket', connection.socket.path, '--unixsocketperm', '700',
     '--save', '', '--appendonly', 'no', '--dir', directory, '--daemonize', 'no'
-  ], { log: path.join(directory, 'server.log') })
+  ], { log: path.join(directory, 'server.log'), server: 'redis' })
   let lastError
   const deadline = Date.now() + 60000
   while (Date.now() < deadline) {
@@ -208,23 +229,23 @@ async function startDatabase (client, directory) {
   let server, connection
   if (client === 'pg') {
     const bin = await postgresBin()
-    await run(path.join(bin, 'initdb'), ['-D', data, '--username=jra_test', '--auth-local=trust', '--auth-host=reject', '--encoding=UTF8', '--locale=C', '--no-instructions'], { log })
-    server = launch(path.join(bin, 'postgres'), ['-D', data, '-k', directory, '-c', 'listen_addresses=', '-c', 'unix_socket_permissions=0700', ...NO_FLUSH.pg], { log })
+    await run(path.join(bin, 'initdb'), ['-D', data, '--username=jra_test', '--auth-local=trust', '--auth-host=reject', '--encoding=UTF8', '--locale=C', '--no-instructions'], { log, server: client })
+    server = launch(path.join(bin, 'postgres'), ['-D', data, '-k', directory, '-c', 'listen_addresses=', '-c', 'unix_socket_permissions=0700', ...NO_FLUSH.pg], { log, server: client })
     connection = { host: directory, user: 'jra_test', database: 'postgres', connectionTimeoutMillis: 1000 }
   } else if (client === 'mariadb') {
     const base = await mariadbBase()
     // A release keeps the installer in scripts/, a packaged server in bin/.
     const scripts = path.join(base, 'scripts', 'mariadb-install-db')
     const installer = await access(scripts, constants.X_OK).then(() => scripts, () => path.join(base, 'bin', 'mariadb-install-db'))
-    await run(installer, ['--no-defaults', `--basedir=${base}`, `--datadir=${data}`, '--auth-root-authentication-method=normal', '--skip-test-db'], { log })
+    await run(installer, ['--no-defaults', `--basedir=${base}`, `--datadir=${data}`, '--auth-root-authentication-method=normal', '--skip-test-db'], { log, server: client })
     const socketPath = path.join(directory, 'mysql.sock')
-    server = launch(path.join(base, 'bin', 'mariadbd'), ['--no-defaults', `--basedir=${base}`, `--datadir=${data}`, `--socket=${socketPath}`, `--pid-file=${path.join(directory, 'mysql.pid')}`, '--skip-networking', '--default-time-zone=+00:00', ...NO_FLUSH.mysql], { log })
+    server = launch(path.join(base, 'bin', 'mariadbd'), ['--no-defaults', `--basedir=${base}`, `--datadir=${data}`, `--socket=${socketPath}`, `--pid-file=${path.join(directory, 'mysql.pid')}`, '--skip-networking', '--default-time-zone=+00:00', ...NO_FLUSH.mysql], { log, server: client })
     connection = { socketPath, user: 'root', connectTimeout: 1000, timezone: 'Z' }
   } else {
     const binary = process.env.JSON_REST_API_MYSQL_BIN || 'mysqld'
-    await run(binary, ['--no-defaults', '--initialize-insecure', `--datadir=${data}`], { log })
+    await run(binary, ['--no-defaults', '--initialize-insecure', `--datadir=${data}`], { log, server: client })
     const socketPath = path.join(directory, 'mysql.sock')
-    server = launch(binary, ['--no-defaults', `--datadir=${data}`, `--socket=${socketPath}`, `--pid-file=${path.join(directory, 'mysql.pid')}`, '--secure-file-priv=NULL', '--skip-networking', '--mysqlx=OFF', '--default-time-zone=+00:00', ...NO_FLUSH.mysql], { log })
+    server = launch(binary, ['--no-defaults', `--datadir=${data}`, `--socket=${socketPath}`, `--pid-file=${path.join(directory, 'mysql.pid')}`, '--secure-file-priv=NULL', '--skip-networking', '--mysqlx=OFF', '--default-time-zone=+00:00', ...NO_FLUSH.mysql], { log, server: client })
     connection = { socketPath, user: 'root', connectTimeout: 1000, timezone: 'Z' }
   }
 
@@ -234,7 +255,7 @@ async function startDatabase (client, directory) {
     const deadline = Date.now() + 60000
     while (Date.now() < deadline) {
       if (interrupted) throw interrupted
-      if (server.finished) throw new Error(`${client} exited before readiness`)
+      if (server.finished) throw (await server.done).error || new Error(`${client} exited before readiness`)
       try {
         const row = await probe.first(probe.raw('version() as version'))
         if (client === 'mysql2' && /mariadb/i.test(row.version)) throw new Error('MySQL verification requires MySQL; the selected binary is MariaDB')
@@ -261,13 +282,14 @@ try {
         if (client !== 'better-sqlite3') database = await startDatabase(client, path.join(temporaryRoot, client))
       } catch (error) {
         if (interrupted) throw interrupted
-        for (const storage of storageModes) failures.push({ client, storage, message: `the server did not start: ${error.message}` })
+        for (const { storage } of plannedModes) failures.push({ client, storage, message: `the server did not start: ${error.message}` })
         continue
       }
-      for (const [index, storage] of storageModes.entries()) {
-        // After the first storage mode, a run repeats only the files whose work depends on the mode.
-        const modeFiles = index === 0 ? files : files.filter(storageDependent)
-        if (!modeFiles.length) continue
+      for (const { storage, files: modeFiles } of modePlan) {
+        if (!modeFiles.length) {
+          console.log(`Skipping ${client} / ${storage}: no given file depends on the storage mode`)
+          continue
+        }
         console.log(`Running ${client} / ${storage}`)
         const testEnv = testEnvironment({
           JSON_REST_API_DATABASE: client === 'redis' ? 'better-sqlite3' : knexClient(client),
@@ -300,7 +322,7 @@ try {
       try { console.error(`${client} server log (end):\n${(await readFile(path.join(temporaryRoot, client, 'server.log'), 'utf8')).slice(-12000)}`) } catch {}
     }
     if (failures.length) {
-      console.error(`\nFailed: ${failures.length} of ${clients.length * storageModes.length} client and storage run(s)`)
+      console.error(`\nFailed: ${failures.length} of ${clients.length * plannedModes.length} client and storage run(s)`)
       for (const { client, storage, message } of failures) console.error(`  ${client} / ${storage}: ${message}`)
       process.exitCode = 1
     }

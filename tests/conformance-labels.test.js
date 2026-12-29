@@ -2,6 +2,8 @@ import { after, before, beforeEach, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { createConformanceFixture } from './fixtures/conformance.js'
 import { storageMode } from './helpers/storage-mode.js'
+import { JsonRestApi } from '../lib/runtime/json-rest-api.js'
+import { LabelPlugin, RestApiPlugin } from '../index.js'
 
 const string = { type: 'string', nullable: true }
 const scenarios = [
@@ -30,7 +32,9 @@ const scenarios = [
   { name: 'explicit normally hidden computed label', schema: { label: { type: 'string', computed: true, normallyHidden: true, compute: () => 'Private' } }, input: {}, absent: true, requested: 'Private' },
   { name: 'hidden virtual source', schema: { name: { ...string, virtual: true, hidden: true }, title: string }, input: { name: 'Private', title: 'Public' }, expected: 'Public' },
   { name: 'normally hidden virtual source', schema: { name: { ...string, virtual: true, normallyHidden: true }, title: string }, input: { name: 'Private', title: 'Public' }, expected: 'Public' },
-  { name: 'disabled plugin', options: { disable: true }, schema: { name: string }, input: { name: 'Name' }, absent: true }
+  { name: 'disabled plugin', options: { disable: true }, schema: { name: string }, input: { name: 'Name' }, absent: true },
+  // The install check lets an option set to undefined through as not given, so it keeps its default.
+  { name: 'options set to undefined', options: { preferNameFields: undefined, disable: undefined }, schema: { name: string, title: string }, input: { name: 'Name', title: 'Title' }, expected: 'Name' }
 ]
 
 for (const scenario of scenarios) {
@@ -127,4 +131,33 @@ describe(`Label record identity in included resources (${storageMode.mode})`, ()
       else assert.deepEqual(query.included.map(row => [row.id, row.attributes.label]).sort(), [['1', '1'], ['2', '2']])
     })
   }
+})
+
+describe(`LabelPlugin installation (${storageMode.mode})`, () => {
+  let fixture
+  before(async () => { fixture = await createConformanceFixture() })
+  after(async () => { await fixture?.close() })
+
+  // Labels are added while a resource's schema compiles, so resources declared earlier would silently get none.
+  it('refuses installation after resources are declared, naming them', async () => {
+    await assert.rejects(fixture.api.use(LabelPlugin), {
+      message: `Install LabelPlugin before declaring resources: resources declared earlier get no label (already declared: ${Object.keys(fixture.api.resources).join(', ')})`
+    })
+  })
+
+  it('refuses an option it does not take and a value of the wrong type, naming the option', async () => {
+    for (const [options, field, message] of [
+      [{ preferNameField: ['title'] }, 'preferNameField', "LabelPlugin: unknown option 'preferNameField' (did you mean 'preferNameFields'?). It takes: preferNameFields, disable"],
+      [{ preferNameFields: 'title' }, 'preferNameFields', "LabelPlugin: preferNameFields must be an array of field names such as ['name', 'title'] (got 'title')"],
+      [{ disable: 'yes' }, 'disable', "LabelPlugin: disable must be true or false (got 'yes')"]
+    ]) {
+      const api = await new JsonRestApi({ name: 'label-options' }).use(RestApiPlugin)
+      await assert.rejects(api.use(LabelPlugin, options), error => {
+        assert.equal(error.code, 'REST_API_VALIDATION', `${error?.name}: ${error?.message}`)
+        assert.deepEqual(error.details.fields, [field])
+        assert.equal(error.message, message)
+        return true
+      }, JSON.stringify(options))
+    }
+  })
 })

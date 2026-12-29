@@ -21,7 +21,7 @@ const NO_FIELDS = new Map()
  * The fields of a compiled field map that declare belongsTo, in declaration order.
  * @template {{ belongsTo?: unknown }} Definition
  * @param {Record<string, Definition> | null | undefined} schemaStructure
- * @returns {ReadonlyArray<[string, Definition]>}
+ * @returns {ReadonlyArray<[string, Definition & { belongsTo: NonNullable<Definition['belongsTo']> }]>}
  */
 export function belongsToFields (schemaStructure) {
   if (!schemaStructure) return NONE

@@ -126,7 +126,7 @@ describe(`Large nested collection ID lists (${storageMode.mode})`, () => {
     }
     await seed(fixture, 'items', special.map((id, index) => ({ id: String(count + index + 1), name: `Mention ${id}`, groupId: null, subjectType: 'groups', subjectId: id, active: true, score: 0 })))
     await analyzeSeededTables(fixture.knex)
-    for (const id of special) await fixture.api.resources.items.postRelationship({ id, relationshipName: 'groups', relationshipData: [{ type: 'groups', id }], returning: 'none' })
+    for (const id of special) await fixture.api.resources.items.postRelationship({ id, relationshipName: 'groups', relationshipData: [{ type: 'groups', id }] })
   }
 
   async function readNested (count, special) {

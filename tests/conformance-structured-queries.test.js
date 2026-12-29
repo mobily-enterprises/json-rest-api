@@ -1,9 +1,9 @@
 import { after, before, beforeEach, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { createConformanceFixture } from './fixtures/conformance.js'
-import { createSchemaEnrichmentApi, createConformanceApi } from './fixtures/api-configs.js'
+import { createSchemaEnrichmentApi, createConformanceApi, registerResourceDeclarations } from './fixtures/api-configs.js'
 import { storageMode } from './helpers/storage-mode.js'
-import { createTestDatabase, databaseClient } from './helpers/test-database.js'
+import { createTestDatabase, databaseClient, useRefusalDatabase } from './helpers/test-database.js'
 import { RestApiValidationError } from '../lib/rest-api-errors.js'
 import { parseJsonApiQuery } from '../plugins/core/lib/querying-writing/connectors-query-parser.js'
 
@@ -159,6 +159,32 @@ describe(`Invalid structured query declarations (${storageMode.mode})`, () => {
   }
 })
 
+describe(`Structured joined filter declarations (${storageMode.mode})`, () => {
+  // Registration refuses each, so one database serves them all.
+  const database = useRefusalDatabase()
+  for (const type of ['object', 'array']) {
+    for (const [alias, filter] of [
+      ['groupPayload', { type, actualField: 'groups.payload' }],
+      ['groupPayloads', { type: 'array', actualField: 'groups.payload', filterOperator: 'in' }],
+      ['eitherPayload', { type: 'string', oneOf: ['name', 'groups.payload'] }]
+    ]) {
+      const groups = ['groups', { schema: { payload: { type } } }]
+      const items = ['items', { schema: { groupId: { type: 'id', belongsTo: 'groups', as: 'group', nullable: true } }, searchSchema: { [alias]: filter } }]
+      for (const order of [[groups, items], [items, groups]]) {
+        it(`rejects ${alias} over a joined ${type} when ${order[1][0]} registers after ${order[0][0]}`, async () => {
+          await assert.rejects(registerResourceDeclarations(database.knex, order), error => {
+            assert.ok(error instanceof RestApiValidationError, `${error?.name}: ${error?.message}`)
+            assert.equal(error.message, `Search filter 'items.${alias}' (path 'groups.payload'): Field 'groups.payload' has type '${type}' and cannot be used in whole-document filter operations. ` +
+              'Use a scalar field or projection for sorting, or a custom applyFilter function for JSON queries.')
+            assert.deepEqual(error.details.violations.map(({ field, rule }) => [field, rule]), [[`searchSchema.${alias}`, 'structured_query']])
+            return true
+          })
+        })
+      }
+    }
+  }
+})
+
 for (const type of ['object', 'array']) {
   describe(`Structured ${type} output with joined filters (${storageMode.mode})`, () => {
     let fixture, groups
@@ -169,13 +195,6 @@ for (const type of ['object', 'array']) {
         apiOptions: {
           queryProjections: true,
           itemNameOptions: { indexed: true },
-          itemOptions: {
-            searchSchema: {
-              groupPayload: { type, actualField: 'groups.payload' },
-              groupPayloads: { type: 'array', actualField: 'groups.payload', filterOperator: 'in' },
-              eitherPayload: { type: 'string', oneOf: ['name', 'groups.payload'] }
-            }
-          },
           groupOptions: {
             schema: { id: { type: 'id' }, name: { type: 'string', required: true }, payload: { type } },
             searchSchema: { childName: { type: 'string', actualField: 'items.name' } },
@@ -193,16 +212,6 @@ for (const type of ['object', 'array']) {
       }
     })
     after(async () => fixture?.close())
-
-    it('rejects structured relationship filters, including empty IN and mixed oneOf', async () => {
-      for (const filters of [{ groupPayload: payload }, { groupPayloads: [] }, { eitherPayload: 'Match' }]) {
-        await assert.rejects(fixture.api.resources.items.query({ queryParams: { filters } }), error => {
-          assert.ok(error instanceof RestApiValidationError)
-          assert.equal(error.details.violations[0].rule, 'structured_query')
-          return true
-        })
-      }
-    })
 
     for (const format of ['jsonapi', 'plain']) {
       it(`keeps complete JSON values in distinct parent pages (${format})`, async () => {

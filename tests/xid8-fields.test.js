@@ -60,13 +60,32 @@ describe(`xid8 fields (${storageMode.mode})`, () => {
           await assert.rejects(messages().query({ queryParams: { filters: { changedSince: value } } }), invalid, JSON.stringify(value))
         }
         await assert.rejects(messages().query({ queryParams: { filters: { changedIn: [changes[0], 'abc'] } } }), invalid)
+        // A list filter's values reach the column's own check, which names the field and a rule to branch
+        // on, located at the filter sent (not filters.changed, the field it searches).
+        for (const [name, value] of [['changedIn', ['abc']], ['changedBetween', ['1', 'abc']]]) {
+          const message = "A filter on 'changed' must be an xid8: decimal digits below 2^64"
+          await assert.rejects(messages().query({ queryParams: { filters: { [name]: value } } }), error => {
+            assert.deepEqual(refusalOf(error, RestApiValidationError).details, {
+              fields: [`filters.${name}`],
+              violations: [{ field: `filters.${name}`, rule: 'xid8', message }]
+            })
+            assert.equal(refusalOf(error, RestApiValidationError).message, message)
+            return true
+          })
+        }
         await assert.rejects(messages().query({ queryParams: { filters: { changedBetween: ['1', '18446744073709551616'] } } }), invalid)
       } finally {
         database.knex.off('query', count)
       }
       assert.equal(statements, 0)
-      await assert.rejects(messages().post({ data: { body: 'bad', changed: 'not a transaction' } }), invalid)
-      await assert.rejects(messages().post({ data: { body: 'bad', changed: 18446744073709551616n } }), invalid)
+      // A write names the attribute and the format, as the filter does.
+      for (const changed of ['not a transaction', 18446744073709551616n]) {
+        await assert.rejects(messages().post({ data: { body: 'bad', changed } }), error => {
+          assert.deepEqual(refusalOf(error, RestApiValidationError).details.violations,
+            [{ field: 'data.attributes.changed', rule: 'TYPE_CAST_FAILED', message: 'Must be an xid8: decimal digits below 2^64' }], String(changed))
+          return true
+        })
+      }
     })
 
     it('stores canonical text and accepts a bigint', async () => {

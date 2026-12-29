@@ -41,7 +41,7 @@ describe('Canonical slot capacity preserves metadata on rejection', () => {
         const run = operation === 'allocate field'
           ? registry.allocateField({ tenant, resource: 'items', fieldName: 'extra', definition })
           : registry.registerResource({ tenant, resource: 'items', schema: { ...schema, extra: definition } })
-        await assert.rejects(run, new RegExp(`No available ${pool} slots remaining`))
+        await assert.rejects(run, { message: `No available ${pool} slots remaining for field 'items.extra'; add them with ensureAnyApiSchema(knex, { slots: { ${pool}: count } }) from a migration` })
         assert.deepEqual(await snapshot(), beforeState)
         assert.deepEqual(await registry.getDescriptor(tenant, 'items'), cached)
         assert.deepEqual(await registry.getDescriptor(tenant, 'items', { bypassCache: true }), cached)

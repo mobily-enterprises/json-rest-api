@@ -129,7 +129,7 @@ evolutionCase('rolls back a partially allocated batch and permits retry without 
   assert.equal(current.fields.other.slot, 'string_3')
 })
 
-evolutionCase('rejects unknown map entries and existing fields before altering metadata', async ({ items, snapshot }) => {
+evolutionCase('rejects unknown map entries and existing fields before altering metadata', async ({ items, snapshot, db }) => {
   const before = await snapshot()
   for (const [params, message] of [
     [{ fields: { note: { type: 'string' } }, canonicalFieldsMap: { missing: 'string_3' } }, { message: 'canonicalFieldsMap contains unknown fields for addKnexFields: missing' }],
@@ -139,6 +139,10 @@ evolutionCase('rejects unknown map entries and existing fields before altering m
     await assert.rejects(items.addKnexFields(params), message)
     assert.deepEqual(await snapshot(), before)
   }
+  // A resource's registration names the option it was declared with.
+  await assert.rejects(createAnyApiFieldEvolutionApi(db, { tenantId: 'map_option_label', canonicalFieldsMap: { name: 'string_1', missing: 'string_2' } }), {
+    message: 'canonicalFieldsMap contains unknown fields: missing'
+  })
 })
 
 evolutionCase('validates setter dependencies before committing metadata', async ({ items, snapshot }) => {
@@ -294,7 +298,9 @@ describe(`Published descriptors across tenant APIs (${databaseClient})`, () => {
 evolutionCase('rejects storage slots for computed and virtual fields', async ({ items, snapshot }) => {
   const before = await snapshot()
   for (const definition of [{ type: 'string', computed: true, compute: () => 'Value' }, { type: 'string', virtual: true }]) {
-    await assert.rejects(items.addKnexFields({ fields: { extra: definition }, canonicalFieldsMap: { extra: 'string_2' } }), /non-stored field/)
+    await assert.rejects(items.addKnexFields({ fields: { extra: definition }, canonicalFieldsMap: { extra: 'string_2' } }), {
+      message: "canonicalFieldsMap for non-stored field 'extra' is not allowed: computed, virtual and polymorphic fields have no slot"
+    })
     assert.deepEqual(await snapshot(), before)
   }
 })

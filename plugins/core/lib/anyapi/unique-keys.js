@@ -175,7 +175,14 @@ const refoldKeys = async (trx) => {
     const keyIndex = violatedUniqueKey(error)
     for (const mapping of mappings.filter(row => Number(row.key_index) === keyIndex)) {
       const value = await findDuplicateValue(trx, mapping)
-      if (value !== null) throw new RestApiUniqueViolationError({ resourceType: mapping.resource, field: mapping.field_name, value })
+      if (value !== null) {
+        throw new RestApiUniqueViolationError({
+          resourceType: mapping.resource,
+          field: mapping.field_name,
+          value,
+          message: `Cannot recompute the case-insensitive unique keys of '${mapping.resource}.${mapping.field_name}' (tenant '${mapping.tenant_id}'): live records share the value ${describeStoredValue(value)} under the new case folding. Make those values differ, then run ensureAnyApiSchema again`
+        })
+      }
     }
     throw error
   }
@@ -279,6 +286,9 @@ export const violatedUniqueKey = (error) => {
   }
   return null
 }
+
+/** A stored value as a refusal quotes it. @param {unknown} value */
+export const describeStoredValue = value => typeof value === 'string' ? `'${value}'` : JSON.stringify(value)
 
 /**
  * The smallest value that two live rows of the resource share under a key mapping

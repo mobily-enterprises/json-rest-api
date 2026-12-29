@@ -18,7 +18,7 @@ The API supports three string temporal types and two numeric epoch types in sche
 - **Format**: `YYYY-MM-DD`
 - **Example**: `2024-01-15`
 - **Usage**: Birth dates, due dates, or any date without time component
-- **Database Storage**: DATE column type
+- **Database Storage**: DATE column type on table storage (epoch milliseconds in it on SQLite); on AnyAPI, the `YYYY-MM-DD` text in a string slot
 - **JSON Output**: ISO 8601 date string
 
 ### 2. `dateTime`
@@ -26,14 +26,14 @@ The API supports three string temporal types and two numeric epoch types in sche
 - **Example Input**: `2024-01-15T14:30:00Z`
 - **Example Output**: `2024-01-15T14:30:00.000Z`
 - **Usage**: Timestamps, created/updated times, or any date with time
-- **Database Storage**: `DATETIME(p)` on MySQL/MariaDB, `TIMESTAMPTZ(p)` on PostgreSQL; the table helpers (`createKnexTable`, `generateKnexMigration`) create it with `p` = `temporalPrecision` (default 6)
+- **Database Storage**: `DATETIME(p)` on MySQL/MariaDB, `TIMESTAMPTZ(p)` on PostgreSQL; the table helpers (`createKnexTable`, `generateKnexMigration`) create it with `p` = `temporalPrecision` (default 6). SQLite stores epoch milliseconds. On AnyAPI it uses a date slot, stored the same way
 - **JSON Output**: Full ISO 8601 datetime string with timezone
 
 ### 3. `time`
 - **Format**: `HH:MM:SS`
 - **Example**: `14:30:00`
 - **Usage**: Time of day without date context (e.g., business hours)
-- **Database Storage**: TIME column type
+- **Database Storage**: TIME column type on table storage; on AnyAPI, the text in a string slot
 - **JSON Output**: ISO 8601 time string
 
 ### 4. `epochMilliseconds` and `epochSeconds`
@@ -109,7 +109,7 @@ are not required to send only `Z` inputs.
 JavaScript `Date` objects, SQL datetime strings, Unix timestamps, locale text, and other values accepted by `Date.parse()` are not valid JSON temporal inputs. Use `epochMilliseconds` or `epochSeconds` schema fields for Unix timestamps.
 
 **Storage Format:**
-Schema validation preserves valid JSON temporal strings exactly. The built-in storage adapters convert `date` and `dateTime` strings to database-native `Date` values at the database boundary, while `time` remains a string. A custom field-level `storage.serialize` function receives the validated string and owns any custom database conversion.
+Schema validation preserves valid JSON temporal strings exactly. At the database boundary the built-in storage adapters write `date` and `dateTime` in the database's own form: SQL date and timestamp text in UTC on PostgreSQL and MySQL/MariaDB (MySQL without an offset), and epoch milliseconds on SQLite. `time` remains a string. On AnyAPI storage `date` and `time` stay their JSON strings in text slots, while `dateTime` takes a date slot written as on a table. A custom field-level `storage.serialize` function receives the validated string and owns any custom database conversion.
 
 The built-in `dateTime` conversion supports millisecond precision. A value such
 as `2026-09-01T10:20:30.123456Z` fails with HTTP 422 before the write, because
@@ -132,16 +132,17 @@ epoch data.
 All date/time values are normalized when returned from the API:
 
 ```js
-// GET /api/articles/123
+// GET /api/articles/1: the January article created above
 {
   "data": {
     "type": "articles",
-    "id": "123",
+    "id": "1",
     "attributes": {
+      "title": "January",
       "publishedDate": "2024-01-15",                    // date type
-      "createdAt": "2024-01-15T14:30:00.000Z",         // dateTime type
-      "updatedAt": "2024-01-15T16:45:30.000Z",         // dateTime type
-      "dailyPostTime": "14:30:00"                      // time type
+      "createdAt": "2024-01-15T14:30:00.000Z",         // dateTime type, in UTC
+      "dailyPostTime": "14:30:00",                     // time type
+      "publishedEpoch": 1705329000000                  // epochMilliseconds type
     }
   }
 }

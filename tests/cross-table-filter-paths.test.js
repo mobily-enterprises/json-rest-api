@@ -1,10 +1,11 @@
 import { after, before, beforeEach, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { createConformanceFixture } from './fixtures/conformance.js'
-import { createCrossTableFilterApi } from './fixtures/api-configs.js'
+import { createCrossTableFilterApi, registerResourceDeclarations, registerSchemaDeclaration } from './fixtures/api-configs.js'
+import { useRefusalDatabase } from './helpers/test-database.js'
 import { storageMode } from './helpers/storage-mode.js'
-import { causesOf, refusalOf } from './helpers/test-utils.js'
-import { RestApiResourceError } from '../lib/rest-api-errors.js'
+import { refusalOf } from './helpers/test-utils.js'
+import { RestApiConfigurationError, RestApiResourceError } from '../lib/rest-api-errors.js'
 
 const tables = { people: 'cross_table_people', documents: 'cross_table_documents', notes: 'cross_table_notes', remarks: 'cross_table_remarks', memos: 'cross_table_memos' }
 
@@ -13,26 +14,6 @@ describe(`Cross-table filter paths (${storageMode.mode})`, () => {
   before(async () => { fixture = await createConformanceFixture({ createApi: createCrossTableFilterApi, tables, apiOptions: { searchPaths: true } }) })
   beforeEach(async () => { await fixture.reset() })
   after(async () => { await fixture?.close() })
-
-  it('refuses a path whose resource two foreign keys reach, instead of joining through the first', async () => {
-    const author = await fixture.seed('people', { name: 'Ada' })
-    const editor = await fixture.seed('people', { name: 'Bob' })
-    await fixture.seed('documents', { name: 'Draft' }, {
-      author: { data: { type: 'people', id: author.id } },
-      editor: { data: { type: 'people', id: editor.id } }
-    })
-    await assert.rejects(
-      fixture.api.resources.documents.query({ queryParams: { filters: { editorName: 'Ada' } } }),
-      /Ambiguous cross-table path 'people\.name' from 'documents': authorId, editorId reach 'people'/
-    )
-  })
-
-  it('refuses a filter on an unindexed related field', async () => {
-    await assert.rejects(
-      fixture.api.resources.notes.query({ queryParams: { filters: { personNickname: 'Al' } } }),
-      /Field 'people\.nickname' is not indexed\. Add 'indexed: true' to allow cross-table search/
-    )
-  })
 
   it('matches a reverse polymorphic path only through rows whose type names the parent resource', async () => {
     const person = await fixture.seed('people', { name: 'Ada' })
@@ -85,20 +66,62 @@ describe(`Cross-table filter configuration found wrong at query time (${storageM
       const refusal = refusalOf(error, RestApiResourceError)
       assert.ok(refusal, `${error.name}: ${error.message}`)
       assert.equal(refusal.subtype, 'related_type_not_found')
-      assert.equal(refusal.message, "Related resource 'ghosts' not found")
+      assert.equal(refusal.code, 'REST_API_CONFIGURATION')
+      assert.equal(refusal.message, "Related resource type 'ghosts' is not registered. Add resource 'ghosts' or correct the relationship that names it.")
       return true
     })
   })
 
-  it('refuses polymorphic filters naming no polymorphic relationship or an unknown path segment', async () => {
+  it('refuses a polymorphic filter with an unknown path segment as a configuration error', async () => {
     const remarks = fixture.api.resources.remarks
-    await assert.rejects(remarks.query({ queryParams: { filters: { unrelated: 'x' } } }), error => {
-      assert.ok(causesOf(error).some(cause => cause.message === "Polymorphic field 'nope' not found in relationships for scope 'remarks'"), error.message)
-      return true
-    })
     await assert.rejects(remarks.query({ queryParams: { filters: { lostPath: 'x' } } }), error => {
-      assert.ok(causesOf(error).some(cause => cause.message === "Cannot resolve relationship 'missing' in path 'missing.name' for scope 'people'"), error.message)
+      const refusal = refusalOf(error, RestApiConfigurationError)
+      assert.ok(refusal, `${error.name}: ${error.message}`)
+      assert.equal(refusal.message, "Cannot resolve relationship 'missing' in path 'missing.name' for scope 'people'")
       return true
     })
+  })
+})
+
+describe(`Search declarations refused at registration (${storageMode.mode})`, () => {
+  // Every API here registers declarations only, so they share one database.
+  const database = useRefusalDatabase()
+  const people = ['people', { schema: { name: { type: 'string', indexed: true }, nickname: { type: 'string', nullable: true } } }]
+  const documents = searchSchema => ['documents', {
+    schema: { authorId: { type: 'id', belongsTo: 'people', as: 'author', nullable: true }, editorId: { type: 'id', belongsTo: 'people', as: 'editor', nullable: true } },
+    searchSchema
+  }]
+  const notes = searchSchema => ['notes', { schema: { personId: { type: 'id', belongsTo: 'people', as: 'person', nullable: true } }, searchSchema }]
+  const refusedAs = (option, message) => error => {
+    const refusal = refusalOf(error, RestApiConfigurationError)
+    assert.ok(refusal, `${error?.name}: ${error?.message}`)
+    assert.equal(refusal.message, message)
+    assert.equal(refusal.details.option, option)
+    return true
+  }
+  for (const [label, owner, filter, message] of [
+    ['a path whose resource two foreign keys reach', documents, { editorName: { type: 'string', actualField: 'people.name' } },
+      "Search filter 'documents.editorName' (path 'people.name'): Ambiguous cross-table path 'people.name' from 'documents': authorId, editorId reach 'people'"],
+    ['a path to an unindexed field', notes, { personNickname: { type: 'string', oneOf: ['name', 'people.nickname'] } },
+      "Search filter 'notes.personNickname' (path 'people.nickname'): Field 'people.nickname' is not indexed. Add 'indexed: true' to allow cross-table search"]
+  ]) {
+    for (const order of [[people, owner(filter)], [owner(filter), people]]) {
+      it(`refuses ${label} when ${order[1][0]} registers after ${order[0][0]}`, async () => {
+        await assert.rejects(registerResourceDeclarations(database.knex, order), refusedAs(`searchSchema.${Object.keys(filter)[0]}`, message))
+      })
+    }
+  }
+
+  it('waits for every resource on a path, then registers a path it can follow', async () => {
+    const api = await registerResourceDeclarations(database.knex, [notes({ personName: { type: 'string', actualField: 'people.name' } }), people])
+    assert.deepEqual(Object.keys(api.resources), ['notes', 'people'])
+  })
+
+  it('refuses a polymorphic filter naming no polymorphic relationship of its resource', async () => {
+    await assert.rejects(registerSchemaDeclaration(database.knex, {
+      schema: { subjectType: { type: 'string', nullable: true }, subjectId: { type: 'id', nullable: true } },
+      relationships: { subject: { belongsToPolymorphic: { types: ['items'], typeField: 'subjectType', idField: 'subjectId' } } },
+      searchSchema: { bad: { type: 'string', polymorphicField: 'nope', targetFields: { items: 'name' } } }
+    }), { message: "Invalid searchSchema.bad in 'items': polymorphicField 'nope' is not a belongsToPolymorphic relationship of 'items' (it has: subject). Declare it under relationships or name an existing one." })
   })
 })

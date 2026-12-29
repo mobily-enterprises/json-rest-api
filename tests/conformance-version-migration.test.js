@@ -69,7 +69,9 @@ describe(`Version backfill example (${storageMode.mode})`, () => {
     await fixture.seed('items', { name: 'First' })
     await fixture.seed('items', { name: 'Invalid', revision: '' })
     const initial = await rows()
-    await assert.rejects(migrate(), /Existing version/)
+    const invalid = initial.find(row => row[plan.versionColumn] === '')[plan.idColumn]
+    // The refusal names the table, column and row to fix, and what to set it to.
+    await assert.rejects(migrate(), { message: `Existing version in ${plan.tableName}.${plan.versionColumn} for ${plan.idColumn} ${invalid} is empty; a version is a non-empty string of at most 128 characters: set it to NULL (the backfill then generates one) or to a valid token, and run the backfill again` })
     assert.deepEqual(await rows(), initial)
   })
 

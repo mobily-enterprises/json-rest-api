@@ -22,20 +22,28 @@ const violation = field => error => {
   return true
 }
 
-// The refusal of a clash on a declared unique key of several fields, which names them all.
-const keyViolation = (resourceType, fields) => error => {
+// The refusal of a clash on a declared unique key of several fields, which names them all, each as the
+// caller sends it (`names`: a belongs-to field by its relationship).
+const keyViolation = (resourceType, fields, names = fields) => error => {
   assert.equal(error.code, 'REST_API_UNIQUE_VIOLATION', `${error?.name}: ${error?.message}`)
   const refusal = causesOf(error).at(-1)
   assert.ok(refusal instanceof RestApiUniqueViolationError, `${refusal?.name}: ${refusal?.message}`)
   assert.equal(refusal.details.resourceType, resourceType)
   assert.deepEqual(refusal.details.fields, fields)
   assert.equal(refusal.details.field, undefined)
-  assert.equal(refusal.message, `${fields.map(field => `'${field}'`).join(' and ')} of ${resourceType} already hold these values in another record`)
+  assert.equal(refusal.message, `${names.map(name => `'${name}'`).join(' and ')} of ${resourceType} already hold these values in another record`)
   return true
 }
 
 const native = databaseClient !== 'better-sqlite3'
-const tables = { badge_holders: DECLARED_UNIQUE_TABLES.badgeHolders, badges: DECLARED_UNIQUE_TABLES.badges, holders: DECLARED_UNIQUE_TABLES.holders, projects: DECLARED_UNIQUE_TABLES.projects }
+const tables = {
+  badge_holders: DECLARED_UNIQUE_TABLES.badgeHolders,
+  badges: DECLARED_UNIQUE_TABLES.badges,
+  holder_cards: DECLARED_UNIQUE_TABLES.holderCards,
+  holders: DECLARED_UNIQUE_TABLES.holders,
+  projects: DECLARED_UNIQUE_TABLES.projects
+}
+const jsonApi = { accept: 'application/vnd.api+json', 'content-type': 'application/vnd.api+json' }
 
 describe(`Declared unique fields (${storageMode.mode})`, () => {
   let fixture, app
@@ -117,7 +125,7 @@ describe(`Declared unique fields (${storageMode.mode})`, () => {
       })
     })
     await pair()
-    await assert.rejects(pair(), keyViolation('badge_holders', ['holder_id', 'badge_id']))
+    await assert.rejects(pair(), keyViolation('badge_holders', ['holder_id', 'badge_id'], ['holder', 'badge']))
     // A link write leaves out the pair already linked.
     await fixture.api.resources.holders.postRelationship({ id: holder.data.id, relationshipName: 'badges', relationshipData: [{ type: 'badges', id: badge.data.id }] })
     assert.equal(await fixture.count('badge_holders'), 1)
@@ -134,15 +142,15 @@ describe(`Declared unique fields (${storageMode.mode})`, () => {
     await create('ws-a')
     // Another workspace's name is neither refused nor disclosed.
     await create('ws-b')
-    await assert.rejects(create('ws-a'), fixture.storage === 'knex'
-      ? keyViolation('projects', ['workspace_id', 'name'])
-      : error => {
-        assert.equal(error.code, 'REST_API_UNIQUE_VIOLATION', `${error?.name}: ${error?.message}`)
-        const refusal = causesOf(error).at(-1)
-        assert.ok(refusal instanceof RestApiUniqueViolationError, `${refusal?.name}: ${refusal?.message}`)
-        assert.deepEqual([refusal.details.resourceType, refusal.details.field], ['projects', 'name'])
-        return true
-      })
+    // The workspace the library fills in is left out: both storages name the field the caller sent.
+    await assert.rejects(create('ws-a'), error => {
+      assert.equal(error.code, 'REST_API_UNIQUE_VIOLATION', `${error?.name}: ${error?.message}`)
+      const refusal = causesOf(error).at(-1)
+      assert.ok(refusal instanceof RestApiUniqueViolationError, `${refusal?.name}: ${refusal?.message}`)
+      assert.deepEqual([refusal.message, refusal.details.resourceType, refusal.details.field, refusal.details.fields, refusal.details.value, refusal.details.path],
+        ["'name' of projects already holds this value in another record", 'projects', 'name', undefined, 'Roadmap', 'data.attributes.name'])
+      return true
+    })
     for (const workspaceId of ['ws-a', 'ws-b']) {
       const listed = await fixture.api.resources.projects.query({ queryParams: {} }, { scopeValues: { workspaceId } })
       assert.deepEqual(listed.data.map(record => record.attributes.name), ['Roadmap'])
@@ -174,21 +182,94 @@ describe(`Declared unique fields (${storageMode.mode})`, () => {
     assert.equal(response.statusCode, 409, response.text)
     const [error] = JSON.parse(response.text).errors
     assert.equal(error.code, 'REST_API_UNIQUE_VIOLATION')
-    assert.equal(error.detail, "'holder_id' and 'badge_id' of badge_holders already hold these values in another record")
+    // The fields are named as the caller sends them; a key of several fields has no one member to point at.
+    assert.equal(error.detail, "'holder' and 'badge' of badge_holders already hold these values in another record")
     assert.equal(error.source, undefined)
   })
 
-  it('leaves a clash on an index the schema does not declare to the database', { skip: storageMode.isAnyApi() && 'needs table storage' }, async () => {
+  it('refuses a clash on an index the schema does not declare as a unique violation naming no field', { skip: storageMode.isAnyApi() && 'needs table storage' }, async () => {
     await fixture.knex.schema.alterTable('declared_unique_badges', table => table.unique(['label'], { indexName: 'declared_unique_badges_label_once' }))
     try {
       await post({ code: 'A1', label: 'gold' })
       await assert.rejects(post({ code: 'B2', label: 'gold' }), error => {
-        assert.notEqual(error.code, 'REST_API_UNIQUE_VIOLATION')
-        assert.ok(['23505', 'ER_DUP_ENTRY', 'SQLITE_CONSTRAINT_UNIQUE'].includes(causesOf(error).at(-1).code), `${error.name}: ${error.message}`)
+        assert.equal(error.code, 'REST_API_UNIQUE_VIOLATION', `${error.name}: ${error.message}`)
+        const refusal = causesOf(error).at(-1)
+        assert.ok(refusal instanceof RestApiUniqueViolationError, `${refusal?.name}: ${refusal?.message}`)
+        assert.equal(refusal.message, 'A unique field of badges already holds this value in another record')
+        assert.equal(refusal.details.field, undefined)
         return true
       })
+      const response = await request(app).post('/api/badges')
+        .set({ accept: 'application/vnd.api+json', 'content-type': 'application/vnd.api+json' })
+        .send(JSON.stringify(createJsonApiDocument('badges', { code: 'C3', label: 'gold' })))
+      assert.equal(response.statusCode, 409, response.text)
+      const [answer] = JSON.parse(response.text).errors
+      assert.deepEqual([answer.code, answer.title, answer.detail, answer.source], ['REST_API_UNIQUE_VIOLATION', 'Already Used', 'A unique field of badges already holds this value in another record', undefined])
+      assert.equal(await fixture.count('badges'), 1)
     } finally {
       await fixture.knex.schema.alterTable('declared_unique_badges', table => table.dropUnique(['label'], 'declared_unique_badges_label_once'))
     }
+  })
+
+  it('answers 409 for a client id another record has, over HTTP, changing nothing', async () => {
+    const first = await post({ code: 'A1' })
+    const response = await request(app).post('/api/badges')
+      .set({ accept: 'application/vnd.api+json', 'content-type': 'application/vnd.api+json' })
+      .send(JSON.stringify({ data: { type: 'badges', id: first.data.id, attributes: { code: 'B2' } } }))
+    assert.equal(response.statusCode, 409, response.text)
+    const [error] = JSON.parse(response.text).errors
+    assert.deepEqual([error.code, error.detail, error.source], ['REST_API_UNIQUE_VIOLATION', 'badges already has a record with this id; choose another id', { pointer: '/data/id' }])
+    assert.equal((await badges().get({ id: first.data.id })).data.attributes.code, 'A1')
+    assert.equal(await fixture.count('badges'), 1)
+  })
+
+  it('points a bulk write\'s clash at the row that gave the value, and at no row when several did', async () => {
+    const first = await post({ code: 'A1', number: 7 })
+    const second = await post({ code: 'B2', number: 8 })
+    const send = (method, body) => request(app)[method]('/api/badges/bulk').set(jsonApi).send(JSON.stringify(body))
+    const answer = async (response, detail) => {
+      assert.equal(response.statusCode, 409, response.text)
+      const [error] = JSON.parse(response.text).errors
+      assert.deepEqual([error.code, error.detail], ['REST_API_UNIQUE_VIOLATION', detail])
+      return error.source
+    }
+    const row = attributes => ({ type: 'badges', attributes })
+    const codeTaken = "'code' of badges already holds this value in another record"
+    const numberTaken = "'number' of badges already holds this value in another record"
+    assert.deepEqual(await answer(await send('post', { data: [row({ code: 'A1' })] }), codeTaken), { pointer: '/data/0/attributes/code' })
+    // Only the second row gives a number: it is the one that clashed.
+    assert.deepEqual(await answer(await send('post', { data: [row({ code: 'C3' }), row({ code: 'C4', number: 7 })] }), numberTaken), { pointer: '/data/1/attributes/number' })
+    // Every row gives a code, so the refusal cannot tell which one clashed.
+    assert.equal(await answer(await send('post', { data: [row({ code: 'C3' }), row({ code: 'A1' })] }), codeTaken), undefined)
+    assert.deepEqual(await answer(await send('patch', { data: [{ type: 'badges', id: second.data.id, attributes: { number: 7 } }] }), numberTaken), { pointer: '/data/0/attributes/number' })
+    // In code, the row is the refusal's index.
+    await assert.rejects(badges().postMany({ data: [{ code: 'C3' }, { code: 'C4', number: 7 }] }), error => {
+      assert.ok(violation('number')(error))
+      assert.deepEqual([error.details.index, error.details.path, error.details.value], [1, 'data.1.attributes.number', 7])
+      return true
+    })
+    const stored = await badges().query({ queryParams: { sort: ['code'] } })
+    assert.deepEqual(stored.data.map(record => [record.id, record.attributes.code, record.attributes.number]), [[first.data.id, 'A1', 7], [second.data.id, 'B2', 8]])
+  })
+
+  it('names a unique belongs-to field by its relationship and points at its linkage', async () => {
+    const holder = await fixture.api.resources.holders.post({ document: createJsonApiDocument('holders', { name: 'Ann' }) })
+    const card = label => createJsonApiDocument('holder_cards', { label }, { holder: createRelationship(resourceIdentifier('holders', holder.data.id)) })
+    const send = body => request(app).post('/api/holder_cards').set(jsonApi).send(JSON.stringify(body))
+    assert.equal((await send(card('first'))).statusCode, 201)
+    const response = await send(card('second'))
+    assert.equal(response.statusCode, 409, response.text)
+    const [error] = JSON.parse(response.text).errors
+    assert.deepEqual([error.code, error.detail, error.source], [
+      'REST_API_UNIQUE_VIOLATION', "'holder' of holder_cards already holds this value in another record", { pointer: '/data/relationships/holder/data' }
+    ])
+    await assert.rejects(fixture.api.resources.holder_cards.postMany({ document: { data: [card('third').data] } }), error => {
+      assert.equal(error.code, 'REST_API_UNIQUE_VIOLATION', `${error?.name}: ${error?.message}`)
+      const refusal = causesOf(error).at(-1)
+      assert.deepEqual([refusal.details.field, refusal.details.relationship, refusal.details.index, refusal.details.path, String(refusal.details.value)],
+        ['holder_id', 'holder', 0, 'data.0.relationships.holder.data', String(holder.data.id)])
+      return true
+    })
+    assert.equal(await fixture.count('holder_cards'), 1)
   })
 })

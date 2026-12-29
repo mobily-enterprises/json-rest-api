@@ -32,7 +32,11 @@ const falseReturningHooks = api => api.customize({
     knexQueryFiltering: { functionName: 'returns-false-first', beforeFunction: 'apply-row-policy', handler: () => false },
     checkPermissions: {
       functionName: 'deny-by-false',
-      handler: ({ context }) => { if ((context.originalContext ?? context).denyByFalse) return false }
+      handler: ({ context, scopeName }) => {
+        const operation = context.originalContext ?? context
+        // denyRowByFalse passes the method-level check and refuses each entry's record check (not a target's read).
+        if (operation.denyByFalse || (operation.denyRowByFalse && context.stage === 'record' && scopeName === 'da_entries')) return false
+      }
     },
     checkDataPermissions: {
       functionName: 'deny-data-by-false',
@@ -79,13 +83,43 @@ describe(`A security hook returning false never fails open (${storageMode.mode})
   it('refuses an operation a checkPermissions handler returns false for', async () => {
     const entries = fixture.api.resources.da_entries
     const denied = { ...workspaceA(), denyByFalse: true }
-    await assert.rejects(entries.patch({ id: '1', data: { amount: 999 } }, denied), forbidden)
-    await assert.rejects(entries.delete({ id: '2' }, denied), forbidden)
-    await assert.rejects(entries.query({}, denied), forbidden)
+    // The refusal names the operation and the resource.
+    const forbiddenAs = method => error => forbidden(error) && refusalOf(error, RestApiResourceError).message === `${method} on 'da_entries' is not permitted for this caller`
+    await assert.rejects(entries.patch({ id: '1', data: { amount: 999 } }, denied), forbiddenAs('patch'))
+    await assert.rejects(entries.delete({ id: '2' }, denied), forbiddenAs('delete'))
+    await assert.rejects(entries.query({}, denied), forbiddenAs('query'))
     await assert.rejects(entries.getRelationship({ id: '1', relationshipName: 'labels' }, denied), forbidden)
     assert.deepEqual(await amounts(fixture, ['1', '2']), [10, 20])
     await entries.patch({ id: '1', data: { amount: 11 } }, workspaceA())
     assert.deepEqual(await amounts(fixture, ['1']), [11])
+  })
+
+  it('names the many-row method the caller called when a checkPermissions handler returns false', async () => {
+    const entries = fixture.api.resources.da_entries
+    const forbiddenAs = method => error => {
+      assert.ok(forbidden(error), `${error?.name}: ${error?.message}`)
+      assert.equal(refusalOf(error, RestApiResourceError).message, `${method} on 'da_entries' is not permitted for this caller`)
+      return true
+    }
+    const entry = { code: 'N100', amount: 100, access_group: 'g1', account: 1 }
+    const calls = {
+      postMany: context => entries.postMany({ data: [entry] }, context),
+      patchMany: context => entries.patchMany({ data: [{ id: '1', amount: 999 }] }, context),
+      patchWhereIds: context => entries.patchWhereIds({ ids: ['1'], data: { amount: 999 } }, context),
+      patchWhere: context => entries.patchWhere({ filters: { status: 'open' }, data: { amount: 999 } }, context),
+      deleteMany: context => entries.deleteMany({ ids: ['1'] }, context),
+      deleteWhere: context => entries.deleteWhere({ filters: { status: 'open' } }, context)
+    }
+    // Refused by the method-level check, then by each row's check (as a post, patch or delete of the row).
+    for (const flag of ['denyByFalse', 'denyRowByFalse']) {
+      for (const [method, call] of Object.entries(calls)) {
+        await assert.rejects(call({ ...workspaceA(), [flag]: true }), forbiddenAs(method), `${flag} ${method}`)
+      }
+    }
+    // A single write's record check keeps its own method.
+    await assert.rejects(entries.patch({ id: '1', data: { amount: 999 } }, { ...workspaceA(), denyRowByFalse: true }), forbiddenAs('patch'))
+    assert.deepEqual(await amounts(fixture, ['1', '2', '3']), [10, 20, 30])
+    assert.equal((await fixture.rows('da_entries')).length, 9)
   })
 
   it('refuses a relationship operation its own permission handler returns false for', async () => {
@@ -174,6 +208,7 @@ for (const connector of ['express', 'fastify']) {
       const response = await client.send('POST', '/api/items', { body, headers })
       assert.equal(response.status, 403)
       assert.equal(response.body.errors[0].title, 'Forbidden')
+      assert.match(response.body.errors[0].detail, /^\S.* is not permitted for this caller$/)
       assert.equal(await fixture.count('items'), 0)
       const unsigned = await client.send('POST', '/api/items', { body, headers: { 'content-type': 'application/vnd.api+json' } })
       assert.equal(unsigned.status, 401)

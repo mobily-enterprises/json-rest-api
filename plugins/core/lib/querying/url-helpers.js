@@ -35,14 +35,15 @@ export const buildJsonApiLink = (baseUrl, queryParams, page) => {
  * const urlPrefix = getUrlPrefix({}, { vars: { transport: { publicBaseUrl: 'https://api.example.com/api' } } });
  */
 export function getUrlPrefix (context, scope) {
+  // Links append '/<type>/<id>', so every prefix drops its trailing slashes.
   // Priority 1: Explicit override
   if (context?.urlPrefixOverride) {
-    return context.urlPrefixOverride
+    return String(context.urlPrefixOverride).replace(/\/+$/, '')
   }
 
   // Priority 2: Pre-calculated urlPrefix
   if (context?.urlPrefix) {
-    return context.urlPrefix
+    return String(context.urlPrefix).replace(/\/+$/, '')
   }
 
   // Priority 3: Explicit public URL prefix configured by the transport

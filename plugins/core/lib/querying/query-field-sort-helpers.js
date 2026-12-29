@@ -6,7 +6,8 @@ import { normalizeDateValue } from '../querying-writing/database-value-normalize
 
 const cursorContractCache = new WeakMap()
 
-function getCursorContract (schema, definition) {
+/** A one-field contract (`value`) of `schema`'s types for `definition`, cached per schema and definition. */
+export function getCursorContract (schema, definition) {
   let cache = cursorContractCache.get(schema)
   if (!cache) {
     cache = {
@@ -59,7 +60,7 @@ export const validateCursorValues = (descriptors, cursorValues, parameter, schem
     }
     const { validatedObject, errors } = contract.patch({ value: validationValue })
     if (invalidStorageValue || Object.keys(errors).length > 0 || (field === 'id' && !String(value ?? '').trim())) {
-      const path = `page.${parameter}`
+      const path = `queryParams.page.${parameter}`
       throw new RestApiValidationError(`Invalid cursor value for sort field '${field}'.`, {
         fields: [path],
         violations: [{ field: path, rule: 'invalid_cursor_value', message: `Invalid ${type} value for '${field}'.` }]
@@ -101,9 +102,59 @@ export const getEffectiveSortableFields = (vars = {}) => {
   })
 }
 
+// The names a sort can order by, besides search aliases resolving to one.
+const orderableNames = schemaInfo => new Set([
+  'id', schemaInfo.idProperty,
+  ...Object.keys(schemaInfo.schemaStructure || {}),
+  ...Object.values(schemaInfo.schemaStructure || {}).map(definition => definition?.as),
+  ...Object.keys(schemaInfo.queryFields || {})
+])
+
+/**
+ * Refuses declared sort entries that name nothing a resource orders by: the
+ * id, a stored field or its alias, a query field, or a search alias resolving
+ * to one. The database would refuse the unknown column on every request.
+ * AnyAPI resources are checked once their stored descriptor's fields are
+ * merged into the published schema.
+ * @param {unknown[]} entries
+ * @param {any} schemaInfo - schemaStructure, queryFields and searchSchemaStructure
+ * @param {{ scopeName: string, option: string, subject?: string }} where
+ */
+export const assertKnownSortFields = (entries, schemaInfo, { scopeName, option, subject = `${option} in '${scopeName}'` }) => {
+  const names = orderableNames(schemaInfo)
+  for (const entry of entries) {
+    if (typeof entry !== 'string') continue
+    const { field } = parseSortEntry(entry)
+    if (names.has(resolveSortField(field, schemaInfo))) continue
+    const related = field.includes('.') ? ' A related attribute is sorted through a query field (queryFields) that selects it.' : ''
+    const message = `${subject} names '${field}', which is not a field of '${scopeName}'.${related} ` +
+      `Name a stored field, query field or search alias, such as: ${getEffectiveSortableFields({ schemaInfo }).join(', ')}.`
+    throw new RestApiValidationError(message, { fields: [option], violations: [{ field: option, rule: 'unknown_sort_field', message }] })
+  }
+}
+
+/**
+ * Refuses a resource's sortableFields and defaultSort entries
+ * that name no field, and a defaultSort entry the sort contract refuses:
+ * every unsorted query takes the default sort as the caller's.
+ * @param {any} schemaInfo @param {any} scopeOptions @param {string} scopeName
+ */
+export const assertDeclaredSorts = (schemaInfo, scopeOptions, scopeName) => {
+  assertKnownSortFields([scopeOptions.sortableFields ?? []].flat(), schemaInfo, { scopeName, option: 'sortableFields' })
+  const defaultSort = [scopeOptions.defaultSort ?? []].flat()
+  assertKnownSortFields(defaultSort, schemaInfo, { scopeName, option: 'defaultSort' })
+  const sortable = getEffectiveSortableFields({ sortableFields: scopeOptions.sortableFields, schemaInfo })
+  for (const entry of defaultSort) {
+    const { field } = parseSortEntry(entry)
+    if (field === 'id' || sortable.includes(field)) continue
+    const message = `defaultSort in '${scopeName}' names '${field}', which is not a sortable field of '${scopeName}' (sortable: ${['id', ...sortable.filter(name => name !== 'id')].join(', ')}). Add it to sortableFields or change defaultSort.`
+    throw new RestApiValidationError(message, { fields: ['defaultSort'], violations: [{ field: 'defaultSort', rule: 'unsortable_default_sort', message }] })
+  }
+}
+
 /**
  * @param {unknown} sort
- * @param {{ defaultSort?: unknown, idField?: string, schemaInfo?: Partial<import('../storage/storage-types.js').DataOperationSchema> }} [options]
+ * @param {{ defaultSort?: unknown, idField?: string, schemaInfo?:Partial<import('../storage/storage-types.js').DataOperationSchema> }} [options]
  * @returns {string[]}
  */
 export const buildEffectiveSortList = (sort, { defaultSort, idField = 'id', schemaInfo } = {}) => {
@@ -123,9 +174,10 @@ export const buildEffectiveSortList = (sort, { defaultSort, idField = 'id', sche
     const queryFields = schemaInfo?.queryFields || {}
     const definition = Object.hasOwn(queryFields, actualField) ? queryFields[actualField] : schemaInfo?.schemaStructure?.[actualField]
     if (definition?.hidden === true) {
-      throw new RestApiValidationError(`Hidden field '${field}' cannot be used for sorting.`, {
-        fields: [field],
-        violations: [{ field, rule: 'hidden_sort', message: 'Sort fields must be publicly readable because their values may appear in cursors.' }]
+      const message = `Hidden field '${field}' cannot be used for sorting: sort values appear in pagination cursors.`
+      throw new RestApiValidationError(message, {
+        fields: ['sort'],
+        violations: [{ field: 'sort', rule: 'hidden_sort', message }]
       })
     }
     assertScalarQueryField(definition, field, 'sort')
@@ -230,7 +282,7 @@ export const buildCursorPredicateChains = (
   descriptors,
   cursorValues,
   operatorSelector,
-  { onMissingValue } = {}
+  { onMissingValue, parameter = 'after' } = {}
 ) => {
   if (!Array.isArray(descriptors) || descriptors.length === 0) {
     return []
@@ -243,12 +295,13 @@ export const buildCursorPredicateChains = (
 
     if (cursorValue === undefined) {
       onMissingValue?.(descriptor.field)
+      const field = `queryParams.page.${parameter}`
       throw new RestApiValidationError(`Cursor is missing a value for sort field '${descriptor.field}'.`, {
-        fields: [descriptor.field],
+        fields: [field],
         violations: [{
-          field: descriptor.field,
+          field,
           rule: 'missing_cursor_value',
-          message: 'Cursor must include every sort field.'
+          message: `page[${parameter}] has no value for sort field '${descriptor.field}': this cursor was made for another sort; request the first page again with this sort.`
         }]
       })
     }
@@ -291,13 +344,13 @@ export const applyCursorPredicate = (
   cursorValues,
   operatorSelector,
   applyPlainPredicate,
-  { onMissingValue } = {}
+  { onMissingValue, parameter } = {}
 ) => {
   const predicateChains = buildCursorPredicateChains(
     descriptors,
     cursorValues,
     operatorSelector,
-    { onMissingValue }
+    { onMissingValue, parameter }
   )
 
   if (predicateChains.length === 0) {

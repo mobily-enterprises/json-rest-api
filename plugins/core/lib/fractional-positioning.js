@@ -3,9 +3,9 @@ import { throwMissingPackage } from '../../../lib/missing-package.js'
 let generateKeyBetween
 try {
   ({ generateKeyBetween } = await import('fractional-indexing'))
-} catch (e) {
+} catch (error) {
   throwMissingPackage('fractional-indexing', 'positioning',
-    'Fractional indexing is required for the positioning plugin to generate sortable position keys. This is a peer dependency.')
+    'Fractional indexing is required for the positioning plugin to generate sortable position keys. This is a peer dependency.', error)
 }
 
 /**
@@ -32,11 +32,11 @@ export function getInitialPosition () {
 }
 
 /**
- * Rebalance positions if they get too long (optional maintenance)
- * @param {Array} items - Array of items to rebalance
+ * Rebalance positions once a key gets too long (offline maintenance)
+ * @param {Array} items - Every item of one position group
  * @param {string} positionField - Name of the position field
- * @param {number} maxLength - Maximum position string length before rebalancing
- * @returns {Array} Items with new positions (or original if no rebalance needed)
+ * @param {number} maxLength - Rebalance only when some key is longer than this; 0 always rebalances
+ * @returns {Array} Items with evenly spaced new keys in position order, or the same `items` array when no key is longer than `maxLength`
  */
 export function rebalancePositions (items, positionField, maxLength = 50) {
   // Check if rebalancing is needed

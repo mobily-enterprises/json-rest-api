@@ -1,4 +1,5 @@
 import {
+  RestApiResourceError,
   RestApiWriteError,
   REST_API_FIELDSET_ERROR_CODE,
   REST_API_INCLUDE_ERROR_CODE,
@@ -120,14 +121,33 @@ export function getNotFoundErrorBody (method, url) {
   return { errors: [{ status: '404', title: 'Not Found', detail: `The requested endpoint ${method} ${url} does not exist` }] }
 }
 
-export function getUnsupportedMediaTypeErrorBody ({ allowMultipart = false } = {}) {
+/**
+ * Why `contentType` is refused: a JSON:API type with a refused parameter, multipart without uploads
+ * (by the API, or by `resourceType`, which has no file fields), or another type.
+ */
+function unsupportedMediaTypeDetail (contentType, allowMultipart, resourceType) {
   const acceptedTypes = getAllowedWriteContentTypes({ allowMultipart }).join(' or ')
+  let media
+  try { media = parseContentType(contentType) } catch { return `Content-Type must be ${acceptedTypes}` }
+  if (media.type === JSON_API_WRITE_CONTENT_TYPES[0]) {
+    const refused = Object.keys(media.parameters).filter(key => key !== 'profile')
+    return `Content-Type ${media.type} takes no media type parameter other than profile (got ${refused.join(', ')}); remove it, or send application/json`
+  }
+  if (media.type === 'multipart/form-data' && resourceType !== undefined) {
+    return `multipart/form-data is not accepted: '${resourceType}' has no file fields; send ${JSON_API_WRITE_CONTENT_TYPES.join(' or ')}`
+  }
+  if (media.type === 'multipart/form-data' && !allowMultipart) {
+    return `multipart/form-data is not accepted: this API takes no file uploads; send ${acceptedTypes}`
+  }
+  return `Content-Type must be ${acceptedTypes}`
+}
 
+export function getUnsupportedMediaTypeErrorBody ({ allowMultipart = false, contentType, resourceType } = {}) {
   return {
     errors: [{
       status: '415',
       title: 'Unsupported Media Type',
-      detail: `Content-Type must be ${acceptedTypes}`
+      detail: unsupportedMediaTypeDetail(contentType, allowMultipart, resourceType)
     }]
   }
 }
@@ -148,22 +168,46 @@ export function determineResponseStatus (method, result) {
 }
 
 // Violation fields are dotted input paths: `data.…` and `document.…` name a
-// document member, the rest a query parameter.
+// document member, `headers.<name>` a request header, the rest a query
+// parameter; `queryParams.<name>` names any query parameter by its own name (one
+// outside the JSON:API families, such as a removed `simplified`, is named as sent).
 const QUERY_PARAMETERS = { filters: 'filter', fields: 'fields', include: 'include', page: 'page', sort: 'sort' }
 const toPointer = segments => segments.map(segment => `/${segment.replaceAll('~', '~0').replaceAll('/', '~1')}`).join('')
+const headerName = name => name.split('-').map(part => part.charAt(0).toUpperCase() + part.slice(1)).join('-')
 
-/** @param {unknown} field @returns {{ source?: { pointer: string } | { parameter: string } }} */
+/** @param {unknown} field @returns {{ source?: { pointer: string } | { parameter: string } | { header: string } }} */
 function violationSource (field) {
   if (typeof field !== 'string' || field === '') return {}
+  if (field.startsWith('headers.') && field.length > 8) return { source: { header: headerName(field.slice(8)) } }
   const segments = field.split('.')
-  if (segments[0] === 'queryParams') segments.shift()
+  const named = segments[0] === 'queryParams' && segments.length > 1
+  if (named) segments.shift()
   if (segments[0] === 'data') return { source: { pointer: toPointer(segments) } }
   if (segments[0] === 'document') return { source: { pointer: toPointer(segments.slice(1)) } }
   const parameter = Object.hasOwn(QUERY_PARAMETERS, segments[0]) ? QUERY_PARAMETERS[segments[0]] : undefined
-  return parameter ? { source: { parameter: `${parameter}${segments.slice(1).map(segment => `[${segment}]`).join('')}` } } : {}
+  if (parameter) return { source: { parameter: `${parameter}${segments.slice(1).map(segment => `[${segment}]`).join('')}` } }
+  return named && segments[0] ? { source: { parameter: field.slice('queryParams.'.length) } } : {}
 }
 
-export function mapRestApiErrorToHttp (error) {
+// A framework's refusal of a body over its limit: Express (raw-body) names it by type and carries the
+// limit, Fastify by code; its body limit comes from the route.
+const isBodyTooLarge = error => error?.type === 'entity.too.large' || error?.code === 'FST_ERR_CTP_BODY_TOO_LARGE'
+const bodyTooLargeDetail = limit => `The request body is larger than this API accepts${Number.isSafeInteger(limit) && limit >= 0 ? ` (${limit} bytes)` : ''}; send a smaller body`
+
+/** What a client may branch on: a library error's code, and its subtype where it has one. */
+function libraryIdentity (origin) {
+  if (!isRestApiError(origin)) return { identity: {}, meta: {} }
+  const code = typeof origin.code === 'string' ? origin.code : undefined
+  const subtype = typeof origin.subtype === 'string' ? origin.subtype : undefined
+  return { identity: code ? { code } : {}, meta: subtype ? { subtype } : {} }
+}
+const withMeta = (item, meta) => Object.keys(meta).length ? { ...item, meta: { ...item.meta, ...meta } } : item
+
+/**
+ * @param {unknown} error
+ * @param {{ bodyLimit?: number }} [options] `bodyLimit` names the limit of a framework refusal that does not carry it.
+ */
+export function mapRestApiErrorToHttp (error, { bodyLimit } = {}) {
   // Read hooks can reject with null or undefined.
   error ??= {}
   const statusHint = error.statusCode ?? error.status
@@ -171,9 +215,13 @@ export function mapRestApiErrorToHttp (error) {
   // error wraps what failed, once per enclosing write. Other messages, a
   // database's above all, can repeat SQL and stored values.
   const origin = writeErrorOrigin(error)
+  // Every library error object carries the error's code, as the JS error does; another error's code
+  // (a driver's, a framework's) is not the library's contract and is never copied.
+  const { identity, meta: libraryMeta } = libraryIdentity(origin)
   let status = 500
   let errors = [{
     status: '500',
+    ...identity,
     title: 'Internal Server Error',
     detail: isRestApiError(origin) ? error.message : 'An unexpected error occurred'
   }]
@@ -192,7 +240,8 @@ export function mapRestApiErrorToHttp (error) {
       status: '400',
       code: error.code,
       title: 'Invalid Sparse Fieldset',
-      detail: error.message
+      detail: error.message,
+      ...(typeof error.details?.resourceType === 'string' ? { source: { parameter: `fields[${error.details.resourceType}]` } } : {})
     }]
   } else if (error.code === REST_API_INCLUDE_ERROR_CODE) {
     status = 400
@@ -216,13 +265,16 @@ export function mapRestApiErrorToHttp (error) {
     if (error.details?.violations?.length) {
       errors = error.details.violations.map((violation) => ({
         status: '422',
+        code: error.code,
         title: 'Validation Error',
         detail: violation.message,
-        ...violationSource(violation.field)
+        ...violationSource(violation.field),
+        ...(typeof violation.rule === 'string' ? { meta: { rule: violation.rule } } : {})
       }))
     } else {
       errors = [{
         status: '422',
+        code: error.code,
         title: 'Validation Error',
         detail: error.message,
         // A JSON:API source names a pointer or parameter, never the error's own details.
@@ -234,7 +286,7 @@ export function mapRestApiErrorToHttp (error) {
     errors = [{ status: '422', code: error.code, title: 'Unsupported Bulk Write', detail: error.message }]
   } else if (error.code === 'REST_API_PRECONDITION_FAILED') {
     status = 412
-    errors = [{ status: '412', code: error.code, title: 'Precondition Failed', detail: error.message }]
+    errors = [{ status: '412', code: error.code, title: 'Precondition Failed', detail: error.message, source: { header: 'If-Match' } }]
   } else if (error.code === 'REST_API_UNIQUE_VIOLATION') {
     status = 409
     errors = [{
@@ -242,48 +294,62 @@ export function mapRestApiErrorToHttp (error) {
       code: error.code,
       title: 'Already Used',
       detail: error.message,
-      ...(error.details?.field ? { source: { pointer: `/data/attributes/${error.details.field}` } } : {})
+      // The member the refusal locates: the field, or the row of a many-row write.
+      ...violationSource(error.details?.path)
     }]
   } else if (error.code === 'REST_API_VERSION_CONFLICT') {
     status = 409
     errors = [{ status: '409', code: error.code, title: 'Version Conflict', detail: error.message }]
+  } else if (error.code === 'REST_API_REFERENCED') {
+    status = 409
+    errors = [{ status: '409', code: error.code, title: 'Still Referenced', detail: error.message }]
+  } else if (error.code === 'REST_API_WRITE_CONFLICT') {
+    status = 409
+    errors = [{ status: '409', code: error.code, title: 'Write Conflict', detail: error.message }]
+  } else if (error.code === 'REST_API_POSITION_MAINTENANCE') {
+    status = 409
+    errors = [{ status: '409', code: error.code, title: 'Positions Need Maintenance', detail: error.message }]
+  } else if (error.code === 'REST_API_DATABASE_UNAVAILABLE') {
+    status = 503
+    errors = [{ status: '503', code: error.code, title: 'Service Unavailable', detail: error.message }]
+  } else if (error.code === 'REST_API_CONFIGURATION') {
+    // The server's declaration is at fault: the caller cannot fix it.
+    status = 500
+    errors = [{ status: '500', code: error.code, title: 'Server Configuration Error', detail: error.message }]
   } else if (error.code === 'REST_API_RESOURCE') {
-    switch (error.subtype) {
-      case 'not_found':
-      case 'relationship_not_found':
-        status = 404
-        errors = [{ status: '404', title: 'Not Found', detail: error.message }]
-        break
-      case 'conflict':
-        status = 409
-        errors = [{ status: '409', title: 'Conflict', detail: error.message }]
-        break
-      case 'forbidden':
-        status = 403
-        errors = [{ status: '403', title: 'Forbidden', detail: error.message }]
-        break
-      default:
-        status = 400
-        errors = [{ status: '400', title: 'Bad Request', detail: error.message }]
-    }
+    // Other subtypes answer 400 (docs/API.md, Common Error Types).
+    const [resourceStatus, title] = { not_found: [404, 'Not Found'], relationship_not_found: [404, 'Not Found'], conflict: [409, 'Conflict'], forbidden: [403, 'Forbidden'] }[error.subtype] ?? [400, 'Bad Request']
+    status = resourceStatus
+    // A refusal about one member of the request (a link, a row) points at it.
+    errors = [{ status: String(status), code: error.code, title, detail: error.message, ...violationSource(error.details?.path) }]
   } else if (error.code === 'REST_API_PAYLOAD') {
-    status = error.statusCode === 413 ? 413 : 400
+    // Its statusCode is honoured when it is a client error; anything else answers 400.
+    status = Number.isInteger(error.statusCode) && error.statusCode >= 400 && error.statusCode < 500 ? error.statusCode : 400
     errors = [{
       status: String(status),
-      title: status === 413 ? 'Content Too Large' : 'Bad Request',
+      code: error.code,
+      title: status === 413 ? 'Content Too Large' : STATUS_CODES[status] ?? 'Bad Request',
       detail: error.message,
       ...(error.parameter ? { source: { parameter: error.parameter } } : error.path ? { source: { pointer: error.path } } : {})
     }]
   } else if (typeof statusHint === 'number' && statusHint >= 400 && statusHint < 500) {
     status = statusHint
     const title = status === 413 ? 'Content Too Large' : STATUS_CODES[status] ?? 'Bad Request'
-    errors = [{
+    // The frameworks word a body over the limit each their own way; it is one refusal.
+    const tooLarge = !isRestApiError(origin) && isFrameworkRefusal(origin) && isBodyTooLarge(origin)
+    errors = [withMeta({
       status: String(status),
+      ...identity,
       title,
       // Another library's error can carry a status and a message naming its internals.
-      detail: isRestApiError(origin) || isFrameworkRefusal(origin) ? error.message : title
-    }]
+      detail: tooLarge
+        ? bodyTooLargeDetail(origin.limit ?? bodyLimit)
+        : isRestApiError(origin) || isFrameworkRefusal(origin) ? error.message : title
+    }, libraryMeta)]
   }
+
+  // A resource error carries its subtype whatever code its class gives it.
+  if (isRestApiError(origin) && origin instanceof RestApiResourceError) errors = errors.map(item => withMeta(item, libraryMeta))
 
   if (isRestApiError(error) && error instanceof RestApiWriteError) {
     errors = errors.map(item => ({ ...item, meta: { ...item.meta, transactionOutcome: error.transactionOutcome } }))

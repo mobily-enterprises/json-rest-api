@@ -1,5 +1,5 @@
 import { createSchema, isValidDate, isValidDateTime, isValidTime, resolveTemporalPrecision } from 'json-rest-schema'
-import { RestApiTemporalDataError, RestApiValidationError } from '../../../../lib/rest-api-errors.js'
+import { RestApiStructuredDataError, RestApiTemporalDataError, RestApiValidationError } from '../../../../lib/rest-api-errors.js'
 import { filterResponseFields } from './field-utils.js'
 import { wrapUnexpectedError } from '../../../../lib/error-context.js'
 import { COMPUTED_DEPENDENCIES_KEY } from './knex-constants.js'
@@ -256,7 +256,8 @@ export function assertSingleColumnValue (value, { fieldName, parameter = `data.a
  * Time values remain strings because database drivers accept their wire shape.
  * @param {unknown} value
  * @param {string | undefined} type
- * @param {{ databaseClient?: string, textStorage?: boolean, temporalPrecision?: number, fieldName?: string, resourceType?: string, source?: string }} [options]
+ * @param {{ databaseClient?: string, textStorage?: boolean, temporalPrecision?: number, fieldName?: string, resourceType?: string, source?: string, parameter?: string }} [options]
+ *   `parameter` is the input path a refusal names: the attribute by default, a filter or page parameter on reads.
  * @returns {unknown}
  */
 export function normalizeValueForDatabaseStorage (value, type, {
@@ -265,8 +266,15 @@ export function normalizeValueForDatabaseStorage (value, type, {
   temporalPrecision,
   fieldName,
   resourceType,
-  source = 'storage'
+  source = 'storage',
+  parameter = fieldName ? `data.attributes.${fieldName}` : 'value'
 } = {}) {
+  // The violation tells the caller what the value must be; the error's message keeps the developer's remedy.
+  const field = parameter
+  const named = fieldName ? `'${fieldName}'` : 'The value'
+  const refuse = (message, rule, violation) => {
+    throw new RestApiValidationError(message, { fields: [field], violations: [{ field, rule, message: violation }] })
+  }
   if (SERIALIZATION_CAPABILITIES.structuredTypes.includes(type)) {
     const structured = normalizeStructuredValue(value, type, { fieldName, resourceType, source })
     try {
@@ -294,11 +302,8 @@ export function normalizeValueForDatabaseStorage (value, type, {
     })
     const normalized = normalizeDateValue(validated, type, { temporalPrecision, fieldName, resourceType, source })
     if (capabilities.timeFractionDigits !== null && (normalized.split('.')[1]?.length || 0) > capabilities.timeFractionDigits) {
-      const field = fieldName ? `data.attributes.${fieldName}` : 'value'
-      throw new RestApiValidationError('SQL time storage supports at most six fractional digits.', {
-        fields: [field],
-        violations: [{ field, rule: 'storage_precision', message: 'Use a text storage mapping for finer time precision.' }]
-      })
+      refuse('SQL time storage supports at most six fractional digits; use a text storage mapping for finer time precision.', 'storage_precision',
+        `${named} takes at most six fractional second digits on this database`)
     }
     return normalized
   }
@@ -324,15 +329,8 @@ export function normalizeValueForDatabaseStorage (value, type, {
     ? /\.(\d+)(?:Z|[+-]\d{2}:\d{2})$/.exec(validatedValue)?.[1]
     : null
   if (fraction && /[1-9]/.test(fraction.slice(capabilities.dateTimeFractionDigits))) {
-    const field = fieldName ? `data.attributes.${fieldName}` : 'value'
-    throw new RestApiValidationError('Built-in dateTime storage supports millisecond precision.', {
-      fields: [field],
-      violations: [{
-        field,
-        rule: 'storage_precision',
-        message: 'Submillisecond values require a custom storage serializer.'
-      }]
-    })
+    refuse('Built-in dateTime storage supports millisecond precision; submillisecond values require a custom storage serializer.', 'storage_precision',
+      `${named} takes at most millisecond precision (three fractional second digits)`)
   }
   const databaseValue = new Date(
     type === 'date' ? `${validatedValue}T00:00:00Z` : validatedValue
@@ -341,11 +339,8 @@ export function normalizeValueForDatabaseStorage (value, type, {
     throwTemporalDataError({ fieldName, resourceType, type, source })
   }
   if (databaseValue.getUTCFullYear() < 0 || databaseValue.getUTCFullYear() > capabilities.maxYear) {
-    const field = fieldName ? `data.attributes.${fieldName}` : 'value'
-    throw new RestApiValidationError('UTC dateTime must remain within years 0000 through 9999.', {
-      fields: [field],
-      violations: [{ field, rule: 'storage_range', message: 'The timezone offset moves this value outside the public dateTime range.' }]
-    })
+    refuse('UTC dateTime must remain within years 0000 through 9999.', 'storage_range',
+      `${named} must fall within years 0000 through 9999 in UTC; its timezone offset moves this value outside them`)
   }
   if (databaseClient === 'pg' || databaseClient === 'postgresql') {
     const iso = databaseValue.toISOString()
@@ -354,11 +349,8 @@ export function normalizeValueForDatabaseStorage (value, type, {
   }
   if (databaseClient === 'mysql' || databaseClient === 'mysql2') {
     if (databaseValue.getUTCFullYear() < (type === 'date' ? capabilities.dateMinYear : capabilities.dateTimeMinYear)) {
-      const field = fieldName ? `data.attributes.${fieldName}` : 'value'
-      throw new RestApiValidationError('MySQL date storage supports years 1000 through 9999.', {
-        fields: [field],
-        violations: [{ field, rule: 'storage_range', message: 'Use a custom storage mapping for dates outside the MySQL date range.' }]
-      })
+      refuse('MySQL date storage supports years 1000 through 9999; use a custom storage mapping for dates outside the MySQL date range.', 'storage_range',
+        `${named} must fall within years 1000 through 9999 on this database`)
     }
     const iso = databaseValue.toISOString()
     return type === 'date' ? iso.slice(0, 10) : iso.replace('T', ' ').replace(/Z$/, '')
@@ -378,6 +370,8 @@ export function normalizeStructuredValue (value, type, { fieldName, resourceType
     if (!valid) throw new TypeError(`Expected a JSON ${type}`)
     return parsed
   } catch (error) {
+    // A value read back is the server's data; a value being written keeps the setter's wrapped failure.
+    if (source !== 'storage') throw new RestApiStructuredDataError({ field: fieldName, resourceType, fieldType: type, source, cause: error })
     throw wrapUnexpectedError(error, {
       message: `Invalid ${source} value for ${type} field '${[resourceType, fieldName].filter(Boolean).join('.')}'`,
       context: { fieldName, resourceType, source, phase: 'normalization' }

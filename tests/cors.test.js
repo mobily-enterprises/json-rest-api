@@ -98,10 +98,7 @@ describe('CORS Plugin Tests', { timeout: 30000 }, () => {
   before(async () => {
     // Initialize API once with Express
     app = express()
-    api = await createBasicApi(knex, {
-      includeExpress: true,
-      express: { app }
-    })
+    api = await createBasicApi(knex, { includeExpress: true })
 
     // Install CORS plugin
     await api.use(CorsPlugin, {
@@ -562,6 +559,33 @@ describe('CORS Plugin Tests', { timeout: 30000 }, () => {
       }
       await refusingApi.use(CorsPlugin, { origin: 'https://app.example.com', credentials: true })
       assert.equal(refusingApi.vars.cors.origin, 'https://app.example.com')
+    })
+
+    // A mistyped name would fall back to origin '*', and a header list given as a string would fail every response.
+    it('refuses an option it does not take and a value of the wrong type, naming the option', async () => {
+      const refusingApi = await createApp()
+      const known = 'origin, credentials, methods, allowedHeaders, exposedHeaders, maxAge, optionsSuccessStatus'
+      for (const [options, field, message] of [
+        [{ origins: ['https://app.example.com'] }, 'origins', `CorsPlugin: unknown option 'origins' (did you mean 'origin'?). It takes: ${known}`],
+        [{ origin: { url: 'https://app.example.com' } }, 'origin', "CorsPlugin: origin must be '*', an origin string, a RegExp, a function, an array of those, or false (got an object)"],
+        [{ origin: ['https://app.example.com', 7] }, 'origin', "CorsPlugin: origin must be '*', an origin string, a RegExp, a function, an array of those, or false (got an array)"],
+        [{ credentials: 'true' }, 'credentials', "CorsPlugin: credentials must be true or false (got 'true')"],
+        [{ methods: 'GET,POST' }, 'methods', "CorsPlugin: methods must be an array of strings such as ['GET', 'POST'] (got 'GET,POST')"],
+        [{ allowedHeaders: 'Content-Type' }, 'allowedHeaders', "CorsPlugin: allowedHeaders must be an array of header names such as ['Content-Type'] (got 'Content-Type')"],
+        [{ exposedHeaders: 'X-Total-Count' }, 'exposedHeaders', "CorsPlugin: exposedHeaders must be an array of header names such as ['Content-Type'] (got 'X-Total-Count')"],
+        [{ maxAge: -1 }, 'maxAge', 'CorsPlugin: maxAge must be a whole number of seconds, 0 or more (got -1)'],
+        [{ optionsSuccessStatus: 404 }, 'optionsSuccessStatus', 'CorsPlugin: optionsSuccessStatus must be a 2xx status code such as 204 (got 404)']
+      ]) {
+        await assert.rejects(refusingApi.use(CorsPlugin, options), error => {
+          assert.equal(error.code, 'REST_API_VALIDATION', `${error?.name}: ${error?.message}`)
+          assert.deepEqual(error.details.fields, [field])
+          assert.equal(error.message, message)
+          return true
+        }, JSON.stringify(options))
+      }
+      await refusingApi.use(CorsPlugin, { origin: ['https://app.example.com', /^https:\/\/preview\./, () => false], maxAge: 0, optionsSuccessStatus: 200 })
+      // origin: false, documented to grant no origin, installs too.
+      await (await createApp()).use(CorsPlugin, { origin: false })
     })
   })
 

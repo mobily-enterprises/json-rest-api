@@ -3,10 +3,10 @@
  */
 
 import { assertWritableKnexColumns, buildStorageInfo } from './storage/storage-mapping.js'
-import { introspectKnexColumnConstraints } from './dbIntrospection.js'
+import { introspectKnexColumnConstraints, missingTableError } from './dbIntrospection.js'
 import { createKnexTransaction } from '../../../lib/knex-transaction.js'
 import { transactionMethod, withWriteOutcome } from '../../../lib/error-context.js'
-import { assertFieldNameMap } from './querying-writing/field-utils.js'
+import { assertFieldNameMap, assertTableMetadataLists } from './querying-writing/field-utils.js'
 import { getSchemaCapabilities } from './querying-writing/database-capabilities.js'
 import { mysqlBlobColumnBytes, mysqlBlobColumnType } from './querying-writing/blob-fields.js'
 
@@ -292,6 +292,17 @@ function deriveLookupIndexes (schemaLike, tableName, tableContext, { declaredInd
   return lookupIndexes
 }
 
+const FOREIGN_KEY_RULES = new Set(['CASCADE', 'RESTRICT', 'SET NULL', 'SET DEFAULT', 'NO ACTION'])
+
+// Knex writes the rule into the DDL unquoted, and a generated migration into its source.
+function foreignKeyRule (value, option, name, tableName) {
+  const rule = normalizeText(value).toUpperCase()
+  if (rule && !FOREIGN_KEY_RULES.has(rule)) {
+    throw new Error(`Foreign key '${name}' on table '${tableName}' has the unknown ${option} rule '${rule}'; use one of ${[...FOREIGN_KEY_RULES].join(', ')}.`)
+  }
+  return rule
+}
+
 function normalizeTopLevelForeignKeys (schemaLike, tableName, tableContext) {
   const foreignKeys = Array.isArray(schemaLike?.foreignKeys) ? schemaLike.foreignKeys : []
 
@@ -326,8 +337,8 @@ function normalizeTopLevelForeignKeys (schemaLike, tableName, tableContext) {
       columns,
       referencedTableName,
       referencedColumns,
-      deleteRule: normalizeText(foreignKeyDef.deleteRule || foreignKeyDef.onDelete).toUpperCase(),
-      updateRule: normalizeText(foreignKeyDef.updateRule || foreignKeyDef.onUpdate).toUpperCase()
+      deleteRule: foreignKeyRule(foreignKeyDef.deleteRule || foreignKeyDef.onDelete, 'onDelete', name, tableName),
+      updateRule: foreignKeyRule(foreignKeyDef.updateRule || foreignKeyDef.onUpdate, 'onUpdate', name, tableName)
     }
   })
 }
@@ -339,13 +350,18 @@ function normalizeFieldForeignKeys (schemaStructure, tableName, tableContext) {
     if (!definition.references) continue
 
     const columnName = getColumnNameForDefinition(tableContext, fieldName)
+    const referencedTableName = normalizeText(definition.references.table)
+    if (!referencedTableName) {
+      throw new Error(`Field '${fieldName}' on table '${tableName}' declares references without a table; use references: { table: 'users', column: 'id' }.`)
+    }
+    const name = normalizeText(definition.references.name) || `${tableName}_${columnName}_foreign`
     foreignKeys.push({
-      name: normalizeText(definition.references.name) || `${tableName}_${columnName}_foreign`,
+      name,
       columns: [columnName],
-      referencedTableName: normalizeText(definition.references.table),
+      referencedTableName,
       referencedColumns: [normalizeText(definition.references.column || 'id')],
-      deleteRule: normalizeText(definition.references.onDelete).toUpperCase(),
-      updateRule: normalizeText(definition.references.onUpdate).toUpperCase()
+      deleteRule: foreignKeyRule(definition.references.onDelete, 'onDelete', name, tableName),
+      updateRule: foreignKeyRule(definition.references.onUpdate, 'onUpdate', name, tableName)
     })
   }
 
@@ -541,6 +557,7 @@ function resolveTableSchemaContext (schemaLike, options = {}) {
     throw new Error('Table schema must provide a structure field map. Wrap field definitions as { structure: fields }.')
   }
   assertFieldNameMap(schemaStructure, 'table schema structure')
+  assertTableMetadataLists(schemaLike, `for table '${options.tableName || 'table'}'`)
   for (const [fieldName, definition] of Object.entries(schemaStructure)) {
     if (!definition || typeof definition !== 'object' || Array.isArray(definition)) {
       throw new Error(`Field '${fieldName}' must have an object definition. Wrap bare field maps as { structure: fields }.`)
@@ -553,6 +570,11 @@ function resolveTableSchemaContext (schemaLike, options = {}) {
       if (value !== undefined && (!Number.isSafeInteger(value) || value < 0)) {
         throw new Error(`Field '${fieldName}' ${option} must be a non-negative integer.`)
       }
+    }
+    // Only both together make a decimal column; either alone would give a double silently.
+    if (definition.type === 'number' && (definition.precision === undefined) !== (definition.scale === undefined)) {
+      const [declared, missing] = definition.precision === undefined ? ['scale', 'precision'] : ['precision', 'scale']
+      throw new Error(`Field '${fieldName}' declares ${declared} without ${missing}; declare both for a decimal column, or neither for a double.`)
     }
   }
   const dialect = normalizeText(options.dialect).toLowerCase()
@@ -1063,8 +1085,6 @@ ${lines.join('\n')}
 `
 }
 
-const FOREIGN_KEY_RULES = new Set(['CASCADE', 'RESTRICT', 'SET NULL', 'SET DEFAULT', 'NO ACTION'])
-
 // PostgreSQL's online migration. Drops, column changes and checks added NOT VALID share one short transaction; then
 // each index is built concurrently, each foreign key added NOT VALID, and every new constraint validated while writes
 // continue. A rerun after a later step failed (an interrupted build, rows a validation found) finds that transaction
@@ -1123,7 +1143,6 @@ function buildPostgresOnlineMigration (plan, tableName, { addColumnLines, alterC
     let actions = ''
     for (const [clause, rule] of [['on delete', foreignKey.deleteRule], ['on update', foreignKey.updateRule]]) {
       if (!rule) continue
-      if (!FOREIGN_KEY_RULES.has(rule)) throw new Error(`Foreign key '${foreignKey.name}' has the unknown rule '${rule}'; use one of ${[...FOREIGN_KEY_RULES].join(', ')}.`)
       actions += ` ${clause} ${rule.toLowerCase()}`
     }
     const add = `alter table ?? add constraint ?? foreign key (${placeholders(foreignKey.columns)}) references ?? (${placeholders(foreignKey.referencedColumns)})${actions} not valid`
@@ -1255,14 +1274,18 @@ export function assertNoTopLevelTableMetadata (schemaLike, helperName) {
   const metadataKeys = ['indexes', 'foreignKeys', 'checkConstraints']
 
   for (const key of metadataKeys) {
-    if (Array.isArray(schemaLike?.[key]) && schemaLike[key].length > 0) {
+    const value = schemaLike?.[key]
+    if (value != null && !(Array.isArray(value) && value.length === 0)) {
       throw new Error(`${helperName} does not accept top-level ${key}. Use createKnexTable(), generateKnexMigration(), or generateKnexMigrationDiff() for table metadata.`)
     }
   }
 }
 
-function buildUnsupportedConstraintWarning (constraintType, name, dialect) {
-  return `Skipping ${constraintType} '${name}' because automatic ALTER support is not available for dialect '${dialect || 'unknown'}'.`
+// SQLite cannot add a check without a rebuild; on every dialect the diff leaves existing named checks to the developer.
+const CHECK_CONSTRAINT_WARNINGS = {
+  add: name => `Skipping check constraint '${name}': SQLite adds a check only by rebuilding the table, which the diff does not do; add it in a reviewed rebuild migration.`,
+  removal: name => `Skipping check constraint removal of '${name}': the diff never drops a named check; drop it in a reviewed migration if it should go.`,
+  alteration: name => `Skipping check constraint alteration of '${name}': the diff never alters a named check; drop and add it in a reviewed migration.`
 }
 
 function isSqliteDialectName (dialect = '') {
@@ -1429,6 +1452,15 @@ async function runSqliteAlteration (knex, execute) {
   return result
 }
 
+// The column whose stored values a column ALTER refused: MySQL's and MariaDB's truncation (a narrower enum, a
+// NULL made not-null), PostgreSQL's not-null violation and SQLite's in its rebuild copy.
+function refusedStoredColumn (error, dialect) {
+  if (isMysqlDialect(dialect) && error?.code === 'WARN_DATA_TRUNCATED') return /for column '((?:''|[^'])+)'/.exec(error.message)?.[1]
+  if (['pg', 'postgresql'].includes(dialect) && error?.code === '23502') return error.column || /column "((?:""|[^"])+)"/.exec(error.message)?.[1]
+  if (isSqliteDialectName(dialect) && error?.code === 'SQLITE_CONSTRAINT_NOTNULL') return /NOT NULL constraint failed: [^.\s]+\.(\S+)/.exec(error.message)?.[1]
+  return undefined
+}
+
 // Helper function to alter multiple fields in an existing table
 export async function alterKnexFields (knex, tableName, fields, options = {}) {
   assertNoTopLevelTableMetadata(fields, 'alterKnexFields')
@@ -1442,36 +1474,65 @@ export async function alterKnexFields (knex, tableName, fields, options = {}) {
   })
   assertNativeSetSupport(tableSchemaContext, dialect)
 
+  const missingColumn = name => new Error(`Cannot alter missing column '${name}' in '${tableName}'; add it with addKnexFields.`)
+  // A stored value the new definition refuses fails the statement; the driver's error stays the cause.
+  const storedRowsRefused = (column, cause) => new Error(`Stored rows of '${tableName}' hold values of '${column}' that its new definition refuses; update those rows first, then alter the field.`, { cause })
   const execute = async db => {
     const plan = createEmptyDiffPlan()
     const alterOptionsByColumn = new Map()
+    const enumColumnByCheck = new Map()
     if (isSqliteDialectName(dialect) || ['pg', 'postgresql'].includes(dialect)) {
       const current = await introspectKnexColumnConstraints(db, tableName)
       for (const [fieldName, definition] of Object.entries(tableSchemaContext.schemaStructure)) {
         const desired = normalizeDesiredColumn(tableSchemaContext.tableContext, fieldName, definition)
         const previous = current.columns.find(column => column.name === desired.name)
-        if (!previous) throw new Error(`Cannot alter missing column '${desired.name}' in '${tableName}'.`)
+        if (!previous) throw missingColumn(desired.name)
+        const added = plan.addCheckConstraints.length
         if (!planEnumAlteration(plan, tableName, previous, desired, current.checkConstraints, dialect)) {
-          throw new Error(plan.warnings.at(-1))
+          throw new Error(`Cannot change the allowed values of enum column '${desired.name}' in '${tableName}' with alterKnexFields on SQLite: its check constraint can only be replaced by a table rebuild, which a column ALTER does not do. Nothing was changed; write a reviewed rebuild migration instead.`)
         }
+        for (const check of plan.addCheckConstraints.slice(added)) enumColumnByCheck.set(check.name, desired.name)
         // A direct alteration states the whole column, so it widens a single-precision float as it always did.
         const changes = columnChanges(previous, desired, { dialect })
         alterOptionsByColumn.set(desired.name, scopedAlterOptions({ ...changes, type: changes.type || changes.widensFloat }, dialect))
+      }
+    } else if (isMysqlDialect(dialect)) {
+      const parts = tableName.split('.')
+      const schema = parts.length === 2 ? parts[0] : undefined
+      const rows = await db('information_schema.columns').select({ name: 'column_name' })
+        .where('table_schema', schema ?? db.raw('database()')).where('table_name', parts.at(-1))
+      if (!rows.length) throw missingTableError(parts.at(-1), schema)
+      const columns = new Set(rows.map(row => row.name))
+      for (const fieldName of Object.keys(tableSchemaContext.schemaStructure)) {
+        const name = getColumnNameForDefinition(tableSchemaContext.tableContext, fieldName)
+        if (!columns.has(name)) throw missingColumn(name)
       }
     }
     for (const check of plan.dropCheckConstraints) {
       await db.raw('ALTER TABLE ?? DROP CONSTRAINT ??', [tableName, check.name])
     }
-    await db.schema.alterTable(tableName, table => {
-      for (const [fieldName, definition] of Object.entries(tableSchemaContext.schemaStructure)) {
-        const columnName = getColumnNameForDefinition(tableSchemaContext.tableContext, fieldName)
-        const column = mapTypeToKnex(table, columnName, definition, { dialect, alter: true })
-        column.alter(alterOptionsByColumn.get(columnName))
-        applyColumnConstraints(column, definition, db, dialect)
-      }
-    })
+    try {
+      await db.schema.alterTable(tableName, table => {
+        for (const [fieldName, definition] of Object.entries(tableSchemaContext.schemaStructure)) {
+          const columnName = getColumnNameForDefinition(tableSchemaContext.tableContext, fieldName)
+          const column = mapTypeToKnex(table, columnName, definition, { dialect, alter: true })
+          column.alter(alterOptionsByColumn.get(columnName))
+          applyColumnConstraints(column, definition, db, dialect)
+        }
+      })
+    } catch (error) {
+      const column = refusedStoredColumn(error, dialect)
+      if (column) throw storedRowsRefused(column, error)
+      throw error
+    }
     for (const check of plan.addCheckConstraints) {
-      await db.schema.alterTable(tableName, table => table.check(check.clause, [], db.raw('??', [check.name]).toQuery()))
+      try {
+        await db.schema.alterTable(tableName, table => table.check(check.clause, [], db.raw('??', [check.name]).toQuery()))
+      } catch (error) {
+        // PostgreSQL's check_violation: a stored row holds a value outside the new enum.
+        if (error?.code === '23514' && enumColumnByCheck.has(check.name)) throw storedRowsRefused(enumColumnByCheck.get(check.name), error)
+        throw error
+      }
     }
   }
   if (capabilities.fieldAlteration === 'standalone') {
@@ -1553,6 +1614,8 @@ exports.down = function(knex) {
 };`
 }
 
+export const MIGRATION_DIFF_OPTIONS = ['autoIncrement', 'timestamps', 'allowDropColumns', 'allowDropIndexes', 'allowDropForeignKeys', 'widenFloatColumns', 'online', 'dialect', 'idProperty', 'storage']
+
 /**
  * Generates a deterministic Knex alter migration by diffing a live table snapshot against a desired schema.
  * @param {string} tableName - The table name being diffed
@@ -1580,6 +1643,12 @@ export function generateKnexMigrationDiff (tableName, currentSnapshot, schema, o
     online = false,
     dialect = ''
   } = options
+  // A misspelled flag would otherwise leave its default in force, which reads as honoured until a warning is read.
+  for (const name of Object.keys(options)) {
+    if (!MIGRATION_DIFF_OPTIONS.includes(name)) {
+      throw new TypeError(`Unknown generateKnexMigrationDiff option '${name}'; use one of ${MIGRATION_DIFF_OPTIONS.join(', ')}.`)
+    }
+  }
   for (const name of ['allowDropColumns', 'allowDropIndexes', 'allowDropForeignKeys', 'widenFloatColumns', 'online']) {
     if (options[name] !== undefined && typeof options[name] !== 'boolean') {
       throw new TypeError(`${name} must be a boolean.`)
@@ -1811,7 +1880,7 @@ export function generateKnexMigrationDiff (tableName, currentSnapshot, schema, o
     if (currentCheck) continue
 
     if (isSqliteDialectName(resolvedDialect)) {
-      plan.warnings.push(buildUnsupportedConstraintWarning('check constraint', desiredCheck.name, resolvedDialect))
+      plan.warnings.push(CHECK_CONSTRAINT_WARNINGS.add(desiredCheck.name))
       continue
     }
 
@@ -1828,12 +1897,12 @@ export function generateKnexMigrationDiff (tableName, currentSnapshot, schema, o
     }
 
     if (!desiredChecks.has(currentCheck.name)) {
-      plan.warnings.push(buildUnsupportedConstraintWarning('check constraint removal', currentCheck.name, resolvedDialect))
+      plan.warnings.push(CHECK_CONSTRAINT_WARNINGS.removal(currentCheck.name))
       continue
     }
 
     if (normalizeConstraintClause(desiredChecks.get(currentCheck.name)?.clause) !== normalizeConstraintClause(currentCheck.clause)) {
-      plan.warnings.push(buildUnsupportedConstraintWarning('check constraint alteration', currentCheck.name, resolvedDialect))
+      plan.warnings.push(CHECK_CONSTRAINT_WARNINGS.alteration(currentCheck.name))
     }
   }
 

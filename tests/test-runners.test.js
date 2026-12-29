@@ -115,19 +115,79 @@ describe('Test runner file selection', () => {
   })
 })
 
-describe('Named-file checks', () => {
-  it("the Stack's named-file commands for the Node parts carry the runner's per-test limit", async () => {
-    const stack = await readFile('genesis/stack.md', 'utf8')
-    for (const label of ['node tests', 'express 4 connectors', 'anyapi tests']) {
-      const entry = stack.split('\n').find(line => line.startsWith(`- Files of \`${label}\`:`))
-      assert.ok(entry?.includes(`\`--test-timeout=${TEST_TIMEOUT}\` \`--test-force-exit\``), label)
+// A line of a stack trace: a script or helper that refuses a setting prints its message, not where it was thrown.
+const STACK_LINE = /^\s+at .+:\d+:\d+\)?$/m
+// Only where programs and the home folder are, so no child reads the shell's other settings.
+const childEnv = variables => ({ PATH: process.env.PATH, HOME: process.env.HOME, ...variables })
+
+describe('Script refusals', () => {
+  const refusals = [
+    [['scripts/run-tests.js', '--selection=nosuch'], {}, /^Unknown selection 'nosuch': use one of anyapi, conformance, /],
+    [['scripts/run-tests.js', '--storage=tables', 'tests/fixtures/environment-probe-child.js'], {}, /^--storage takes knex, anyapi or knex,anyapi \(got 'tables'\)$/m],
+    [['scripts/run-tests.js', 'tests/fixtures/environment-probe-child.js'], { V64_TEST_CONCURRENCY: 'two' }, /^V64_TEST_CONCURRENCY must be a positive integer \(got 'two'\); unset it/],
+    [['scripts/run-parts.js'], {}, /^Usage: node scripts\/run-parts\.js \[--parallel\] <npm script>\.\.\.$/m],
+    [['scripts/run-parts.js', '--parallel', 'lint'], { V64_TEST_CONCURRENCY: '-1' }, /^V64_TEST_CONCURRENCY must be a positive integer \(got '-1'\); unset it/],
+    [['scripts/check-consumer-package.js'], {}, /^Usage: node scripts\/check-consumer-package\.js --consumer PATH \[--jskit PATH\] \[--timeout MS\] -- COMMAND \[ARGS\.\.\.\]$/m],
+    [['scripts/check-consumer-package.js', '--', 'npm', 'test'], {}, /^--consumer is required\nUsage: /],
+    [['scripts/check-consumer-package.js', '--consumr', '.', '--', 'npm', 'test'], {}, /^Unknown option '--consumr'[^\n]*\nUsage: /],
+    [['scripts/check-consumer-package.js', '--consumer', 'tests/fixtures/absent-consumer', '--', 'npm', 'test'], {}, /^--consumer tests\/fixtures\/absent-consumer: no such folder$/m],
+    [['scripts/check-consumer-package.js', '--consumer', '.', '--'], {}, /^An explicit consumer check command is required after --\nUsage: /],
+    [['scripts/check-consumer-package.js', '--consumer', '.', '--timeout', 'soon', '--', 'npm', 'test'], {}, /^--timeout must be a positive number of milliseconds \(got 'soon'\)$/m],
+    [['scripts/stress-resources.js'], { JSON_REST_API_STRESS_ROWS: '0' }, /^JSON_REST_API_STRESS_ROWS must be an integer between 1 and 1000 \(got '0'\)$/m],
+    [['scripts/check-tutorial-guides.js', 'nosuch'], {}, /^Unknown tutorial guide 'nosuch': choose from /],
+    // Without Bundler on PATH the docs build says what it needs, not spawn's ENOENT.
+    [['scripts/run-docs.js'], { PATH: path.dirname(process.execPath) }, /^Error: bundle was not found on PATH: the documentation needs Ruby 3\.2 and Bundler 2\.6\.9 \(gem install bundler -v 2\.6\.9\)/m]
+  ]
+  it('refuses bad arguments and settings with the message and usage alone, and a non-zero exit', async () => {
+    await Promise.all(refusals.map(async ([args, variables, expected]) => {
+      const error = await failure(run(process.execPath, args, { env: childEnv(variables), timeout: 20000 }))
+      const label = `${args.join(' ')} ${JSON.stringify(variables)}`
+      assert.equal(error.code, 1, `${label}\n${error.stdout}${error.stderr}`)
+      assert.match(error.stderr, expected, label)
+      assert.doesNotMatch(error.stderr, STACK_LINE, label)
+      assert.doesNotMatch(error.stdout, /ENVIRONMENT_PROBE=|Parts:/, label)
+    }))
+  })
+})
+
+describe('Test harness settings', () => {
+  const load = (code, variables) => failure(run(process.execPath, ['--input-type=module', '-e', code], { env: childEnv(variables), timeout: 20000 }))
+  it('refuses a storage mode or database it does not know, naming the accepted values and the command that sets them', async () => {
+    const storage = await load("await import('./tests/helpers/storage-mode.js')", { JSON_REST_API_STORAGE: 'tables' })
+    assert.match(storage.stderr, /Unknown JSON_REST_API_STORAGE 'tables': use knex or anyapi \(unset means knex\)/)
+    const database = await load("await import('./tests/helpers/test-database.js')", { JSON_REST_API_DATABASE: 'postgres' })
+    assert.match(database.stderr, /Unknown JSON_REST_API_DATABASE 'postgres': use better-sqlite3, pg or mysql2 \(MySQL and MariaDB both run as mysql2\); the database runner sets it, as in npm run test:databases:pg, :mariadb or :proven/)
+  })
+  it('names the database runner command, or the variable holding bad JSON, for a real database without its connection', async () => {
+    const open = "const { createTestDatabase } = await import('./tests/helpers/test-database.js'); await createTestDatabase()"
+    const missing = await load(open, { JSON_REST_API_DATABASE: 'pg' })
+    assert.match(missing.stderr, /Real database tests require JSON_REST_API_TEST_CONNECTION, which the database runner sets: run them as npm run test:databases:pg -- <files> \(or :mariadb, or :proven for both\)/)
+    const malformed = await load(open, { JSON_REST_API_DATABASE: 'pg', JSON_REST_API_TEST_CONNECTION: '{host:' })
+    assert.match(malformed.stderr, /JSON_REST_API_TEST_CONNECTION is not valid JSON: /)
+  })
+  it('names the Redis runner command for a Redis file started without it', async () => {
+    for (const file of ['tests/integration/socketio-lifecycle.test.js', 'tests/integration/socketio-redis.test.js']) {
+      const error = await failure(run(process.execPath, [file], { env: childEnv({}), timeout: 20000 }))
+      assert.match(error.stderr, /requires the disposable Redis runner: npm run test:redis/, file)
     }
   })
+})
 
-  it("the Stack's Express 4 named-file command selects the Express 4 part's title patterns", async () => {
+describe('Named-file checks', () => {
+  // The Stack's Test files map every test file to the `node tests` runner, `- Files of \`<label>\` matching <globs>: <command>`.
+  it("the Stack's named-file commands carry the runner's per-test limit", async () => {
     const stack = await readFile('genesis/stack.md', 'utf8')
-    const entry = stack.split('\n').find(line => line.startsWith('- Files of `express 4 connectors`:'))
-    assert.deepEqual([...entry.matchAll(/`--test-name-pattern=([^`]+)`/g)].map(match => match[1]), SELECTIONS.express4.namePatterns)
+    const entries = stack.split('\n').filter(line => line.startsWith('- Files of `'))
+    assert.ok(entries.some(line => line.startsWith('- Files of `node tests` ')), entries.join('\n'))
+    for (const entry of entries) assert.ok(entry.includes(`\`--test-timeout=${TEST_TIMEOUT}\` \`--test-force-exit\``), entry)
+  })
+
+  it("the Stack's Express 4 part runs the selection that carries the Express 4 title patterns", async () => {
+    const stack = await readFile('genesis/stack.md', 'utf8')
+    assert.ok(stack.split('\n').includes('- Verify `express 4 connectors`: `npm` `run` `test:connectors:express4`'))
+    const { scripts } = JSON.parse(await readFile('package.json', 'utf8'))
+    assert.equal(scripts['test:connectors:express4'], 'node scripts/run-tests.js --selection=express4')
+    assert.ok(SELECTIONS.express4.namePatterns.length > 0)
   })
 })
 

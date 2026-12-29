@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { createConformanceFixture } from './fixtures/conformance.js'
 import { createSchemaEnrichmentApi } from './fixtures/api-configs.js'
 import { storageMode } from './helpers/storage-mode.js'
+import { writeConflict } from './helpers/test-utils.js'
 
 for (const format of ['jsonapi', 'plain']) {
   describe(`Versioned resource writes ${format} (${storageMode.mode})`, () => {
@@ -90,7 +91,8 @@ for (const format of ['jsonapi', 'plain']) {
       // write lock and fail with SQLITE_BUSY instead; the conflict refusal of this
       // concurrent case is proved on the native drivers (npm run test:databases:proven),
       // and on SQLite by the sequential stale-revision test in this file.
-      const sqliteBusy = fixture.knex.client.config.client === 'better-sqlite3' && /^SQLITE_BUSY/.test(error.code)
+      const sqliteBusy = fixture.knex.client.config.client === 'better-sqlite3' && error.code === 'REST_API_WRITE_CONFLICT' &&
+        writeConflict(['SQLITE_BUSY', 'SQLITE_BUSY_SNAPSHOT'], 'busy')(error)
       assert.ok(sqliteBusy || error.subtype === 'conflict')
       assert.equal(completedPatches, 1)
       const stored = await items.get({ id: id(created), format })
@@ -127,7 +129,9 @@ for (const format of ['jsonapi', 'plain']) {
     })
 
     it('rejects supplied revision attributes and conditional creation', async () => {
-      await assert.rejects(items.post({ [format === 'plain' ? 'data' : 'document']: input('Forged', 'caller-token'), format }), /version field is managed/)
+      await assert.rejects(items.post({ [format === 'plain' ? 'data' : 'document']: input('Forged', 'caller-token'), format }), {
+        message: "'revision' is managed by the library; leave it out of the write"
+      })
       await assert.rejects(items.put({ id: '1', [format === 'plain' ? 'data' : 'document']: input('Missing'), expectedVersion: 'old-token', format }), error => error.subtype === 'not_found')
       assert.equal(await fixture.count('items'), 0)
     })
@@ -149,23 +153,26 @@ describe(`expectedVersion refusals (${storageMode.mode})`, () => {
     try { await versioned?.close() } finally { await unversioned?.close() }
   })
 
-  const refused = error => {
+  // Each mistake is named on its own, with its own rule.
+  const refusedAs = (rule, message) => error => {
     const failure = error?.cause ?? error
     assert.equal(failure.code, 'REST_API_VALIDATION', failure.stack)
-    assert.equal(failure.message, 'expectedVersion requires an existing versioned resource and a non-empty token of at most 128 characters')
-    assert.deepEqual(failure.details.fields, ['expectedVersion'])
+    assert.deepEqual([failure.message, failure.details.fields, failure.details.violations], [message, ['expectedVersion'], [{ field: 'expectedVersion', rule, message }]])
     return true
   }
+  const onCreate = refusedAs('expected_version_create', 'expectedVersion applies only to an existing record; omit it when creating one')
+  const badToken = refusedAs('expected_version_token', 'expectedVersion must be a non-empty string of at most 128 characters')
+  const unversionedResource = refusedAs('expected_version_unversioned', "Resource 'items' has no versionField; declare versionField to use expectedVersion")
   const document = name => ({ data: { type: 'items', attributes: { name } } })
 
   it('refuses expectedVersion on a create, a malformed token, and a resource without a version field', async () => {
     const items = versioned.api.resources.items
-    await assert.rejects(items.post({ document: document('New'), expectedVersion: 'token' }), refused)
+    await assert.rejects(items.post({ document: document('New'), expectedVersion: 'token' }), onCreate)
     assert.equal(await versioned.count('items'), 0)
     const created = await items.post({ document: document('Kept'), returning: 'full' })
     const revision = created.data.attributes.revision
     for (const expectedVersion of ['', 'x'.repeat(129), 5, null]) {
-      await assert.rejects(items.patch({ id: created.data.id, document: document('Changed'), expectedVersion }), refused, JSON.stringify(expectedVersion))
+      await assert.rejects(items.patch({ id: created.data.id, document: document('Changed'), expectedVersion }), badToken, JSON.stringify(expectedVersion))
     }
     // A 128-character token is a well-formed token that does not match.
     await assert.rejects(items.patch({ id: created.data.id, document: document('Changed'), expectedVersion: 'x'.repeat(128) }), error => (error?.cause ?? error).subtype === 'conflict')
@@ -174,7 +181,7 @@ describe(`expectedVersion refusals (${storageMode.mode})`, () => {
 
     const plain = unversioned.api.resources.items
     const record = await plain.post({ document: document('Plain'), returning: 'full' })
-    await assert.rejects(plain.patch({ id: record.data.id, document: document('Changed'), expectedVersion: 'token' }), refused)
+    await assert.rejects(plain.patch({ id: record.data.id, document: document('Changed'), expectedVersion: 'token' }), unversionedResource)
     assert.equal((await plain.get({ id: record.data.id })).data.attributes.name, 'Plain')
   })
 
@@ -183,7 +190,7 @@ describe(`expectedVersion refusals (${storageMode.mode})`, () => {
     await assert.rejects(items.put({ id: '404', document: { data: { type: 'items', id: '404', attributes: { name: 'Created?' } } }, expectedVersion: 'token' }), error => {
       const failure = error?.cause ?? error
       assert.equal(failure.subtype, 'not_found', failure.stack)
-      assert.equal(failure.message, 'Resource not found: items/404')
+      assert.deepEqual([failure.message, failure.details.resourceType, failure.details.resourceId], ["items '404' not found", 'items', '404'])
       return true
     })
     await assert.rejects(items.get({ id: '404' }), error => (error?.cause ?? error).subtype === 'not_found')

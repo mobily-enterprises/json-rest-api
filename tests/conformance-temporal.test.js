@@ -8,6 +8,7 @@ import { databaseClient } from './helpers/test-database.js'
 import { normalizeAttributes } from '../plugins/core/lib/querying-writing/database-value-normalizers.js'
 import { ensureAnyApiSchema } from '../plugins/core/lib/anyapi/schema-utils.js'
 import { createCursor } from '../plugins/core/lib/querying/knex-pagination-helpers.js'
+import { mapRestApiErrorToHttp } from '../plugins/core/connectors/lib/transport-http-helpers.js'
 
 const input = (format, attributes) => format === 'plain' ? attributes : createJsonApiDocument('events', attributes)
 const attributes = (format, result) => format === 'plain' ? result : result.data.attributes
@@ -249,6 +250,33 @@ describe(`Shared temporal conformance (${storageMode.mode})`, () => {
         assert.equal((await rowQuery(id).first())[columns[field]], null)
       })
     }
+
+    it(`refuses a value outside the stored range in the caller's words, at the filter or member it came in (${format})`, async () => {
+      const range = "'occurredAt' must fall within years 0000 through 9999 in UTC; its timezone offset moves this value outside them"
+      await assert.rejects(events.query({ format, queryParams: { filters: { occurredAt: '0000-01-01T00:30:00+01:00' } } }), error => {
+        assert.deepEqual(error.details.violations, [{ field: 'filters.occurredAt', rule: 'storage_range', message: range }])
+        assert.deepEqual(mapRestApiErrorToHttp(error).body.errors.map(({ detail, source }) => ({ detail, source })), [{ detail: range, source: { parameter: 'filter[occurredAt]' } }])
+        return true
+      })
+      // A filter over another field (occurredIn searches occurredAt) is refused at the filter sent, not at the field.
+      await assert.rejects(events.query({ format, queryParams: { filters: { occurredIn: ['0000-01-01T00:30:00+01:00'] } } }), error => {
+        assert.deepEqual(error.details.violations, [{ field: 'filters.occurredIn', rule: 'storage_range', message: range }])
+        assert.deepEqual(mapRestApiErrorToHttp(error).body.errors.map(({ detail, source }) => ({ detail, source })), [{ detail: range, source: { parameter: 'filter[occurredIn]' } }])
+        return true
+      })
+      // A cursor value is refused at the page parameter that carried it, as the other cursor refusals are.
+      const after = createCursor({ occurredAt: '0000-01-01T00:30:00+01:00', id: '1' }, ['occurredAt', 'id'])
+      await assert.rejects(events.query({ format, queryParams: { sort: ['occurredAt'], page: { size: 1, after } } }), error => {
+        assert.deepEqual(error.details.violations, [{ field: 'queryParams.page.after', rule: 'storage_range', message: range }])
+        assert.deepEqual(mapRestApiErrorToHttp(error).body.errors.map(({ detail, source }) => ({ detail, source })), [{ detail: range, source: { parameter: 'page[after]' } }])
+        return true
+      })
+      await assert.rejects(events.post({ format, [format === 'plain' ? 'data' : 'document']: input(format, { name: 'Range', occurredAt: '0000-01-01T00:30:00+01:00' }) }), error => {
+        assert.deepEqual(error.details.violations, [{ field: 'data.attributes.occurredAt', rule: 'storage_range', message: range }])
+        return true
+      })
+      assert.equal(await fixture.count('events'), 0)
+    })
 
     it(`rejects invalid temporal inputs before creating or updating rows (${format})`, async () => {
       const created = await fixture.seed('events', { name: 'Keep', day: '2024-02-29' })

@@ -4,6 +4,7 @@ import { createConformanceFixture } from './fixtures/conformance.js'
 import { createIdConformanceApi } from './fixtures/api-configs.js'
 import { databaseClient } from './helpers/test-database.js'
 import { storageMode } from './helpers/storage-mode.js'
+import { writeConflict } from './helpers/test-utils.js'
 import { boundLockWait, holdManagedTransaction } from './helpers/transaction-completion.js'
 import { connectionId, waitForLockWait } from './helpers/lock-wait.js'
 
@@ -71,7 +72,7 @@ describe(`Concurrent transactions on ${databaseClient} (${storageMode.mode})`, (
       if (mysqlTimeout !== undefined) await second.transaction.raw('SET SESSION innodb_lock_wait_timeout = ?', [mysqlTimeout])
     }
     if (conflict) {
-      assert.ok(['55P03', 'ER_LOCK_WAIT_TIMEOUT', 'SQLITE_BUSY', 'SQLITE_BUSY_SNAPSHOT'].includes(conflict.code), conflict.stack)
+      writeConflict(['55P03', 'ER_LOCK_WAIT_TIMEOUT', 'SQLITE_BUSY', 'SQLITE_BUSY_SNAPSHOT'])(conflict)
       assert.equal(second.transaction.isCompleted(), false)
       await second.rollback()
       await first.commit()
@@ -329,8 +330,8 @@ describe(`Concurrent transactions on ${databaseClient} (${storageMode.mode})`, (
         () => deletion.commit()
       )
       assert.ok(outcome.error)
-      assert.ok(['REST_API_RESOURCE', '40001', 'SQLITE_BUSY', 'SQLITE_BUSY_SNAPSHOT'].includes(outcome.error.code), outcome.error.stack)
       if (outcome.error.code === 'REST_API_RESOURCE') assert.equal(outcome.error.subtype, 'not_found')
+      else writeConflict(['40001', 'SQLITE_BUSY', 'SQLITE_BUSY_SNAPSHOT'])(outcome.error)
       await writer.rollback()
       assert.equal(await fixture.count('memberships'), 0)
       await assert.rejects(get(removed), { code: 'REST_API_RESOURCE', subtype: 'not_found' })
@@ -351,8 +352,7 @@ describe(`Concurrent transactions on ${databaseClient} (${storageMode.mode})`, (
     effects = []
     try {
       await assert.rejects(patch(item, { name: 'Losing writer' }, second.transaction), error => {
-        assert.ok(['55P03', 'ER_LOCK_WAIT_TIMEOUT', 'SQLITE_BUSY', 'SQLITE_BUSY_SNAPSHOT'].includes(error.code), error.stack)
-        return true
+        return writeConflict(['55P03', 'ER_LOCK_WAIT_TIMEOUT', 'SQLITE_BUSY', 'SQLITE_BUSY_SNAPSHOT'])(error)
       })
       assert.deepEqual(effects, [['hook', item.id], ['setter', 'Losing writer']])
       if (mysqlTimeout !== undefined) await second.transaction.raw('SET SESSION innodb_lock_wait_timeout = ?', [mysqlTimeout])
@@ -383,7 +383,7 @@ describe(`Concurrent transactions on ${databaseClient} (${storageMode.mode})`, (
     ])
     assert.equal(results.filter(result => result.status === 'rejected').length, 1)
     const failed = results.findIndex(result => result.status === 'rejected')
-    assert.equal(results[failed].reason.code, databaseClient === 'pg' ? '40P01' : 'ER_LOCK_DEADLOCK')
+    writeConflict([databaseClient === 'pg' ? '40P01' : 'ER_LOCK_DEADLOCK'], 'deadlock')(results[failed].reason)
     assert.equal(first.transaction.isCompleted(), false)
     assert.equal(second.transaction.isCompleted(), false)
     await (failed === 0 ? first : second).rollback()
@@ -448,8 +448,8 @@ describe(`Concurrent transactions on ${databaseClient} (${storageMode.mode})`, (
           outcome = await settled
         }
         assert.ok(outcome.error, 'A write must not attach a reference to a target that was deleted')
-        assert.ok(['REST_API_RESOURCE', '40001', 'SQLITE_BUSY', 'SQLITE_BUSY_SNAPSHOT'].includes(outcome.error.code), outcome.error.stack)
         if (outcome.error.code === 'REST_API_RESOURCE') assert.equal(outcome.error.subtype, 'not_found')
+        else writeConflict(['40001', 'SQLITE_BUSY', 'SQLITE_BUSY_SNAPSHOT'])(outcome.error)
         await writer.rollback()
         assert.equal(await fixture.count('items'), 2)
         assert.equal((await get(item)).attributes.name, 'Original')
@@ -480,7 +480,7 @@ describe(`Concurrent transactions on ${databaseClient} (${storageMode.mode})`, (
         }
       )
       if (outcome.error) {
-        assert.ok(['40001', 'SQLITE_BUSY', 'SQLITE_BUSY_SNAPSHOT'].includes(outcome.error.code), outcome.error.stack)
+        writeConflict(['40001', 'SQLITE_BUSY', 'SQLITE_BUSY_SNAPSHOT'])(outcome.error)
         await second.rollback()
         await replace(replacement)
       } else await second.commit()
@@ -501,7 +501,7 @@ describe(`Concurrent transactions on ${databaseClient} (${storageMode.mode})`, (
     )
     if (sqlite) {
       assert.ok(outcome.error, 'A stale SQLite snapshot must not upgrade to a writer')
-      assert.match(outcome.error.message, /SQLITE_BUSY|database is locked/)
+      writeConflict(['SQLITE_BUSY', 'SQLITE_BUSY_SNAPSHOT'], 'busy')(outcome.error)
       await writer.rollback()
       await patch(item, { score: 9 })
     } else {
@@ -536,7 +536,7 @@ describe(`Concurrent generated IDs on ${databaseClient} (${storageMode.mode})`, 
         const created = await post('First writer', first.transaction)
         let concurrent
         if (sqlite) {
-          await assert.rejects(post('Second writer', second.transaction), /SQLITE_BUSY|database is locked/)
+          await assert.rejects(post('Second writer', second.transaction), writeConflict(['SQLITE_BUSY', 'SQLITE_BUSY_SNAPSHOT'], 'busy'))
           assert.equal(second.transaction.isCompleted(), false)
           await second.rollback()
         } else {

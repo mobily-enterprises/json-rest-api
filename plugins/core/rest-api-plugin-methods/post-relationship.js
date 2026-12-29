@@ -5,13 +5,15 @@
 import { lockRelationshipParent } from '../lib/writing/relationship-processor.js'
 import { advanceResourceVersion } from '../lib/writing/resource-version.js'
 import { beginWriteTransaction } from '../../../lib/error-context.js'
-import { rejectRemovedOptions, resolveFormat } from '../lib/querying-writing/response-options.js'
-import { RestApiResourceError, RestApiValidationError } from '../../../lib/rest-api-errors.js'
+import { rejectRemovedOptions, rejectReturning, resolveFormat } from '../lib/querying-writing/response-options.js'
+import { RestApiValidationError } from '../../../lib/rest-api-errors.js'
 import {
+  atRelationshipRoute,
   clearOperationState,
   commitOwnedTransaction,
   getVisibleRelationshipParent,
   handleWriteMethodError,
+  validatePivotResource,
   validateRelationshipAccess,
   validateRelationshipRoutePayload
 } from './common.js'
@@ -20,7 +22,8 @@ import { updateReverseRelationship } from '../lib/writing/reverse-relationship-m
 import { requireRelationshipDefinition } from '../lib/querying-writing/relationship-contracts.js'
 import {
   normalizeRelationshipIdentifiers,
-  requireExistingResourceId
+  requireExistingResourceId,
+  resourceNotFound
 } from '../lib/querying-writing/resource-id-normalization.js'
 
 /**
@@ -31,6 +34,7 @@ import {
  */
 export default async function postRelationshipMethod ({ params, context: callerContext, vars, helpers, scope, scopes, runHooks, hasHooks, hookNames, scopeOptions, scopeName, api, log }) {
   rejectRemovedOptions(params)
+  rejectReturning(params, 'postRelationship')
   if (params.format !== undefined) resolveFormat(params.format)
   callerContext.method = 'postRelationship'
   clearOperationState(callerContext)
@@ -80,7 +84,7 @@ export default async function postRelationshipMethod ({ params, context: callerC
     })
 
     if (!parentRecord) {
-      throw new RestApiResourceError('Resource not found', { subtype: 'not_found' })
+      throw resourceNotFound(scopeName, context.id)
     }
     context.minimalRecord = parentRecord
     context.originalMinimalRecord = parentRecord
@@ -106,10 +110,11 @@ export default async function postRelationshipMethod ({ params, context: callerC
           relData: params.relationshipData,
         })
       } else {
+        validatePivotResource(api.resources, relDef, context.relationshipName, scopeName)
         await createPivotRecords(api, context.id, relDef, params.relationshipData, context.transaction)
       }
     } else if (relDef.type === 'hasMany') {
-      await updateReverseRelationship({ api, helpers, context, scopeName, relDef, relData: params.relationshipData, operation: 'add' })
+      await updateReverseRelationship({ api, helpers, context, scopeName, relName: context.relationshipName, relDef, relData: params.relationshipData, operation: 'add' })
     }
 
     await runHooks('finish')
@@ -117,6 +122,6 @@ export default async function postRelationshipMethod ({ params, context: callerC
 
     await commitOwnedTransaction(context)
   } catch (error) {
-    await handleWriteMethodError(error, context, 'POST_RELATIONSHIP', scopeName, log)
+    await handleWriteMethodError(atRelationshipRoute(error, params.relationshipName), context, 'POST_RELATIONSHIP', scopeName, log)
   }
 }

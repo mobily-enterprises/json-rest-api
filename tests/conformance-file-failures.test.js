@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { once } from 'node:events'
 import { randomUUID } from 'node:crypto'
 import express from 'express'
-import { RestApiResourceError, RestApiValidationError } from '../lib/rest-api-errors.js'
+import { RestApiResourceError, RestApiUniqueViolationError, RestApiValidationError } from '../lib/rest-api-errors.js'
 import { createConformanceFixture } from './fixtures/conformance.js'
 import { createFileUploadApi } from './fixtures/api-configs.js'
 import { assertWriteFailure } from './helpers/test-utils.js'
@@ -681,7 +681,11 @@ describe(`LocalStorage managed rollback (${storageMode.mode})`, () => {
       try {
         await assert.rejects(fixture.api.resources.documents.post({ [format === 'plain' ? 'data' : 'document']: record, format }, context), error => {
           assert.ok(databaseError, 'The failure must come from an executed SQL statement')
-          assert.equal(originalCause(error), databaseError)
+          // The database's duplicate key reaches the caller as the library's refusal of the id.
+          assert.ok(['23505', 'ER_DUP_ENTRY', 'SQLITE_CONSTRAINT_PRIMARYKEY', 'SQLITE_CONSTRAINT_UNIQUE'].includes(databaseError.code), String(databaseError))
+          const refusal = originalCause(error)
+          assert.ok(refusal instanceof RestApiUniqueViolationError, `${refusal?.name}: ${refusal?.message}`)
+          assert.deepEqual([refusal.message, refusal.details.field], ['documents already has a record with this id; choose another id', 'id'])
           return assertWriteFailure(error, { outcome: 'rolledBack' })
         })
       } finally { fixture.knex.off('query-error', capture) }

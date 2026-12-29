@@ -1,24 +1,45 @@
 /** File detection, uploads and cleanup tied to resource writes. */
 
 import { RestApiBulkWriteUnsupportedError, RestApiValidationError } from '../../lib/rest-api-errors.js'
-import { getOperationDiagnosticContext, wrapUnexpectedError } from '../../lib/error-context.js'
+import { getOperationDiagnosticContext, isRestApiError, wrapUnexpectedError } from '../../lib/error-context.js'
 import { createEnhancedLogger } from '../../lib/enhanced-logger.js'
 import { refusedFileRuleMessage } from './lib/querying-writing/field-types.js'
 import { randomUUID } from 'node:crypto'
 import { createReadStream } from 'node:fs'
 import { Readable } from 'node:stream'
-import { fileFieldByteLimits, fileFieldStreams } from './connectors/lib/multipart-helpers.js'
+import { fileFieldByteLimits, fileFieldStreams, takesFileUploads } from './connectors/lib/multipart-helpers.js'
 
 /** The value a file field holds from parsing until its upload in beforeDataCall. */
 const PENDING_FILE_PREFIX = 'pending-file:'
 // json-rest-schema applies these to string fields only.
 const REFUSED_FILE_OPTIONS = ['maxLength', 'minLength', 'pattern']
 
+// A file refusal names the field the way every other attribute refusal does, so it carries a pointer over HTTP.
+const fileRefusal = (field, rule, title, message) => {
+  const at = `data.attributes.${field}`
+  return new RestApiValidationError(title, { fields: [at], violations: [{ field: at, rule, message }] })
+}
+
+// A storage adapter's own validation refusal is about the one file it was handed: it is pointed at that file's field.
+const storageRefusal = (error, field) => {
+  const at = `data.attributes.${field}`
+  const violations = error.details?.violations?.length ? error.details.violations : [{ rule: 'file_storage', message: error.message }]
+  const refusal = new RestApiValidationError(`The storage of field '${field}' refused the file`, {
+    fields: [at],
+    violations: violations.map(violation => ({ ...violation, field: at }))
+  })
+  refusal.cause = error
+  return refusal
+}
+
 export const FileHandlingPlugin = {
   name: 'file-handling',
   dependencies: ['rest-api'],
 
-  install ({ addHook, scopes, log, api }) {
+  install ({ addHook, scopes, log, api, vars }) {
+    if (vars.transport?.fileUploads) {
+      throw new Error('Install FileHandlingPlugin before ExpressPlugin: the connector sets up multipart parsing when it is installed, so in this order uploads stay off')
+    }
     const boundedLog = createEnhancedLogger(log)
     const fileFieldsBySchema = new WeakMap()
 
@@ -42,6 +63,8 @@ export const FileHandlingPlugin = {
     }
 
     api.rest.fileDetectors = detectorRegistry
+    // Connectors take a multipart body only on writes to a resource that declares file fields.
+    api.rest[takesFileUploads] = scopeName => getFileFields(scopeName).length > 0
 
     const recordCleanupFailure = async (context, phase, field, error) => {
       const errors = context.cleanupErrors ||= []
@@ -128,6 +151,13 @@ export const FileHandlingPlugin = {
             throw new Error(`Invalid maxSize of ${where}: ${error.message}. Use bytes or a size such as '10mb' (b, kb, mb, gb).`)
           }
         }
+        // A file field whose storage has no upload() (or no storage) holds URLs written as JSON and refuses uploads.
+        for (const method of ['upload', 'delete']) {
+          const value = fieldConfig.storage?.[method]
+          if (value !== undefined && typeof value !== 'function') {
+            throw new Error(`${method} of the storage of ${where} must be a function, got ${value === null ? 'null' : typeof value}: storage is an adapter with upload(file) and, for rollback cleanup, delete(url), such as new LocalStorage({ directory: './uploads' }).`)
+          }
+        }
         const acceptsStream = fieldConfig.storage?.acceptsStream
         if (acceptsStream !== undefined && typeof acceptsStream !== 'boolean') {
           throw new Error(`acceptsStream of the storage of ${where} must be true or false, got ${acceptsStream === null ? 'null' : typeof acceptsStream}.`)
@@ -182,9 +212,14 @@ export const FileHandlingPlugin = {
 
       try {
         boundedLog.debug(`Processing files with detector '${detectorUsed}'`)
-        const fileNames = new Set(fileFields.map(config => config.field))
+        const fileConfigs = new Map(fileFields.map(config => [config.field, config]))
         for (const name of Object.keys(files)) {
-          if (!fileNames.has(name)) throw new RestApiValidationError(`Unknown file field '${name}'`, { fields: [name] })
+          const config = fileConfigs.get(name)
+          if (!config) throw fileRefusal(name, 'FIELD_NOT_ALLOWED', `Unknown file field '${name}'`, `Unknown file field '${name}'`)
+          if (typeof config.storage?.upload !== 'function') {
+            throw fileRefusal(name, 'file_upload', `File field '${name}' takes no uploads`,
+              `File field '${name}' takes no uploads: send its URL as a string in a JSON:API document`)
+          }
         }
         for (const fieldConfig of fileFields) {
           const file = files[fieldConfig.field]
@@ -205,37 +240,17 @@ export const FileHandlingPlugin = {
             })
 
             if (!acceptable) {
-              throw new RestApiValidationError(
-                `Invalid file type for field '${fieldConfig.field}'`,
-                {
-                  fields: [fieldConfig.field],
-                  violations: [{
-                    field: fieldConfig.field,
-                    message: `Expected ${fieldConfig.accepts.join(' or ')}, got ${file.mimetype}`
-                  }]
-                }
-              )
+              throw fileRefusal(fieldConfig.field, 'file_type', `Invalid file type for field '${fieldConfig.field}'`,
+                `Expected ${fieldConfig.accepts.join(' or ')}, got ${mimetype || 'no type'}`)
             }
           }
 
           // Validate file size
           if (fieldConfig.maxBytes !== undefined) {
             if (file.size > fieldConfig.maxBytes) {
-              throw new RestApiValidationError(
-                `File too large for field '${fieldConfig.field}'`,
-                {
-                  fields: [fieldConfig.field],
-                  violations: [{
-                    field: fieldConfig.field,
-                    message: `Maximum size is ${fieldConfig.maxSize}, got ${formatSize(file.size)}`
-                  }]
-                }
-              )
+              throw fileRefusal(fieldConfig.field, 'file_size', `File too large for field '${fieldConfig.field}'`,
+                `Maximum size is ${describeBytes(fieldConfig.maxBytes)}, got ${describeBytes(file.size)}`)
             }
-          }
-
-          if (!fieldConfig.storage) {
-            throw new Error(`No storage configured for file field '${fieldConfig.field}'`)
           }
 
           // Stored only once the record-stage permission check has passed (beforeDataCall).
@@ -279,6 +294,7 @@ export const FileHandlingPlugin = {
               storedUrl = await storage.upload({ ...described, stream })
             } else storedUrl = await storage.upload(file)
           } catch (error) {
+            if (isRestApiError(error) && error.code === 'REST_API_VALIDATION') throw storageRefusal(error, field)
             throw wrapUnexpectedError(error, {
               message: `Failed to upload file for field '${field}'`,
               context: { scopeName: state.scopeName, field, phase: 'fileUpload' }
@@ -389,6 +405,9 @@ function parseSize (size) {
 
   return parseFloat(num) * multiplier
 }
+
+// Both sides of a size refusal in one form, exact even where the rounded sizes look alike.
+const describeBytes = bytes => bytes < 1024 ? `${bytes} bytes` : `${formatSize(bytes)} (${bytes} bytes)`
 
 /**
  * Format bytes to human readable size

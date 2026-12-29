@@ -3,17 +3,20 @@
 // DELETE per chunk and the pivot rows of the deleted records. deleteWhere
 // deletes the rows its selection finds and answers with those it deleted.
 import { beginWriteTransaction } from '../../../lib/error-context.js'
-import { RestApiRecordsNotFoundError, RestApiValidationError } from '../../../lib/rest-api-errors.js'
+import { calledMethod } from '../../../lib/runtime/json-rest-api.js'
+import { RestApiRecordsNotFoundError } from '../../../lib/rest-api-errors.js'
 import { rejectRemovedOptions, resolveFormat } from '../lib/querying-writing/response-options.js'
 import { requireExistingResourceId } from '../lib/querying-writing/resource-id-normalization.js'
 import { databaseFamily } from '../lib/querying-writing/database-capabilities.js'
 import { commitOwnedTransaction, handleWriteMethodError } from './common.js'
 import {
   checkManyRowRequest,
+  emptyListRefusal,
   keepVisible,
   refuseDuplicateIds,
   refuseUnsupportedResource,
   rejectBulkOptions,
+  rejectUnknownMethodOptions,
   requireWhereScope,
   resolveChunkSize,
   resolveManyRowReturning,
@@ -31,6 +34,7 @@ async function setup ({ params, context, helpers, scope, scopes, scopeName }, me
   // Deletes return no records; a format is still checked like a single delete's.
   if (params.format !== undefined) resolveFormat(params.format)
   context.returning = resolveManyRowReturning(params.returning, { deletes: true })
+  rejectUnknownMethodOptions(params, method)
   context.params = params
 }
 
@@ -65,7 +69,7 @@ async function runDeleteMany (args, { operation, ids, started = false, selection
       const key = String(storageAdapter.translateFilterValue('id', id))
       const minimalRecord = visible.get(key)
       const bulkIndex = positions.get(key)
-      await scope.checkPermissions({ method: 'delete', originalContext: { ...context, method: 'delete', id, minimalRecord, originalMinimalRecord: minimalRecord, bulkIndex } })
+      await scope.checkPermissions({ method: 'delete', originalContext: { ...context, method: 'delete', id, minimalRecord, originalMinimalRecord: minimalRecord, bulkIndex }, [calledMethod]: operation })
     }
   }
 
@@ -94,9 +98,7 @@ export async function deleteManyMethod (args) {
   const { params, context, scopeName, scopeOptions, vars, log } = args
   try {
     await setup(args, 'deleteMany')
-    if (!Array.isArray(params.ids) || !params.ids.length) {
-      throw new RestApiValidationError('ids must be a non-empty array', { fields: ['ids'] })
-    }
+    if (!Array.isArray(params.ids) || !params.ids.length) throw emptyListRefusal('ids')
     const ids = params.ids.map(id => requireExistingResourceId(id, { scopeOptions, vars, scopeName }))
     return await runDeleteMany(args, { operation: 'deleteMany', ids })
   } catch (error) {
@@ -114,6 +116,9 @@ export async function deleteWhereMethod (args) {
     }
     const filters = validateFilters({ filters: params.filters, scopeName, schemaInfo: context.schemaInfo, vars })
     requireWhereScope({ filters, all: params.all, missing: params.missing, operation: 'deleteWhere' })
+    // What does not depend on the rows is refused before the selection is read.
+    resolveChunkSize(params.chunkSize)
+    refuseUnsupportedResource({ api: args.api, helpers, perRecordHooks: args.perRecordHooks, scopeName, schemaInfo: context.schemaInfo, operation: 'deleteWhere', kind: 'delete', storageHelper: 'dataDeleteByIds' })
     await beginWriteTransaction(context, params.transaction, helpers.newTransaction, args.runHooks)
     context.db = context.transaction
     const ids = await visibleIdsByFilters(args, filters, 'update')

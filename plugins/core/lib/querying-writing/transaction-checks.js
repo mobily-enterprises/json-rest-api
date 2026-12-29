@@ -277,6 +277,7 @@ function readsRowAlone (statement, table, client) {
     // Bindings in a list or by name. An identifier binding (?? or :name:) names
     // the table itself when its last part is the table; `table.column` names a
     // column of the row.
+    /** @type {unknown[]} */
     const given = Array.isArray(raw.bindings) ? raw.bindings : Object.values(raw.bindings ?? {})
     return given.every(plainValue) && !given.flat().some(value => typeof value === 'string' && unqualified(value) === table) &&
       !(raw.sql.toLowerCase().match(/[a-z_][\w$]*/g) || []).includes(table)

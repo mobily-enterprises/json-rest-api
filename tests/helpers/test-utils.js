@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { storageMode } from './storage-mode.js'
-import { RestApiValidationError, RestApiWriteError } from '../../lib/rest-api-errors.js'
+import { RestApiValidationError, RestApiWriteConflictError, RestApiWriteError } from '../../lib/rest-api-errors.js'
 
 export function assertWriteFailure (error, options = {}) {
   assert.ok(error instanceof RestApiWriteError)
@@ -28,6 +28,24 @@ export function causesOf (error) {
 /** The first error of `type` in `error`'s causes, or undefined: the shared form of `error?.cause ?? error`. */
 export function refusalOf (error, type) {
   return causesOf(error).find(reason => reason instanceof type)
+}
+
+/**
+ * An `assert.rejects` check that the database refused a statement for another
+ * transaction (REST_API_WRITE_CONFLICT, a RestApiWriteConflictError for `reason`)
+ * and that the driver error it keeps as a cause has one of `codes`.
+ * @param {string[]} codes @param {string} [reason]
+ */
+export const writeConflict = (codes, reason) => error => {
+  const chain = causesOf(error)
+  const described = chain.map(current => `${current?.name} ${current?.code}: ${current?.message}`).join(' <- ')
+  assert.equal(error?.code, 'REST_API_WRITE_CONFLICT', described)
+  const refusal = refusalOf(error, RestApiWriteConflictError)
+  assert.ok(refusal, described)
+  assert.equal(refusal.message, 'Another transaction changed or locked the same records at the same moment, so the database refused this one; retry it')
+  if (reason !== undefined) assert.equal(refusal.details.reason, reason)
+  assert.ok(chain.some(current => codes.includes(current?.code)), described)
+  return true
 }
 
 /**

@@ -4,7 +4,7 @@ import { once } from 'node:events'
 import { createServer } from 'node:http'
 import express from 'express'
 import { createTestDatabase, databaseClient } from './helpers/test-database.js'
-import { causesOf, createJsonApiDocument, createRelationship, createToManyRelationship, resourceIdentifier } from './helpers/test-utils.js'
+import { causesOf, createJsonApiDocument, createRelationship, createToManyRelationship, resourceIdentifier, writeConflict } from './helpers/test-utils.js'
 import { storageMode } from './helpers/storage-mode.js'
 import { createAnyApiFieldEvolutionApi, emptyAnyApiTables } from './fixtures/api-configs.js'
 import { AnyapiRegistry } from '../plugins/core/lib/anyapi/anyapi-registry.js'
@@ -90,9 +90,9 @@ syncCase('concurrent field additions never share a slot', async (knex) => {
     const results = await Promise.allSettled([first, second])
     assert.equal(results[0].status, 'fulfilled')
     if (results[1].status === 'rejected') {
-      // SQLite refuses the second writer instead of queueing it.
+      // SQLite refuses the second writer instead of queueing it: a write conflict, the driver's busy error its cause.
       assert.equal(databaseClient, 'better-sqlite3')
-      assert.match(String(results[1].reason?.cause?.code || results[1].reason?.code), /SQLITE_BUSY/)
+      writeConflict(['SQLITE_BUSY', 'SQLITE_BUSY_SNAPSHOT'], 'busy')(results[1].reason)
     }
   } finally {
     knex.off('query', listener)
@@ -491,6 +491,49 @@ syncCase('a stored resource loads with the targets of belongsTo fields added at 
   assert.deepEqual(read.included.map(record => record.attributes.name), ['Owner'])
 })
 
+syncCase('a hasMany keyed by a field another server added registers, declared or loaded from storage', async (knex) => {
+  const first = await server(knex)
+  await first.resources.items.addKnexFields({ fields: { ownerId: { type: 'id', belongsTo: 'groups', as: 'owner', nullable: true } } })
+  const group = await first.resources.groups.post({ document: createJsonApiDocument('groups', { name: 'Owner' }) })
+  await first.resources.items.post({
+    document: createJsonApiDocument('items', { name: 'Owned' }, { owner: createRelationship(resourceIdentifier('groups', group.data.id)) })
+  })
+  const ownedNames = async api => (await api.resources.groups.get({ id: group.data.id, queryParams: { include: ['owned'] } })).included.map(record => record.attributes.name)
+
+  // groups registers first; the items code declares no ownerId, its stored definition does.
+  const declared = await server(knex, { groupRelationships: { owned: { type: 'hasMany', target: 'items', foreignKey: 'ownerId' } } })
+  assert.deepEqual(await ownedNames(declared), ['Owned'])
+  const loaded = await server(knex, { declare: false })
+  await loaded.anyapi.loadResource('groups')
+  assert.deepEqual(await ownedNames(loaded), ['Owned'])
+
+  // A key neither declared nor stored is still refused.
+  await assert.rejects(server(knex, { groupRelationships: { owned: { type: 'hasMany', target: 'items', foreignKey: 'missingId' } } }), error => {
+    assert.ok(causesOf(error).some(current => current.code === 'REST_API_CONFIGURATION' && current.details?.option === 'foreignKey' &&
+      current.message === "Relationship 'groups.owned' has foreignKey 'missingId', but 'items' has no field 'missingId'. Declare 'missingId' on 'items' (belongsTo: 'groups') or correct foreignKey."),
+    `${error?.name}: ${error?.message}`)
+    return true
+  })
+})
+
+syncCase('a joined search path to a field another server added registers, declared or loaded from storage', async (knex) => {
+  const fields = { groupId: { type: 'id', belongsTo: 'groups', as: 'group', nullable: true } }
+  const first = await server(knex, { fields })
+  await first.resources.groups.addKnexFields({ fields: { nickname: { type: 'string', nullable: true, indexed: true } } })
+  const group = await first.resources.groups.post({ document: createJsonApiDocument('groups', { name: 'Group', nickname: 'gee' }) })
+  const item = await first.resources.items.post({
+    document: createJsonApiDocument('items', { name: 'Member' }, { group: createRelationship(resourceIdentifier('groups', group.data.id)) })
+  })
+  const found = async api => (await api.resources.items.query({ queryParams: { filters: { groupNick: 'gee' } } })).data.map(row => row.id)
+
+  const declared = await server(knex, { fields, searchSchema: { groupNick: { type: 'string', actualField: 'groups.nickname' } } })
+  assert.deepEqual(await found(declared), [item.data.id])
+  // Loading items first, its path waits for groups, whose stored declaration has no nickname: the field is stored.
+  const loaded = await server(knex, { declare: false })
+  await loaded.anyapi.loadResource('items')
+  assert.deepEqual(await found(loaded), [item.data.id])
+})
+
 syncCase('a stored resource loads with its polymorphic, hasMany, many-to-many and pivot targets', async (knex) => {
   const first = await server(knex, {
     fields: { groupId: { type: 'id', belongsTo: 'groups', as: 'group', nullable: true } },
@@ -686,7 +729,7 @@ syncCase('a migration raises slot limits for every server', async (knex) => {
   assert.equal((await registry.getSlotPools()).string.length, 10)
   const fields = Object.fromEntries(Array.from({ length: 9 }, (_, index) => [`text${index}`, { type: 'string', nullable: true }]))
   await api.resources.items.addKnexFields({ fields })
-  await assert.rejects(api.resources.items.addKnexFields({ fields: { overflow: note } }), /No available string slots remaining/)
+  await assert.rejects(api.resources.items.addKnexFields({ fields: { overflow: note } }), { message: "No available string slots remaining for field 'items.overflow'; add them with ensureAnyApiSchema(knex, { slots: { string: count } }) from a migration" })
 
   await ensureAnyApiSchema(knex, { slots: { string: 12, belongsTo: 6 } })
   // This server read the layout before the migration and rereads it once exhausted.

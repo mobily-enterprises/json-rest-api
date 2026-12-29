@@ -1,4 +1,5 @@
 // Collection loaders preserve per-parent filtering/order/limits; deps.loadNestedIncludes traverses child paths.
+import { requireRelatedResource, viaInverse } from '../querying-writing/relationship-declarations.js'
 import { whereInIdentifiers } from './identifier-query.js'
 import { toJsonApiRecord } from './knex-json-api-transformers-querying.js'
 import {
@@ -64,7 +65,7 @@ export const loadHasMany = async (scope, deps) => {
     // Check if this is a many-to-many relationship
     if (relDef.type === 'manyToMany') {
     // Handle many-to-many relationship
-      const pivotTable = scopes[relDef.through].vars.schemaInfo.tableName
+      const pivotTable = requireRelatedResource(scopes, relDef.through, { owner: scopeName, relName: includeName, option: 'through' }).vars.schemaInfo.tableName
       const foreignKey = translateColumnForScope(scopes, relDef.through, relDef.foreignKey)
       const otherKey = translateColumnForScope(scopes, relDef.through, relDef.otherKey)
 
@@ -73,7 +74,7 @@ export const loadHasMany = async (scope, deps) => {
       }
 
       const targetScope = relDef.target || includeName
-      const targetTable = scopes[targetScope].vars.schemaInfo.tableName
+      const targetTable = requireRelatedResource(scopes, targetScope, { owner: scopeName, relName: includeName }).vars.schemaInfo.tableName
 
       log.debug(`[INCLUDE] Loading pivot records from ${pivotTable}:`, {
         foreignKey,
@@ -324,14 +325,8 @@ export const loadReversePolymorphic = async (scope, deps) => {
     const viaRelName = relDef.via
 
     // Get the polymorphic field info from target scope
-    const targetRelationships = scopes[targetScope].vars.schemaInfo.schemaRelationships
-    const viaRel = targetRelationships?.[viaRelName]
-
-    if (!viaRel?.belongsToPolymorphic) {
-      throw new Error(`Reverse relationship '${scopeName}.${includeName}' requires polymorphic relationship '${targetScope}.${viaRelName}'`)
-    }
-
-    const { typeField, idField } = viaRel.belongsToPolymorphic
+    const targetRelationships = requireRelatedResource(scopes, targetScope, { owner: scopeName, relName: includeName }).vars.schemaInfo.schemaRelationships
+    const { typeField, idField } = viaInverse({ owner: scopeName, relName: includeName, target: targetScope, via: viaRelName, targetRelationships })
     const targetTable = scopes[targetScope].vars.schemaInfo.tableName
 
     // Collect parent IDs

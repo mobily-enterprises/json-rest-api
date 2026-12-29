@@ -7,24 +7,29 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { parseArgs } from 'node:util'
+import { refuse } from './refuse.js'
 
 const libraryRoot = fileURLToPath(new URL('../', import.meta.url))
+const USAGE = 'Usage: node scripts/check-consumer-package.js --consumer PATH [--jskit PATH] [--timeout MS] -- COMMAND [ARGS...]'
 const separator = process.argv.indexOf('--', 2)
-if (separator === -1) throw new Error('Usage: node scripts/check-consumer-package.js --consumer PATH -- COMMAND [ARGS...]')
-const { values } = parseArgs({
-  args: process.argv.slice(2, separator),
-  options: {
-    consumer: { type: 'string' },
-    jskit: { type: 'string' },
-    timeout: { type: 'string', default: '600000' }
-  }
-})
-if (!values.consumer) throw new Error('--consumer is required')
-const consumerRoot = await realpath(values.consumer)
+if (separator === -1) refuse(USAGE)
+let values
+try {
+  ({ values } = parseArgs({
+    args: process.argv.slice(2, separator),
+    options: {
+      consumer: { type: 'string' },
+      jskit: { type: 'string' },
+      timeout: { type: 'string', default: '600000' }
+    }
+  }))
+} catch (error) { refuse(`${error.message}\n${USAGE}`) }
+if (!values.consumer) refuse(`--consumer is required\n${USAGE}`)
+const consumerRoot = await realpath(values.consumer).catch(error => refuse(`--consumer ${values.consumer}: ${error.code === 'ENOENT' ? 'no such folder' : error.message}`))
 const command = process.argv.slice(separator + 1)
-if (!command.length) throw new Error('An explicit consumer check command is required after --')
+if (!command.length) refuse(`An explicit consumer check command is required after --\n${USAGE}`)
 const timeout = Number(values.timeout)
-if (!Number.isSafeInteger(timeout) || timeout <= 0) throw new Error('--timeout must be a positive number of milliseconds')
+if (!Number.isSafeInteger(timeout) || timeout <= 0) refuse(`--timeout must be a positive number of milliseconds (got '${values.timeout}')`)
 const consumerRequire = createRequire(path.join(consumerRoot, 'package.json'))
 const cancellation = new AbortController()
 const interrupt = () => { cancellation.abort(new Error('Consumer check interrupted')) }

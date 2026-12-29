@@ -6,6 +6,7 @@ import { storageMode } from './helpers/storage-mode.js'
 import { PositioningPlugin } from '../plugins/core/rest-api-positioning-plugin.js'
 import { hasKnexTableIndex, introspectKnexTableSnapshot } from '../plugins/core/lib/dbIntrospection.js'
 import { databaseClient } from './helpers/test-database.js'
+import { connectorClient, createConnectorApp } from './helpers/http.js'
 import { RestApiBulkWriteUnsupportedError, RestApiValidationError } from '../lib/rest-api-errors.js'
 
 describe(`Positioning configuration and storage boundaries (${storageMode.mode})`, () => {
@@ -68,32 +69,95 @@ describe(`Positioning configuration and storage boundaries (${storageMode.mode})
     }
   })
 
-  it('rejects key exhaustion before a mapped physical column can truncate the key', async () => {
+  // The caller cannot repair a full or corrupt key space: it is told to retry later, and the operator
+  // gets the repair in the log.
+  const MAINTENANCE = 'This list needs maintenance (an offline rebalance); try again later'
+  const refusedForMaintenance = error => {
+    assert.deepEqual([error.code, error.statusCode, error.message, error.transactionOutcome], ['REST_API_POSITION_MAINTENANCE', 409, MAINTENANCE, 'rolledBack'])
+    return true
+  }
+  const headers = { accept: 'application/vnd.api+json', 'content-type': 'application/vnd.api+json' }
+  async function postOverHttp (connector, attributes) {
+    const connectorApp = await createConnectorApp(connector)
+    const logged = []
+    try {
+      await createPositioningApi(fixture.knex, {
+        positionFieldOptions,
+        connector,
+        app: connectorApp.app,
+        beforeResources: async api => {
+          api.log.error = message => { logged.push(message) }
+          await api.use(PositioningPlugin, config)
+          // The primary fixture already created these tables.
+          await api.customize({ methods: { createKnexTable: () => {} } })
+        }
+      })
+      await connectorApp.ready()
+      const body = JSON.stringify({ data: { type: 'tasks', attributes } })
+      const response = await connectorClient(connectorApp.app, connector).send('POST', '/api/tasks', { body, headers })
+      return { response, logged: logged.filter(message => String(message).startsWith('Positioning')) }
+    } finally { await connectorApp.close() }
+  }
+  const maintenanceAnswer = [{ status: '409', code: 'REST_API_POSITION_MAINTENANCE', title: 'Positions Need Maintenance', detail: MAINTENANCE, meta: { transactionOutcome: 'rolledBack' } }]
+
+  it('refuses key exhaustion as a conflict before a mapped physical column can truncate the key', async () => {
     const first = (await post({ title: 'First', category: null })).data
     const target = (await post({ title: 'Target', category: null })).data
     assert.equal(first.attributes.position, 'a0')
     assert.equal(target.attributes.position, 'a1')
-    await assert.rejects(post({ title: 'Between', category: null, beforeId: target.id }), error => {
-      assert.equal(error.code, 'REST_API_VALIDATION')
-      assert.equal(error.transactionOutcome, 'rolledBack')
-      assert.match(error.message, /Position key exceeds/)
-      return true
-    })
+    await assert.rejects(post({ title: 'Between', category: null, beforeId: target.id }), refusedForMaintenance)
+    for (const connector of ['express', 'fastify']) {
+      const { response, logged } = await postOverHttp(connector, { title: 'Between', beforeId: target.id })
+      assert.equal(response.status, 409, response.text)
+      assert.deepEqual(response.body.errors, maintenanceAnswer)
+      assert.deepEqual(logged, ["Positioning cannot place a row of tasks: its new 'position' key would be 3 characters long, over the field's maxLength of 2. " +
+        "Rebalance the list offline: read every row of its position group in position order, pass them to rebalancePositions(rows, 'position', 0) and write the new keys in a data migration while no positioned writes run"])
+    }
     assert.equal(await fixture.count('tasks'), 2)
   })
 
-  it('fails clearly when existing data has an unusable fractional key', async () => {
+  it('refuses a write as a conflict when existing data has an unusable fractional key', async () => {
     const existing = (await post({ title: 'Existing', category: null })).data
     const adapter = fixture.api.knex.helpers.getStorageAdapter('tasks')
     // Simulate an older/imported row whose key bypassed application validation.
     await adapter.buildBaseQuery().where(adapter.getIdColumn(), adapter.translateFilterValue('id', existing.id))
       .update({ [adapter.translateColumn('position')]: '12' })
-    await assert.rejects(post({ title: 'After invalid', category: null }), error => {
-      assert.equal(error.code, 'REST_API_VALIDATION')
-      assert.match(error.message, /Existing positions must be valid fractional keys/)
+    await assert.rejects(post({ title: 'After invalid', category: null }), refusedForMaintenance)
+    for (const connector of ['express', 'fastify']) {
+      const { response, logged } = await postOverHttp(connector, { title: 'After invalid' })
+      assert.equal(response.status, 409, response.text)
+      assert.deepEqual(response.body.errors, maintenanceAnswer)
+      assert.deepEqual(logged, ["Positioning cannot place a row of tasks: a neighbouring row's 'position' value is not a valid fractional key. " +
+        'Repair the list offline: read every row of its position group, give the rows without a valid key new ones with getUnpositionedItems and assignInitialPositions ' +
+        '(or renumber the whole group with rebalancePositions) and write them in a data migration while no positioned writes run'])
+    }
+    assert.equal(await fixture.count('tasks'), 1)
+  })
+
+  it('names the lock table and how to provision it when setup cannot create it', async t => {
+    const denied = new Error('permission denied for schema public')
+    const schemaBuilder = fixture.knex.client.schemaBuilder
+    t.mock.method(fixture.knex.client, 'schemaBuilder', function (...args) {
+      const builder = schemaBuilder.apply(this, args)
+      const { hasTable, createTable } = builder
+      builder.hasTable = function (name, ...rest) {
+        return name === 'json_rest_api_positioning_locks' ? Promise.resolve(false) : hasTable.call(this, name, ...rest)
+      }
+      builder.createTable = function (name, ...rest) {
+        return name === 'json_rest_api_positioning_locks' ? Promise.reject(denied) : createTable.call(this, name, ...rest)
+      }
+      return builder
+    })
+    await assert.rejects(createPositioningApi(fixture.knex, { positionFieldOptions, beforeResources: api => api.use(PositioningPlugin, config) }), error => {
+      let refusal = error
+      while (refusal && !refusal.message?.startsWith('Positioning could not create')) refusal = refusal.cause
+      assert.ok(refusal, String(error))
+      assert.equal(refusal.message, 'Positioning could not create its json_rest_api_positioning_locks table (permission denied for schema public). ' +
+        "Create it before start-up, in a deployment migration run by an account that may create tables: knex.schema.createTable('json_rest_api_positioning_locks', table => { table.string('resource', 64).primary() }); " +
+        'this account then needs only read and write access to it')
+      assert.equal(refusal.cause, denied)
       return true
     })
-    assert.equal(await fixture.count('tasks'), 1)
   })
 
   it('creates the declared ordinary-table index when registration finds an existing table', async () => {
@@ -116,6 +180,63 @@ describe(`Positioning configuration and storage boundaries (${storageMode.mode})
     }
     // Repeated setup must recognize the existing index rather than attempt another CREATE.
     await createPositioningApi(fixture.knex, options)
+  })
+
+  // Installed after its resources, the plugin checks and indexes them as it would have on registration.
+  const registeredFirst = (fieldOptions = positionFieldOptions) => createPositioningApi(fixture.knex, {
+    positionFieldOptions: fieldOptions,
+    // The primary fixture already created these tables; register against them.
+    beforeResources: api => api.customize({ methods: { createKnexTable: () => {} } })
+  })
+
+  it('refuses a late install whose earlier resource has an unusable position field', async () => {
+    const api = await registeredFirst({ ...positionFieldOptions, setter: value => value })
+    await assert.rejects(api.use(PositioningPlugin, config), error => {
+      let current = error
+      while (current && current.message !== "Positioning field 'position' cannot have a setter") current = current.cause
+      assert.ok(current, error.message)
+      return true
+    })
+    const unknownGroup = await registeredFirst()
+    await assert.rejects(unknownGroup.use(PositioningPlugin, { ...config, excludeResources: ['categories', 'projects'] }), error => {
+      let current = error
+      while (current && current.message !== "Unknown positioning group field 'category'") current = current.cause
+      assert.ok(current, error.message)
+      return true
+    })
+  })
+
+  it('creates nothing when a late install is refused, not even its lock table', async () => {
+    const lockTable = 'json_rest_api_positioning_locks'
+    const api = await registeredFirst({ ...positionFieldOptions, setter: value => value })
+    // The primary fixture's install created the table; the refused install must not create it again.
+    await fixture.knex.schema.dropTable(lockTable)
+    try {
+      await assert.rejects(api.use(PositioningPlugin, config))
+      assert.equal(await fixture.knex.schema.hasTable(lockTable), false)
+    } finally {
+      if (!await fixture.knex.schema.hasTable(lockTable)) await fixture.knex.schema.createTable(lockTable, table => table.string('resource', 64).primary())
+    }
+  })
+
+  it('indexes the resources it finds when installed after them', async () => {
+    const adapter = fixture.api.knex.helpers.getStorageAdapter('tasks')
+    const tableName = adapter.getTableName()
+    const name = `idx_${tableName}_positioning`
+    if (await hasKnexTableIndex(fixture.knex, tableName, name)) await fixture.knex.schema.alterTable(tableName, table => table.dropIndex([], name))
+    const api = await registeredFirst()
+    const warnings = []
+    api.log.warn = message => { warnings.push(message) }
+    await api.use(PositioningPlugin, { ...config, autoIndex: true })
+    if (fixture.storage === 'knex') {
+      const snapshot = await introspectKnexTableSnapshot(fixture.knex, { tableName })
+      assert.deepEqual(snapshot.indexes.find(index => index.name === name)?.columns, ['category_id', 'ordering_key'])
+    } else {
+      // Canonical storage keeps the position in a plain slot, which the plugin reports instead of indexing.
+      assert.ok(warnings.some(message => /^Positioning reads tasks by \(.*\), but AnyAPI keeps .* in a plain slot/.test(message)), warnings.join('\n'))
+    }
+    const result = await api.resources.tasks.post({ data: { title: 'Late install', category: null }, format: 'jsonapi' })
+    assert.equal(result.data.attributes.position, 'a0')
   })
 
   if (!storageMode.isAnyApi()) {
@@ -239,6 +360,44 @@ describe(`Positioning configuration and storage boundaries (${storageMode.mode})
     const copy = fixture.api.positioning.getConfig()
     copy.filters.push('not-shared')
     assert.deepEqual(fixture.api.positioning.getConfig().filters, ['category'])
+  })
+
+  // A mistyped filters would put every group in one ordering; a string excludeResources would match by substring.
+  it('refuses an option it does not take and a value of the wrong type at install, naming the option', async () => {
+    const known = 'field, filters, excludeResources, beforeIdField, defaultPosition, strategy, autoIndex'
+    for (const [options, field, message] of [
+      [{ filter: ['category'] }, 'filter', `PositioningPlugin: unknown option 'filter' (did you mean 'filters'?). It takes: ${known}`],
+      [{ autoindex: false }, 'autoindex', `PositioningPlugin: unknown option 'autoindex' (did you mean 'autoIndex'?). It takes: ${known}`],
+      [{ filters: 'category' }, 'filters', "PositioningPlugin: filters must be an array of field names such as ['status'] (got 'category')"],
+      [{ excludeResources: 'audit_log' }, 'excludeResources', "PositioningPlugin: excludeResources must be an array of resource names (got 'audit_log')"],
+      [{ field: '' }, 'field', "PositioningPlugin: field must be a non-empty field name (got '')"],
+      [{ beforeIdField: 3 }, 'beforeIdField', 'PositioningPlugin: beforeIdField must be a non-empty field name (got 3)'],
+      [{ autoIndex: 'no' }, 'autoIndex', "PositioningPlugin: autoIndex must be true or false (got 'no')"]
+    ]) {
+      await assert.rejects(createPositioningApi(fixture.knex, {
+        beforeResources: api => api.use(PositioningPlugin, { ...config, ...options })
+      }), error => {
+        assert.equal(error.code, 'REST_API_VALIDATION', `${error?.name}: ${error?.message}`)
+        assert.deepEqual(error.details.fields, [field])
+        assert.equal(error.message, message)
+        return true
+      }, JSON.stringify(options))
+    }
+  })
+
+  // The install check lets an option set to undefined through as not given, so it must keep its default.
+  it('keeps the default of an option set to undefined', async () => {
+    const api = await createPositioningApi(fixture.knex, {
+      positionFieldOptions,
+      beforeResources: async api => {
+        await api.customize({ methods: { createKnexTable: () => {} } })
+        await api.use(PositioningPlugin, { ...config, field: undefined, beforeIdField: undefined, defaultPosition: undefined, strategy: undefined })
+      }
+    })
+    const { field, beforeIdField, defaultPosition, strategy } = api.positioning.getConfig()
+    assert.deepEqual({ field, beforeIdField, defaultPosition, strategy }, { field: 'position', beforeIdField: 'beforeId', defaultPosition: 'last', strategy: 'fractional' })
+    const result = await api.resources.tasks.post({ data: { title: 'Default options', category: null }, format: 'jsonapi' })
+    assert.equal(result.data.attributes.position, 'a0')
   })
 })
 

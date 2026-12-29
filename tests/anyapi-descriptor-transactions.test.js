@@ -84,8 +84,9 @@ describe(`Published canonical descriptors after the registry cache is cleared, o
                 queryParams: { include: ['group.items', 'groups.members.subject', 'subject.firstItem'] }
               }
           const check = async transaction => {
+            // Only post, put and patch take returning; delete and the relationship writes refuse it.
             await fixture.api.resources[related ? 'groups' : 'items'][method]({
-              ...params, format, returning: 'full', transaction
+              ...params, format, ...(related || method === 'delete' ? {} : { returning: 'full' }), transaction
             }, context)
             assert.equal(context.transaction.isCompleted(), !managed)
             assert.equal(context.transactionCommitted, !managed)

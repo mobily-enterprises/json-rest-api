@@ -28,12 +28,13 @@ it('preserves fractional pagination for the integer validator', () => {
 })
 
 it('keeps numeric-looking opaque cursors unchanged through a link round trip', () => {
-  const page = { after: '000123', before: '9007199254740993', cursor: '001.50' }
-  assert.deepEqual(parseJsonApiQuery(serializeJsonApiQuery({ page })).page, page)
+  for (const page of [{ after: '000123' }, { before: '9007199254740993' }, { after: '001.50' }]) {
+    assert.deepEqual(parseJsonApiQuery(serializeJsonApiQuery({ page })).page, page)
+  }
 })
 
 it('preserves literal map keys without changing object prototypes', () => {
-  for (const [parameter, member] of [['filter', 'filters'], ['fields', 'fields'], ['page', 'page']]) {
+  for (const [parameter, member] of [['filter', 'filters'], ['fields', 'fields']]) {
     const result = parseJsonApiQuery(`${parameter}[__proto__]=name&${parameter}[constructor]=value`)[member]
     assert.equal(Object.getPrototypeOf(result), Object.prototype)
     assert.equal(Object.hasOwn(result, '__proto__'), true)
@@ -41,11 +42,22 @@ it('preserves literal map keys without changing object prototypes', () => {
     assert.equal(result.constructor, 'value')
     assert.deepEqual(parseJsonApiQuery(serializeJsonApiQuery({ [member]: result }))[member], result)
   }
+  // A page member is one of size, number, after and before: these names are refused before any page object is built.
+  for (const key of ['__proto__', 'constructor']) {
+    assert.throws(() => parseJsonApiQuery(`page[${key}]=name`), { code: 'REST_API_PAYLOAD', parameter: `page[${key}]` })
+  }
+  assert.equal(Object.prototype.name, undefined)
 })
 
 it('rejects retired controls while preserving the same names in filter data', () => {
   for (const name of ['simplified', 'simplifiedApi', 'simplifiedTransport', 'returnFullRecord', 'returnRecordApi', 'returnRecordTransport', 'isTransport']) {
-    assert.throws(() => parseJsonApiQuery(`${name}=true`), { code: 'REST_API_VALIDATION' })
+    // A removed parameter is one the API no longer reads: 400 at that parameter, as any other.
+    assert.throws(() => parseJsonApiQuery(`${name}=true`), {
+      code: 'REST_API_PAYLOAD',
+      statusCode: 400,
+      parameter: name,
+      message: `Query parameter '${name}' was removed: HTTP responses are always JSON:API documents; remove it`
+    })
     assert.deepEqual(parseJsonApiQuery(`filter[${name}]=value`).filters, { [name]: 'value' })
   }
 })
@@ -74,20 +86,61 @@ it('rejects malformed typed filters and retains final-occurrence/prototype rules
   assert.equal(Object.getOwnPropertyDescriptor(filters, '__proto__').value, null)
 })
 
-it('keeps empty and non-numeric page values as text for the page contract, and ignores empty bracket keys', () => {
+it('keeps empty and non-numeric page values as text for the page contract', () => {
   assert.deepEqual(parseJsonApiQuery('page[size]=&page[number]=%20').page, { size: '', number: ' ' })
   assert.deepEqual(parseJsonApiQuery('page[size]=abc&page[number]=1e1').page, { size: 'abc', number: 10 })
   assert.deepEqual(parseJsonApiQuery('page[after]=7').page, { after: '7' })
-  const empty = parseJsonApiQuery('filter[]=x&fields[]=name&page[]=1')
-  assert.deepEqual([empty.filters, empty.fields, empty.page], [{}, {}, {}])
+})
+
+it('refuses a reserved parameter family it does not read, naming the parameter, and leaves other names to the application', () => {
+  const unknown = key => `Unknown query parameter '${key}'; this API reads include, sort, filter[...], fields[...] and page[...]`
+  const unnamed = (key, family) => `Query parameter '${key}' needs a name in its brackets, such as ${family}[name]`
+  for (const [query, parameter, message] of [
+    ['filters[status]=draft', 'filters[status]', unknown('filters[status]')],
+    ['includes=author', 'includes', unknown('includes')],
+    ['sort=name&q=x', 'q', unknown('q')],
+    ['fields=title', 'fields', unnamed('fields', 'fields')],
+    ['filter=x', 'filter', unnamed('filter', 'filter')],
+    ['page=2', 'page', unnamed('page', 'page')],
+    ['filter[]=x', 'filter[]', unnamed('filter[]', 'filter')],
+    ['fields[]=name', 'fields[]', unnamed('fields[]', 'fields')],
+    ['page[]=1', 'page[]', unnamed('page[]', 'page')],
+    ['include[books]=x', 'include[books]', "Query parameter 'include[books]' takes no brackets; use include=a,b"]
+  ]) {
+    assert.throws(() => parseJsonApiQuery(query), error => {
+      assert.equal(error.code, 'REST_API_PAYLOAD', query)
+      assert.equal(error.statusCode, 400, query)
+      assert.equal(error.parameter, parameter, query)
+      assert.equal(error.message, message, query)
+      return true
+    }, query)
+  }
+  // Names with a character outside a-z are implementation-specific and stay the application's.
+  for (const query of ['utm_source=x', '_t=1', 'pageSizeLimit=1000', 'Filter[x]=1', 'x-y=1']) {
+    assert.deepEqual(parseJsonApiQuery(`${query}&sort=name`).sort, ['name'], query)
+  }
+})
+
+it('refuses a page member the API does not read with 400 at that member, and passes the four it reads', () => {
+  for (const key of ['offset', 'limit', 'cursor', 'sizes']) {
+    assert.throws(() => parseJsonApiQuery(`page[size]=2&page[${key}]=1`), {
+      code: 'REST_API_PAYLOAD',
+      statusCode: 400,
+      parameter: `page[${key}]`,
+      message: `Unknown page parameter page[${key}]; use page[size] with page[number], page[after] or page[before].`
+    })
+  }
+  assert.deepEqual(parseJsonApiQuery('page[size]=2&page[number]=3').page, { size: 2, number: 3 })
+  assert.deepEqual(parseJsonApiQuery('page[after]=a&page[before]=b').page, { after: 'a', before: 'b' })
 })
 
 it('refuses the removed input names in a query string', () => {
   for (const name of ['inputRecord', 'inputRecords']) {
     assert.throws(() => parseJsonApiQuery(`${name}=1&sort=name`), error => {
-      assert.equal(error.code, 'REST_API_VALIDATION')
-      assert.equal(error.message, `Removed input options: ${name}. Use data or document.`)
-      assert.deepEqual(error.details.fields, [name])
+      assert.deepEqual([error.code, error.statusCode, error.parameter], ['REST_API_PAYLOAD', 400, name])
+      // In HTTP words, at the parameter: the programmatic remedy (data or document) means nothing in a URL.
+      const message = `Query parameter '${name}' was removed: send the ${name === 'inputRecords' ? 'records' : 'record'} as the request body's JSON:API document; remove it`
+      assert.equal(error.message, message)
       return true
     })
   }

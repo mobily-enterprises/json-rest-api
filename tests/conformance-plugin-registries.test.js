@@ -28,6 +28,95 @@ describe(`Resource query limits (${storageMode.mode})`, () => {
       return true
     })
   })
+
+  // A limit that is not a positive integer would refuse every collection read as the caller's page[size].
+  for (const [value, shown] of [['20', "'20'"], [0, '0'], [-1, '-1'], [2.5, '2.5'], [null, 'null'], [true, 'true']]) {
+    for (const name of ['queryDefaultLimit', 'queryMaxLimit']) {
+      it(`refuses ${name}=${shown} on a resource and on the plugin`, async () => {
+        const refused = prefix => error => {
+          assert.ok(error instanceof RestApiValidationError, `${error?.name}: ${error?.message}`)
+          assert.deepEqual(error.details.fields, [name])
+          assert.equal(error.message, `${prefix}: ${name} must be a positive safe integer (got ${shown})`)
+          return true
+        }
+        await rejectConfiguration({ resourceOptions: { [name]: value } }, refused("Resource 'items'"))
+        await assert.rejects(new JsonRestApi().use(RestApiPlugin, { [name]: value }), refused('RestApiPlugin'))
+      })
+    }
+  }
+
+  it('refuses a pagination count switch that is not a boolean, on a resource and on the plugin', async () => {
+    const refused = prefix => error => {
+      assert.deepEqual(error.details.fields, ['enablePaginationCounts'])
+      assert.equal(error.message, `${prefix}: enablePaginationCounts must be true or false (got 'false')`)
+      return true
+    }
+    await rejectConfiguration({ resourceOptions: { enablePaginationCounts: 'false' } }, refused("Resource 'items'"))
+    await assert.rejects(new JsonRestApi().use(RestApiPlugin, { enablePaginationCounts: 'false' }), refused('RestApiPlugin'))
+  })
+})
+
+describe('RestApiPlugin options', () => {
+  const known = 'format, returning, queryDefaultLimit, queryMaxLimit, includeDepthLimit, enablePaginationCounts, idProperty, normalizeId'
+
+  it('refuses an option name it does not take, suggesting the one meant', async () => {
+    await assert.rejects(new JsonRestApi().use(RestApiPlugin, { queryMaxLimt: 10, logging: {} }), error => {
+      assert.ok(error instanceof RestApiValidationError, `${error?.name}: ${error?.message}`)
+      assert.deepEqual(error.details.fields, ['queryMaxLimt', 'logging'])
+      assert.equal(error.message, `RestApiPlugin: unknown options 'queryMaxLimt' (did you mean 'queryMaxLimit'?), 'logging'. It takes: ${known}`)
+      return true
+    })
+  })
+
+  it('refuses an id property that is not a name and a normalizer that is not a function', async () => {
+    await assert.rejects(new JsonRestApi().use(RestApiPlugin, { idProperty: '' }), {
+      message: "RestApiPlugin: idProperty must be a non-empty string (got '')"
+    })
+    await assert.rejects(new JsonRestApi().use(RestApiPlugin, { normalizeId: 'upper' }), {
+      message: "RestApiPlugin: normalizeId must be a function (got 'upper')"
+    })
+  })
+
+  // Checked at install, not at the first addResource, whether the other side is given or the default.
+  it('refuses a default page size above the maximum, naming both values and the fix', async () => {
+    for (const [options, defaultLimit, maxLimit] of [[{ queryMaxLimit: 10 }, 20, 10], [{ queryDefaultLimit: 150 }, 150, 100], [{ queryDefaultLimit: 8, queryMaxLimit: 5 }, 8, 5]]) {
+      await assert.rejects(new JsonRestApi().use(RestApiPlugin, options), error => {
+        assert.ok(error instanceof RestApiValidationError, `${error?.name}: ${error?.message}`)
+        assert.deepEqual(error.details.fields, ['queryDefaultLimit', 'queryMaxLimit'])
+        assert.equal(error.message, `RestApiPlugin: queryDefaultLimit (${defaultLimit}) cannot exceed queryMaxLimit (${maxLimit}); raise queryMaxLimit or set queryDefaultLimit to ${maxLimit} or less`)
+        return true
+      }, JSON.stringify(options))
+    }
+    const api = await new JsonRestApi().use(RestApiPlugin, { queryDefaultLimit: 10, queryMaxLimit: 10 })
+    assert.deepEqual([api.vars.queryDefaultLimit, api.vars.queryMaxLimit], [10, 10])
+  })
+
+  it('keeps the defaults for options set to undefined', async () => {
+    const api = await new JsonRestApi().use(RestApiPlugin, { queryMaxLimit: undefined, queryDefaultLimit: undefined, idProperty: undefined })
+    assert.deepEqual([api.vars.queryDefaultLimit, api.vars.queryMaxLimit, api.vars.idProperty], [20, 100, 'id'])
+  })
+})
+
+describe(`Unknown registry names list the registered ones (${storageMode.mode})`, () => {
+  const tenant = () => true
+  const workspace = () => 'w1'
+  it('names the row policies RowPolicyPlugin registered', async () => {
+    await rejectConfiguration({ rowPolicyOptions: { policies: { tenant } }, resourceOptions: { rowPolicy: 'tenantt' } }, {
+      message: "Unknown row policy 'tenantt' on resource 'items'. Registered policies: tenant. Register it in RowPolicyPlugin's policies option, or use one of these."
+    })
+  })
+
+  it('names the autofilter resolvers AutoFilterPlugin registered', async () => {
+    await rejectConfiguration({ autofilterOptions: { resolvers: { workspace } }, resourceOptions: { autofilter: [{ field: 'name', resolver: 'workspaces' }] } }, {
+      message: "Unknown autofilter resolver 'workspaces' on resource 'items'. Registered resolvers: workspace. Register it in AutoFilterPlugin's resolvers option, or use one of these."
+    })
+  })
+
+  it('names the resource and the autofilter presets AutoFilterPlugin registered', async () => {
+    await rejectConfiguration({ autofilterOptions: { presets: { owned: [{ field: 'name', resolve: workspace }] } }, resourceOptions: { autofilter: 'own' } }, {
+      message: "Unknown autofilter preset 'own' on resource 'items'. Registered presets: public, owned. Register it in AutoFilterPlugin's presets option, or use one of these."
+    })
+  })
 })
 
 for (const name of ['constructor', 'toString', '__proto__', 'hasOwnProperty']) {
@@ -202,7 +291,6 @@ describe(`Compiled plugin metadata publication (${storageMode.mode})`, () => {
 describe(`Autofilter and row-policy declaration refusals (${storageMode.mode})`, () => {
   const resolve = () => 'value'
   for (const [title, options, message] of [
-    ['a resolver that is not a function', { autofilterOptions: { resolvers: { bad: 'value' } } }, "AutoFilter resolver 'bad' must be a function."],
     ['a preset of the wrong shape', { autofilterOptions: { presets: { odd: 'value' } }, resourceOptions: { autofilter: 'odd' } }, "Autofilter preset 'odd' must be an array or an object with a filters array."],
     ['a filter that is not an object', { autofilterOptions: {}, resourceOptions: { autofilter: ['name'] } }, "Invalid autofilter definition on resource 'items'."],
     ['a filter without a field', { autofilterOptions: {}, resourceOptions: { autofilter: [{ resolve }] } }, "Autofilter definitions on resource 'items' must include a field."],
@@ -212,13 +300,28 @@ describe(`Autofilter and row-policy declaration refusals (${storageMode.mode})`,
     ['a shared filter on a NOT NULL field', { autofilterOptions: {}, resourceOptions: { autofilter: [{ field: 'name', resolve, shared: true }] } }, "Autofilter field 'name' on resource 'items' is shared, so it must be nullable: NULL marks a shared row."],
     ['an object with neither filters nor preset', { autofilterOptions: {}, resourceOptions: { autofilter: {} } }, "Autofilter definition for resource 'items' must include a filters array or preset."],
     ['a definition of the wrong type', { autofilterOptions: {}, resourceOptions: { autofilter: 5 } }, "Invalid autofilter definition for resource 'items'."],
-    ['a row policy that is not a function', { rowPolicyOptions: { policies: { bad: 'value' } } }, "Row policy 'bad' must be a function."],
     ['a row policy of the wrong type', { rowPolicyOptions: {}, resourceOptions: { rowPolicy: 5 } }, "Row policy for resource 'items' must be a registered policy name, a function, or false."]
   ]) {
     it(`refuses ${title}`, async () => {
       await rejectConfiguration(options, { message })
     })
   }
+
+  it('refuses a resolver or row policy that is not a function as an option value, naming it', async () => {
+    for (const [options, fields, message] of [
+      [{ autofilterOptions: { resolvers: { bad: 'value' } } }, ['resolvers.bad'], "AutoFilterPlugin: resolvers.bad must be a function (got 'value')"],
+      [{ autofilterOptions: { resolvers: 'workspace' } }, ['resolvers'], "AutoFilterPlugin: resolvers must be an object of resolver functions by name (got 'workspace')"],
+      [{ rowPolicyOptions: { policies: { bad: 'value' } } }, ['policies.bad'], "RowPolicyPlugin: policies.bad must be a function (got 'value')"],
+      [{ rowPolicyOptions: { policies: ['owner'] } }, ['policies'], 'RowPolicyPlugin: policies must be an object of policy functions by name (got an array)']
+    ]) {
+      await rejectConfiguration(options, error => {
+        assert.ok(error instanceof RestApiValidationError, `${error?.name}: ${error?.message}`)
+        assert.deepEqual(error.details.fields, fields)
+        assert.equal(error.message, message)
+        return true
+      })
+    }
+  })
 
   for (const [name, plugin, message] of [
     ['AutoFilterPlugin', AutoFilterPlugin, 'AutoFilterPlugin requires a storage plugin with knex support (rest-api-knex or rest-api-anyapi-knex).'],
@@ -228,7 +331,9 @@ describe(`Autofilter and row-policy declaration refusals (${storageMode.mode})`,
     it(`refuses ${name} without storage, and on a storage plugin that gives no knex instance`, async () => {
       const bare = new JsonRestApi({ name: `${name}-without-storage` })
       await bare.use(RestApiPlugin)
-      await assert.rejects(bare.use(plugin), { message: `Plugin '${plugin.name}' requires rest-api-knex or rest-api-anyapi-knex` })
+      await assert.rejects(bare.use(plugin), {
+        message: `Plugin '${plugin.name}' requires 'rest-api-knex' or 'rest-api-anyapi-knex': install RestApiKnexPlugin or RestApiAnyapiKnexPlugin first`
+      })
       await bare.use({ name: 'rest-api-knex', install () {} })
       await assert.rejects(bare.use(plugin), { message })
     })

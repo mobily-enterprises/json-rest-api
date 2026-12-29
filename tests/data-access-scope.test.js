@@ -2,6 +2,7 @@ import { after, before, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import {
   RestApiBulkWriteUnsupportedError,
+  RestApiError,
   RestApiFieldsetError,
   RestApiRecordsNotFoundError,
   RestApiResourceError,
@@ -35,7 +36,13 @@ describe(`System context, shared rows, scopedQuery and queryAll (${storageMode.m
     await seedLedger(fixture)
     await assert.rejects(
       fixture.api.resources.da_entries.query({ queryParams: { page: { size: 50 } } }, { ...workspaceA(), system: true }),
-      error => causesOf(error).some(reason => reason.code === 'REST_API_SYSTEM_CONTEXT_FORGED')
+      error => {
+        const forged = causesOf(error).find(reason => reason.code === 'REST_API_SYSTEM_CONTEXT_FORGED')
+        assert.ok(forged instanceof RestApiError, 'a forged flag is refused with the library\'s own error')
+        assert.equal(forged.message, 'context.system is set, but the context was not created by createSystemContext: ' +
+          'create system contexts with createSystemContext(reason), or rename your own system flag')
+        return true
+      }
     )
   })
 
@@ -272,6 +279,8 @@ describe(`System context, shared rows, scopedQuery and queryAll (${storageMode.m
     assert.equal(all.data.length, 30)
     // Pages follow the storage's id order (AnyAPI compares ids as text); every row comes once.
     assert.deepEqual(all.data.map(record => Number(record.id)).sort((a, b) => a - b), Array.from({ length: 30 }, (_, index) => index + 1))
+    // queryParams: null reads as none, as query() takes it.
+    assert.deepEqual((await entries.queryAll({ queryParams: null, pageSize: 7 }, workspaceA())).data.map(record => record.id), all.data.map(record => record.id))
 
     const small = await fixture.measure(() => entries.queryAll({}, workspaceA()))
     const paged = { 30: await fixture.measure(() => entries.queryAll({ pageSize: 7 }, workspaceA())) }

@@ -161,19 +161,22 @@ for (const parser of ['busboy', 'formidable']) {
     it('rejects oversized text fields and extra files or fields', async () => {
       options = parser === 'busboy' ? { limits: { fieldSize: 8 } } : { maxFieldsSize: 8 }
       assert.equal((await send([{ name: 'title', data: '12345678' }])).status, 200)
-      for (const [busboy, formidable, parts] of [
-        [{ limits: { fieldSize: 8 } }, { maxFieldsSize: 8 }, [{ name: 'title', data: '123456789' }]],
-        [{ limits: { fields: 1 } }, { maxFields: 1 }, [{ name: 'a', data: 'one' }, { name: 'b', data: 'two' }]],
-        [{ limits: { files: 1 } }, { maxFiles: 1 }, [file('one'), file('two')]]
+      // Either parser's refusal reads the same, naming the limit, and points at a part only when one part is over it.
+      for (const [busboy, formidable, parts, message, pointer] of [
+        [{ limits: { fieldSize: 8 } }, { maxFieldsSize: 8 }, [{ name: 'title', data: '123456789' }], "Text field 'title' is longer than the 8-byte limit", '/data/attributes/title'],
+        [{ limits: { fields: 1 } }, { maxFields: 1 }, [{ name: 'a', data: 'one' }, { name: 'b', data: 'two' }], 'A multipart request may carry at most 1 text field'],
+        [{ limits: { files: 1 } }, { maxFiles: 1 }, [file('one'), file('two')], 'A multipart request may carry at most 1 file']
       ]) {
         options = parser === 'busboy' ? busboy : formidable
         assert.equal((await send(parts)).status, 413, error?.stack)
+        assert.deepEqual([error.code, error.message, error.path], ['REST_API_PAYLOAD', message, pointer])
         assert.deepEqual(await readdir(directory), ['unrelated'])
       }
       if (parser === 'busboy') {
         options = { limits: { parts: 1 } }
         assert.equal((await send([file()])).status, 200)
         assert.equal((await send([file(), { name: 'title', data: 'extra' }])).status, 413)
+        assert.equal(error.message, 'A multipart request may carry at most 1 part')
       }
     })
 
@@ -184,7 +187,8 @@ for (const parser of ['busboy', 'formidable']) {
       result = undefined
       assert.equal((await send([{ name: 'note', data: 'y' }, { name: 'title', data: 'x'.repeat(limit + 1) }])).status, 413)
       assert.equal(error.code, 'REST_API_PAYLOAD')
-      assert.equal(error.message, 'Multipart limit exceeded: title')
+      assert.equal(error.message, "Text field 'title' is longer than the 65536-byte limit")
+      assert.equal(error.path, '/data/attributes/title')
       assert.equal(result, undefined)
       assert.deepEqual(await readdir(directory), ['unrelated'])
     })
@@ -192,11 +196,13 @@ for (const parser of ['busboy', 'formidable']) {
     // Busboy reads any number of fields and bytes when not told otherwise; the library's defaults stop them.
     describe('with the default limits', () => {
       const fields = count => Array.from({ length: count }, (_, index) => ({ name: `field${index}`, data: 'x' }))
-      const refused = async (parts, limit) => {
+      const refused = async (parts, message, pointer) => {
         const response = await send(parts)
         assert.equal(response.status, 413, error?.stack ?? `answered ${response.status}`)
         assert.equal(error.code, 'REST_API_PAYLOAD')
-        if (parser === 'busboy') assert.equal(error.message, `Multipart limit exceeded: ${limit}`)
+        // The same words from either parser, never its option or event names.
+        assert.equal(error.message, message)
+        assert.equal(error.path, pointer)
         assert.equal(result, undefined)
         assert.deepEqual(await readdir(directory), ['unrelated'])
       }
@@ -205,14 +211,14 @@ for (const parser of ['busboy', 'formidable']) {
         assert.equal((await send(fields(100))).status, 200, error?.stack)
         assert.equal(Object.keys(result.fields).length, 100)
         result = undefined
-        await refused(fields(101), 'fieldsLimit')
+        await refused(fields(101), 'A multipart request may carry at most 100 text fields')
       })
 
       it('accepts a 10 MiB file and refuses one byte more', async () => {
         assert.equal((await send([file('attachment', Buffer.alloc(10 * 1024 * 1024))])).status, 200, error?.stack)
         assert.equal(result.files.attachment.size, 10 * 1024 * 1024)
         result = undefined
-        await refused([file('attachment', Buffer.alloc(10 * 1024 * 1024 + 1))], 'attachment')
+        await refused([file('attachment', Buffer.alloc(10 * 1024 * 1024 + 1))], "File 'attachment' is larger than the 10485760-byte upload limit", '/data/attributes/attachment')
       })
 
       if (parser === 'busboy') {
@@ -220,20 +226,55 @@ for (const parser of ['busboy', 'formidable']) {
           options = { limits: { fields: 1000, files: 1000 } }
           assert.equal((await send(fields(110))).status, 200, error?.stack)
           result = undefined
-          await refused(fields(111), 'partsLimit')
+          await refused(fields(111), 'A multipart request may carry at most 110 parts')
         })
       }
     })
 
-    it('rejects missing boundaries and truncated multipart bodies', async () => {
+    it('rejects missing boundaries and truncated multipart bodies, in the same words for either parser', async () => {
       const raw = multipartBody([file()])
-      for (const malformed of [
-        { body: raw.body, contentType: 'multipart/form-data' },
-        { ...raw, body: raw.body.subarray(0, raw.body.length - 12) }
+      for (const [malformed, message] of [
+        [{ body: raw.body, contentType: 'multipart/form-data' }, 'Invalid multipart Content-Type: multipart/form-data needs a boundary parameter'],
+        [{ ...raw, body: raw.body.subarray(0, raw.body.length - 12) }, 'Malformed multipart body: it is cut short or not valid multipart/form-data']
       ]) {
         assert.equal((await send(null, malformed)).status, 400, error?.stack)
+        assert.deepEqual([error.code, error.message], ['REST_API_PAYLOAD', message])
         assert.deepEqual(await readdir(directory), ['unrelated'])
       }
+    })
+
+    it('tells files from text fields, and gives a file its type and name, as the other parser does', async () => {
+      const boundary = 'library-test-boundary'
+      const part = (disposition, type, data) => `--${boundary}\r\nContent-Disposition: form-data; ${disposition}\r\n${type ? `Content-Type: ${type}\r\n` : ''}\r\n${data}\r\n`
+      const body = Buffer.from([
+        // A named file without a type is text/plain (RFC 7578).
+        part('name="untyped"; filename="a.bin"', '', 'u'),
+        // A type is the lower-case media type without its parameters.
+        part('name="typed"; filename="b.png"', 'Image/PNG; charset=binary', 'pp'),
+        // A browser's empty file input (no file name, application/octet-stream, no bytes) chose no file: it is left out.
+        part('name="empty"; filename=""', 'application/octet-stream', ''),
+        // A file part without a file name but with bytes is kept, named ''.
+        part('name="unnamed"', 'application/octet-stream', 'b'),
+        // A part with a type but no file name is a text field.
+        part('name="note"', 'text/plain', 'hello'),
+        `--${boundary}--\r\n`
+      ].join(''))
+      assert.equal((await send(null, { body, contentType: `multipart/form-data; boundary=${boundary}` })).status, 200, error?.stack)
+      assert.deepEqual(result.fields, { note: 'hello' })
+      assert.deepEqual(Object.fromEntries(Object.entries(result.files).map(([name, { filename, mimetype, size }]) => [name, { filename, mimetype, size }])), {
+        untyped: { filename: 'a.bin', mimetype: 'text/plain', size: 1 },
+        typed: { filename: 'b.png', mimetype: 'image/png', size: 2 },
+        unnamed: { filename: '', mimetype: 'application/octet-stream', size: 1 }
+      })
+      assert.deepEqual(await readdir(directory), ['unrelated'])
+    })
+
+    it('leaves out an empty file input for a field whose storage takes streams, keeping no temporary file', async () => {
+      fieldParams = { [fileFieldStreams]: new Set(['empty']) }
+      const { body, contentType } = multipartBody([{ name: 'title', data: 'Kept' }, { name: 'empty', filename: '', data: Buffer.alloc(0) }])
+      assert.equal((await send(null, { body, contentType })).status, 200, error?.stack)
+      assert.deepEqual([result.fields, result.files], [{ title: 'Kept' }, {}])
+      assert.deepEqual(await readdir(directory), ['unrelated'])
     })
 
     if (parser === 'formidable') {

@@ -75,7 +75,7 @@ Trailing slashes on `publicBaseUrl` are normalized before links are built.
 
 ## Per-Request Overrides
 
-For multi-tenant deployments or API gateways with request-specific public URLs, set `context.urlPrefixOverride` in a `transport:request` hook. Only set this from trusted configuration or validated request metadata.
+For multi-tenant deployments or API gateways with request-specific public URLs, set `context.urlPrefixOverride` in a `transport:request` hook. Only set this from trusted configuration or validated request metadata. Its trailing slashes are dropped too.
 
 ```javascript
 await api.customize({

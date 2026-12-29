@@ -1,4 +1,5 @@
 import { assertScalarQueryField } from '../querying-writing/field-utils.js'
+import { RestApiConfigurationError, RestApiValidationError } from '../../../../lib/rest-api-errors.js'
 import { getOperationDiagnosticContext } from '../../../../lib/error-context.js'
 import { logLevelWrites } from '../../../../lib/log-levels.js'
 // Cross-table search helper functions that enable filtering across related database tables
@@ -15,11 +16,14 @@ import { logLevelWrites } from '../../../../lib/log-levels.js'
  * @returns {Promise<void>}
  * @throws {Error} If scope not found, field not found, field not indexed, or circular reference detected
    */
-export const validateCrossTableField = async (scopes, log, targetScopeName, fieldName, searchedScopes = new Set()) => {
+const pathError = message => new RestApiConfigurationError(message, { subtype: 'invalid_search_path' })
+
+export const validateCrossTableField = async (scopes, log, targetScopeName, fieldName, searchedScopes = new Set(), { path, from } = {}) => {
   if (logLevelWrites(log, 'trace')) log.trace('[VALIDATE] Starting validateCrossTableField:', { targetScopeName, fieldName, searchedScopes: Array.from(searchedScopes) })
 
   if (searchedScopes.has(targetScopeName)) {
-    throw new Error(`Circular reference detected: ${targetScopeName} -> ${Array.from(searchedScopes).join(' -> ')}`)
+    throw pathError(`Circular cross-table path${path ? ` '${path}' from '${from}'` : ''}: ${[...searchedScopes, targetScopeName].join(' -> ')} returns to a resource it has passed. ` +
+      `Filter on the field of '${targetScopeName}' directly or name a path that visits each resource once.`)
   }
 
   log.trace('[VALIDATE] Getting target schema for:', targetScopeName)
@@ -28,25 +32,25 @@ export const validateCrossTableField = async (scopes, log, targetScopeName, fiel
     targetSchemaInstance = scopes[targetScopeName].vars.schemaInfo.schemaInstance
     if (logLevelWrites(log, 'trace')) log.trace('[VALIDATE] Got target schema:', { scopeName: targetScopeName, schemaKeys: Object.keys(targetSchemaInstance || {}) })
   } catch (error) {
-    throw new Error(`Target scope '${targetScopeName}' not found`, { cause: error })
+    throw Object.assign(pathError(`Target scope '${targetScopeName}' not found`), { cause: error })
   }
 
   if (!targetSchemaInstance) {
     log.trace('[VALIDATE] Target schema is null/undefined')
-    throw new Error(`Target scope '${targetScopeName}' has no schema`)
+    throw pathError(`Target scope '${targetScopeName}' has no schema`)
   }
 
   const fieldDef = targetSchemaInstance.structure[fieldName]
   log.trace('[VALIDATE] Field lookup result:', { fieldName, fieldExists: !!fieldDef })
   if (!fieldDef) {
-    throw new Error(`Field '${fieldName}' not found in scope '${targetScopeName}'`)
+    throw pathError(`Field '${fieldName}' not found in scope '${targetScopeName}'`)
   }
 
   assertScalarQueryField(fieldDef, `${targetScopeName}.${fieldName}`, 'filter')
 
   log.trace('[VALIDATE] Checking indexed status:', { fieldName, indexed: fieldDef.indexed })
   if (!fieldDef.indexed) {
-    throw new Error(`Field '${targetScopeName}.${fieldName}' is not indexed. Add 'indexed: true' to allow cross-table search`)
+    throw pathError(`Field '${targetScopeName}.${fieldName}' is not indexed. Add 'indexed: true' to allow cross-table search`)
   }
 
   log.trace('[VALIDATE] Validation successful for field:', `${targetScopeName}.${fieldName}`)
@@ -101,7 +105,7 @@ export const buildJoinChain = async (scopes, log, fromScopeName, targetPath, sea
 const composeJoinChain = async (scopes, log, fromScopeName, targetPath, searchedScopes, reads = new Set()) => {
   const pathSegments = targetPath.split('.')
   if (pathSegments.length < 2) {
-    throw new Error(`Invalid cross-table path '${targetPath}'. Must contain at least 'scope.field'`)
+    throw pathError(`Invalid cross-table path '${targetPath}'. Must contain at least 'scope.field'`)
   }
 
   const targetFieldName = pathSegments[pathSegments.length - 1]
@@ -118,10 +122,14 @@ const composeJoinChain = async (scopes, log, fromScopeName, targetPath, searched
     log.trace('[BUILD-JOIN] Looking for direct relationship:', { from: currentScope, to: targetScope })
 
     if (searchedScopes.has(currentScope)) {
-      throw new Error(`Circular reference detected in path: ${Array.from(searchedScopes).join(' -> ')} -> ${currentScope}`)
+      throw pathError(`Circular cross-table path '${targetPath}' from '${fromScopeName}': ${[...searchedScopes, currentScope].join(' -> ')} returns to a resource it has passed. ` +
+        'Name a path that visits each resource once.')
     }
     searchedScopes.add(currentScope)
     reads.add(targetScope)
+    if (!scopes[targetScope]?.vars?.schemaInfo) {
+      throw pathError(`Cross-table path '${targetPath}' from '${fromScopeName}' passes through '${targetScope}', which is not a registered resource. Add resource '${targetScope}' or correct the path.`)
+    }
 
     const schemaInfo = scopes[currentScope].vars.schemaInfo
     const currentSchema = schemaInfo.schemaInstance
@@ -144,7 +152,7 @@ const composeJoinChain = async (scopes, log, fromScopeName, targetPath, searched
       ...Object.entries(currentSchema.structure).filter(([, field]) => field.belongsTo === targetScope).map(([fieldName]) => fieldName)
     ]
     if (candidates.length > 1) {
-      throw new Error(`Ambiguous cross-table path '${targetPath}' from '${currentScope}': ${candidates.join(', ')} reach '${targetScope}'`)
+      throw pathError(`Ambiguous cross-table path '${targetPath}' from '${currentScope}': ${candidates.join(', ')} reach '${targetScope}'`)
     }
 
     if (currentRelationships) {
@@ -189,7 +197,7 @@ const composeJoinChain = async (scopes, log, fromScopeName, targetPath, searched
           relationshipType = 'hasMany'
           relationshipField = relDef.foreignKey
           if (!relationshipField) {
-            const error = new Error(`Missing foreignKey in hasMany relationship '${relName}' for scope '${currentScope}'`)
+            const error = pathError(`Missing foreignKey in hasMany relationship '${relName}' for scope '${currentScope}'`)
             try {
               await log.error('[BUILD-JOIN] Missing foreignKey in hasMany relationship:', {
                 ...getOperationDiagnosticContext({}, { phase: 'crossTableJoin', method: 'buildJoinChain', scopeName: currentScope }), relName, error
@@ -216,8 +224,9 @@ const composeJoinChain = async (scopes, log, fromScopeName, targetPath, searched
     }
 
     if (!foundRelationship) {
-      throw new Error(
-          `No searchable relationship from '${currentScope}' to '${targetScope}'. `
+      throw pathError(
+        `No searchable relationship from '${currentScope}' to '${targetScope}' in path '${targetPath}'. ` +
+        `Declare a belongsTo field of '${currentScope}' naming '${targetScope}', or a hasMany or manyToMany relationship to it.`
       )
     }
 
@@ -227,6 +236,9 @@ const composeJoinChain = async (scopes, log, fromScopeName, targetPath, searched
     if (relationshipType === 'manyToMany') {
       const { relationshipName, through, foreignKey, otherKey } = relationshipField
       reads.add(through)
+      if (!scopes[through]?.vars?.schemaInfo) {
+        throw pathError(`Cross-table path '${targetPath}' from '${fromScopeName}' goes through '${through}', which is not a registered resource. Add resource '${through}' or correct the relationship's through.`)
+      }
       const pivotTableName = scopes[through].vars.schemaInfo.tableName || through
       const previousAlias = i === 0 ? sourceTableName : joinChain.at(-1).joinAlias
 
@@ -293,10 +305,10 @@ const composeJoinChain = async (scopes, log, fromScopeName, targetPath, searched
   }
 
   const finalScope = relationshipPath[relationshipPath.length - 1]
-  await validateCrossTableField(scopes, log, finalScope, targetFieldName, searchedScopes)
+  await validateCrossTableField(scopes, log, finalScope, targetFieldName, searchedScopes, { path: targetPath, from: fromScopeName })
 
   if (joinChain.length === 0) {
-    throw new Error(`Invalid path '${targetPath}': no relationships to traverse`)
+    throw pathError(`Invalid path '${targetPath}': no relationships to traverse`)
   }
 
   const lastJoin = joinChain[joinChain.length - 1]
@@ -324,4 +336,68 @@ const composeJoinChain = async (scopes, log, fromScopeName, targetPath, searched
       targetScopeName: lastJoin.targetScopeName || finalScope
     }
   }
+}
+
+// Search paths waiting for a resource they pass through, per resource collection, by that resource's name.
+const pendingPaths = new WeakMap()
+const quietLog = { trace () {}, debug () {}, info () {}, warn () {}, error () {} }
+const searchPaths = schemaInfo => Object.entries(schemaInfo?.searchSchemaStructure || {}).flatMap(([alias, definition]) =>
+  !definition || typeof definition !== 'object' || definition.polymorphicField
+    ? []
+    : [definition.actualField, ...(Array.isArray(definition.oneOf) ? definition.oneOf : [])]
+        .filter(path => typeof path === 'string' && path.includes('.'))
+        .map(path => ({ alias, path })))
+
+/**
+ * Builds each dotted search path (`actualField`, `oneOf`) of the resource met
+ * once every resource it passes through is registered, and refuses a path no
+ * request could follow, naming its filter. A path through a resource not yet
+ * registered waits for it; resources register in any order.
+ * @param {Record<string, any>} resources - the registered resources, the new one compiled
+ * @param {string} scopeName - the resource being registered
+ */
+export async function validateSearchPaths (resources, scopeName) {
+  if (!pendingPaths.has(resources)) pendingPaths.set(resources, new Map())
+  const pending = pendingPaths.get(resources)
+  // Kept until every check passes: a refused registration leaves them for its next attempt.
+  const waiting = pending.get(scopeName) || []
+  const schemaInfo = resources[scopeName]?.vars?.schemaInfo
+  // A wait is kept only while its resource still declares that path (storage may republish the schema).
+  const declares = ({ owner, alias, path }) => searchPaths(resources[owner]?.vars?.schemaInfo).some(entry => entry.alias === alias && entry.path === path)
+  const checks = [
+    ...searchPaths(schemaInfo).map(entry => ({ ...entry, owner: scopeName })),
+    ...waiting.filter(declares)
+  ]
+  for (const check of checks) {
+    let missing
+    // The resources the walk looks up that are not registered: the path waits for the first.
+    const lookups = new Proxy(resources, {
+      get (target, name) {
+        if (typeof name === 'string' && !target[name]?.vars?.schemaInfo) missing ??= name
+        return target[name]
+      }
+    })
+    try {
+      await buildJoinChain(lookups, quietLog, check.owner, check.path)
+    } catch (error) {
+      if (missing !== undefined) {
+        if (!pending.has(missing)) pending.set(missing, [])
+        pending.get(missing).push(check)
+        continue
+      }
+      const prefix = `Search filter '${check.owner}.${check.alias}' (path '${check.path}'): `
+      const option = `searchSchema.${check.alias}`
+      if (error instanceof RestApiValidationError) {
+        throw new RestApiValidationError(prefix + error.message, {
+          fields: [option],
+          violations: error.details.violations.map(violation => ({ ...violation, field: option, message: prefix + violation.message }))
+        })
+      }
+      if (error instanceof RestApiConfigurationError) {
+        throw new RestApiConfigurationError(prefix + error.message, { subtype: error.subtype, resourceType: check.owner, option })
+      }
+      throw error
+    }
+  }
+  pending.delete(scopeName)
 }

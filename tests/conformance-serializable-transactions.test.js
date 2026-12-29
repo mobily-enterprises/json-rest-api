@@ -4,6 +4,7 @@ import { serializableTransaction } from '../lib/knex-transaction.js'
 import { createConformanceFixture } from './fixtures/conformance.js'
 import { createSchemaEnrichmentApi } from './fixtures/api-configs.js'
 import { storageMode } from './helpers/storage-mode.js'
+import { writeConflict } from './helpers/test-utils.js'
 import { databaseClient } from './helpers/test-database.js'
 
 describe(`Serializable connector transaction foundation (${storageMode.mode})`, () => {
@@ -42,7 +43,7 @@ describe(`Serializable connector transaction foundation (${storageMode.mode})`, 
     assert.equal(outcomes.filter(outcome => outcome.status === 'fulfilled').length, 1)
     assert.equal(outcomes.filter(outcome => outcome.status === 'rejected').length, 1)
     const failure = outcomes.find(outcome => outcome.status === 'rejected').reason
-    assert.equal(failure.code, { 'better-sqlite3': 'SQLITE_BUSY', pg: '40001', mysql2: 'ER_LOCK_DEADLOCK' }[databaseClient])
+    writeConflict([{ 'better-sqlite3': 'SQLITE_BUSY', pg: '40001', mysql2: 'ER_LOCK_DEADLOCK' }[databaseClient]])(failure)
     const final = await fixture.api.resources.items.query({ format: 'jsonapi' })
     assert.equal(final.data.filter(record => record.attributes.name === 'Available').length, 1)
     assert.equal(final.data.filter(record => record.attributes.name === 'Consumed').length, 1)

@@ -1,3 +1,4 @@
+import { unregisteredResource } from '../querying-writing/relationship-declarations.js'
 import { whereInIdentifiers } from './identifier-query.js'
 import { LOCK_STRENGTH, transactionChecks } from '../querying-writing/transaction-checks.js'
 import { applyFieldSelectionToQuery, buildFieldSelection } from '../querying-writing/knex-field-helpers.js'
@@ -5,7 +6,6 @@ import { applyIncludeQueryConfig } from './knex-window-queries.js'
 import { buildEffectiveSortList } from './query-field-sort-helpers.js'
 import { unwrapQueryBuilderState } from './query-builder-utils.js'
 import { LINKAGE_READ_PAGE_SIZE, RELATIONSHIP_METADATA_KEY } from '../querying-writing/knex-constants.js'
-import { RestApiResourceError } from '../../../../lib/rest-api-errors.js'
 import { wrapUnexpectedError } from '../../../../lib/error-context.js'
 import { getPolymorphicLinkage } from '../querying-writing/relationship-contracts.js'
 import { belongsToFields, polymorphicRelationships } from '../querying-writing/schema-link-facts.js'
@@ -162,7 +162,7 @@ const buildScopedIncludeContext = ({ requestContext, scopeName, scopeObject, sto
 export const requireFilterableScope = (scopes, scopeName) => {
   const scope = scopes && Object.hasOwn(scopes, scopeName) ? scopes[scopeName] : undefined
   if (typeof scope?.applyQueryFilters !== 'function') {
-    throw new RestApiResourceError(`Related resource '${scopeName}' not found`, { subtype: 'related_type_not_found' })
+    throw unregisteredResource(scopeName)
   }
   return scope
 }
@@ -220,7 +220,7 @@ export const filterVisibleIdentifiers = async ({ identifiers, scopes, knex, cont
   const visible = new Map()
   for (const [type, ids] of idsByType) {
     const adapter = Object.hasOwn(scopes, type) && resolveScopeStorageAdapter(scopes, type, knex)
-    if (!adapter) throw new RestApiResourceError(`Related resource '${type}' not found`, { subtype: 'related_type_not_found' })
+    if (!adapter) throw unregisteredResource(type)
     const tableName = adapter.getTableName()
     const idColumn = adapter.getIdColumn()
     const column = `${tableName}.${idColumn}`

@@ -41,7 +41,12 @@ describe(`Query copy failures (${storageMode.mode})`, () => {
             ? fixture.api.resources.groups.getRelated({ id: group.id, relationshipName: 'items', format, transaction }, context)
             : fixture.api.resources.items.query({ format, transaction }, context)
           try {
-            await assert.rejects(read(), { name: 'DataCloneError' })
+            await assert.rejects(read(), error => {
+              assert.equal(error.cause.name, 'DataCloneError')
+              assert.match(error.message, new RegExp(`^Failed to copy attribute 'uncopyable' of items record '${item.id}' before enrichment: `))
+              assert.deepEqual(error.context, { scopeName: 'items', recordId: String(item.id), fieldName: 'uncopyable', phase: 'readSnapshot' })
+              return true
+            })
             if (transaction) assert.equal(transaction.isCompleted(), false)
             context.uncopyable = false
             assert.deepEqual((await read()).data.map(record => record.id), [item.id])

@@ -16,7 +16,7 @@ for (const transport of ['websocket', 'polling']) {
           const result = await createWebSocketApi(knex, {
             createApi: createQueryConformanceApi,
             groupOptions: {
-              schema: { id: { type: 'id' }, name: { type: 'string', required: true }, revision: { type: 'string', required: true } },
+              schema: { id: { type: 'id' }, name: { type: 'string', required: true, indexed: true }, revision: { type: 'string', required: true } },
               versionField: 'revision'
             },
             socketio: { auth: { authenticate: async () => ({ userId: 'viewer' }) } }

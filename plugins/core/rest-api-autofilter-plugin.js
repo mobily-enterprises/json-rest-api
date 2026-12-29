@@ -1,5 +1,6 @@
 import { RestApiResourceError, RestApiValidationError } from '../../lib/rest-api-errors.js'
 import { assertGenuineSystemFlag, isSystemContext } from '../../lib/system-context.js'
+import { checkFunctionMap, registeredNames } from '../../lib/plugin-options.js'
 import { pivotRelationships, snapshotResourceConfiguration } from './lib/querying-writing/schema-helpers.js'
 import { createStorageAdapterUtilities } from './lib/querying/storage-adapter-utils.js'
 import { ANY_OWNER, recordWriteCondition } from './lib/querying/query-constraint.js'
@@ -25,7 +26,7 @@ function valuesEqual (left, right) {
 function buildAutofilterContextError ({ scopeName, filter }) {
   const resolverName = filter.resolverName || '<inline>'
   const error = new RestApiResourceError(
-    `Missing autofilter value for resolver '${resolverName}' on resource '${scopeName}'`,
+    `'${scopeName}' records belong to an owner, and none was found for this caller (autofilter resolver '${resolverName}')`,
     { subtype: 'forbidden', resourceType: scopeName }
   )
   error.code = 'REST_API_AUTOFILTER_CONTEXT'
@@ -33,41 +34,44 @@ function buildAutofilterContextError ({ scopeName, filter }) {
   return error
 }
 
-function buildAutofilterConsistencyError ({ filter, resolvedValue }) {
+// In the caller's words: the relationship or attribute it sent, what it must
+// hold, and that leaving it out is the fix (a create then sets it, an update keeps it).
+function buildAutofilterConsistencyError ({ filter, resolvedValue, injectMissing, sentType }) {
   const fieldPath = filter.inputPath
   const expectedValue = resolvedValue === null ? 'null' : String(resolvedValue)
+  const remedy = injectMissing ? 'leave it out and it is set for you' : 'leave it out to keep it'
+  let message
+  if (!filter.relationshipName) {
+    message = `'${filter.field}' must be '${expectedValue}', the value this request is scoped to; ${remedy}`
+  } else if (sentType !== undefined) {
+    message = `Relationship '${filter.relationshipName}' must point to type '${filter.relationshipType}', not '${sentType}'; ${remedy}`
+  } else if (resolvedValue === null) {
+    message = `Relationship '${filter.relationshipName}' must be null: this request is scoped to no owner; ${remedy}`
+  } else if (filter.linkageMember === 'type') {
+    message = `Relationship '${filter.relationshipName}' must point to a '${expectedValue}' record, the type this request is scoped to; ${remedy}`
+  } else {
+    const record = `the ${filter.relationshipType ? `${filter.relationshipType} ` : ''}record '${expectedValue}'`
+    message = `Relationship '${filter.relationshipName}' must point to ${record} this request is scoped to; ${remedy}`
+  }
 
-  return new RestApiValidationError(
-    `Scoped field '${filter.field}' must match the resolved autofilter value`,
-    {
-      fields: [fieldPath],
-      violations: [{
-        field: fieldPath,
-        rule: 'autofilter_consistency',
-        message: `Field must match autofilter value '${expectedValue}'`
-      }]
-    }
-  )
+  return new RestApiValidationError(message, {
+    fields: [fieldPath],
+    violations: [{ field: fieldPath, rule: 'autofilter_consistency', message }]
+  })
 }
 
 function ensureResolverMap (resolverMap = {}) {
+  checkFunctionMap('AutoFilterPlugin', 'resolvers', resolverMap, 'resolver')
   const normalized = Object.create(null)
-
-  for (const [name, resolver] of Object.entries(resolverMap)) {
-    if (typeof resolver !== 'function') {
-      throw new Error(`AutoFilter resolver '${name}' must be a function.`)
-    }
-    normalized[name] = resolver
-  }
-
+  for (const [name, resolver] of Object.entries(resolverMap)) normalized[name] = resolver
   return normalized
 }
 
-function getPresetFilters (presetName, presets) {
+function getPresetFilters (presetName, presets, scopeName) {
   const preset = Object.hasOwn(presets, presetName) ? presets[presetName] : undefined
 
   if (!preset) {
-    throw new Error(`Unknown autofilter preset '${presetName}'.`)
+    throw new Error(`Unknown autofilter preset '${presetName}' on resource '${scopeName}'. ${registeredNames('presets', Object.keys(presets), 'AutoFilterPlugin', 'presets')}`)
   }
 
   if (Array.isArray(preset)) {
@@ -120,7 +124,7 @@ function normalizeFilterDefinition ({ filterDef, resolvers, schemaStructure, sch
     resolve = Object.hasOwn(resolvers, resolverDef) ? resolvers[resolverDef] : undefined
     resolverName = resolverDef
     if (!resolve) {
-      throw new Error(`Unknown autofilter resolver '${resolverDef}' on resource '${scopeName}'.`)
+      throw new Error(`Unknown autofilter resolver '${resolverDef}' on resource '${scopeName}'. ${registeredNames('resolvers', Object.keys(resolvers), 'AutoFilterPlugin', 'resolvers')}`)
     }
   } else if (typeof resolverDef === 'function') {
     resolve = resolverDef
@@ -170,13 +174,13 @@ function compileAutoFilterDefinition ({ scopeName, scopeOptions = {}, schemaStru
 
   if (typeof definition === 'string') {
     presetName = definition
-    rawFilters.push(...getPresetFilters(presetName, presets))
+    rawFilters.push(...getPresetFilters(presetName, presets, scopeName))
   } else if (Array.isArray(definition)) {
     rawFilters.push(...definition)
   } else if (typeof definition === 'object') {
     if (definition.preset) {
       presetName = definition.preset
-      rawFilters.push(...getPresetFilters(presetName, presets))
+      rawFilters.push(...getPresetFilters(presetName, presets, scopeName))
     }
 
     if (Array.isArray(definition.filters)) {
@@ -245,24 +249,24 @@ function applyResolvedInputValue ({ context, filter, resolvedValue, injectMissin
     if (relationshipData !== undefined) {
       if (relationshipData === null) {
         if (resolvedValue !== null) {
-          throw buildAutofilterConsistencyError({ filter, resolvedValue })
+          throw buildAutofilterConsistencyError({ filter, resolvedValue, injectMissing })
         }
         return
       }
 
       if (Array.isArray(relationshipData) || !valuesEqual(relationshipData?.[filter.linkageMember], resolvedValue)) {
-        throw buildAutofilterConsistencyError({ filter, resolvedValue })
+        throw buildAutofilterConsistencyError({ filter, resolvedValue, injectMissing })
       }
 
       if (relationshipData?.type && filter.relationshipType && relationshipData.type !== filter.relationshipType) {
-        throw buildAutofilterConsistencyError({ filter, resolvedValue })
+        throw buildAutofilterConsistencyError({ filter, resolvedValue, injectMissing, sentType: relationshipData.type })
       }
 
       return
     }
 
     if (attributes[filter.field] !== undefined && !valuesEqual(attributes[filter.field], resolvedValue)) {
-      throw buildAutofilterConsistencyError({ filter, resolvedValue })
+      throw buildAutofilterConsistencyError({ filter, resolvedValue, injectMissing })
     }
 
     // A polymorphic link's type is unknown here: the owner value goes in as the attribute it is.
@@ -284,7 +288,7 @@ function applyResolvedInputValue ({ context, filter, resolvedValue, injectMissin
   const existingValue = attributes[filter.field]
   if (existingValue !== undefined) {
     if (!valuesEqual(existingValue, resolvedValue)) {
-      throw buildAutofilterConsistencyError({ filter, resolvedValue })
+      throw buildAutofilterConsistencyError({ filter, resolvedValue, injectMissing })
     }
     return
   }

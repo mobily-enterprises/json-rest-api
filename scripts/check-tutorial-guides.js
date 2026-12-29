@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises'
 import { JsonRestApi } from '../index.js'
 import { createTestDatabase, databaseClient } from '../tests/helpers/test-database.js'
 import { storageMode } from '../tests/helpers/storage-mode.js'
+import { refuse } from './refuse.js'
 import fastify from 'fastify'
 import * as library from '../index.js'
 import { ensureAnyApiSchema } from '../plugins/core/lib/anyapi/schema-utils.js'
@@ -97,7 +98,7 @@ const selectedGuides = new Set(process.argv.slice(2))
 // Chapters whose examples build their own API, run after the others with checks of their own.
 const ownApiGuides = ['cors', 'positioning']
 for (const guide of selectedGuides) {
-  if (!Object.hasOwn(guides, guide) && !ownApiGuides.includes(guide)) throw new Error(`Unknown tutorial guide '${guide}'; choose from ${[...Object.keys(guides), ...ownApiGuides].join(', ')}`)
+  if (!Object.hasOwn(guides, guide) && !ownApiGuides.includes(guide)) refuse(`Unknown tutorial guide '${guide}': choose from ${[...Object.keys(guides), ...ownApiGuides].join(', ')}`)
 }
 for (const [guide, { filename, names, blockCount, modes = ['knex', 'anyapi'] }] of Object.entries(guides)) {
   if (selectedGuides.size && !selectedGuides.has(guide)) continue
@@ -280,7 +281,9 @@ for (const [guide, { filename, names, blockCount, modes = ['knex', 'anyapi'] }] 
         const adapter = api.knex.helpers.getStorageAdapter('products')
         const stored = await adapter.buildBaseQuery().select({ storedName: adapter.translateColumn('name'), storedCode: adapter.translateColumn('code') }).first()
         assert.deepEqual(stored, { storedName: 'Widget', storedCode: 'W01' })
-        await assert.rejects(api.resources.products.post({ data: { name: 'Rejected', code: 'R', price: 1, cost: 0, previewLabel: 'x'.repeat(21) } }), error => error.cause instanceof library.RestApiValidationError && error.transactionOutcome === 'rolledBack')
+        await assert.rejects(api.resources.products.post({ data: { name: 'Rejected', code: 'R', price: 1, cost: 0, previewLabel: 'x'.repeat(21) } }), error => error.cause instanceof library.RestApiValidationError && error.transactionOutcome === 'rolledBack' &&
+          // The guide's refusal names the input path, which HTTP answers as /data/attributes/previewLabel.
+          error.cause.details.violations.length === 1 && error.cause.details.violations[0].field === 'data.attributes.previewLabel')
       } else if (guide === 'relationship-urls') {
         assert.equal(result.linkage.data.length, 2)
         assert.deepEqual(namesOf(result.related), ['Peter Straub', 'Stephen King'])

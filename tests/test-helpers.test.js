@@ -13,6 +13,7 @@ const testDatabase = await import('./helpers/test-database.js')
 const conformance = await import('./fixtures/conformance.js')
 const http = await import('./helpers/http.js')
 const socketio = await import('./helpers/socketio.js')
+const generatedCases = await import('./helpers/generated-cases.js')
 
 describe('Refusal matchers', () => {
   const validation = new RestApiValidationError('Name is too long', {
@@ -93,7 +94,59 @@ describe('Connector app and client', () => {
         assert.equal(JSON.parse(response.text).got.a, 1)
       } finally { await connectorApp.close() }
     })
+
+    it(`fails a ${connector} request that gets no answer within the deadline, naming it`, async () => {
+      const connectorApp = await http.createConnectorApp(connector)
+      let release
+      const held = new Promise(resolve => { release = resolve })
+      try {
+        const { app } = connectorApp
+        if (connector === 'express') app.get('/held', async (req, res) => { await held; res.json({}) })
+        else app.get('/held', async () => { await held; return {} })
+        await connectorApp.ready()
+        const started = Date.now()
+        const client = http.connectorClient(app, connector, { timeout: { response: 200, deadline: 200 } })
+        const name = connector === 'express' ? 'Express' : 'Fastify'
+        await assert.rejects(client.send('GET', '/held?page=1'), { message: `${name} GET /held?page=1 did not answer within 200 ms` })
+        assert.ok(Date.now() - started < 3000, `${Date.now() - started} ms`)
+      } finally {
+        release()
+        await connectorApp.close()
+      }
+    })
   }
+})
+
+describe('Generated-case settings', () => {
+  const { generatedCaseOptions } = generatedCases
+  const withSettings = (settings, work) => {
+    const saved = { FC_SEED: process.env.FC_SEED, FC_RUNS: process.env.FC_RUNS }
+    try {
+      for (const [name, value] of Object.entries({ ...saved, ...settings })) {
+        if (value === undefined) delete process.env[name]
+        else process.env[name] = value
+      }
+      return work()
+    } finally {
+      for (const [name, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[name]
+        else process.env[name] = value
+      }
+    }
+  }
+  it('uses the test\'s own seed and runs when unset, and a set seed as given', () => {
+    assert.deepEqual(withSettings({ FC_SEED: undefined, FC_RUNS: undefined }, () => generatedCaseOptions(7, 40)), { seed: 7, numRuns: 40, verbose: true, includeErrorInReport: true, ...(process.env.FC_PATH ? { path: process.env.FC_PATH } : {}) })
+    assert.equal(withSettings({ FC_SEED: '-12', FC_RUNS: '3' }, () => generatedCaseOptions(7)).seed, -12)
+    assert.equal(withSettings({ FC_SEED: '-12', FC_RUNS: '3' }, () => generatedCaseOptions(7)).numRuns, 3)
+  })
+  it('refuses an empty or non-decimal FC_SEED or FC_RUNS, never reading it as 0', () => {
+    for (const value of ['', ' ', '1e3', '0x10', '1.5']) {
+      assert.throws(() => withSettings({ FC_SEED: value, FC_RUNS: undefined }, () => generatedCaseOptions(7)), { message: `FC_SEED must be a signed 32-bit integer (got '${value}'); unset it to use the test's own seed` }, JSON.stringify(value))
+    }
+    for (const value of ['', '0', '2e1']) {
+      assert.throws(() => withSettings({ FC_SEED: undefined, FC_RUNS: value }, () => generatedCaseOptions(7)), { message: `FC_RUNS must be a positive integer (got '${value}'); unset it to use the test's own run count` }, JSON.stringify(value))
+    }
+  })
 })
 
 describe('Socket.IO connect helper', () => {

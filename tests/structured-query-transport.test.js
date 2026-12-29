@@ -66,9 +66,11 @@ for (const connector of ['express', 'fastify']) {
           const field = sort.replace(/^-/, '')
           assert.deepEqual(document.errors, [{
             status: '422',
+            code: 'REST_API_VALIDATION',
             title: 'Validation Error',
             detail: `Field '${field}' is not sortable. Sortable fields are: id, name, amount, obsolete.`,
-            source: { parameter: 'sort' }
+            source: { parameter: 'sort' },
+            meta: { rule: 'UNSORTABLE_FIELD' }
           }])
         }
       } finally { fixture.knex.off('query', onQuery) }

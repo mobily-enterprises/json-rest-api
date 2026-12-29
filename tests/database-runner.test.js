@@ -6,6 +6,15 @@ import { access, readdir, readFile } from 'node:fs/promises'
 import path from 'node:path'
 
 const client = process.env.JSON_REST_API_RUNNER_DATABASE || 'better-sqlite3'
+// A line of a stack trace: a refused run prints its message, never where in the runner it was thrown.
+const STACK_LINE = /^\s+at .+:\d+:\d+\)?$/m
+// What a missing server program reports, with the variable to set.
+const MISSING_PROGRAM = {
+  pg: /PostgreSQL's initdb was not found at \S+absent-postgres-bin\/initdb: set JSON_REST_API_POSTGRES_BIN to the folder holding initdb and postgres, or put postgres on PATH/,
+  mariadb: /MariaDB's mariadb-install-db was not found at \S+absent-mariadb\/bin\/mariadb-install-db: set JSON_REST_API_MARIADB_BASE to an unpacked MariaDB release, or put mariadbd on PATH/,
+  mysql2: /MySQL's absent-mysqld was not found at \S+absent-mysqld: set JSON_REST_API_MYSQL_BIN to the mysqld program, or put mysqld on PATH/,
+  redis: /Redis's absent-redis-server was not found at \S+absent-redis-server: set JSON_REST_API_REDIS_BIN to the redis-server program, or put redis-server on PATH/
+}
 
 // The child runner's environment: where programs, the home folder and temporary files are, and where the test
 // machine keeps its database servers, nothing else of the shell's; each case adds its own variables.
@@ -23,6 +32,7 @@ async function checkFailure ({ signal, missingBinary, missingTest = false, wrong
     env: runnerEnv({
       JSON_REST_API_RUNNER_CASE: signal ? 'wait' : wrongDriver ? 'wrong-driver' : 'failure',
       ...(missingBinary === 'pg' ? { JSON_REST_API_POSTGRES_BIN: path.resolve('tests/fixtures/absent-postgres-bin') } : {}),
+      ...(missingBinary === 'mariadb' ? { JSON_REST_API_MARIADB_BASE: path.resolve('tests/fixtures/absent-mariadb') } : {}),
       ...(missingBinary === 'mysql2' ? { JSON_REST_API_MYSQL_BIN: path.resolve('tests/fixtures/absent-mysqld') } : {}),
       ...(missingBinary === 'redis' ? { JSON_REST_API_REDIS_BIN: path.resolve('tests/fixtures/absent-redis-server') } : {})
     }, { servers: !missingBinary })
@@ -51,8 +61,10 @@ async function checkFailure ({ signal, missingBinary, missingTest = false, wrong
   if (signal) {
     assert.equal(signalled, true, output)
     assert.match(output, /Database verification interrupted/)
-  } else if (missingBinary) assert.match(output, /ENOENT/)
-  else if (missingTest) {
+  } else if (missingBinary) {
+    assert.match(output, MISSING_PROGRAM[missingBinary])
+    assert.doesNotMatch(output, /ENOENT/)
+  } else if (missingTest) {
     // Refused before any database exists, so there is nothing to clean up.
     assert.match(output, /Given files that match no file: tests\/fixtures\/absent-database-test\.js/)
     assert.doesNotMatch(output, /Disposable database directory|Database server PID/)
@@ -73,7 +85,7 @@ it(`database runner removes its environment after test failure (${client})`, () 
 for (const signal of ['SIGINT', 'SIGTERM']) {
   it(`database runner stops active tests and removes its environment on ${signal} (${client})`, () => checkFailure({ signal }))
 }
-for (const missingBinary of ['pg', 'mysql2', 'redis']) {
+for (const missingBinary of ['pg', 'mariadb', 'mysql2', 'redis']) {
   it(`database runner fails explicitly and cleans up when ${missingBinary} is missing`, () => checkFailure({ missingBinary }))
 }
 it(`database runner refuses a selected test file that is missing before it starts a database (${client})`, () => checkFailure({ missingTest: true }))
@@ -155,8 +167,37 @@ it('database runner rejects invalid storage selection before creating its enviro
     timeout: 10000
   }), error => {
     assert.equal(error.code, 1)
-    assert.match(error.stderr, /JSON_REST_API_RUNNER_STORAGE must be knex or anyapi/)
+    assert.match(error.stderr, /JSON_REST_API_RUNNER_STORAGE must be knex or anyapi \(got 'unknown'\); unset it to run both/)
+    assert.doesNotMatch(error.stderr, STACK_LINE)
     assert.doesNotMatch(error.stdout, /Disposable database directory/)
     return true
   })
+})
+it('database runner refuses an unknown client or test budget with its usage, and no stack trace', async () => {
+  for (const [args, variables, expected] of [
+    [['postgres'], {}, /^Unknown database client 'postgres'\nUsage: node scripts\/test-databases\.js \[all\|better-sqlite3\|pg\|mysql2\|mariadb\|redis, or a comma-separated list\]/],
+    [['pg,nosuch', 'tests/fixtures/environment-probe-child.js'], {}, /^Unknown database client 'nosuch'\nUsage: /],
+    [['better-sqlite3'], { V64_TEST_CONCURRENCY: '0' }, /^V64_TEST_CONCURRENCY must be a positive integer \(got '0'\); unset it to run half the CPUs' worth of files side by side$/m]
+  ]) {
+    const error = await run(process.execPath, ['scripts/test-databases.js', ...args], { env: runnerEnv(variables), timeout: 10000 }).then(() => null, error => error)
+    assert.ok(error, `${args.join(' ')} must be refused`)
+    assert.equal(error.code, 1, error.stderr)
+    assert.match(error.stderr, expected)
+    assert.doesNotMatch(error.stderr, STACK_LINE)
+    assert.doesNotMatch(error.stdout, /Disposable database directory/)
+  }
+})
+it('database runner says which storage mode it skips and counts only the runs it planned', async () => {
+  // The probe does the same work in either mode, so the second mode has no file; pg's server is absent.
+  const error = await run(process.execPath, ['scripts/test-databases.js', 'better-sqlite3,pg', 'tests/fixtures/environment-probe-child.js'], {
+    env: runnerEnv({ JSON_REST_API_RUNNER_STORAGE: '', JSON_REST_API_POSTGRES_BIN: path.resolve('tests/fixtures/absent-postgres-bin') }, { servers: false }),
+    timeout: 90000
+  }).then(() => null, error => error)
+  assert.ok(error, 'the run must fail')
+  const output = `${error.stdout}${error.stderr}`
+  assert.equal(error.code, 1, output)
+  assert.deepEqual([...error.stdout.matchAll(/^(Running|Skipping) (better-sqlite3 \/ \w+)/gm)].map(match => `${match[1]} ${match[2]}`), ['Running better-sqlite3 / knex', 'Skipping better-sqlite3 / anyapi'], output)
+  assert.match(error.stdout, /^Skipping better-sqlite3 \/ anyapi: no given file depends on the storage mode$/m, output)
+  assert.match(error.stderr, /^Failed: 1 of 2 client and storage run\(s\)$/m, output)
+  assert.deepEqual([...error.stderr.matchAll(/^ {2}(\S+ \/ \w+): /gm)].map(match => match[1]), ['pg / knex'], output)
 })

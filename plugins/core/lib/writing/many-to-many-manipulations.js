@@ -1,3 +1,4 @@
+import { requireRelatedResource } from '../querying-writing/relationship-declarations.js'
 import { normalizeRelationshipIdentifiers } from '../querying-writing/resource-id-normalization.js'
 import { getIdColumn, getStorageColumn } from '../storage/storage-mapping.js'
 import { lockRelationshipTargets } from './relationship-processor.js'
@@ -55,8 +56,7 @@ export async function invalidateRemovedPivotVersions (api, relDef, query, transa
 }
 
 const getPivotStorage = (api, relDef) => {
-  const pivotScope = api.resources[relDef.through]
-  if (!pivotScope) throw new Error(`Pivot table resource '${relDef.through}' not found`)
+  const pivotScope = requireRelatedResource(api.resources, relDef.through, { option: 'through' })
   const { schemaInfo } = pivotScope.vars
   return {
     tableName: schemaInfo.tableName || relDef.through,

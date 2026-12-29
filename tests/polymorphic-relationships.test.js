@@ -104,6 +104,28 @@ describe('Polymorphic Relationship Operations', () => {
       })
       assert.deepEqual((await api.resources.reviews.query({})).data, [])
     })
+
+    // One rule and one wording for a foreign key in plain input, naming the plain form to use instead.
+    it('refuses the polymorphic type and id fields in plain input as it refuses a belongs-to foreign key', async () => {
+      const author = await api.resources.authors.post({ document: createJsonApiDocument('authors', { name: 'Jane Doe' }) })
+      const country = await api.resources.countries.post({ document: createJsonApiDocument('countries', { name: 'USA', code: 'US' }) })
+      const refused = (expected) => error => {
+        const failure = error.cause ?? error
+        assert.equal(failure.code, 'REST_API_VALIDATION')
+        assert.deepEqual(failure.details.violations.map(({ field, rule, message }) => [field, rule, message]), expected)
+        assert.equal(failure.message, expected[0][2])
+        return true
+      }
+      const polymorphic = field => [`data.attributes.${field}`, 'foreign_key_in_attributes',
+        `Foreign key field '${field}' cannot be set directly. Use the relationship name 'reviewable' instead: { reviewable: { _type, id } }`]
+      await assert.rejects(api.resources.reviews.post({
+        data: { rating: 4, title: 'x', content: 'x', reviewer_name: 'x', reviewable_type: 'authors', reviewable_id: author.data.id }
+      }), refused([polymorphic('reviewable_type'), polymorphic('reviewable_id')]))
+      await assert.rejects(api.resources.publishers.post({ data: { name: 'x', country_id: country.data.id } }), refused([
+        ['data.attributes.country_id', 'foreign_key_in_attributes', "Foreign key field 'country_id' cannot be set directly. Use the relationship name 'country' instead: { country: <id> }"]
+      ]))
+      assert.deepEqual((await api.resources.reviews.query({})).data, [])
+    })
   })
 
   describe('Querying Reviews with Polymorphic Relationships', () => {

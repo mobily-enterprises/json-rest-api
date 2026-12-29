@@ -65,6 +65,23 @@ describe(`Field types and retired fields (${storageMode.mode})`, () => {
     await assert.rejects(names({ email: 'example' }), RestApiValidationError)
   })
 
+  it('says which format a malformed email or uuid must take, with the cast rule', async () => {
+    const email = 'Must be an email address such as name@example.com, at most 254 characters'
+    const uuid = 'Must be a UUID such as 123e4567-e89b-12d3-a456-426614174000'
+    for (const [attributes, field, message] of [
+      [{ email: 'not-an-email' }, 'email', email],
+      [{ email: 42 }, 'email', email],
+      [{ email: `${'a'.repeat(250)}@b.com` }, 'email', email],
+      [{ token: '1234' }, 'token', uuid]
+    ]) {
+      await assert.rejects(post({ name: 'Ann', ...attributes }), error => {
+        const failure = error instanceof RestApiValidationError ? error : error.cause
+        assert.deepEqual(failure.details.violations, [{ field: `data.attributes.${field}`, rule: 'TYPE_CAST_FAILED', message }], JSON.stringify(attributes))
+        return true
+      })
+    }
+  })
+
   it('refuses a long email in time that grows with its length, and any email over 254 characters', async () => {
     // Each dot after the @ is a place the domain could split; the space at the end fails every one.
     const hostile = 'a@' + 'a.'.repeat(30000) + ' x'

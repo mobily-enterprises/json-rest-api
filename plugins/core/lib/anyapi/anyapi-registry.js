@@ -3,7 +3,7 @@ import { applyInsertReturning, databaseFamily, getDatabaseCapabilities } from '.
 import { DEFAULT_CANONICAL_CONFIG, INDEXED_STRING_LENGTH, TYPE_TO_POOL, assertAnyApiNameLength, ensureAnyApiSchema, readSlotPools } from './schema-utils.js'
 import { toStoredJson } from './stored-definition.js'
 import { validateUniqueDeclarations } from './unique-declaration.js'
-import { UNIQUE_KEY_COUNT, UNIQUE_SCOPE_SLOTS, findDuplicateValue, uniqueKeyColumn, violatedUniqueKey } from './unique-keys.js'
+import { UNIQUE_KEY_COUNT, UNIQUE_SCOPE_SLOTS, describeStoredValue, findDuplicateValue, uniqueKeyColumn, violatedUniqueKey } from './unique-keys.js'
 import { beginWriteTransaction, commitTransaction, endWriteOperation, getOperationDiagnosticContext, rollbackAfterError, wrapUnexpectedError, wrapWriteError } from '../../../../lib/error-context.js'
 import { createEnhancedLogger } from '../../../../lib/enhanced-logger.js'
 import { RestApiResourceError, RestApiUniqueViolationError, RestApiValidationError } from '../../../../lib/rest-api-errors.js'
@@ -53,9 +53,27 @@ const SIMPLE_SLOT_PATTERN = /^(indexed_)?(string|number|boolean|date|json)_(\d+)
 
 const BELONGS_TO_ID_PATTERN = /^rel_(\d+)_id$/
 
-const slotsExhausted = (pool, indexed) => Object.assign(new Error(indexed
-  ? `No available indexed ${pool} slots remaining; add them with ensureAnyApiSchema(knex, { indexedSlots: { ${pool}: count } })`
-  : `No available ${pool} slots remaining`), { slotsExhausted: true })
+const slotsExhausted = (pool, indexed, field) => Object.assign(new Error(
+  `No available ${indexed ? 'indexed ' : ''}${pool} slots remaining for field '${field}'; ` +
+  `add them with ensureAnyApiSchema(knex, { ${indexed ? 'indexedSlots' : 'slots'}: { ${pool}: count } }) from a migration`), { slotsExhausted: true })
+
+// Why a populated field cannot take the slot this declaration gives it, and what keeps or moves its values.
+const migrationRequired = (resource, fieldName, previous, current, mapLabel) => {
+  const was = previous.fields[fieldName]
+  const now = current.fields[fieldName]
+  const typeOf = descriptor => descriptor.schema?.[fieldName]?.type
+  let change
+  if (!now) {
+    change = 'this declaration would no longer store it'
+  } else if (was.slot !== now.slot || was.slotType !== now.slotType) {
+    const types = typeOf(previous) !== typeOf(current) ? ` because its type changes from '${typeOf(previous)}' to '${typeOf(current)}'` : ''
+    change = `this declaration would move it to ${now.slotType} slot ${now.slot}${types}`
+  } else {
+    change = `this declaration would move its relationship type column from ${previous.belongsTo[was.alias]?.typeColumn} to ${current.belongsTo[now.alias]?.typeColumn}`
+  }
+  return `Canonical storage migration required for '${resource}.${fieldName}': stored records hold it in ${was.slotType} slot ${was.slot}, and ${change}. ` +
+    `Keep its type and slot (${mapLabel} preserves slots), or copy its values into a new field with migrateField before changing it.`
+}
 
 // A refused declaration reaches the caller as the validation error it is, before any write.
 const DECLARATION_RULES = new Set(['unique_declaration', 'indexed_change', 'slot_move'])
@@ -260,7 +278,7 @@ export class AnyapiRegistry {
       if (!tenant || !resource || !fieldName || !definition) {
         throw new Error('allocateField requires tenant, resource, fieldName, and definition')
       }
-      return { tenant, resource, fields: { [fieldName]: { definition, declaration, canonicalField } } }
+      return { tenant, resource, fields: { [fieldName]: { definition, declaration, canonicalField } }, canonicalFieldLabel: params.canonicalFieldLabel }
     })
   }
 
@@ -270,14 +288,14 @@ export class AnyapiRegistry {
    */
   async allocateFields (params, options = {}) {
     return this.#allocate(options, 'allocateFields', () => {
-      const { tenant, resource, fields, searchSchema } = params || {}
+      const { tenant, resource, fields, searchSchema, canonicalFieldLabel } = params || {}
       if (!tenant || !resource || !fields || typeof fields !== 'object' || !Object.keys(fields).length) {
         throw new Error('allocateFields requires tenant, resource, and fields')
       }
       for (const field of Object.values(fields)) {
         if (!field?.definition) throw new Error('allocateFields requires a definition for each field')
       }
-      return { tenant, resource, fields, searchSchema }
+      return { tenant, resource, fields, searchSchema, canonicalFieldLabel }
     })
   }
 
@@ -290,12 +308,12 @@ export class AnyapiRegistry {
       }
       assertFieldNameMap(searchSchema, `added search schema in '${resource}'`)
       return params
-    }, async ({ trx, resourceRow, descriptor }, { fields, searchSchema }) => {
+    }, async ({ trx, resourceRow, descriptor }, { fields, searchSchema, canonicalFieldLabel = 'canonicalField' }) => {
       validateUniqueDeclarations({
         ...descriptor.schema,
         ...Object.fromEntries(Object.entries(fields).map(([fieldName, { definition }]) => [fieldName, definition]))
       }, descriptor.resource)
-      const plan = await this.#withSlotPools(trx, pools => this.#planAllocation(descriptor, fields, pools))
+      const plan = await this.#withSlotPools(trx, pools => this.#planAllocation(descriptor, fields, pools, canonicalFieldLabel))
 
       if (plan.fieldRows.length) {
         await trx('any_field_configs').insert(plan.fieldRows.map(row => ({ resource_config_id: resourceRow.id, ...row })))
@@ -457,7 +475,8 @@ export class AnyapiRegistry {
     }
   }
 
-  #planAllocation (descriptor, fields, pools) {
+  // `mapLabel` is the option the caller wrote: each field's canonicalField, or a plugin's map onto them.
+  #planAllocation (descriptor, fields, pools, mapLabel) {
     const { resource } = descriptor
     const used = new Set(Object.values(descriptor.fields).map(info => info.slot))
     for (const info of Object.values(descriptor.belongsTo)) {
@@ -473,7 +492,7 @@ export class AnyapiRegistry {
         throw new Error(`Field '${resource}.${fieldName}' already exists`)
       }
       if (canonicalField && (definition.belongsToPolymorphic || definition.computed || definition.virtual)) {
-        throw new Error(`canonicalFieldsMap should not include non-stored field '${fieldName}'`)
+        throw new Error(`${mapLabel} for non-stored field '${fieldName}' is not allowed: computed, virtual and polymorphic fields have no slot`)
       }
       definitions[fieldName] = definition
 
@@ -505,7 +524,7 @@ export class AnyapiRegistry {
             ? { idSlot: canonicalField }
             : canonicalField
           if (!normalized || !normalized.idSlot) {
-            throw new Error(`canonicalFieldsMap for belongsTo field '${fieldName}' requires idSlot`)
+            throw new Error(`${mapLabel} for belongsTo field '${fieldName}' requires idSlot`)
           }
           const parsed = parseBelongsToSlots(normalized, pools)
           reserveSlots(used, [parsed.idColumn, parsed.typeColumn])
@@ -515,13 +534,13 @@ export class AnyapiRegistry {
             ? canonicalField
             : canonicalField?.slot || canonicalField?.slotColumn
           if (!slotColumn) {
-            throw new Error(`canonicalFieldsMap for field '${fieldName}' must provide a slot column`)
+            throw new Error(`${mapLabel} for field '${fieldName}' must provide a slot column`)
           }
           reserveSlots(used, [slotColumn])
           override = { slotColumn }
         }
       }
-      const fieldSlot = this.#assignFieldSlot({ ...definition, fieldName }, used, override, pools)
+      const fieldSlot = this.#assignFieldSlot({ ...definition, fieldName }, used, override, pools, resource)
       if (!fieldSlot) throw new Error(`Field '${resource}.${fieldName}' requires a supported type`)
       fieldRows.push(this.#fieldRow(fieldName, definition, fieldSlot))
       if (fieldSlot.relationshipRow) relationshipRows.push(this.#relationshipRow(fieldSlot.relationshipRow))
@@ -624,7 +643,14 @@ export class AnyapiRegistry {
       const keyIndex = violatedUniqueKey(error)
       const mapping = keyIndex && added.find(row => row.key_index === keyIndex)
       if (!mapping) throw error
-      throw new RestApiUniqueViolationError({ resourceType: resource, field: mapping.field_name, value: await findDuplicateValue(trx, mapping) })
+      const value = await findDuplicateValue(trx, mapping)
+      throw new RestApiUniqueViolationError({
+        resourceType: resource,
+        field: mapping.field_name,
+        value,
+        message: `Cannot make '${resource}.${mapping.field_name}' unique (tenant '${tenant}'): live records already share ${value === null ? 'a value' : `the value ${describeStoredValue(value)}`}. ` +
+          'Make those values differ, or put the extra records away, then declare it again'
+      })
     }
   }
 
@@ -725,6 +751,8 @@ export class AnyapiRegistry {
 
   async #register (definition, externalTrx, context) {
     const { tenant, resource, schema, relationships = {}, canonicalFieldMap = null } = definition
+    // Refusals name the option the caller wrote: the registry's own, or the resource option a plugin maps onto it.
+    const mapLabel = definition.canonicalFieldMapLabel || 'canonicalFieldMap'
     const idProperty = resolveIdProperty(schema, definition.idProperty)
     let trx
     const managed = !externalTrx
@@ -754,7 +782,7 @@ export class AnyapiRegistry {
       const storageSchema = { ...schema, ...retained }
 
       const plan = await this.#withSlotPools(trx, pools => this.#planRegistration({
-        tenant, resource, schema, storageSchema, relationships, canonicalFieldMap, idProperty, previousDescriptor, pools
+        tenant, resource, schema, storageSchema, relationships, canonicalFieldMap, mapLabel, idProperty, previousDescriptor, pools
       }))
       const declaration = toStoredJson(definition.declaration ?? { schema, relationships })
       const row = {
@@ -819,7 +847,7 @@ export class AnyapiRegistry {
           previousDescriptor.belongsTo[previousField.alias]?.typeColumn !== descriptor.belongsTo[current.alias]?.typeColumn
       })
       if (changedField && await isPopulated()) {
-        throw new Error(`Canonical storage migration required for '${resource}.${changedField}': registration cannot remove or remap stored fields while records exist. Preserve canonicalFieldsMap or migrate the stored data before changing the schema.`)
+        throw new Error(migrationRequired(resource, changedField, previousDescriptor, descriptor, mapLabel))
       }
 
       if (managed) {
@@ -835,7 +863,7 @@ export class AnyapiRegistry {
     }
   }
 
-  #planRegistration ({ tenant, resource, schema, storageSchema, relationships, canonicalFieldMap, idProperty, previousDescriptor, pools }) {
+  #planRegistration ({ tenant, resource, schema, storageSchema, relationships, canonicalFieldMap, mapLabel, idProperty, previousDescriptor, pools }) {
     const used = new Set()
     const canonicalOverrides = canonicalFieldMap ? new Map(Object.entries(canonicalFieldMap)) : null
     const entries = []
@@ -854,7 +882,7 @@ export class AnyapiRegistry {
 
       if (fieldDef?.belongsToPolymorphic) {
         if (canonicalOverrides?.has(fieldName)) {
-          throw new Error(`canonicalFieldsMap should not include polymorphic field '${fieldName}'`)
+          throw new Error(`${mapLabel} should not include polymorphic field '${fieldName}'`)
         }
         const alias = fieldDef.as || fieldName
         const { typeField, idField, types = [] } = fieldDef.belongsToPolymorphic
@@ -877,14 +905,14 @@ export class AnyapiRegistry {
 
       if (fieldDef?.computed) {
         if (canonicalOverrides?.has(fieldName)) {
-          throw new Error(`canonicalFieldsMap should not include computed field '${fieldName}'`)
+          throw new Error(`${mapLabel} should not include computed field '${fieldName}'`)
         }
         continue
       }
 
       if (fieldDef?.virtual === true) {
         if (canonicalOverrides?.has(fieldName)) {
-          throw new Error(`canonicalFieldsMap should not include virtual field '${fieldName}'`)
+          throw new Error(`${mapLabel} should not include virtual field '${fieldName}'`)
         }
         continue
       }
@@ -893,7 +921,7 @@ export class AnyapiRegistry {
       // Retained fields are not part of the declaration, so its map does not cover them.
       if (canonicalOverrides && Object.hasOwn(schema, fieldName)) {
         if (!canonicalOverrides.has(fieldName)) {
-          throw new Error(`canonicalFieldsMap missing entry for field '${fieldName}'`)
+          throw new Error(`${mapLabel} missing entry for field '${fieldName}'`)
         }
         const rawOverride = canonicalOverrides.get(fieldName)
         canonicalOverrides.delete(fieldName)
@@ -903,7 +931,7 @@ export class AnyapiRegistry {
             ? { idSlot: rawOverride }
             : rawOverride
           if (!normalized || !normalized.idSlot) {
-            throw new Error(`canonicalFieldsMap for belongsTo field '${fieldName}' requires idSlot`)
+            throw new Error(`${mapLabel} for belongsTo field '${fieldName}' requires idSlot`)
           }
           const parsed = parseBelongsToSlots(normalized, pools)
           reserveSlots(used, [parsed.idColumn, parsed.typeColumn])
@@ -913,7 +941,7 @@ export class AnyapiRegistry {
             ? rawOverride
             : rawOverride?.slot || rawOverride?.slotColumn
           if (!slotColumn) {
-            throw new Error(`canonicalFieldsMap for field '${fieldName}' must provide a slot column`)
+            throw new Error(`${mapLabel} for field '${fieldName}' must provide a slot column`)
           }
           parseSimpleSlotColumn(slotColumn, pools)
           reserveSlots(used, [slotColumn])
@@ -925,7 +953,7 @@ export class AnyapiRegistry {
 
     if (canonicalOverrides && canonicalOverrides.size > 0) {
       const unknownFields = [...canonicalOverrides.keys()].join(', ')
-      throw new Error(`canonicalFieldsMap contains unknown fields: ${unknownFields}`)
+      throw new Error(`${mapLabel} contains unknown fields: ${unknownFields}`)
     }
 
     // Reverse polymorphic linkage filters the id field by parent ids, so it is indexed
@@ -965,7 +993,7 @@ export class AnyapiRegistry {
         const fits = !exceedsIndexedString(fieldDef, pool)
         fieldDef = { ...fieldDef, indexed: fits && slotColumnsOf(pools, pool, true).some(column => !used.has(column)) }
       }
-      const allocation = this.#assignFieldSlot({ ...fieldDef, fieldName }, used, override, pools)
+      const allocation = this.#assignFieldSlot({ ...fieldDef, fieldName }, used, override, pools, resource)
       if (!allocation) continue
       fieldRows.push(this.#fieldRow(fieldName, fieldDef, allocation))
       if (allocation.relationshipRow) relationshipRows.push(this.#relationshipRow(allocation.relationshipRow))
@@ -1206,9 +1234,9 @@ export class AnyapiRegistry {
 
   // Callers reserve explicit and preserved slots in `used` before assigning;
   // other fields take the first free slot of their pool.
-  #assignFieldSlot (fieldDef, used, canonicalOverride, pools) {
+  #assignFieldSlot (fieldDef, used, canonicalOverride, pools, resource) {
     if (fieldDef.belongsTo) {
-      return this.#assignBelongsTo(fieldDef, used, canonicalOverride, pools)
+      return this.#assignBelongsTo(fieldDef, used, canonicalOverride, pools, resource)
     }
 
     const { type } = fieldDef
@@ -1216,7 +1244,7 @@ export class AnyapiRegistry {
       return null
     }
     if (!SUPPORTED_TYPES.has(type)) {
-      throw new Error(`Unsupported field type '${type}'`)
+      throw new Error(`Field '${resource}.${fieldDef.fieldName}' has the type '${type}', which AnyAPI storage cannot keep; use one of ${[...SUPPORTED_TYPES].join(', ')}, or keep the resource on Knex table storage`)
     }
 
     const pool = slotPoolFor(fieldDef)
@@ -1249,7 +1277,7 @@ export class AnyapiRegistry {
     const columns = slotColumnsOf(pools, pool, indexed)
     const slotColumn = columns.find(column => !used.has(column))
     if (!slotColumn) {
-      throw slotsExhausted(pool, indexed)
+      throw slotsExhausted(pool, indexed, `${resource}.${fieldDef.fieldName}`)
     }
     this.#assertFitsSlot(fieldDef, pool, slotColumn)
     used.add(slotColumn)
@@ -1262,7 +1290,7 @@ export class AnyapiRegistry {
     }
   }
 
-  #assignBelongsTo (fieldDef, used, canonicalOverride, pools) {
+  #assignBelongsTo (fieldDef, used, canonicalOverride, pools, resource) {
     const alias = BELONGS_TO_ALIAS(fieldDef.fieldName || '', fieldDef)
     const relationshipKey = fieldDef.relationshipKey || null
 
@@ -1275,7 +1303,7 @@ export class AnyapiRegistry {
     } else {
       slotIndex = pools.belongsTo.find(index => belongsToColumns(index).every(column => !used.has(column)))
       if (slotIndex === undefined) {
-        throw slotsExhausted('belongsTo')
+        throw slotsExhausted('belongsTo', false, `${resource}.${fieldDef.fieldName}`)
       }
     }
     const [idColumn, typeColumn] = belongsToColumns(slotIndex)

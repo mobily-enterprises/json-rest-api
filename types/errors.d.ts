@@ -8,6 +8,15 @@ export interface ResourceErrorOptions {
   resourceType?: string
   resourceId?: string | number
 }
+/**
+ * Where a refusal lies in the request: the relationship it is about, the row of a many-row write (`index`), and the
+ * member as a dotted path (`data.1.relationships.tag.data`), which HTTP answers as `source.pointer`.
+ */
+export interface RefusalLocation {
+  relationship?: string
+  index?: number
+  path?: string
+}
 export interface ValidationViolation {
   field: string
   rule?: string
@@ -22,6 +31,7 @@ export interface SerializedError {
 export const REST_API_FIELDSET_ERROR_CODE: 'REST_API_FIELDSET_INVALID'
 export const REST_API_INCLUDE_ERROR_CODE: 'REST_API_INCLUDE_INVALID'
 export const REST_API_TEMPORAL_DATA_ERROR_CODE: 'REST_API_TEMPORAL_DATA_INVALID'
+export const REST_API_STRUCTURED_DATA_ERROR_CODE: 'REST_API_STRUCTURED_DATA_INVALID'
 
 export class RestApiWriteError extends RestApiError {
   constructor(message: string, options: { cause?: unknown; transactionOutcome: TransactionOutcome })
@@ -49,11 +59,16 @@ export class RestApiValidationError extends RestApiError {
 }
 
 export class RestApiResourceError extends RestApiError {
-  constructor(message: string, options?: ResourceErrorOptions & { subtype?: string })
+  /**
+   * Over HTTP `not_found` and `relationship_not_found` answer 404, `conflict` 409 and `forbidden` 403;
+   * any other subtype answers 400. The error object carries `code` and `meta.subtype` either way, and
+   * `source.pointer` at `details.path` when the error carries one.
+   */
+  constructor(message: string, options?: ResourceErrorOptions & RefusalLocation & { subtype?: string })
   code: string
   type: string
   subtype: string | undefined
-  details: ResourceErrorOptions
+  details: ResourceErrorOptions & RefusalLocation
   toJSON(): SerializedError & Pick<RestApiResourceError, 'code' | 'type' | 'subtype' | 'details'>
 }
 
@@ -65,16 +80,38 @@ export class RestApiVersionConflictError extends RestApiResourceError {
 }
 
 export class RestApiUniqueViolationError extends RestApiResourceError {
-  constructor(options?: ResourceErrorOptions & { field?: string; fields?: string[]; value?: unknown })
+  /** `relationships` names, by field, the relationship each belongs-to field is sent as; the message names that. A declaration or migration meeting records that already share a value passes its own `message`. */
+  constructor(options?: ResourceErrorOptions & Omit<RefusalLocation, 'relationship'> & { field?: string; fields?: string[]; value?: unknown; relationships?: Record<string, string>; message?: string })
   code: 'REST_API_UNIQUE_VIOLATION'
   type: 'rest_api_unique_violation'
   subtype: 'conflict'
-  /** `fields` names every field of a key of several; `field` and `value` the one field of any other key. */
-  details: ResourceErrorOptions & { field?: string; fields?: string[]; value?: unknown }
+  /**
+   * `fields` names every field of a key of several; `field` and `value` the one field of any other key, and
+   * `relationship` the relationship a belongs-to `field` is sent as.
+   */
+  details: ResourceErrorOptions & RefusalLocation & { field?: string; fields?: string[]; value?: unknown }
+}
+
+export class RestApiReferencedError extends RestApiResourceError {
+  constructor(options?: ResourceErrorOptions & { referencedBy?: string })
+  code: 'REST_API_REFERENCED'
+  type: 'rest_api_referenced'
+  subtype: 'conflict'
+  /** `referencedBy` names the referencing resource when the database names its table. */
+  details: ResourceErrorOptions & { referencedBy?: string }
+}
+
+/** A declaration the library cannot follow; HTTP answers 500 with `REST_API_CONFIGURATION`. */
+export class RestApiConfigurationError extends RestApiResourceError {
+  constructor(message: string, options?: { subtype?: string; resourceType?: string; relationship?: string; option?: string })
+  code: 'REST_API_CONFIGURATION'
+  type: 'rest_api_configuration'
+  details: { resourceType?: string; relationship?: string; option?: string }
 }
 
 export class RestApiPreconditionFailedError extends RestApiResourceError {
-  constructor(options?: ResourceErrorOptions)
+  /** `reason` words the message: `stale` (the default) for a changed representation, `missing` for a PUT target that does not exist. */
+  constructor(options?: ResourceErrorOptions & { reason?: 'stale' | 'missing' })
   code: 'REST_API_PRECONDITION_FAILED'
   type: 'rest_api_precondition_failed'
   subtype: 'precondition_failed'
@@ -86,6 +123,7 @@ export class RestApiPayloadError extends RestApiError {
     parameter?: string
     expected?: unknown
     received?: unknown
+    /** The HTTP status: a 4xx status is answered as given (413 titled Content Too Large); any other answers 400. */
     statusCode?: number
     cause?: unknown
   })
@@ -109,11 +147,12 @@ export class RestApiFieldsetError extends RestApiError {
 }
 
 export class RestApiIncludeError extends RestApiError {
-  constructor(options?: { path?: string; resourceType?: string })
+  /** maxDepth: the path is refused for being longer than this include depth limit. */
+  constructor(options?: { path?: string; resourceType?: string; maxDepth?: number })
   code: typeof REST_API_INCLUDE_ERROR_CODE
   type: 'rest_api_include'
   statusCode: number
-  details: { path?: string; resourceType?: string }
+  details: { path?: string; resourceType?: string; maxDepth?: number }
   toJSON(): SerializedError & Pick<RestApiIncludeError, 'code' | 'type' | 'statusCode' | 'details'>
 }
 
@@ -124,6 +163,16 @@ export class RestApiTemporalDataError extends RestApiError {
   statusCode: number
   details: { field?: string; resourceType?: string; fieldType?: string; source: string }
   toJSON(): SerializedError & Pick<RestApiTemporalDataError, 'code' | 'type' | 'statusCode' | 'details'>
+}
+
+export class RestApiStructuredDataError extends RestApiError {
+  constructor(options?: { field?: string; resourceType?: string; fieldType?: string; source?: string; cause?: unknown })
+  code: typeof REST_API_STRUCTURED_DATA_ERROR_CODE
+  type: 'rest_api_structured_data'
+  statusCode: number
+  cause?: unknown
+  details: { field?: string; resourceType?: string; fieldType?: string; source: string }
+  toJSON(): SerializedError & Pick<RestApiStructuredDataError, 'code' | 'type' | 'statusCode' | 'details'>
 }
 
 export class RestApiBulkWriteUnsupportedError extends RestApiError {
@@ -170,4 +219,40 @@ export class RestApiRowLimitError extends RestApiError {
   type: 'rest_api_row_limit'
   details: { resourceType?: string; rowLimit?: number; operation: 'queryAll' | 'lockWhere' }
   toJSON(): SerializedError & Pick<RestApiRowLimitError, 'code' | 'type' | 'details'>
+}
+
+export class RestApiWriteConflictError extends RestApiError {
+  constructor(options?: { reason?: 'serialization' | 'deadlock' | 'lock_timeout' | 'busy'; cause?: unknown })
+  code: 'REST_API_WRITE_CONFLICT'
+  type: 'rest_api_write_conflict'
+  statusCode: 409
+  cause?: unknown
+  details: { reason?: 'serialization' | 'deadlock' | 'lock_timeout' | 'busy' }
+  toJSON(): SerializedError & Pick<RestApiWriteConflictError, 'code' | 'type' | 'statusCode' | 'details'>
+}
+
+export class RestApiPositionMaintenanceError extends RestApiError {
+  constructor(options?: { resourceType?: string; field?: string; reason?: 'key_too_long' | 'invalid_key' })
+  code: 'REST_API_POSITION_MAINTENANCE'
+  type: 'rest_api_position_maintenance'
+  statusCode: 409
+  details: { resourceType?: string; field?: string; reason?: 'key_too_long' | 'invalid_key' }
+  toJSON(): SerializedError & Pick<RestApiPositionMaintenanceError, 'code' | 'type' | 'statusCode' | 'details'>
+}
+
+export class RestApiDatabaseUnavailableError extends RestApiError {
+  constructor(options?: { reason?: 'unreachable' | 'timeout'; cause?: unknown })
+  code: 'REST_API_DATABASE_UNAVAILABLE'
+  type: 'rest_api_database_unavailable'
+  statusCode: 503
+  cause?: unknown
+  details: { reason?: 'unreachable' | 'timeout' }
+  toJSON(): SerializedError & Pick<RestApiDatabaseUnavailableError, 'code' | 'type' | 'statusCode' | 'details'>
+}
+
+export class RestApiTransactionRolledBackError extends RestApiError {
+  constructor()
+  code: 'REST_API_TRANSACTION_ROLLED_BACK'
+  type: 'rest_api_transaction_rolled_back'
+  toJSON(): SerializedError & Pick<RestApiTransactionRolledBackError, 'code' | 'type'>
 }

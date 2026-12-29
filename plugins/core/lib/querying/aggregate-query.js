@@ -2,6 +2,7 @@ import { RestApiValidationError } from '../../../../lib/rest-api-errors.js'
 import { applyDatabaseReadOptions, normalizeStoredFieldValue } from '../querying-writing/database-value-normalizers.js'
 import { databaseFamily } from '../querying-writing/database-capabilities.js'
 import { joinVisibleReferenceValues, referenceVisibilitySelections } from './knex-query-helpers.js'
+import { getCursorContract } from './query-field-sort-helpers.js'
 
 const NUMERIC_TYPES = new Set(['number', 'integer', 'epochMilliseconds', 'epochSeconds'])
 const ORDERED_TYPES = new Set([...NUMERIC_TYPES, 'string', 'email', 'uuid', 'xid8', 'date', 'dateTime', 'time'])
@@ -106,7 +107,7 @@ export function compileAggregateRequest ({ params, schemaInfo, scopeName, defaul
       invalid(parameter, `Measure '${name}' must be one of { ${Object.keys(MEASURES).join(' | ')}: field, where? }`)
     }
     const [fn, field] = entries[0]
-    const condition = where === undefined ? null : compileWhere(where, { parameter: `${parameter}.where`, fieldDefinition })
+    const condition = where === undefined ? null : compileWhere(where, { parameter: `${parameter}.where`, fieldDefinition, schema: schemaInfo.schemaInstance })
     if (isPlainObject(field)) {
       if (fn !== 'sum' && fn !== 'avg') invalid(parameter, `Only sum and avg multiply fields; ${fn} takes one field`)
       return { name, fn, field: null, definition: null, multiply: compileProduct(field, { parameter, fieldDefinition }), alias: `m${index}`, where: condition }
@@ -140,8 +141,8 @@ export function compileAggregateRequest ({ params, schemaInfo, scopeName, defaul
     for (const key of Object.keys(pageParam)) {
       if (!['size', 'number'].includes(key)) invalid(`queryParams.page.${key}`, `aggregate pages support only size and number, not ${key}`)
     }
-    const size = pageParam.size === undefined ? defaultLimit : positiveInteger(pageParam.size, 'queryParams.page.size')
-    if (size > maxLimit) invalid('queryParams.page.size', `queryParams.page.size cannot exceed ${maxLimit}`)
+    // A size above queryMaxLimit is capped, as query caps it; meta.page.size reports the size applied.
+    const size = Math.min(pageParam.size === undefined ? defaultLimit : positiveInteger(pageParam.size, 'queryParams.page.size'), maxLimit)
     const number = pageParam.number === undefined ? 1 : positiveInteger(pageParam.number, 'queryParams.page.number')
     if (!Number.isSafeInteger((number - 1) * size)) invalid('queryParams.page.number', 'queryParams.page.number is too large')
     page = { size, number }
@@ -213,7 +214,20 @@ function compileTimezone (timezone, parameter) {
  * every entry required. Compiled to the condition of a CASE, so one query computes
  * conditional and unconditional measures together.
  */
-function compileWhere (where, { parameter, fieldDefinition }) {
+// Types whose values a condition must hold as a filter's would: the database
+// would refuse another (PostgreSQL) or never match it (SQLite's numeric dates).
+const CAST_TYPES = new Set([...NUMERIC_TYPES, 'boolean', 'date', 'dateTime', 'time'])
+
+function assertComparableValue (value, { schema, definition, field, parameter }) {
+  if (value === null || value instanceof Date || !CAST_TYPES.has(definition.type) || !schema?.types) return
+  const { type, temporalPrecision, stringTrueWhen, stringFalseWhen } = definition
+  const contract = getCursorContract(schema, Object.fromEntries(Object.entries({ type, temporalPrecision, stringTrueWhen, stringFalseWhen }).filter(([, entry]) => entry !== undefined)))
+  if (Object.keys(contract.patch({ value }).errors).length) {
+    invalid(parameter, `${JSON.stringify(value)} is not a valid ${type} for '${field}'`)
+  }
+}
+
+function compileWhere (where, { parameter, fieldDefinition, schema }) {
   if (!isPlainObject(where) || !Object.keys(where).length) invalid(parameter, 'where must map fields to conditions')
   const conditions = []
   for (const [field, condition] of Object.entries(where)) {
@@ -228,6 +242,9 @@ function compileWhere (where, { parameter, fieldDefinition }) {
         invalid(`${parameter}.${field}`, 'Conditions compare scalar values')
       } else if (value === null && operator !== 'eq' && operator !== 'ne') {
         invalid(`${parameter}.${field}.${operator}`, `${operator} cannot compare with null`)
+      }
+      for (const item of Array.isArray(value) ? value : [value]) {
+        assertComparableValue(item, { schema, definition, field, parameter: isPlainObject(condition) ? `${parameter}.${field}.${operator}` : `${parameter}.${field}` })
       }
       conditions.push({ field, definition, operator, value })
     }

@@ -4,6 +4,7 @@ import { globSync, readFileSync } from 'node:fs'
 import { readdir } from 'node:fs/promises'
 import { availableParallelism } from 'node:os'
 import path from 'node:path'
+import { refuse } from './refuse.js'
 
 // Each test's limit, about three times the slowest ordinary test measured: 10.2 s on a loaded
 // 2-CPU test machine (review pass, 2026-12-24). A test that needs longer carries a written exception,
@@ -20,7 +21,7 @@ export function testConcurrency () {
   const budget = process.env.V64_TEST_CONCURRENCY
   if (budget === undefined || budget === '') return Math.max(1, Math.floor(availableParallelism() / 2))
   const value = Number(budget)
-  if (!Number.isInteger(value) || value < 1) throw new Error('V64_TEST_CONCURRENCY must be a positive integer')
+  if (!Number.isInteger(value) || value < 1) refuse(`V64_TEST_CONCURRENCY must be a positive integer (got '${budget}'); unset it to run half the CPUs' worth of files side by side`)
   return value
 }
 
@@ -42,8 +43,7 @@ export async function defaultTestFiles () {
 export function refuseUnmatchedFiles (files) {
   const unmatched = files.filter(file => !globSync(file).length)
   if (!unmatched.length) return
-  console.error(`Given files that match no file: ${unmatched.join(', ')}`)
-  process.exit(1)
+  refuse(`Given files that match no file: ${unmatched.join(', ')}`)
 }
 
 // Files whose tests do the same work in either storage mode although they load storage-aware helpers,

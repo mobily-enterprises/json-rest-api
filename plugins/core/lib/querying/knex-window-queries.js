@@ -1,4 +1,4 @@
-import { RestApiResourceError } from '../../../../lib/rest-api-errors.js'
+import { RestApiConfigurationError } from '../../../../lib/rest-api-errors.js'
 import { ROW_NUMBER_KEY, ROW_COUNT_KEY, DEFAULT_QUERY_LIMIT, DEFAULT_MAX_QUERY_LIMIT, DEFAULT_MAX_INCLUDE_LIMIT } from '../querying-writing/knex-constants.js'
 import { prepareReferenceSortColumns } from './knex-query-helpers.js'
 import { buildEffectiveSortList, parseSortEntry, resolveSortField } from './query-field-sort-helpers.js'
@@ -109,6 +109,16 @@ export function highestRowPerParent (query, { db, parentColumn, orderColumn, win
   return withCount ? query.select({ [ROW_COUNT_KEY]: `${alias}.${ROW_COUNT_KEY}` }) : query
 }
 
+/** The refusal of a per-parent include on a database without window functions, at startup and on a call. */
+export function windowIncludeUnsupported (capabilities, relationship) {
+  const { client, version } = capabilities?.dbInfo || {}
+  const database = client ? `this database (${client}${version ? ` ${version}` : ''})` : 'this database'
+  return new RestApiConfigurationError(
+    `Per-parent include limits require window function support: ${relationship ? `relationship ${relationship}` : 'this include'} cuts each parent's list (include strategy 'window'), and ${database} has no window functions. ` +
+    "Use include strategy 'standard', or SQLite 3.25+, MySQL 8 or MariaDB 10.2+.",
+    { subtype: 'unsupported_operation' })
+}
+
 // Apply ordering and limits after target/pivot visibility has constrained the query.
 export async function applyIncludeQueryConfig ({ query, scopeName, tableName, parentColumn, includeConfig = {}, context = {}, capabilities, queryFieldRuntimeByField = new Map() }, dependencies) {
   const { scopes, knex, getStorageAdapter } = dependencies
@@ -158,7 +168,7 @@ export async function applyIncludeQueryConfig ({ query, scopeName, tableName, pa
   const perParent = limit !== null && includeCutsPerParent(scopeName, scopes, includeConfig, capabilities)
 
   if (perParent) {
-    if (capabilities?.windowFunctions === false) throw new RestApiResourceError('Per-parent include limits require window function support', { subtype: 'unsupported_operation' })
+    if (capabilities?.windowFunctions === false) throw windowIncludeUnsupported(capabilities)
     query.select(db.raw(`ROW_NUMBER() OVER (PARTITION BY ?? ORDER BY ${orderSql}) as ??`, [parentColumn, ...orderBindings, rowNumberColumn]))
     query.select(db.raw('COUNT(*) OVER (PARTITION BY ??) as ??', [parentColumn, countColumn]))
     query = db.select('*').from(query.as('_windowed')).where(rowNumberColumn, '<=', Math.max(limit, 1))

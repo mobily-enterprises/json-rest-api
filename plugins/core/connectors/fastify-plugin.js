@@ -1,5 +1,6 @@
 import { createContext } from './lib/request-helpers.js'
 import { buildTransportRouteSchema } from './lib/transport-route-schemas.js'
+import { checkFastifyOptions } from './lib/connector-options.js'
 import {
   isWriteMethod,
   isAllowedWriteContentType,
@@ -7,7 +8,8 @@ import {
   acceptsJsonApi,
   getNotAcceptableErrorBody,
   getNotFoundErrorBody,
-  getUnsupportedMediaTypeErrorBody
+  getUnsupportedMediaTypeErrorBody,
+  mapRestApiErrorToHttp
 } from './lib/transport-http-helpers.js'
 import {
   extractQueryString,
@@ -56,20 +58,20 @@ export const FastifyPlugin = {
   async install ({ vars, helpers, pluginOptions, log, api, scopes, runHooks, addHook }) {
     const fastifyOptions = pluginOptions || {}
     const httpValidators = fastifyOptions.httpValidators ?? false
-    if (typeof httpValidators !== 'boolean') throw new TypeError('httpValidators must be a boolean')
     const app = fastifyOptions.app
 
     if (!app || typeof app.route !== 'function') {
       throw new Error('FastifyPlugin requires a Fastify instance in pluginOptions.app.')
     }
+    checkFastifyOptions(fastifyOptions)
 
     if (!api.http) {
       api.http = {}
     }
     api.http.fastify = { app }
 
-    const mountPath = (fastifyOptions.mountPath || '').replace(/\/+$/, '')
-    const publicBaseUrl = fastifyOptions.publicBaseUrl || ''
+    const mountPath = (fastifyOptions.mountPath ?? '').replace(/\/+$/, '')
+    const publicBaseUrl = fastifyOptions.publicBaseUrl ?? ''
     const strictContentType = fastifyOptions.strictContentType !== false
 
     vars.transport = {
@@ -127,13 +129,25 @@ export const FastifyPlugin = {
           error,
           context,
           transportData,
-          runHooks
+          runHooks,
+          bodyLimit: request.routeOptions?.bodyLimit
         })
 
         applyHeaders(reply, headers)
-        reply.code(status)
         reply.type('application/vnd.api+json')
-        return reply.send(body)
+        // Serialized here: a body a response hook made unserializable would otherwise fail inside
+        // Fastify, which answers it in its own format under the refusal's status.
+        let payload
+        try {
+          payload = JSON.stringify(body)
+        } catch (serializationError) {
+          await logHttpRequestError({ error: serializationError, context, log, scopes, routeMeta, api, method: request.method, path, message: 'Fastify error response failed' })
+          const failure = mapRestApiErrorToHttp(serializationError)
+          reply.code(failure.status)
+          return reply.send(JSON.stringify(addWriteOutcomeToHttpErrors(failure.body, context)))
+        }
+        reply.code(status)
+        return reply.send(payload)
       }
 
       // The application's request hooks (where it authenticates) answer before anything about the body:
@@ -155,7 +169,7 @@ export const FastifyPlugin = {
       const preParsing = async (request, reply, payload) => {
         if (request.jsonRestContext?.handled) return payload
         if (strictContentType && isWriteMethod(request.method) && !isAllowedWriteContentType(request.headers?.['content-type'])) {
-          await sendResponse(request, reply, 415, getUnsupportedMediaTypeErrorBody())
+          await sendResponse(request, reply, 415, getUnsupportedMediaTypeErrorBody({ contentType: request.headers['content-type'] }))
           return
         }
         return payload

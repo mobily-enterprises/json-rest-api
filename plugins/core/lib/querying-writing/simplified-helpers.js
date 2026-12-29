@@ -2,7 +2,7 @@
 
 import { RestApiValidationError } from '../../../../lib/rest-api-errors.js'
 import { parseIncludeTree } from '../querying/include-query-helpers.js'
-import { belongsToFields, relationshipEntries } from './schema-link-facts.js'
+import { belongsToFields, polymorphicLinkFields, relationshipEntries } from './schema-link-facts.js'
 
 const indexIncludedResources = (included, data) => {
   const byType = new Map()
@@ -53,25 +53,29 @@ export const transformSimplifiedToJsonApi = (scope, deps) => {
   const id = tempInput.id
   delete tempInput.id
 
-  // Relationship input uses aliases; physical foreign keys are rejected.
+  // Relationship input uses aliases; physical foreign keys, and the type and id
+  // fields of a polymorphic link, are refused as a document's attributes are
+  // (rule foreign_key_in_attributes), naming the plain member to send instead.
+  const foreignKeyViolations = []
+  const refuseForeignKey = (/** @type {string} */ fieldName, /** @type {string} */ relName, /** @type {string} */ shape) => {
+    if (tempInput[fieldName] === undefined) return
+    foreignKeyViolations.push({
+      field: `data.attributes.${fieldName}`,
+      rule: 'foreign_key_in_attributes',
+      message: `Foreign key field '${fieldName}' cannot be set directly. Use the relationship name '${relName}' instead: { ${relName}: ${shape} }`
+    })
+  }
+  for (const [fieldName, fieldDef] of belongsToFields(schema)) refuseForeignKey(fieldName, fieldDef.as || fieldName, '<id>')
+  for (const [fieldName, relName] of polymorphicLinkFields(relationships)) refuseForeignKey(fieldName, relName, '{ _type, id }')
+  if (foreignKeyViolations.length) {
+    throw new RestApiValidationError(foreignKeyViolations[0].message, {
+      fields: foreignKeyViolations.map(violation => violation.field),
+      violations: foreignKeyViolations
+    })
+  }
+
   for (const [fieldName, fieldDef] of belongsToFields(schema)) {
     const relName = fieldDef.as || fieldName
-
-    if (tempInput[fieldName] !== undefined) {
-      throw new RestApiValidationError(
-        `Foreign key field '${fieldName}' is no longer supported for relationship input. ` +
-        `Use the relationship name '${relName}' instead.`,
-        {
-          fields: [fieldName],
-          violations: [{
-            field: fieldName,
-            rule: 'deprecated_foreign_key',
-            message: 'Use relationship name instead of foreign key field'
-          }]
-        }
-      )
-    }
-
     const value = tempInput[relName]
     if (value !== undefined) {
       delete tempInput[relName]

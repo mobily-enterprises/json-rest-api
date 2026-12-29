@@ -1,4 +1,5 @@
 import { RestApiResourceError, RestApiValidationError } from '../../../../lib/rest-api-errors.js'
+import { resourceNotFound } from '../querying-writing/resource-id-normalization.js'
 import { validateRelationshipDataCardinality } from '../querying-writing/relationship-contracts.js'
 import { storedSpellings, whereInIdentifiers } from '../querying/identifier-query.js'
 import { applyDatabaseReadOptions, databaseIdentityExpression } from '../querying-writing/database-value-normalizers.js'
@@ -17,7 +18,7 @@ export const lockRelationshipParent = async ({ context, helpers, scopeName }) =>
   const matched = await parent().update({ [idColumn]: context.transaction.ref(idColumn) })
   // MySQL can report changed rows rather than matched rows when FOUND_ROWS is disabled.
   if (!matched && !await parent().select(idColumn).forUpdate().first()) {
-    throw new RestApiResourceError('Resource not found', { subtype: 'not_found' })
+    throw resourceNotFound(scopeName, context.id)
   }
 }
 

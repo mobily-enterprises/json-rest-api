@@ -70,7 +70,9 @@ describe('Include Depth Validation', () => {
           })
         },
         {
-          name: 'RestApiValidationError',
+          name: 'RestApiIncludeError',
+          code: 'REST_API_INCLUDE_INVALID',
+          statusCode: 400,
           message: /Include path.*exceeds maximum depth of 3/
         },
         'Should reject depth 4'
@@ -83,7 +85,9 @@ describe('Include Depth Validation', () => {
           })
         },
         {
-          name: 'RestApiValidationError',
+          name: 'RestApiIncludeError',
+          code: 'REST_API_INCLUDE_INVALID',
+          statusCode: 400,
           message: /Include path.*exceeds maximum depth of 3/
         },
         'Should reject depth 5'
@@ -104,7 +108,9 @@ describe('Include Depth Validation', () => {
           })
         },
         {
-          name: 'RestApiValidationError',
+          name: 'RestApiIncludeError',
+          code: 'REST_API_INCLUDE_INVALID',
+          statusCode: 400,
           message: /publisher\.country\.publishers\.books.*exceeds maximum depth of 3/
         },
         'Should reject when any path exceeds limit'
@@ -144,7 +150,9 @@ describe('Include Depth Validation', () => {
           })
         },
         {
-          name: 'RestApiValidationError',
+          name: 'RestApiIncludeError',
+          code: 'REST_API_INCLUDE_INVALID',
+          statusCode: 400,
           message: /Include path.*exceeds maximum depth of 3/
         },
         'Should reject depth 4 on GET'
@@ -184,7 +192,9 @@ describe('Include Depth Validation', () => {
           })
         },
         {
-          name: 'RestApiValidationError',
+          name: 'RestApiIncludeError',
+          code: 'REST_API_INCLUDE_INVALID',
+          statusCode: 400,
           message: /Include path.*exceeds maximum depth of 2/
         },
         'Should reject depth 3 with custom limit of 2'
@@ -220,11 +230,22 @@ describe('Include Depth Validation', () => {
           })
         },
         {
-          name: 'RestApiValidationError',
+          name: 'RestApiIncludeError',
+          code: 'REST_API_INCLUDE_INVALID',
+          statusCode: 400,
           message: /Include path 'a\.b\.c\.d' exceeds maximum depth of 3/
         },
         'Should count dots correctly'
       )
+      // The refusal says what to send instead, at the include parameter.
+      await assert.rejects(api.resources.books.query({ queryParams: { include: ['a.b.c.d'] } }), error => {
+        assert.equal(error.message, "Include path 'a.b.c.d' exceeds maximum depth of 3; request paths of at most 3 relationships.")
+        // The unknown-path refusal's class and code, so a client branches on one include code.
+        assert.equal(error.code, 'REST_API_INCLUDE_INVALID')
+        assert.equal(error.statusCode, 400)
+        assert.deepEqual(error.details, { path: 'a.b.c.d', resourceType: 'books', maxDepth: 3 })
+        return true
+      })
     })
   })
 })

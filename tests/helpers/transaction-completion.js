@@ -66,7 +66,8 @@ export function abortTransactionBeforeCommit (transaction) {
   return state
 }
 
-export function interceptTransactionCompletion (transaction, db, { phase, afterExecution = false }) {
+// `lostWith` makes the error an executed statement's acknowledgement is lost with (a dropped socket, say).
+export function interceptTransactionCompletion (transaction, db, { phase, afterExecution = false, lostWith }) {
   const originalQuery = transaction.client.query
   const originalMethod = transaction[phase]
   const state = { transaction, calls: 0, methodResolved: false, executed: false }
@@ -81,7 +82,7 @@ export function interceptTransactionCompletion (transaction, db, { phase, afterE
       if (!afterExecution) return await originalQuery.call(this, connection, 'BROKEN TRANSACTION COMPLETION;')
       await originalQuery.call(this, connection, statement)
       state.executed = true
-      throw new Error(`Lost ${phase} acknowledgement after execution`)
+      throw lostWith?.() ?? new Error(`Lost ${phase} acknowledgement after execution`)
     } catch (error) {
       state.error = error
       throw error

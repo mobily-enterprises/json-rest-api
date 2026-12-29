@@ -91,7 +91,9 @@ costs one read and, when it holds NULL revisions, one UPDATE that writes all of
 them (`CASE id WHEN … THEN … END`), so a table of N rows takes about
 2 × N / 100 statements, never one per row. Every row it writes stays locked
 until the caller's one transaction commits, which is what makes the data phase
-all or nothing. Copy it into the application
+all or nothing. An empty, overlong or non-string existing value stops it,
+naming the table, column and row id and saying to set the value to NULL or to a
+valid token before running it again. Copy it into the application
 migration directory and import it locally; it is an example, not a new library
 export. Use an active raw Knex transaction for this one-off SQL migration.
 

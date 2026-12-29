@@ -1,12 +1,52 @@
-import { rejectRemovedOptions } from './response-options.js'
 import { RestApiPayloadError } from '../../../../lib/rest-api-errors.js'
+import { REMOVED_INPUT_OPTIONS, REMOVED_RESPONSE_OPTIONS } from './response-options.js'
+import { isPageMember, unknownPageMemberMessage } from './request-contracts.js'
+
+// The programmatic options a query string once carried; their programmatic remedies mean nothing in a URL.
+const REMOVED_QUERY_PARAMETERS = Object.fromEntries([
+  ...REMOVED_INPUT_OPTIONS.map(name => [name, `send the ${name === 'inputRecords' ? 'records' : 'record'} as the request body's JSON:API document`]),
+  ...REMOVED_RESPONSE_OPTIONS.map(name => [name, 'HTTP responses are always JSON:API documents'])
+])
+
+// A removed parameter is one the API no longer reads: 400 at that parameter, as any other, in its own words.
+/** @param {URLSearchParams} params */
+function refuseRemovedParameters (params) {
+  const name = Object.keys(REMOVED_QUERY_PARAMETERS).find(name => params.has(name))
+  if (name) throw new RestApiPayloadError(`Query parameter '${name}' was removed: ${REMOVED_QUERY_PARAMETERS[name]}; remove it`, { parameter: name })
+}
+
+const SUPPORTED_FAMILIES = 'include, sort, filter[...], fields[...] and page[...]'
+
+// JSON:API reserves parameter families whose base name is a-z only; a name with any
+// other character (utm_source, _t, pageSizeLimit) is the application's.
+const RESERVED_FAMILY = /^([a-z]+)(\[.*)?$/
+
+/** Whether a query parameter's family is JSON:API's to define, so one a route does not read is refused. @param {string} key */
+export const isReservedQueryParameter = key => RESERVED_FAMILY.test(key)
+
+// A reserved family this API does not read is refused, so a misspelt family is not silently ignored.
+function refuseUnsupportedFamily (key) {
+  const family = key.match(RESERVED_FAMILY)
+  if (!family) return
+  const [, name, brackets] = family
+  if (name === 'include' || name === 'sort') {
+    if (brackets === undefined) return
+    throw new RestApiPayloadError(`Query parameter '${key}' takes no brackets; use ${name}=a,b`, { parameter: key })
+  }
+  if (['filter', 'fields', 'page'].includes(name)) {
+    if (/^\[[^\]]+\]/.test(brackets ?? '') && key.endsWith(']')) return
+    throw new RestApiPayloadError(`Query parameter '${key}' needs a name in its brackets, such as ${name}[name]`, { parameter: key })
+  }
+  throw new RestApiPayloadError(`Unknown query parameter '${key}'; this API reads ${SUPPORTED_FAMILIES}`, { parameter: key })
+}
 
 /**
  * Parse JSON:API query parameters independently of a framework's query parser.
  * Ordinary filters and sparse fields retain strings; filter[field][json] carries
  * an explicit JSON value. Only page size/number are otherwise
  * converted to numbers; opaque cursors keep their exact spelling. Retired
- * controls fail clearly. Repeated keys use the final value.
+ * controls fail clearly, and so does a reserved family name (a-z only) or page
+ * member this API does not read. Repeated keys use the final value.
  *
  * @param {string} queryString - Query string without the leading question mark
  * @returns {object} Include/sort arrays and fields/filters/page maps
@@ -22,7 +62,7 @@ export function parseJsonApiQuery (queryString) {
   }
 
   const params = new URLSearchParams(queryString)
-  rejectRemovedOptions(Object.fromEntries(params))
+  refuseRemovedParameters(params)
   const result = {
     fields: {},
     filters: {},
@@ -31,6 +71,7 @@ export function parseJsonApiQuery (queryString) {
   }
 
   for (const [key, value] of params) {
+    refuseUnsupportedFamily(key)
     const jsonFilter = key.match(/^filter\[(.+)\]\[json\]$/)
     if (jsonFilter) {
       let parsed
@@ -49,26 +90,22 @@ export function parseJsonApiQuery (queryString) {
     } else if (key.startsWith('filter[') && key.endsWith(']')) {
       // Parse filter[key] = value into filters: { key: value }
       const filterKey = key.slice(7, -1) // Remove 'filter[' and ']'
-      if (filterKey) {
-        Object.defineProperty(result.filters, filterKey, { value, enumerable: true, writable: true, configurable: true })
-      }
+      Object.defineProperty(result.filters, filterKey, { value, enumerable: true, writable: true, configurable: true })
     } else if (key.startsWith('fields[') && key.endsWith(']')) {
       // Parse fields[type] = fields into fields: { type: "field1,field2" }
       // Keep as comma-separated string to match REST API validation expectations
       const fieldType = key.slice(7, -1) // Remove 'fields[' and ']'
-      if (fieldType) {
-        Object.defineProperty(result.fields, fieldType, { value, enumerable: true, writable: true, configurable: true })
-      }
+      Object.defineProperty(result.fields, fieldType, { value, enumerable: true, writable: true, configurable: true })
     } else if (key.startsWith('page[') && key.endsWith(']')) {
       // Parse page[size] = 10 into page: { size: 10 }
       const pageKey = key.slice(5, -1) // Remove 'page[' and ']'
-      if (pageKey) {
-        // Keep fractional values intact so the existing integer contract rejects them.
-        const parsed = ['size', 'number'].includes(pageKey) && value.trim() !== '' && !isNaN(value) ? Number(value) : value
-        Object.defineProperty(result.page, pageKey, { value: parsed, enumerable: true, writable: true, configurable: true })
-      }
+      // The page contract refuses this too (422 to a program); over HTTP it is an unread query parameter.
+      if (!isPageMember(pageKey)) throw new RestApiPayloadError(unknownPageMemberMessage(pageKey), { parameter: key })
+      // Keep fractional values intact so the existing integer contract rejects them.
+      const parsed = ['size', 'number'].includes(pageKey) && value.trim() !== '' && !isNaN(value) ? Number(value) : value
+      Object.defineProperty(result.page, pageKey, { value: parsed, enumerable: true, writable: true, configurable: true })
     }
-    // Ignore other query parameters that don't match JSON:API patterns
+    // Other names (with a character outside a-z) belong to the application.
   }
 
   return result

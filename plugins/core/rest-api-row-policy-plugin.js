@@ -1,5 +1,6 @@
 import { createStorageAdapterUtilities } from './lib/querying/storage-adapter-utils.js'
 import { assertGenuineSystemFlag, isSystemContext } from '../../lib/system-context.js'
+import { checkFunctionMap, registeredNames } from '../../lib/plugin-options.js'
 import { pivotRelationships } from './lib/querying-writing/schema-helpers.js'
 
 const INLINE_POLICY_NAME = '<inline>'
@@ -31,7 +32,7 @@ function compileRowPolicy ({ scopeName, scopeOptions = {}, policies }) {
 
     if (!name || !applyQuery) {
       throw createRowPolicyError(
-        `Unknown row policy '${definition}' on resource '${scopeName}'.`
+        `Unknown row policy '${definition}' on resource '${scopeName}'. ${registeredNames('policies', Object.keys(policies), 'RowPolicyPlugin', 'policies')}`
       )
     }
 
@@ -72,12 +73,8 @@ export const RowPolicyPlugin = {
       throw createRowPolicyError(`RowPolicyPlugin must be installed before resources that declare rowPolicy: ${declared.join(', ')}`)
     }
 
+    checkFunctionMap('RowPolicyPlugin', 'policies', pluginOptions.policies, 'policy')
     const policies = { ...(pluginOptions.policies || {}) }
-    for (const [name, policy] of Object.entries(policies)) {
-      if (typeof policy !== 'function') {
-        throw createRowPolicyError(`Row policy '${name}' must be a function.`)
-      }
-    }
 
     // Not vars.rowPolicy: resources inherit API vars, and that name is each resource's compiled policy.
     vars.rowPolicies = {

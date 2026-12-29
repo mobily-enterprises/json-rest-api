@@ -7,7 +7,7 @@ import { before, after } from 'node:test'
 
 export const databaseClient = process.env.JSON_REST_API_DATABASE || 'better-sqlite3'
 if (!['better-sqlite3', 'pg', 'mysql2'].includes(databaseClient)) {
-  throw new Error(`Unknown JSON_REST_API_DATABASE '${databaseClient}'`)
+  throw new Error(`Unknown JSON_REST_API_DATABASE '${databaseClient}': use better-sqlite3, pg or mysql2 (MySQL and MariaDB both run as mysql2); the database runner sets it, as in npm run test:databases:pg, :mariadb or :proven`)
 }
 
 export async function createTestDatabase (knexConfig, { concurrent = false, maxConnections, acquireConnectionTimeout, connectionOptions, mysqlCollation = 'utf8mb4_bin' } = {}) {
@@ -57,9 +57,14 @@ export async function createTestDatabase (knexConfig, { concurrent = false, maxC
   }
 
   if (!process.env.JSON_REST_API_TEST_CONNECTION) {
-    throw new Error('Real database tests require JSON_REST_API_TEST_CONNECTION; use npm run test:databases')
+    throw new Error('Real database tests require JSON_REST_API_TEST_CONNECTION, which the database runner sets: run them as npm run test:databases:pg -- <files> (or :mariadb, or :proven for both)')
   }
-  const connection = JSON.parse(process.env.JSON_REST_API_TEST_CONNECTION)
+  let connection
+  try {
+    connection = JSON.parse(process.env.JSON_REST_API_TEST_CONNECTION)
+  } catch (error) {
+    throw new Error(`JSON_REST_API_TEST_CONNECTION is not valid JSON: ${error.message}`, { cause: error })
+  }
   const config = { client: databaseClient, connection, acquireConnectionTimeout: acquireConnectionTimeout ?? 5000, pool: { min: 0, max: 1 } }
   const admin = knexLib(config)
   const name = `jra_test_${process.pid}_${randomUUID().replaceAll('-', '')}`
@@ -97,4 +102,24 @@ export function useRefusalDatabase (knexConfig, options) {
   // The storage-mode registry is keyed weakly by knex, so the closed database's entries go with it.
   after(async () => { await database?.close() })
   return { get knex () { return database.knex } }
+}
+
+// PostgreSQL's serial sequences do not see explicit ids, so a generated id after a seed with ids of its own
+// would collide with a seeded row: this moves each serial column's sequence past the table's largest value.
+// SQLite, MySQL and MariaDB move theirs themselves. Each table's serial columns are looked up once per database.
+const serialColumns = new WeakMap()
+export async function movePastExplicitIds (knex, table) {
+  if (knex.client.config.client !== 'pg') return
+  let tables = serialColumns.get(knex)
+  if (!tables) serialColumns.set(knex, tables = new Map())
+  if (!tables.has(table)) {
+    const { rows } = await knex.raw(
+      'select attname as "column", pg_get_serial_sequence(?, attname) as sequence from pg_attribute where attrelid = ?::regclass and attnum > 0 and not attisdropped',
+      [table, table]
+    )
+    tables.set(table, rows.filter(row => row.sequence))
+  }
+  for (const { column, sequence } of tables.get(table)) {
+    await knex.raw('select setval(?::regclass, coalesce((select max(??) from ??), 0) + 1, false)', [sequence, column, table])
+  }
 }

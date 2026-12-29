@@ -375,8 +375,10 @@ describe(`Relationship Endpoints Plugin (${databaseClient})`, () => {
             resourceIdentifier('countries', countryId)
           ]
         }),
-        {
-          message: /Cannot POST to to-one relationship/
+        error => {
+          const refusal = error.cause ?? error
+          assert.deepEqual([refusal.code, refusal.message, refusal.details.fields], ['REST_API_VALIDATION', "Cannot POST to to-one relationship 'country'. Use PATCH instead.", ['data']])
+          return true
         }
       )
     })
@@ -391,11 +393,27 @@ describe(`Relationship Endpoints Plugin (${databaseClient})`, () => {
         error => {
           const refusal = error.cause ?? error
           assert.ok(refusal instanceof RestApiValidationError, `${error.name}: ${error.message}`)
-          assert.equal(refusal.message, "Cannot DELETE from to-one relationship 'country'")
+          assert.equal(refusal.message, "Cannot DELETE from to-one relationship 'country'. PATCH it with data: null to clear it.")
           assert.deepEqual(refusal.details.fields, ['data'])
           return true
         }
       )
+      const book = await api.resources.books.get({ id: book1Id, format: 'jsonapi' })
+      assert.deepEqual(book.data.relationships.country.data, resourceIdentifier('countries', countryId))
+    })
+
+    it('refuses POST and DELETE on a to-one relationship over HTTP with 422 at /data, naming PATCH', async () => {
+      const path = `/books/${book1Id}/relationships/country`
+      for (const [method, detail] of [
+        ['post', "Cannot POST to to-one relationship 'country'. Use PATCH instead."],
+        ['delete', "Cannot DELETE from to-one relationship 'country'. PATCH it with data: null to clear it."]
+      ]) {
+        const response = await request(app)[method](path).set('content-type', 'application/vnd.api+json')
+          .send({ data: [resourceIdentifier('countries', countryId)] })
+        assert.equal(response.status, 422, method)
+        assert.deepEqual(response.body.errors.map(({ code, detail, source }) => ({ code, detail, source })),
+          [{ code: 'REST_API_VALIDATION', detail, source: { pointer: '/data' } }], method)
+      }
       const book = await api.resources.books.get({ id: book1Id, format: 'jsonapi' })
       assert.deepEqual(book.data.relationships.country.data, resourceIdentifier('countries', countryId))
     })

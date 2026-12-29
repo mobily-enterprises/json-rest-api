@@ -58,7 +58,6 @@ for (const { strategy, include } of [
         await api.resources.groups.postRelationship({
           id: String(group),
           relationshipName: 'members',
-          returning: 'none',
           relationshipData: items.filter(item => item.groupId === String(group)).map(({ id }) => ({ type: 'items', id }))
         })
       }

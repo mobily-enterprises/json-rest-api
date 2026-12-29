@@ -5,20 +5,9 @@
 // to another owner since. A patch or delete that nothing reads the row for
 // sends no read: its statement carries the caller's scope instead (`scope`,
 // see storedRowRead), and its count tells whether the caller may write the row.
-import { RestApiResourceError } from '../../../../lib/rest-api-errors.js'
-import { ERROR_SUBTYPES } from '../querying-writing/knex-constants.js'
+import { resourceNotFound } from '../querying-writing/resource-id-normalization.js'
 import { applyWriteConditions } from '../querying/query-constraint.js'
 import { countsMatchedRows } from './many-row-data-helpers.js'
-
-/**
- * @param {string} scopeName
- * @param {string | number} id
- */
-const resourceNotFound = (scopeName, id) => new RestApiResourceError('Resource not found', {
-  subtype: ERROR_SUBTYPES.NOT_FOUND,
-  resourceType: scopeName,
-  resourceId: id
-})
 
 /**
  * The row a single write found with its scoped read: `byId` looks it up, and

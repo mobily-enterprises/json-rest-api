@@ -7,6 +7,7 @@
  * } from './lifecycle-types.js' */
 /** @import { StorageRow } from '../lib/storage/storage-types.js' */
 /** @import { RuntimeLogger } from '../../../types/runtime.js' */
+import { relationshipOption, requireRelatedResource, unregisteredResource } from '../lib/querying-writing/relationship-declarations.js'
 import { initializeResourceVersion, inverseVersionTypes } from '../lib/writing/resource-version.js'
 import {
   RestApiIncludeError,
@@ -105,7 +106,7 @@ export async function setupCommonRequest ({ params, context, vars, scope, scopes
     )
   }
 
-  const versionState = initializeResourceVersion({ context, expectedVersion: params.expectedVersion })
+  const versionState = initializeResourceVersion({ context, expectedVersion: params.expectedVersion, scopeName })
   const preparedContext = /** @type {ProcessingContext} */ (context)
   return { context: preparedContext, schema, schemaStructure, schemaRelationships, versionState }
 }
@@ -189,27 +190,16 @@ export const validateRelationshipRoutePayload = ({
 }
 
 /**
- * Validates that a pivot resource exists for many-to-many relationships
+ * Requires the registered pivot resource of a many-to-many relationship
  *
  * @param {Record<string, LifecycleResource>} scopes - All available scopes/resources
  * @param {Field} relDef - The relationship definition
  * @param {string} relName - The relationship name
- * @throws {RestApiValidationError} If the pivot resource doesn't exist
+ * @param {string} owner - The resource declaring it
+ * @throws {RestApiConfigurationError} If the pivot resource is not registered
  */
-export const validatePivotResource = (scopes, relDef, relName) => {
-  if (!scopes[/** @type {string} */ (relDef.through)]) {
-    throw new RestApiValidationError(
-      `Pivot resource '${relDef.through}' not found for relationship '${relName}'`,
-      {
-        fields: [`relationships.${relName}`],
-        violations: [{
-          field: `relationships.${relName}`,
-          rule: 'missing_pivot_resource',
-          message: `Pivot resource '${relDef.through}' must be defined`
-        }]
-      }
-    )
-  }
+export const validatePivotResource = (scopes, relDef, relName, owner) => {
+  requireRelatedResource(scopes, /** @type {string} */ (relDef.through), { owner, relName, option: 'through' })
 }
 
 /**
@@ -246,6 +236,7 @@ export const validateCompleteReplacePayload = ({
       const existingRelationshipData = /** @type {Identifier | null | undefined} */ (context.minimalRecord?.relationships?.[fieldDef.as]?.data)
       if (existingRelationshipData?.id !== undefined && existingRelationshipData?.id !== null) {
         missingFields.push({
+          name: fieldDef.as,
           field: `data.relationships.${fieldDef.as}.data.id`,
           message: `PUT requests must explicitly include relationship '${fieldDef.as}' when it already has a value`
         })
@@ -258,6 +249,7 @@ export const validateCompleteReplacePayload = ({
     const existingValue = context.minimalRecord?.attributes?.[fieldName]
     if (existingValue !== undefined && existingValue !== null) {
       missingFields.push({
+        name: fieldName,
         field: `data.attributes.${fieldName}`,
         message: `PUT requests must explicitly include attribute '${fieldName}' when it already has a value`
       })
@@ -274,6 +266,7 @@ export const validateCompleteReplacePayload = ({
     if (fields.some(field => Object.hasOwn(belongsToUpdates, field) || Object.hasOwn(originalInputAttributes, field))) continue
     if (context.minimalRecord?.relationships?.[name]?.data) {
       missingFields.push({
+        name,
         field: `data.relationships.${name}.data`,
         message: `PUT requests must explicitly include relationship '${name}' when it already has a value`
       })
@@ -281,8 +274,10 @@ export const validateCompleteReplacePayload = ({
   }
 
   if (missingFields.length > 0) {
+    const names = missingFields.map(({ name }) => `'${name}'`)
+    const listed = names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0]
     throw new RestApiValidationError(
-      'PUT request omits persisted fields that already have stored values',
+      `PUT must include ${listed}, which already ${names.length > 1 ? 'have stored values; send them' : 'has a stored value; send it'} (null clears a nullable field) or use PATCH`,
       {
         fields: missingFields.map(({ field }) => field),
         violations: missingFields.map(({ field, message }) => ({
@@ -293,6 +288,15 @@ export const validateCompleteReplacePayload = ({
       }
     )
   }
+}
+
+// Why an attribute the schema does not take is refused: output-only, or not the resource's.
+/** @param {LifecycleContext} context @param {string} field */
+const fieldNotAllowedMessage = (context, field) => {
+  const resource = context.scopeName || 'This resource'
+  return Object.hasOwn(context.schemaInfo?.computed || {}, field)
+    ? `'${field}' is computed by ${resource} and cannot be written; leave it out`
+    : `${resource} has no attribute '${field}'`
 }
 
 /**
@@ -412,7 +416,7 @@ export const validateResourceAttributesBeforeWrite = async ({
       return {
         field: fieldPath,
         rule: error.code || 'invalid_value',
-        message: error.message
+        message: error.code === 'FIELD_NOT_ALLOWED' ? fieldNotAllowedMessage(context, field) : error.message
       }
     })
 
@@ -437,8 +441,10 @@ export const validateResourceAttributesBeforeWrite = async ({
 }
 
 /**
- * A target a write links to, with the names of the relationships that link it.
- * @typedef {Identifier & { relationships?: Set<string> }} LinkTarget
+ * A target a write links to, with the names of the relationships that link it,
+ * and where the write first links it (`at`): the relationship, the entry of a
+ * to-many linkage and the row of a many-row write.
+ * @typedef {Identifier & { relationships?: Set<string>, at?: { relationship: string, entry?: number, row?: number } }} LinkTarget
  */
 /**
  * @typedef {object} LinkCheckOptions
@@ -470,17 +476,18 @@ export const validateRelationshipAccess = async (context, inputRecord, helpers, 
 /**
  * Normalizes a document's relationship identifiers and adds each target to
  * `unique`, with the relationships that link it, so a batch of documents reads
- * every related type once.
+ * every related type once. `row` is the document's row in a many-row write.
  * @param {InputDocument} inputRecord
  * @param {LifecycleApi} api
  * @param {Map<string, LinkTarget>} unique
+ * @param {number} [row]
  */
-export const collectRelationshipTargets = (inputRecord, api, unique) => {
+export const collectRelationshipTargets = (inputRecord, api, unique, row) => {
   const relationships = /** @type {NonNullable<InputDocument['data']['relationships']>} */ (inputRecord?.data?.relationships || {})
   for (const [relName, relData] of Object.entries(relationships)) {
     if (!relData?.data) continue
 
-    const normalizedRelationshipData = /** @type {Identifier | Identifier[]} */ (normalizeRelationshipIdentifiers(relData.data, { api }))
+    const normalizedRelationshipData = /** @type {Identifier | Identifier[]} */ (normalizeRelationshipIdentifiers(relData.data, { api, path: `data.relationships.${relName}.data` }))
     relationships[relName] = { ...relData, data: normalizedRelationshipData }
 
     // Handle both single and array relationships
@@ -488,14 +495,54 @@ export const collectRelationshipTargets = (inputRecord, api, unique) => {
       ? normalizedRelationshipData
       : [normalizedRelationshipData]
 
-    for (const { type, id } of relatedItems) {
+    relatedItems.forEach(({ type, id }, entry) => {
       const key = JSON.stringify([type, id])
-      const target = unique.get(key) || { type, id, relationships: new Set() }
+      const target = unique.get(key) || {
+        type, id, relationships: new Set(), at: { relationship: relName, ...(Array.isArray(normalizedRelationshipData) ? { entry } : {}), ...(row === undefined ? {} : { row }) }
+      }
       target.relationships?.add(relName)
       unique.set(key, target)
-    }
+    })
   }
 }
+
+/**
+ * A relationship route's body is the linkage itself: a refusal located in the
+ * relationship's linkage of the document the route writes points at the body's `data`.
+ * @param {unknown} error
+ * @param {string} relationshipName
+ */
+export const atRelationshipRoute = (error, relationshipName) => {
+  const details = /** @type {{ path?: unknown } | undefined} */ (/** @type {any} */ (error)?.details)
+  const linkage = `data.relationships.${relationshipName}.data`
+  if (typeof details?.path === 'string' && (details.path === linkage || details.path.startsWith(`${linkage}.`))) {
+    details.path = `data${details.path.slice(linkage.length)}`
+  }
+  return error
+}
+
+/**
+ * The refusal of a link to a target that does not exist or the caller cannot
+ * see (a hidden target is refused as missing): its details name the
+ * relationship that links it and, in a many-row write, the row, and it points
+ * at that linkage.
+ * @param {LinkTarget} item
+ */
+const missingLinkTarget = ({ type, id, at }) => new RestApiResourceError(
+  `Cannot create relationship to non-existent ${type} with id ${id}`,
+  {
+    subtype: 'not_found',
+    resourceType: type,
+    resourceId: id,
+    ...(at
+      ? {
+          relationship: at.relationship,
+          index: at.row,
+          path: `data${at.row === undefined ? '' : `.${at.row}`}.relationships.${at.relationship}.data${at.entry === undefined ? '' : `.${at.entry}`}`
+        }
+      : {})
+  }
+)
 
 /**
  * Checks that every target exists and is visible to the caller, with one
@@ -540,7 +587,7 @@ export const validateRelationshipTargets = async (context, targets, helpers, api
   // first checks and locks it, the others reuse that check.
   const checks = sharedTargetChecks(context)
   targets = targets.filter(item => !checks?.visible.has(targetKey(item.type, item.id)) && !needsNoRead(item))
-  /** @type {Map<string, LinkTarget[]>} */
+  /** @type {Map<string, [LinkTarget, ...LinkTarget[]]>} */
   const byType = new Map()
   for (const item of targets) {
     const items = byType.get(item.type)
@@ -552,7 +599,11 @@ export const validateRelationshipTargets = async (context, targets, helpers, api
   for (const [type, items] of [...byType].sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0)) {
     const relatedScope = scopes[type]
     // A relationship whose target type was never registered: named as getRelated names it.
-    if (!relatedScope) throw new RestApiResourceError(`Related resource type '${type}' not found`, { subtype: 'related_type_not_found' })
+    if (!relatedScope) {
+      const relName = [...(items[0].relationships || [])][0]
+      const relDef = relName === undefined || !context.schemaInfo ? null : findRelationshipDefinition(context.schemaInfo, relName)
+      throw unregisteredResource(type, relDef ? { owner: context.scopeName, relName, option: relationshipOption(relDef) } : {})
+    }
     const getContext = {
       ...context,
       id: undefined,
@@ -595,12 +646,7 @@ export const validateRelationshipTargets = async (context, targets, helpers, api
   for (const item of targets) {
     const { relatedScope, lookup, records, found } = lookups.get(item.type)
     const record = found.get(String(item.id)) || respelled.get(item)
-    if (!record) {
-      throw new RestApiResourceError(
-        `Cannot create relationship to non-existent ${item.type} with id ${item.id}`,
-        { subtype: 'not_found', resourceType: item.type, resourceId: item.id }
-      )
-    }
+    if (!record) throw missingLinkTarget(item)
     if (records) {
       await relatedScope.checkPermissions({
         method: 'get',
@@ -833,8 +879,34 @@ export function snapshotReadRecord (context, scopes, hookNames, method) {
   const includedScopes = new Set((context.record.included || []).map(entry => scopes[entry.type]))
   if (READ_SNAPSHOT_EVENTS[method].some(event => recordHookNames(hookNames, event).length) ||
       [...includedScopes].some(scope => recordHookNames(hookNames, 'enrichAttributes', scope).length)) {
-    context.originalRecord = structuredClone(context.record)
+    try {
+      context.originalRecord = structuredClone(context.record)
+    } catch (error) {
+      throw uncopyableReadError(error, context.record)
+    }
   }
+}
+
+/**
+ * Names the first record attribute a read's snapshot cannot copy (a function,
+ * symbol or class instance a hook or helper left there), keeping the clone error as cause.
+ * @param {unknown} error
+ * @param {{ data?: unknown, included?: unknown[] }} record
+ */
+function uncopyableReadError (error, record) {
+  const entries = [...[record.data].flat(), ...(record.included || [])]
+  for (const entry of entries) {
+    const { type, id, attributes } = /** @type {{ type?: string, id?: string, attributes?: Record<string, unknown> }} */ (entry || {})
+    for (const [field, value] of Object.entries(attributes || {})) {
+      try { structuredClone(value) } catch {
+        return wrapUnexpectedError(error, {
+          message: `Failed to copy attribute '${field}' of ${type} record '${id}' before enrichment`,
+          context: { scopeName: type, recordId: id, fieldName: field, phase: 'readSnapshot' }
+        })
+      }
+    }
+  }
+  return wrapUnexpectedError(error, { message: 'Failed to copy the read records before enrichment', context: { phase: 'readSnapshot' } })
 }
 
 // The library's own filtering hooks. Without filters, and in a system context on
@@ -1047,19 +1119,29 @@ export const relationshipTargetTypes = (relationship, name, scopes) =>
 export const validateRequestedIncludes = (context, scopes, resourceTypes = [context.scopeName]) => {
   const paths = context.queryParams?.include || []
   if (!Array.isArray(paths) || paths.some(path => typeof path !== 'string')) {
-    throw new RestApiValidationError('Include must be an array of relationship paths')
+    const message = 'include must be a list of relationship paths'
+    throw new RestApiValidationError(message, {
+      fields: ['queryParams.include'], violations: [{ field: 'queryParams.include', rule: 'include_paths', message }]
+    })
   }
   for (const path of paths) {
     let candidates = new Set(resourceTypes)
     for (const name of path.split('.')) {
       const targets = new Set()
+      // A declared relationship whose one target was never registered: the server's declaration is at fault.
+      let unregistered
       for (const resourceType of candidates) {
         if (!registeredType(scopes, resourceType)) continue
         const relationship = findRelationshipDefinition(/** @type {LifecycleResource} */ (scopes[resourceType]).vars.schemaInfo, name)
         if (!relationship) continue
-        for (const type of relationshipTargetTypes(relationship, name, scopes)) targets.add(type)
+        const types = relationshipTargetTypes(relationship, name, scopes)
+        for (const type of types) targets.add(type)
+        if (!types.length && !relationship.belongsToPolymorphic) {
+          const target = relationship.belongsTo || relationship.target || name
+          unregistered ??= unregisteredResource(target, { owner: resourceType, relName: name, option: relationshipOption(relationship) })
+        }
       }
-      if (targets.size === 0) throw new RestApiIncludeError({ path, resourceType: context.scopeName })
+      if (targets.size === 0) throw unregistered ?? new RestApiIncludeError({ path, resourceType: context.scopeName })
       // A polymorphic path may apply to a subset of the declared target types.
       candidates = targets
     }

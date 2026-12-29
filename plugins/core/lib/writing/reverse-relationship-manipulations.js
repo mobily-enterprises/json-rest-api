@@ -1,31 +1,25 @@
 import { RestApiResourceError } from '../../../../lib/rest-api-errors.js'
+import { invalidForeignKey, unregisteredResource, viaInverse } from '../querying-writing/relationship-declarations.js'
 import { applyDatabaseReadOptions, databaseIdentityExpression } from '../querying-writing/database-value-normalizers.js'
 import { RELATIONSHIP_WRITE_BATCH_SIZE } from '../querying-writing/knex-constants.js'
 import { storedSpellings, whereInIdentifiers } from '../querying/identifier-query.js'
 import { lockRelationshipTargets, relationshipTargetChecks } from './relationship-processor.js'
 
 // Read membership in bounded batches; each actual child write still goes through PATCH.
-export async function updateReverseRelationship ({ api, helpers, context, scopeName, relDef, relData, operation = 'replace' }) {
+export async function updateReverseRelationship ({ api, helpers, context, scopeName, relName, relDef, relData, operation = 'replace' }) {
   const targetType = relDef.target
   const targetScope = api.resources[targetType]
-  if (!targetScope) {
-    throw new RestApiResourceError(`Related resource type '${targetType}' not found`, { subtype: 'related_type_not_found' })
-  }
+  if (!targetScope) throw unregisteredResource(targetType, { owner: scopeName, relName })
   const schemaInfo = targetScope.vars.schemaInfo
   let inverseName
   let parentValues
   if (relDef.via) {
-    const inverse = schemaInfo.schemaRelationships[relDef.via]?.belongsToPolymorphic
-    if (!inverse || !inverse.types.includes(scopeName)) {
-      throw new RestApiResourceError(`Invalid reverse polymorphic relationship '${relDef.via}' on '${targetType}'`, { subtype: 'invalid_via_relationship' })
-    }
+    const inverse = viaInverse({ owner: scopeName, relName, target: targetType, via: relDef.via, targetRelationships: schemaInfo.schemaRelationships })
     inverseName = relDef.via
     parentValues = { [inverse.typeField]: scopeName, [inverse.idField]: context.id }
   } else {
     const field = schemaInfo.schemaStructure[relDef.foreignKey]
-    if (!field) {
-      throw new RestApiResourceError(`Foreign key '${relDef.foreignKey}' not found on '${targetType}'`, { subtype: 'invalid_foreign_key' })
-    }
+    if (!field) throw invalidForeignKey({ owner: scopeName, relName, target: targetType, foreignKey: relDef.foreignKey })
     inverseName = field.belongsTo === scopeName ? field.as : undefined
     parentValues = { [relDef.foreignKey]: context.id }
   }
@@ -71,7 +65,10 @@ export async function updateReverseRelationship ({ api, helpers, context, scopeN
       }, { ...context, [relationshipTargetChecks]: checks })
     } catch (error) {
       if (!linked && operation === 'replace' && error.code === 'REST_API_RESOURCE' && ['not_found', 'forbidden'].includes(error.subtype)) {
-        const rejection = new RestApiResourceError('Cannot replace a relationship with inaccessible existing members', { subtype: 'forbidden' })
+        const rejection = new RestApiResourceError(
+          `Cannot replace relationship '${relName}': it has members you cannot access; add or remove the members you can see with POST or DELETE on the relationship instead`,
+          { subtype: 'forbidden' }
+        )
         rejection.cause = error
         throw rejection
       }

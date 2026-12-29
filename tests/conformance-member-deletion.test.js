@@ -3,11 +3,15 @@ import assert from 'node:assert/strict'
 import { createConformanceFixture } from './fixtures/conformance.js'
 import { createQueryConformanceApi, seedCanonicalLinkRows, seedStorageAdapterRecords } from './fixtures/api-configs.js'
 import { storageMode } from './helpers/storage-mode.js'
-import { causesOf } from './helpers/test-utils.js'
+import { causesOf, refusalOf } from './helpers/test-utils.js'
+import { RestApiReferencedError } from '../lib/rest-api-errors.js'
+import express from 'express'
+import request from 'supertest'
 
 const tables = { memberships: 'conformance_memberships', items: 'conformance_items', groups: 'conformance_groups' }
+// The items' search aliases join groups.name, which a joined filter path needs indexed.
 const groupOptions = {
-  schema: { id: { type: 'id' }, name: { type: 'string', required: true }, revision: { type: 'string', required: true } },
+  schema: { id: { type: 'id' }, name: { type: 'string', required: true, indexed: true }, revision: { type: 'string', required: true } },
   versionField: 'revision'
 }
 
@@ -58,9 +62,11 @@ if (storageMode.mode === 'anyapi') {
 if (storageMode.mode === 'knex') {
   for (const rule of ['RESTRICT', 'CASCADE']) {
     describe(`Member deletion with SQL ${rule}`, () => {
-      let fixture
+      let fixture, app
       before(async () => {
-        fixture = await createConformanceFixture({ createApi: createQueryConformanceApi, tables, apiOptions: { groupOptions, pivotOnDelete: rule } })
+        fixture = await createConformanceFixture({ createApi: createQueryConformanceApi, tables, apiOptions: { groupOptions, pivotOnDelete: rule, includeExpress: true } })
+        app = express()
+        fixture.api.http.express.mount(app)
         if (fixture.knex.client.config.client === 'better-sqlite3') await fixture.knex.raw('PRAGMA foreign_keys = ON')
         // Only a call that asks for it (context.vanish) loses its row, so the hook is
         // registered once for every test.
@@ -90,8 +96,22 @@ if (storageMode.mode === 'knex') {
         const sentinel = new Error('Rollback database probe')
         if (rule === 'RESTRICT') {
           await assert.rejects(fixture.knex('conformance_items').where('id', child.id).delete(), error => /foreign key/i.test(error.message))
-          // The public delete is refused by the foreign key, not by any other failure.
-          await assert.rejects(fixture.api.resources.items.delete({ id: child.id }), error => causesOf(error).some(current => /foreign key/i.test(current.message)))
+          // The public delete is refused as still referenced, naming the referencing resource where the database
+          // names its table (PostgreSQL, MySQL and MariaDB; SQLite names none).
+          const referencedBy = fixture.knex.client.config.client === 'better-sqlite3' ? undefined : 'memberships'
+          const detail = `items ${child.id} is still referenced by ${referencedBy ? 'records of memberships' : 'other records'}; delete or change those first`
+          await assert.rejects(fixture.api.resources.items.delete({ id: child.id }), error => {
+            assert.equal(error.code, 'REST_API_REFERENCED', error.stack)
+            const refusal = causesOf(error).at(-1)
+            assert.ok(refusal instanceof RestApiReferencedError, `${refusal?.name}: ${refusal?.message}`)
+            assert.deepEqual([refusal.subtype, refusal.message, refusal.details], ['conflict', detail, { resourceType: 'items', resourceId: child.id, referencedBy }])
+            assert.equal(error.transactionOutcome, 'rolledBack')
+            return true
+          })
+          const response = await request(app).delete(`/api/items/${child.id}`).set({ accept: 'application/vnd.api+json' })
+          assert.equal(response.statusCode, 409, response.text)
+          const [answer] = JSON.parse(response.text).errors
+          assert.deepEqual([answer.code, answer.title, answer.detail], ['REST_API_REFERENCED', 'Still Referenced', detail])
           assert.equal(await revision(), token)
           assert.equal(await fixture.count('items'), 1)
           assert.equal(await fixture.count('memberships'), 1)
@@ -110,6 +130,32 @@ if (storageMode.mode === 'knex') {
         }
       })
 
+      it('refuses a relationship write whose removed links other records reference as still referenced, not as a missing target', { skip: rule !== 'RESTRICT' && 'the database rule of the members is not what this checks' }, async () => {
+        const parent = await fixture.seed('groups', { name: 'Parent' })
+        const child = await fixture.seed('items', { name: 'Child' }, { collections: { data: [{ type: 'groups', id: parent.id }] } })
+        const [membership] = await fixture.knex('conformance_memberships').select('id')
+        const detail = `groups ${parent.id} is still referenced by other records; delete or change those first`
+        // Rows of a table no resource stores reference the link; SQLite reports each rule's refusal its own way.
+        for (const action of ['RESTRICT', 'NO ACTION']) {
+          await fixture.knex.schema.createTable('conformance_membership_notes', table => {
+            table.increments('id')
+            table.integer('membership_id').unsigned().notNullable().references('id').inTable('conformance_memberships').onDelete(action)
+          })
+          try {
+            await fixture.knex('conformance_membership_notes').insert({ membership_id: membership.id })
+            await assert.rejects(fixture.api.resources.groups.patchRelationship({ id: parent.id, relationshipName: 'members', relationshipData: [] }), error => {
+              assert.equal(error.code, 'REST_API_REFERENCED', error.stack)
+              const refusal = refusalOf(error, RestApiReferencedError)
+              assert.deepEqual([refusal.subtype, refusal.message, refusal.details], ['conflict', detail, { resourceType: 'groups', resourceId: parent.id, referencedBy: undefined }])
+              return true
+            }, action)
+          } finally {
+            await fixture.knex.schema.dropTable('conformance_membership_notes')
+          }
+        }
+        assert.deepEqual((await fixture.api.resources.groups.getRelationship({ id: parent.id, relationshipName: 'members' })).data.map(record => record.id), [child.id])
+      })
+
       it('answers not found for a member whose row vanished before its delete, and advances no revision', async () => {
         const parent = await fixture.seed('groups', { name: 'Parent' })
         const child = await fixture.seed('items', { name: 'Child' }, { collections: { data: [{ type: 'groups', id: parent.id }] } })
@@ -117,7 +163,7 @@ if (storageMode.mode === 'knex') {
         const token = await revision()
         await assert.rejects(fixture.api.resources.items.delete({ id: child.id }, { vanish: true }), error => {
           const cause = error.cause ?? error
-          return cause.subtype === 'not_found' && cause.message === 'Resource not found'
+          return cause.subtype === 'not_found' && cause.message === `items '${child.id}' not found`
         })
         assert.equal(await revision(), token)
         assert.equal(await fixture.count('items'), 1, 'the vanished row came back with the rollback')

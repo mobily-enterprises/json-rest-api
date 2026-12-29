@@ -3,16 +3,16 @@
  * RelationshipWriteArguments, WriteRelationshipContext
  * } from './lifecycle-types.js' */
 import { beginWriteTransaction } from '../../../lib/error-context.js'
-import { rejectRemovedOptions, resolveFormat } from '../lib/querying-writing/response-options.js'
-import { RestApiResourceError } from '../../../lib/rest-api-errors.js'
+import { rejectRemovedOptions, rejectReturning, resolveFormat } from '../lib/querying-writing/response-options.js'
 import {
+  atRelationshipRoute,
   clearOperationState,
   commitOwnedTransaction,
   getVisibleRelationshipParent,
   handleWriteMethodError,
   validateRelationshipRoutePayload
 } from './common.js'
-import { requireExistingResourceId } from '../lib/querying-writing/resource-id-normalization.js'
+import { requireExistingResourceId, resourceNotFound } from '../lib/querying-writing/resource-id-normalization.js'
 import { requireRelationshipDefinition } from '../lib/querying-writing/relationship-contracts.js'
 
 /**
@@ -25,6 +25,7 @@ import { requireRelationshipDefinition } from '../lib/querying-writing/relations
  */
 export default async function patchRelationshipMethod ({ params, context: callerContext, vars, helpers, scope, scopes, runHooks, scopeOptions, scopeName, api, log }) {
   rejectRemovedOptions(params)
+  rejectReturning(params, 'patchRelationship')
   if (params.format !== undefined) resolveFormat(params.format)
   callerContext.method = 'patchRelationship'
   clearOperationState(callerContext)
@@ -60,7 +61,7 @@ export default async function patchRelationshipMethod ({ params, context: caller
     // PATCH checks and locks the targets before it reads the stored row: a
     // parent the caller cannot see answers not found before any target does.
     if (!await getVisibleRelationshipParent({ context, helpers, scopeName, runHooks })) {
-      throw new RestApiResourceError('Resource not found', { subtype: 'not_found' })
+      throw resourceNotFound(scopeName, context.id)
     }
 
     // Reuse existing patch with relationship data
@@ -86,6 +87,6 @@ export default async function patchRelationshipMethod ({ params, context: caller
 
     await commitOwnedTransaction(context)
   } catch (error) {
-    await handleWriteMethodError(error, context, 'PATCH_RELATIONSHIP', scopeName, log)
+    await handleWriteMethodError(atRelationshipRoute(error, params.relationshipName), context, 'PATCH_RELATIONSHIP', scopeName, log)
   }
 }

@@ -52,7 +52,8 @@ describe(`Reads refuse a caller without permission before validation (${storageM
       'query unknown filter': () => items.query({ queryParams: { filters: { nope: 1 } } }, denied),
       'query bad filter value': () => items.query({ queryParams: { filters: { rank: { nope: 1 } } } }, denied),
       'query unknown sort': () => items.query({ queryParams: { sort: ['secret'] } }, denied),
-      'query bad page': () => items.query({ queryParams: { page: { size: 1000 } } }, denied),
+      // A size of 0 is refused for a permitted caller (a size above the limit is only capped).
+      'query bad page': () => items.query({ queryParams: { page: { size: 0 } } }, denied),
       'query unknown include': () => items.query({ queryParams: { include: ['nope'] } }, denied),
       'query unknown sparse field': () => items.query({ queryParams: { fields: { items: 'secret' } } }, denied),
       'get hidden or missing id': () => items.get({ id: '999' }, denied),
@@ -95,8 +96,12 @@ describe(`Reads refuse a caller without permission before validation (${storageM
   it('still answers a permitted caller with the validation details', async () => {
     const { items } = fixture.api.resources
     await assert.rejects(items.query({ queryParams: { filters: { nope: 1 } } }), error => cause(error).details?.fields?.length > 0)
+    await assert.rejects(items.query({ queryParams: { page: { size: 0 } } }), error => cause(error).code === 'REST_API_VALIDATION' && cause(error).details.fields.some(field => field.startsWith('queryParams.page')))
     await assert.rejects(items.get({ id: '999' }), { subtype: 'not_found' })
     await assert.rejects(items.getRelated({ id: '1', relationshipName: 'nope' }), { subtype: 'relationship_not_found' })
+    // An include that is no list of paths is refused at the parameter, which HTTP reports as its source.
+    await assert.rejects(items.getRelated({ id: '1', relationshipName: 'group', queryParams: { include: 'nope' } }), error =>
+      cause(error).code === 'REST_API_VALIDATION' && cause(error).details.fields.includes('queryParams.include'))
     await assert.rejects(items.getRelationship({ id: '1', relationshipName: 'nope' }), { subtype: 'relationship_not_found' })
   })
 })

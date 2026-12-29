@@ -6,11 +6,14 @@ import { pipeline } from 'node:stream/promises'
 import { throwMissingPackage } from '../../../../lib/missing-package.js'
 import { RestApiPayloadError } from '../../../../lib/rest-api-errors.js'
 import { isMultipartContentType } from './transport-http-helpers.js'
-import { addMultipartField, fileFieldByteLimits, fileFieldStreams, multipartLimits } from './multipart-helpers.js'
+import {
+  addMultipartField, fileFieldByteLimits, fileFieldStreams, isUnchosenFile, malformedMultipartError, multipartBoundaryError, multipartLimitError,
+  multipartLimits, repeatedFileError
+} from './multipart-helpers.js'
 
 let busboyFactory
-try { busboyFactory = (await import('busboy')).default } catch {
-  throwMissingPackage('busboy', 'express-connector', 'Busboy is required for multipart uploads. Install the optional busboy peer.')
+try { busboyFactory = (await import('busboy')).default } catch (error) {
+  throwMissingPackage('busboy', 'express', "Busboy parses multipart uploads (fileParser: 'busboy').", error)
 }
 
 /**
@@ -72,7 +75,7 @@ export function createBusboyDetector (options = {}) {
           spool.counter = new Transform({
             transform (chunk, encoding, done) {
               spool.size += chunk.length
-              if (spool.size > limits.fileSize) return done(limitError(name))
+              if (spool.size > limits.fileSize) return done(limitError('fileSize', name))
               if (spool.size > fieldLimit) spool.over = true
               done(null, spool.over ? undefined : chunk)
             }
@@ -96,15 +99,18 @@ export function createBusboyDetector (options = {}) {
             const directory = await spool.directory
             const remove = () => fs.rm(directory, { recursive: true, force: true })
             const file = { ...info, size: spool.size }
+            const unchosen = isUnchosenFile(info.filename, spool.size)
             // A file past its field's maxSize is refused after parsing; only its size is kept.
-            if (spool.over) await remove()
+            if (spool.over || unchosen) await remove()
+            if (unchosen) return
             files.set(name, spool.over ? { ...file, data: Buffer.alloc(0) } : { ...file, filepath: spool.filepath, cleanup: remove })
           }).catch(fail)
           spools.push(spool)
         }
-        const onError = cause => fail(new RestApiPayloadError('Malformed multipart request', { cause }))
+        const onError = cause => fail(cause?.code === 'REST_API_PAYLOAD' ? cause : malformedMultipartError(cause))
         const onAborted = () => fail(new RestApiPayloadError('Multipart request aborted'))
-        const limitError = field => new RestApiPayloadError(`Multipart limit exceeded: ${field}`, { path: field, statusCode: 413 })
+        // Busboy's default for the field-name limit.
+        const limitError = (kind, name) => multipartLimitError(kind, { limit: kind === 'fieldNameSize' ? limits.fieldNameSize ?? 100 : limits[kind], name })
         try {
           parser = busboyFactory({
             defParamCharset: 'utf8',
@@ -113,12 +119,13 @@ export function createBusboyDetector (options = {}) {
             // Busboy reports truncation when a limit is reached, including exact size.
             limits: { ...limits, fileSize: limits.fileSize + 1, fieldSize: limits.fieldSize + 1, parts: limits.parts + 1 }
           })
-        } catch (cause) { reject(new RestApiPayloadError('Invalid multipart headers or boundary', { cause })); return }
+        } catch (cause) { reject(multipartBoundaryError(cause)); return }
         req.once('aborted', onAborted)
         req.once('error', onError)
         parser.on('field', (name, value, info) => {
           if (failure) return
-          if (info.valueTruncated || info.nameTruncated || Buffer.byteLength(value) > limits.fieldSize) return fail(limitError(name))
+          if (info.nameTruncated) return fail(limitError('fieldNameSize'))
+          if (info.valueTruncated || Buffer.byteLength(value) > limits.fieldSize) return fail(limitError('fieldSize', name))
           try { addMultipartField(fields, name, value) } catch (error) { fail(error) }
         })
         parser.on('file', (name, stream, { filename, encoding, mimeType }) => {
@@ -126,12 +133,14 @@ export function createBusboyDetector (options = {}) {
           if (failure) { stream.resume(); return }
           if (fileNames.has(name)) {
             stream.resume()
-            fail(new RestApiPayloadError(`Multiple files for field '${name}' are not supported`, { path: name }))
+            fail(repeatedFileError(name))
             return
           }
           fileNames.add(name)
           const fieldLimit = params[fileFieldByteLimits]?.get(name)
-          stream.on('limit', () => fail(limitError(name)))
+          stream.on('limit', () => fail(limitError('fileSize', name)))
+          // A file part without a file name has the name '', as Formidable gives it.
+          filename ??= ''
           if (params[fileFieldStreams]?.has(name)) {
             spoolFile(name, stream, fieldLimit, { filename, encoding, mimetype: mimeType })
             return
@@ -141,16 +150,16 @@ export function createBusboyDetector (options = {}) {
           stream.on('data', chunk => {
             if (failure) return
             size += chunk.length
-            if (size > limits.fileSize) { fail(limitError(name)); return }
+            if (size > limits.fileSize) { fail(limitError('fileSize', name)); return }
             // A file past its field's maxSize is refused after parsing; only its size is still counted.
             if (size > fieldLimit) chunks = undefined
             else chunks?.push(chunk)
           })
           stream.on('end', () => {
-            if (!failure) files.set(name, { filename, encoding, mimetype: mimeType, size, data: chunks ? Buffer.concat(chunks) : Buffer.alloc(0) })
+            if (!failure && !isUnchosenFile(filename, size)) files.set(name, { filename, encoding, mimetype: mimeType, size, data: chunks ? Buffer.concat(chunks) : Buffer.alloc(0) })
           })
         })
-        for (const event of ['partsLimit', 'filesLimit', 'fieldsLimit']) parser.on(event, () => fail(limitError(event)))
+        for (const kind of ['parts', 'files', 'fields']) parser.on(`${kind}Limit`, () => fail(limitError(kind)))
         parser.on('error', onError)
         parser.on('close', () => {
           cleanup()

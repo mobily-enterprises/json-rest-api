@@ -4,6 +4,7 @@ import { createEnhancedLogger } from '../../lib/enhanced-logger.js'
 import { errorMessage, getOperationDiagnosticContext, isRestApiError, writeErrorOrigin } from '../../lib/error-context.js'
 import { RestApiError, RestApiValidationError } from '../../lib/rest-api-errors.js'
 import { queryConstraint } from './lib/querying/query-constraint.js'
+import { betweenBoundsRefusal } from './lib/querying-writing/request-contracts.js'
 
 const pendingRoomChanges = new WeakMap()
 // Answers the client may see carry the library's code and message; see clientError.
@@ -11,11 +12,34 @@ const refusal = (message, code, extra) => Object.assign(new RestApiError(message
 
 // Only the library's own errors carry messages meant for clients; any other
 // error (a driver's can repeat SQL and stored values) answers generically, as HTTP does.
+// A library error also gives what HTTP tells by status and pointer: a resource
+// refusal's subtype, and the fields and violations a validation refusal names.
 function clientError (error, code, message) {
   if (!isRestApiError(writeErrorOrigin(error))) return { code, message }
-  let errorCode
-  try { errorCode = error.code } catch { /* Invalid error metadata must not prevent rejection. */ }
-  return { code: typeof errorCode === 'string' && errorCode ? errorCode : code, message: errorMessage(error) || message }
+  const read = name => {
+    try { return error[name] } catch { return undefined /* Invalid error metadata must not prevent rejection. */ }
+  }
+  const errorCode = read('code')
+  const answer = { code: typeof errorCode === 'string' && errorCode ? errorCode : code, message: errorMessage(error) || message }
+  const subtype = read('subtype')
+  if (typeof subtype === 'string' && subtype) answer.subtype = subtype
+  const details = clientDetails(read('details'))
+  if (details) answer.details = details
+  return answer
+}
+
+// Field names and violation texts only: never an error's other details, which can hold stored values.
+function clientDetails (details) {
+  try {
+    const fields = details?.fields
+    if (!Array.isArray(fields) || !fields.length || !fields.every(field => typeof field === 'string')) return undefined
+    const violations = (Array.isArray(details.violations) ? details.violations : [])
+      .filter(entry => typeof entry?.field === 'string' && typeof entry.message === 'string')
+      .map(({ field, rule, message }) => ({ field, ...(typeof rule === 'string' ? { rule } : {}), message }))
+    return { fields: [...fields], violations }
+  } catch {
+    return undefined
+  }
 }
 // Ids a many-row write matches against one subscription per query.
 const MANY_ROW_MATCH_CHUNK = 1000
@@ -118,14 +142,29 @@ function sharedMatches () {
   }
 }
 
+const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value)
+const invalidOption = (field, message) => new RestApiValidationError(message, { fields: [field] })
+
+function refuseUnknownOptions (options, supported, label, prefix) {
+  const unknown = Object.keys(options).filter(name => !supported.includes(name))
+  if (unknown.length) {
+    throw new RestApiValidationError(`Unsupported ${label} options: ${unknown.join(', ')} (supported: ${supported.join(', ')})`,
+      { fields: unknown.map(name => `${prefix}${name}`) })
+  }
+}
+
+// An option that is null or absent takes its default.
+function readOptionObject (value, field) {
+  if (value === undefined || value === null) return {}
+  if (!isObject(value)) throw invalidOption(field, `${field} must be an object`)
+  return value
+}
+
 // Defaults; maxTotal is unset unless the application sets it.
 const SUBSCRIPTION_LIMITS = { maxPerSocket: 100, maxPerUser: 500, maxTotal: undefined }
 
 function readSubscriptionLimits (options) {
-  const unknown = Object.keys(options).filter(name => !Object.hasOwn(SUBSCRIPTION_LIMITS, name))
-  if (unknown.length) {
-    throw new RestApiValidationError(`Unsupported subscriptions options: ${unknown.join(', ')}`, { fields: unknown.map(name => `subscriptions.${name}`) })
-  }
+  refuseUnknownOptions(options, Object.keys(SUBSCRIPTION_LIMITS), 'subscriptions', 'subscriptions.')
   const limits = {}
   for (const [name, fallback] of Object.entries(SUBSCRIPTION_LIMITS)) {
     const value = options[name] === undefined ? fallback : options[name]
@@ -137,21 +176,75 @@ function readSubscriptionLimits (options) {
   return limits
 }
 
-function buildConfig (pluginOptions = {}) {
-  const authOptions = pluginOptions.auth || {}
+const AUTH_OPTIONS = ['authenticate', 'requireAuth', 'allowClientProvidedAuth', 'anonymousContext', 'onAuthenticationFailed']
 
-  return {
-    auth: {
-      authenticate: authOptions.authenticate || null,
-      // Anonymous sockets only when the application says so.
-      requireAuth: authOptions.requireAuth !== false,
-      allowClientProvidedAuth: authOptions.allowClientProvidedAuth === true,
-      anonymousContext: authOptions.anonymousContext || null,
-      onAuthenticationFailed: authOptions.onAuthenticationFailed || null
-    },
-    subscriptions: readSubscriptionLimits(pluginOptions.subscriptions || {}),
-    transport: pluginOptions.transport || {}
+function readAuthOptions (options) {
+  const auth = readOptionObject(options, 'auth')
+  refuseUnknownOptions(auth, AUTH_OPTIONS, 'auth', 'auth.')
+  // Anonymous sockets only when the application says so.
+  const { authenticate = null, requireAuth = true, allowClientProvidedAuth = false, anonymousContext = null, onAuthenticationFailed = null } = auth
+  for (const [name, value] of Object.entries({ authenticate, onAuthenticationFailed })) {
+    if (value !== null && typeof value !== 'function') throw invalidOption(`auth.${name}`, `auth.${name} must be a function or null`)
   }
+  for (const [name, value] of Object.entries({ requireAuth, allowClientProvidedAuth })) {
+    if (typeof value !== 'boolean') throw invalidOption(`auth.${name}`, `auth.${name} must be true or false`)
+  }
+  if (anonymousContext !== null && !isObject(anonymousContext)) {
+    throw invalidOption('auth.anonymousContext', "auth.anonymousContext must be an object, such as { userId: 'guest' }, or null")
+  }
+  return { authenticate, requireAuth, allowClientProvidedAuth, anonymousContext, onAuthenticationFailed }
+}
+
+// `path` and `cors`, in plugin options under `transport` and in startSocketServer options.
+function readTransportOptions ({ path, cors }, prefix) {
+  if (path != null && (typeof path !== 'string' || path === '')) throw invalidOption(`${prefix}path`, `${prefix}path must be a nonempty string`)
+  if (cors != null && !isObject(cors)) {
+    throw invalidOption(`${prefix}cors`, `${prefix}cors must be an object, such as { origin: ['https://app.example.com'] }`)
+  }
+}
+
+// false, like null, starts without Redis; false in startSocketServer options also overrides the plugin's.
+function readRedisOptions ({ redis, redisAdapter }) {
+  if (redis != null && redis !== false && !isObject(redis)) {
+    throw invalidOption('redis', "redis must be an object of Redis createClient options, such as { url: 'redis://localhost:6379' }, or null")
+  }
+  if (redisAdapter != null && !isObject(redisAdapter)) throw invalidOption('redisAdapter', "redisAdapter must be an object, such as { key: 'billing' }")
+}
+
+const PLUGIN_OPTIONS = ['auth', 'subscriptions', 'transport', 'redis', 'redisAdapter']
+const START_OPTIONS = ['auth', 'path', 'cors', 'redis', 'redisAdapter']
+
+function buildConfig (pluginOptions) {
+  const options = readOptionObject(pluginOptions, 'SocketIOPlugin options')
+  refuseUnknownOptions(options, PLUGIN_OPTIONS, 'SocketIOPlugin', '')
+  const transport = readOptionObject(options.transport, 'transport')
+  refuseUnknownOptions(transport, ['path', 'cors'], 'transport', 'transport.')
+  readTransportOptions(transport, 'transport.')
+  readRedisOptions(options)
+  return {
+    auth: readAuthOptions(options.auth),
+    subscriptions: readSubscriptionLimits(readOptionObject(options.subscriptions, 'subscriptions')),
+    transport
+  }
+}
+
+// Start options override plugin options and are read by the same rules.
+function readStartOptions (startOptions, pluginOptions) {
+  const options = readOptionObject(startOptions, 'startSocketServer options')
+  refuseUnknownOptions(options, START_OPTIONS, 'startSocketServer', '')
+  readTransportOptions(options, '')
+  readRedisOptions(options)
+  return { options, auth: readAuthOptions({ ...pluginOptions.auth, ...readOptionObject(options.auth, 'auth') }) }
+}
+
+// The driver's error stays the cause, and its code stays on the refusal for callers that read it.
+function redisConnectError (error) {
+  const refusal = new Error(`Socket.IO could not connect to Redis with the redis option: ${errorMessage(error).replace(/\.$/, '')}; ` +
+    'check redis.url or redis.socket and the credentials', { cause: error })
+  let code
+  try { code = error?.code } catch { /* Invalid error metadata must not replace the startup failure. */ }
+  if (code !== undefined) refusal.code = code
+  return refusal
 }
 
 const ORIGIN_REFUSED = 'Origin not allowed'
@@ -237,7 +330,17 @@ async function validateSubscriptionFilters (filters, scope, resource) {
   }
   const { validatedObject, errors } = await searchSchemaInstance.patch(filters)
   if (errors && Object.keys(errors).length) {
-    throw refusal('Invalid filter values', 'INVALID_FILTERS', { details: errors })
+    const entries = Object.values(errors)
+    const violations = entries.map(entry => ({ field: `filters.${entry.field}`, rule: entry.code || 'invalid_value', message: entry.message }))
+    throw refusal(`Invalid filter '${entries[0].field}': ${entries[0].message}`, 'INVALID_FILTERS', {
+      details: { fields: violations.map(entry => entry.field), violations }
+    })
+  }
+  // The query contract's between rule, so a subscription is refused as the same query would be.
+  const unbounded = betweenBoundsRefusal(searchSchemaStructure, validatedObject)
+  if (unbounded) {
+    const violation = { field: `filters.${unbounded.key}`, rule: 'BETWEEN_BOUNDS', message: unbounded.message }
+    throw refusal(`Invalid filter '${unbounded.key}': ${unbounded.message}`, 'INVALID_FILTERS', { details: { fields: [violation.field], violations: [violation] } })
   }
   return validatedObject
 }
@@ -489,6 +592,7 @@ export const SocketIOPlugin = {
   async install ({ api, addHook, log, scopes, helpers, vars, runHooks, pluginOptions = {} }) {
     log = createEnhancedLogger(log)
     const config = buildConfig(pluginOptions)
+    pluginOptions ??= {}
     const counts = createSubscriptionCounts()
     const pendingChanges = new WeakMap()
     const pendingBroadcasts = new WeakMap()
@@ -496,8 +600,8 @@ export const SocketIOPlugin = {
     let Server
     try {
       ({ Server } = await import('socket.io'))
-    } catch {
-      throwMissingPackage('socket.io', 'socketio', 'Socket.IO is required for WebSocket support. This is a peer dependency.')
+    } catch (error) {
+      throwMissingPackage('socket.io', 'socketio', 'Socket.IO is required for WebSocket support. This is a peer dependency.', error)
     }
 
     let io
@@ -531,10 +635,10 @@ export const SocketIOPlugin = {
       }
     }
 
-    api.startSocketServer = async (server, startOptions = {}) => {
-      if (starting || io) throw new Error('Socket.IO server is already starting or started')
-      // Start options override plugin options and are read by the same rules.
-      const authConfig = buildConfig({ auth: { ...pluginOptions.auth, ...startOptions.auth } }).auth
+    api.startSocketServer = async (server, startSocketOptions) => {
+      const { options: startOptions, auth: authConfig } = readStartOptions(startSocketOptions, pluginOptions)
+      if (starting) throw new Error('Socket.IO server is already starting; wait for that startSocketServer call to finish')
+      if (io) throw new Error('Socket.IO server is already started; close api.io before starting it again')
       const redisConfig = startOptions.redis ?? pluginOptions.redis ?? null
       const redisAdapterOptions = startOptions.redisAdapter ?? pluginOptions.redisAdapter
 
@@ -546,23 +650,26 @@ export const SocketIOPlugin = {
       let redisClients
       let createAdapter
       let pendingConnections = []
+      // Set while the Redis clients are created and connect: a failure then is the redis option's.
+      let connecting = false
       starting = true
       try {
         if (redisConfig) {
           let createClient
           try {
             ({ createClient } = await import('redis'))
-          } catch {
-            throwMissingPackage('redis', 'socketio', 'Redis is required for Socket.IO horizontal scaling. This is a peer dependency.')
+          } catch (error) {
+            throwMissingPackage('redis', 'socketio', 'Redis is required for Socket.IO horizontal scaling. This is a peer dependency.', error)
           }
 
           try {
             ({ createAdapter } = await import('@socket.io/redis-adapter'))
-          } catch {
+          } catch (error) {
             throwMissingPackage('@socket.io/redis-adapter', 'socketio',
-              'Socket.IO Redis adapter is required for horizontal scaling. This is a peer dependency.')
+              'Socket.IO Redis adapter is required for horizontal scaling. This is a peer dependency.', error)
           }
 
+          connecting = true
           const pubClient = createClient(redisConfig)
           redisClients = { pubClient }
           redisClients.subClient = pubClient.duplicate()
@@ -573,6 +680,7 @@ export const SocketIOPlugin = {
           // Async wrappers retain both attempts even if connect throws synchronously.
           pendingConnections = Object.values(redisClients).map(async client => client.connect())
           await Promise.all(pendingConnections)
+          connecting = false
         }
 
         const socketServer = new Server({ path, cors, allowRequest, transports: ['websocket', 'polling'] })
@@ -600,10 +708,12 @@ export const SocketIOPlugin = {
         }
         // Failed destruction may leave an attempt pending; do not wait for it forever.
         if (errors.length > 1) {
-          throw new AggregateError(errors, 'Socket.IO Redis setup and cleanup failed', { cause: error })
+          throw new AggregateError(errors, connecting
+            ? 'Socket.IO could not connect to Redis with the redis option, and closing its clients failed'
+            : 'Socket.IO Redis setup and cleanup failed', { cause: error })
         }
         await Promise.allSettled(pendingConnections)
-        throw error
+        throw connecting ? redisConnectError(error) : error
       } finally {
         starting = false
       }
@@ -631,7 +741,9 @@ export const SocketIOPlugin = {
               ...getOperationDiagnosticContext({}, { phase: 'authentication', method: 'socketAuthenticate', backend: 'socketio' }), error
             })
           } catch { /* The client must still receive the authentication rejection. */ }
-          next(new Error(clientError(error, '', 'Authentication failed').message, { cause: error }))
+          // Socket.IO gives `data` to the client's connect_error, so it can tell a code from another.
+          const { message, ...data } = clientError(error, 'AUTHENTICATION_FAILED', 'Authentication failed')
+          next(Object.assign(new Error(message, { cause: error }), { data }))
         }
       })
 
@@ -671,19 +783,19 @@ export const SocketIOPlugin = {
 
         socket.on('unsubscribe', async (payload, callback) => {
           callback = typeof callback === 'function' ? callback : null
+          // Without an acknowledgement a refusal arrives as an event, as subscribe's does.
+          const refuse = error => callback ? callback({ error }) : socket.emit('unsubscribe.error', error)
           let scopeName
           try {
             const subscriptionId = payload?.subscriptionId
             if (!subscriptionId) {
-              const error = { code: 'MISSING_SUBSCRIPTION_ID', message: 'Subscription ID is required' }
-              if (callback) callback({ error })
+              refuse({ code: 'MISSING_SUBSCRIPTION_ID', message: 'Subscription ID is required' })
               return
             }
 
             const subscription = socket.data.subscriptions?.find(item => item.id === subscriptionId)
             if (!subscription) {
-              const error = { code: 'SUBSCRIPTION_NOT_FOUND', message: 'Subscription not found' }
-              if (callback) callback({ error })
+              refuse({ code: 'SUBSCRIPTION_NOT_FOUND', message: 'Subscription not found' })
               return
             }
             scopeName = subscription.resource
@@ -706,24 +818,17 @@ export const SocketIOPlugin = {
                 ...getOperationDiagnosticContext({}, { phase: 'subscriptionRemoval', method: 'unsubscribe', scopeName, backend: 'socketio' }), error
               })
             } catch { /* Report the room failure even when diagnostics fail. */ }
-            if (callback) {
-              callback({
-                error: {
-                  code: 'UNSUBSCRIBE_ERROR',
-                  message: clientError(error, '', 'Unsubscribe failed').message
-                }
-              })
-            }
+            refuse(clientError(error, 'UNSUBSCRIBE_ERROR', 'Unsubscribe failed'))
           }
         })
 
         socket.on('restore-subscriptions', async (payload, callback) => {
           callback = typeof callback === 'function' ? callback : null
+          const refuse = error => callback ? callback({ error }) : socket.emit('restore-subscriptions.error', error)
           try {
             const subscriptions = payload?.subscriptions
             if (!Array.isArray(subscriptions)) {
-              const error = { code: 'INVALID_DATA', message: 'Subscriptions must be an array' }
-              if (callback) callback({ error })
+              refuse({ code: 'INVALID_DATA', message: 'Subscriptions must be an array' })
               return
             }
 
@@ -738,21 +843,16 @@ export const SocketIOPlugin = {
               counts
             })
 
+            // The per-entry refusals in `failed` reach a client without an acknowledgement too.
             if (callback) callback({ success: true, ...result })
+            else socket.emit('subscriptions.restored', result)
           } catch (error) {
             try {
               await log.error('Socket.IO restore subscriptions error', {
                 ...getOperationDiagnosticContext({}, { phase: 'subscriptionRestore', method: 'restoreSubscriptions', backend: 'socketio' }), error
               })
             } catch { /* Report the restore failure even when diagnostics fail. */ }
-            if (callback) {
-              callback({
-                error: {
-                  code: 'RESTORE_ERROR',
-                  message: clientError(error, '', 'Subscription restore failed').message
-                }
-              })
-            }
+            refuse(clientError(error, 'RESTORE_ERROR', 'Subscription restore failed'))
           }
         })
 

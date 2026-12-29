@@ -62,6 +62,8 @@ await items.post({ document: { data: { type: 'items' }, errors: [] } })
 await items.get({ id: '1', queryParams: { page: { size: 10 } } })
 // @ts-expect-error TS2322 Offset and cursor pagination cannot be combined.
 await items.query({ queryParams: { page: { number: 2, after: 'cursor' } } })
+// @ts-expect-error TS2353 A page has only size, number, after and before; an offset/limit page is refused.
+await items.query({ queryParams: { page: { size: 20, offset: 40 } } })
 // @ts-expect-error TS2345 Removed options remain invalid even in previously assigned objects.
 await items.get({ id: '1', ...{ simplified: true } })
 // @ts-expect-error TS2339 Minimal results do not have attributes.

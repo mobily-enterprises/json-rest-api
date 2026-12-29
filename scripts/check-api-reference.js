@@ -49,6 +49,7 @@ for (const mode of ['knex', 'anyapi']) {
     await evaluate(validationHook, api)
     await assert.rejects(api.resources.articles.post({ data: { title: 'Short', content: 'Rejected content' } }), error => {
       assert.equal(error.cause instanceof library.RestApiValidationError, true)
+      assert.deepEqual(error.cause.details.fields, ['data.attributes.title'])
       assert.equal(error.transactionOutcome, 'rolledBack')
       return true
     })

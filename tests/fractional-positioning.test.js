@@ -133,6 +133,14 @@ describe('Position helpers order their input', () => {
     assert.deepEqual(rebalanced.map(item => [item.id, item.position]), [[1, 'a0'], [2, 'a1'], [3, 'a2'], [7, 'a3']])
   })
 
+  // Guide 31 documents the threshold: below it the call returns its input untouched.
+  it('rebalances only when a key is longer than maxLength (default 50), and always with maxLength 0', () => {
+    const items = [{ id: 1, position: 'a0V' }, { id: 2, position: `a0${'V'.repeat(48)}` }]
+    assert.equal(rebalancePositions(items, 'position'), items)
+    assert.deepEqual(rebalancePositions([...items, { id: 3, position: `a0${'V'.repeat(49)}` }], 'position').map(item => item.position), ['a0', 'a1', 'a2'])
+    assert.deepEqual(rebalancePositions(items, 'position', 0).map(item => [item.id, item.position]), [[1, 'a0'], [2, 'a1']])
+  })
+
   it('appends unpositioned items after the highest position, in orderByField order', () => {
     const items = [
       { id: 1, position: 'a0' },

@@ -26,27 +26,48 @@ describe(`Version field configuration (${storageMode.mode})`, () => {
   })
 })
 
-// The one refusal every invalid declaration gets, before its table is created.
-const versionFieldRefusal = /^versionField in 'items' must name a stored string attribute without getters, setters, serializers or relationships, distinct from the primary ID$/
+// Each invalid declaration is refused before its table is created, naming the rule it broke, then the whole rule.
+const versionFieldRefusal = reason => `${reason}; versionField must name a stored string attribute without getters, setters, serializers or relationships, distinct from the primary ID`
 
 describe(`Invalid version field configuration (${storageMode.mode})`, () => {
   // Each declaration fails while its schema compiles, so one database serves every case.
   const database = useRefusalDatabase()
-  for (const [name, versionField, fields] of [
-    ['empty', '', {}],
-    ['non-string', 1, {}],
-    ['missing', 'revision', {}],
-    ['numeric', 'revision', { revision: { type: 'number' } }],
-    ['computed', 'revision', { revision: { type: 'string', computed: true, compute: () => 'x' } }],
-    ['virtual', 'revision', { revision: { type: 'string', virtual: true } }],
-    ['getter', 'revision', { revision: { type: 'string', getter: value => value } }],
-    ['setter', 'revision', { revision: { type: 'string', setter: value => value } }],
-    ['serializer', 'revision', { revision: { type: 'string', storage: { serialize: value => value } } }],
-    ['relationship', 'revision', { revision: { type: 'string', belongsTo: 'items', as: 'parent' } }],
-    ['primary ID', 'id', { id: { type: 'string' } }]
+  const revision = "versionField 'revision' in 'items'"
+  for (const [name, versionField, fields, reason] of [
+    ['empty', '', {}, "versionField in 'items' is \"\", not a field name"],
+    ['non-string', 1, {}, "versionField in 'items' is 1, not a field name"],
+    ['missing', 'revision', {}, `${revision} is not a declared field; declare revision: { type: 'string' }`],
+    ['numeric', 'revision', { revision: { type: 'number' } }, `${revision} has the type 'number', not 'string'`],
+    ['computed', 'revision', { revision: { type: 'string', computed: true, compute: () => 'x' } }, `${revision} is computed`],
+    ['virtual', 'revision', { revision: { type: 'string', virtual: true } }, `${revision} is virtual`],
+    ['getter', 'revision', { revision: { type: 'string', getter: value => value } }, `${revision} has a getter`],
+    ['setter', 'revision', { revision: { type: 'string', setter: value => value } }, `${revision} has a setter`],
+    ['serializer', 'revision', { revision: { type: 'string', storage: { serialize: value => value } } }, `${revision} has a storage serializer`],
+    ['relationship', 'revision', { revision: { type: 'string', belongsTo: 'items', as: 'parent' } }, `${revision} is a relationship`],
+    ['primary ID', 'id', { id: { type: 'string' } }, "versionField 'id' in 'items' is the primary ID"]
   ]) {
     it(`rejects ${name} version field configuration (${storageMode.mode})`, async () => {
-      await assert.rejects(createSchemaEnrichmentApi(database.knex, { fields, resourceOptions: { versionField } }), { message: versionFieldRefusal })
+      await assert.rejects(createSchemaEnrichmentApi(database.knex, { fields, resourceOptions: { versionField } }), { message: versionFieldRefusal(reason) })
     })
   }
+})
+
+// The client name is in the Knex configuration, so it is known when the resource is added; no database answer is needed.
+describe('Version field on an unverified Knex client (knex)', storageMode.only('knex', 'AnyAPI storage installs its tables through the driver, which an unverified client name misreads'), () => {
+  const database = useRefusalDatabase()
+  it('refuses a versioned resource at registration, naming the client and the fix', async () => {
+    const config = database.knex.client.config
+    const client = config.client
+    // A SQLite connection under an unverified client's name: no conditional revision exists for it.
+    config.client = 'oracledb'
+    try {
+      await assert.rejects(createSchemaEnrichmentApi(database.knex, { storage: 'knex', createTable: false, fields: { revision: { type: 'string' } }, resourceOptions: { versionField: 'revision' } }), {
+        message: "versionField in 'items' needs conditional revisions, which json-rest-api implements for the Knex clients pg, postgresql, mysql2, mysql, better-sqlite3 and sqlite3; client 'oracledb' is unverified. Use one of those clients, or remove versionField."
+      })
+      // An unversioned resource still registers on that client.
+      await createSchemaEnrichmentApi(database.knex, { storage: 'knex', createTable: false })
+    } finally {
+      config.client = client
+    }
+  })
 })

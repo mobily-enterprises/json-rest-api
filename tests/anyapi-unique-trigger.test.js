@@ -145,6 +145,7 @@ layoutCase('keys an older case fold wrote are rebuilt, or the start refuses nami
   await assert.rejects(ensureAnyApiSchema(knex), (error) => {
     assert.ok(error instanceof RestApiUniqueViolationError, `${error?.name}: ${error?.message}`)
     assert.deepEqual([error.details.field, error.details.value], ['email', 'CRÈME'])
+    assert.equal(error.message, "Cannot recompute the case-insensitive unique keys of 'people.email' (tenant 't1'): live records share the value 'CRÈME' under the new case folding. Make those values differ, then run ensureAnyApiSchema again")
     return true
   })
   await knex('any_records').where({ indexed_string_1: 'crème' }).delete()

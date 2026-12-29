@@ -74,8 +74,12 @@ outer error records the owner's eventual outcome without rewriting its cause.
 If the callback rejects, its rejection is primary. If it returns after catching
 failures, the first recorded participant/SQL failure is primary instead.
 
-A native lock timeout, deadlock or stale SQLite snapshot is reported to the
-caller. The library does not replay the callback, field setters or hooks.
+A native lock timeout, deadlock, serialization failure or busy or stale SQLite
+snapshot is reported to the caller as `RestApiWriteConflictError` (code
+`REST_API_WRITE_CONFLICT`, HTTP 409), the driver's error as its `cause`; a
+database that cannot be reached, or a pool or statement timeout, as
+`RestApiDatabaseUnavailableError` (`REST_API_DATABASE_UNAVAILABLE`, HTTP 503), except a connection lost during COMMIT, which
+stays the driver's error with outcome `unknown`: the unit may have been saved. The library does not replay the callback, field setters or hooks.
 Effects performed outside the database before the conflict can therefore remain
 once even though the database write rolls back. Retry only a new complete unit
 whose external effects your application can safely repeat or reconcile; never

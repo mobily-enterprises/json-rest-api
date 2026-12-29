@@ -361,7 +361,9 @@ const fieldSlots = async knex => Object.fromEntries((await knex('any_field_confi
 for (const [name, enrich, populated, empty] of [
   ['changes an existing slot pool', context => { context.fields.amount.type = 'integer' }, async ({ fixture, item, enrich }) => {
     const original = await layoutSnapshot(fixture.knex)
-    await assert.rejects(createSchemaEnrichmentApi(fixture.knex, { hooks: layoutHooks(enrich) }), /Canonical storage migration required/)
+    await assert.rejects(createSchemaEnrichmentApi(fixture.knex, { hooks: layoutHooks(enrich) }), {
+      message: /^Canonical storage migration required for 'items\.amount': stored records hold it in string slot (indexed_)?string_\d+, and this declaration would move it to number slot (indexed_)?number_\d+ because its type changes from 'string' to 'integer'\. Keep its type and slot \(canonicalFieldsMap preserves slots\), or copy its values into a new field with migrateField before changing it\.$/
+    })
     assert.deepEqual(await layoutSnapshot(fixture.knex), original)
     assert.deepEqual((await fixture.api.resources.items.get({ id: item.id })).data.attributes, item.attributes)
   }, async ({ before, after, changed }) => {

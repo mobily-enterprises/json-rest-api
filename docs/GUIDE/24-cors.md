@@ -106,6 +106,10 @@ Pass options directly to `api.use(CorsPlugin, options)`.
 | `maxAge` | `86400` | Preflight cache lifetime in seconds; `0` is respected |
 | `optionsSuccessStatus` | `204` | Successful OPTIONS status; use `200` if required by your client |
 
+Installation refuses an option name outside this table (a misspelt `origins`
+would otherwise leave the default `origin: '*'`) and a value of the wrong type,
+such as a comma-separated string for a header list, naming the option.
+
 The defaults, `origin: '*'` without credentials, suit public responses:
 
 ```js
@@ -144,9 +148,15 @@ A false result grants no CORS permission. A thrown/rejected predicate produces a
 constructing that response. Array candidates are awaited in order. Regular
 expressions match independently for each request without modifying `lastIndex`.
 
-`api.vars.cors` contains the current configuration. Changes apply to later
-requests. Prefer updating an origin allowlist used by your predicate rather than
-reinstalling the plugin or duplicating its OPTIONS route.
+`api.vars.cors` is the policy the plugin reads on each request. Change its
+properties in place (`api.vars.cors.origin = [...]`, or push to an array it
+holds), and later requests use them. Replacing the object
+(`api.vars.cors = { ... }`) has no effect: the plugin keeps the one it
+installed. Changes are not checked as install options are, so keep each
+property the type it was installed with (`methods` an array, for example; a
+string there makes every preflight a 500). Prefer updating an origin allowlist
+used by your predicate rather than reinstalling the plugin or duplicating its
+OPTIONS route.
 
 ## Preflights and rejected requests
 

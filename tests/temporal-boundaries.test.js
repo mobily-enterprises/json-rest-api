@@ -190,7 +190,7 @@ describe('Temporal storage and response boundaries', () => {
           }
         }), (error) => {
           assertValidationError(error)
-          assert.deepEqual(error.details.fields, [`page.${direction}`])
+          assert.deepEqual(error.details.fields, [`queryParams.page.${direction}`])
           return true
         })
       }

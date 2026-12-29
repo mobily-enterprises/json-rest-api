@@ -1,4 +1,5 @@
 import { assertFieldName, assertFieldNameMap } from './field-utils.js'
+import { RELATIONSHIP_CAPABILITIES } from './database-capabilities.js'
 
 export function validateSchemaFieldNames (fields, scopeName) {
   assertFieldNameMap(fields, `schema in '${scopeName}'`)
@@ -22,6 +23,15 @@ export function validateSchemaFieldNames (fields, scopeName) {
 export function validateRelationshipFieldNames (relationships, scopeName) {
   assertFieldNameMap(relationships, `relationships in '${scopeName}'`)
   for (const [name, definition] of Object.entries(relationships || {})) {
+    if (definition === null || typeof definition !== 'object' || Array.isArray(definition)) {
+      throw new Error(`Invalid relationship '${scopeName}.${name}': its definition must be an object, such as { type: 'hasMany', target: '<resource>', foreignKey: '<field>' }`)
+    }
+    if (definition.belongsToPolymorphic === undefined && !Object.hasOwn(RELATIONSHIP_CAPABILITIES.declaredCardinalities, definition.type)) {
+      throw new Error(
+        `Invalid relationship '${scopeName}.${name}': type must be one of ${Object.keys(RELATIONSHIP_CAPABILITIES.declaredCardinalities).join(', ')}, got ${definition.type === undefined ? 'none' : `'${definition.type}'`}. ` +
+        'A belongsTo is declared on its foreign key field (belongsTo with as), and a polymorphic one with belongsToPolymorphic.'
+      )
+    }
     for (const option of ['target', 'through', 'via', 'foreignKey', 'otherKey']) {
       if (definition?.[option] !== undefined && typeof definition[option] !== 'string') {
         throw new Error(`Invalid relationship '${scopeName}.${name}': '${option}' must be a string`)

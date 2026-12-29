@@ -1,6 +1,6 @@
 const STORAGE_MODE = process.env.JSON_REST_API_STORAGE || 'knex'
 if (!['knex', 'anyapi'].includes(STORAGE_MODE)) {
-  throw new Error(`Unknown JSON_REST_API_STORAGE '${STORAGE_MODE}'`)
+  throw new Error(`Unknown JSON_REST_API_STORAGE '${STORAGE_MODE}': use knex or anyapi (unset means knex)`)
 }
 const DEFAULT_TENANT = 'default'
 

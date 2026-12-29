@@ -22,12 +22,12 @@ These change behaviour an application may rely on; each was a defect or an unenf
   the resource's `indexes`, fails with `RestApiUniqueViolationError` (code `REST_API_UNIQUE_VIOLATION`), answered 409,
   as on AnyAPI storage. A one-column key names its field in `details.field` with `value`, and HTTP points at
   `/data/attributes/<field>`; a key of several columns names them all in `details.fields`, with no `field`, `value` or
-  `source.pointer`. PostgreSQL and SQLite recognise a declared key by its columns; MySQL and MariaDB only by the
-  name the library's helpers give its index (`uq_<table>_<column>` for a field, the entry's `name`, else
+  `source.pointer`. PostgreSQL and SQLite recognise a declared key by its columns; MySQL and MariaDB only by the name
+  the library's helpers give its index (`uq_<table>_<column>` for a field, the entry's `name`, else
   `uq_<table>_<columns>`), so there a declared key whose index was created under another name, and on every database
-  an index the schema does not declare, still fails with the driver error (500). Before, every clash threw the driver
-  error and answered 500. Code that caught the driver error (`23505`, `ER_DUP_ENTRY`, `SQLITE_CONSTRAINT_UNIQUE`) for
-  a declared key must catch the library error.
+  an index the schema does not declare, fails with the same error naming no field (409, no `source`; see the Quality
+  pass's storage lines below). Before, every clash threw the driver error and answered 500. Code that caught the
+  driver error (`23505`, `ER_DUP_ENTRY`, `SQLITE_CONSTRAINT_UNIQUE`) for a declared key must catch the library error.
 - On table storage, registering a `manyToMany` whose `through` (pivot) resource has autofilter ownership fields throws.
   Link writes never filled the owner column, so the pivot's own filter hid the links they wrote. Scope the two linked
   resources instead. AnyAPI storage is unaffected.
@@ -82,9 +82,10 @@ These change behaviour an application may rely on; each was a defect or an unenf
   copying the error's `details` (`{ fields, violations }`) into `source`. A bulk DELETE with a bad identifier names it
   `data.<index>` in `details.fields` (before, `data[<index>]`) and points at `/data/<index>`.
 - A many-row write that refuses a whole row names it `data.N` in `details.fields` and violations, not `data.N.data`.
-- A relationship write naming a resource type that was never registered is refused with `RestApiResourceError`
-  (subtype `related_type_not_found`, "Related resource type 'x' not found"), as `getRelated` already was, instead of a
-  plain `Error` answered 500.
+- A relationship write naming a resource type that was never registered is refused with `RestApiConfigurationError`
+  (a `RestApiResourceError`, code `REST_API_CONFIGURATION`, subtype `related_type_not_found`, "Related resource type
+  'x' is not registered. ..."), as `getRelated` is, answered 500 with that code and message, instead of a plain
+  `Error` answered 500 "An unexpected error occurred".
 - Security: a `knexQueryFiltering` or Socket.IO `subscriptionFilters` handler returning `false` no longer stops its
   list. Row policies, autofilters and every later filtering handler always apply, on reads and many-row writes, and
   every `subscriptionFilters` handler's filters and context apply to the subscription; throw to refuse one. Before, a
@@ -92,9 +93,9 @@ These change behaviour an application may rely on; each was a defect or an unenf
 - Security: `false` from a `checkPermissions`, `checkPermissionsGetRelationship`, `checkPermissionsGetRelated`,
   `checkPermissionsPostRelationship`, `checkPermissionsPatchRelationship`, `checkPermissionsDeleteRelationship`,
   `checkDataPermissions`, `checkDataPermissionsGet` or `transport:request` handler refuses the operation with
-  `RestApiResourceError` (subtype `forbidden`, "The operation is not permitted", HTTP 403) instead of allowing it and
-  skipping later handlers. Return nothing to allow; use `context.reject()` to end an HTTP request with your own
-  status. Other events keep "`false` stops the list".
+  `RestApiResourceError` (subtype `forbidden`, "<method> on '<resource>' is not permitted for this caller", naming
+  the method the caller called, `patchWhere` say, even where a many-row write asks as a patch; HTTP 403) instead of allowing it and skipping later handlers. Return nothing to allow; use `context.reject()` to end an
+  HTTP request with your own status. Other events keep "`false` stops the list".
 - Security: autofilter checks the type and id fields of a polymorphic belongs-to used as an ownership field on `post`,
   `put`, `patch` and `postMany`, refusing a linkage to another owner with `RestApiValidationError` (rule
   `autofilter_consistency`, field `data.relationships.<name>.data.id` or `.type`). Before, a single write could move a
@@ -364,6 +365,243 @@ These change behaviour an application may rely on; each was a defect or an unenf
   A subclass whose own `upload()` reads `file.data` or `file.filepath` must set `acceptsStream = false` to keep
   receiving the buffered file (see Added).
 
+Quality pass: errors and storage. These change the status or class a caller sees; code that matched driver codes,
+messages or the old status must follow.
+
+- Errors: **Status 500 → 409.** A lost race on any write, read or lock (serialization failure, deadlock, lock wait
+  timeout or NOWAIT, busy SQLite) fails with the new `RestApiWriteConflictError` (`REST_API_WRITE_CONFLICT`, title
+  `Write Conflict`, `details.reason` `serialization`, `deadlock`, `lock_timeout` or `busy`), the driver error as
+  `cause`; retry it. Code that matched `40001`, `40P01`, `ER_LOCK_DEADLOCK`, `55P03` or `SQLITE_BUSY` on the error
+  must match the library code or read `cause`. A conditional (`If-Match`) write that loses its race still answers 412.
+- Errors: **Status 500 → 503.** A database that refuses or drops the connection, or does not answer in time (pool
+  acquire or statement timeout), fails with the new `RestApiDatabaseUnavailableError`
+  (`REST_API_DATABASE_UNAVAILABLE`, `details.reason` `unreachable` or `timeout`), the driver error as `cause`; a
+  connection lost during COMMIT stays the driver's error with outcome `unknown`, since the write may have been saved.
+- Errors: a COMMIT that PostgreSQL answers with ROLLBACK throws the new `RestApiTransactionRolledBackError`
+  (`REST_API_TRANSACTION_ROLLED_BACK`, still 500) instead of a plain `Error`.
+- Storage: **Status 500 → 409.** A client-chosen id another record has (a `post`, a `postMany` row, an ignore upsert)
+  fails with `RestApiUniqueViolationError` on `id` ("<resource> already has a record with this id; choose another id",
+  `source.pointer` `/data/id`) on table and AnyAPI storage; **newly refused**: two `postMany` rows with one id, with
+  `RestApiValidationError` (422, "Identifier <id> appears twice in the batch") at `data.<n>.id`, before any statement,
+  unless the upsert keys on `id`.
+- Storage: **Status 500 → 409.** On table storage, a clash on a unique index the schema does not declare, and on MySQL
+  and MariaDB on a declared key whose index has another name, fails with `RestApiUniqueViolationError` naming no
+  field, with no `source`.
+- Storage: **Status 500 → 409.** On table storage, deleting a record that a RESTRICT or NO ACTION foreign key still
+  references fails with the new `RestApiReferencedError` (`REST_API_REFERENCED`, title `Still Referenced`,
+  `details.referencedBy`), as does a write that removes rows other rows still reference (a relationship write's links),
+  on SQLite too.
+- Storage: **Status 500 → 404.** In a system context, a link to a missing target that a foreign key refuses is the
+  link check's `not_found` on every database, instead of PostgreSQL's `23503` or MariaDB's `1452`.
+- Storage: a corrupt stored `object` or `array` value fails its read with the new `RestApiStructuredDataError`
+  (`REST_API_STRUCTURED_DATA_INVALID`, 500, `details.field`), not a plain `Error`.
+- Refusals point at what they refuse: a unique clash at `/data/id` for the id (was `/data/attributes/id`), at
+  `/data/relationships/<relationship>/data` for a belongs-to field, which it names by its relationship, and in a
+  many-row write at `/data/<n>/…` with `details.index` when exactly one row gives the key (else no pointer); on table
+  storage a key widened by ownership fields names only the fields the caller sends, as on AnyAPI. A link to a missing
+  or hidden target (404) points at its linkage with `details.relationship` (and `details.index` in a many-row write).
+- Many-row writes: an upsert row that clashes with a stored record on a unique index narrower than its keys fails with
+  that index's `RestApiUniqueViolationError` (409) at its row on every database and action; before, ignore (and merge
+  on PostgreSQL) answered a codeless `RestApiResourceError` conflict. Storage-conversion refusals (indexed slot
+  length, date range) and the collation-only key match carry `details.index` and point into their row.
+
+Quality pass: HTTP.
+
+- HTTP: every error object of a library error carries its `code` on every status, violations `meta.rule` and errors
+  of `RestApiResourceError` or a subclass (unique, version, referenced, precondition, configuration) `meta.subtype`;
+  other errors carry no code. A `RestApiPayloadError` with a 4xx `statusCode` answers that status (was 400 for any
+  but 413).
+- HTTP: a 413 reads the same on Express and Fastify, naming the limit ("The request body is larger than this API
+  accepts (N bytes); send a smaller body"); a 415 names a refused JSON:API media type parameter, or says the API takes
+  no file uploads.
+- HTTP: a 412 names the resource and id and says to GET it again (or, for a conditional PUT of a missing record, to
+  send it without `If-Match`), with `source.header: 'If-Match'`, as the 422 `If-Match` refusals now have;
+  `RestApiPreconditionFailedError` takes `reason` (`'stale'` or `'missing'`).
+- HTTP: **Status 422 → 500.** A `routeMeta.kind: 'resource'` handler that never calls its `precondition` callback
+  answers 500 "An unexpected error occurred" (still rolled back; the log names the fix).
+- HTTP: an error response that cannot be sent (a hook's unserializable body) answers 500 JSON:API on Express and
+  Fastify, instead of an unhandled rejection or Fastify's own body.
+- HTTP: a write body without `data` whose members are not a document's is refused once at `/data` (rule
+  `not_a_document`), saying what a JSON:API document looks like (was a `Field not allowed` per member and `Field is
+  required`); `included` and `errors` are refused by name. A resource removed after its routes were registered answers
+  404 "Resource 'x' not found" (was "Scope 'x' not found").
+- HTTP queries: **Newly refused.** A parameter named with the letters a-z only that the API does not read
+  (`filters[status]`, `includes`, `returning` on a resource route), a family without its bracketed name (`filter=x`,
+  `fields[]=x`, `page=2`) and `include` or `sort` with brackets answer 400 `REST_API_PAYLOAD` at `source.parameter`;
+  before, they were ignored and the request answered 200. Other names (`utm_source`, `_t`) stay the application's.
+- HTTP queries: **Status 422 → 400.** A removed parameter (`simplified`, `inputRecord`, …) answers 400
+  `REST_API_PAYLOAD` at its `source.parameter`, in HTTP words ("Query parameter 'simplified' was removed: HTTP
+  responses are always JSON:API documents; remove it"), as any parameter the API does not read; it was 422
+  `REST_API_VALIDATION` ("Removed options: simplified. Use format and returning."). Programmatic calls keep their 422.
+- Queries: **Newly refused.** `page[offset]`, `page[limit]`, `page[cursor]` and any page key but `size`, `number`,
+  `after` and `before` are refused, saying which to use; they were ignored. Over HTTP the answer is 400
+  `REST_API_PAYLOAD` at `source.parameter: page[<key>]`, as any query parameter the API does not read; a programmatic
+  call gets 422 `UNKNOWN_PAGE_PARAMETER` at `queryParams.page.<key>`. Types: `PageParams` takes only `size` with one of `number`, `after` or `before`, so TypeScript code passing
+  another member no longer compiles.
+- Queries: page, cursor, between, fieldset and hidden-sort refusals name the member they refuse and say what to send:
+  `details.fields` read `queryParams.page.<member>`, `queryParams.filters.<name>`, `queryParams.fields.<type>` or
+  `sort` (JavaScript callers reading `page.number`, `page.after`, `queryParams.page` or `queryParams.fields` see the
+  new paths), HTTP adds `source.parameter` (`page[size]`, `page[after]`, `filter[range]`, `fields[countries]`), and a
+  refused cursor says where a valid one comes from.
+- Queries: **Newly refused before SQL.** A `between` filter without two bounds is 422 at `filter[<name>]` (rule
+  `BETWEEN_BOUNDS`), and a Socket.IO subscription with one is refused `INVALID_FILTERS` (it was accepted).
+- Includes: **Status 422 → 400.** An include path deeper than `includeDepthLimit` fails with `RestApiIncludeError`
+  (`REST_API_INCLUDE_INVALID`, `details.maxDepth`, `source.parameter: include`), as an unknown path does, and says
+  what to request instead; it was a codeless `RestApiValidationError`. A lone path string is read as a one-path list;
+  where no request contract runs first (`getRelated` of a to-one relationship), an `include` that is not a list of
+  strings is refused at `queryParams.include` (rule `include_paths`).
+- Aggregate: a page size above `queryMaxLimit` is lowered to it, as `query` lowers it (`meta.page.size` reports the
+  size used); it was refused with 422.
+- Bulk routes: **Status 422 → 400.** An unknown query parameter named with the letters a-z only, another
+  `returning` value or a repeated `returning` answers 400 at `source.parameter` (`atomic`, `returning`). **Newly
+  accepted:** another name (`utm_source`, `_t`) is left to the application, as on resource routes; it was refused. Body refusals stay 422 at `/data` and say what to send,
+  and a repeated id in a bulk `DELETE` points at its entry (`/data/<n>`).
+- Express: **Newly refused (415).** Multipart is accepted only by POST, PUT and PATCH of a resource with file fields;
+  every other write route of the API (a resource without file fields, relationship and bulk routes) answers 415 under
+  `strictContentType` (the default), for a resource without file fields "multipart/form-data is not accepted:
+  '<resource>' has no file fields; send application/vnd.api+json or application/json". Before, the form was dropped
+  unread and the write ran without it, or failed 422 at `/data`. Custom routes (no route metadata) keep their handling.
+
+Quality pass: writes and reads.
+
+- A missing record is answered one way on every method (`get`, `patch`, `put`, `delete`, the relationship methods):
+  "<type> '<id>' not found", with `details.resourceType` and `resourceId` (was "Resource not found", or "Resource not
+  found: <type>/<id>" without details).
+- Relationships: **Status 404 → 422.** A blank id in relationship linkage is refused as `invalid_resource_id` at its
+  member.
+- Versions: a versioned write without `expectedVersion` whose row another transaction deletes answers not found (was
+  409 `REST_API_VERSION_CONFLICT`); the version conflict names the record and says to read it again and retry;
+  `expectedVersion` refusals name their cause (rules `expected_version_unversioned`, `expected_version_create`,
+  `expected_version_token`); version refusals no longer tell HTTP clients to use `expectedVersion`.
+- Options: **Newly refused.** `delete`, `get`, `query`, `getRelated`, `getRelationship`, `postRelationship`,
+  `patchRelationship` and `deleteRelationship` refuse a `returning` option (422, rule `unsupported_option`, "delete
+  takes no returning option; remove it") before any statement; it was ignored.
+- Many-row writes: **Newly refused.** An unknown option (`onlyif`, `chunksize`, …) is 422 naming the options the
+  method takes, with a near-miss suggestion (rule `unknown_option`); it was ignored, so a mistyped `onlyIf` wrote
+  every row unconditionally.
+- Row locks: **Newly refused.** `lockByIds`, `lockWhere` and `claim` refuse an option they do not take (`returning`,
+  `limt`, …) the same way, before any statement; it was ignored.
+- Many-row writes: an empty `data` or `ids` is refused one way everywhere (422, rule `required_array`, "...; skip the
+  call when there is nothing to write"). **Newly refused on an empty selection:** a `patchWhere` or `deleteWhere` that
+  matches no row refuses what it would refuse if rows matched (an unsupported resource, bad options, a bad shared
+  record); it succeeded.
+- Plain input: a foreign key, or a polymorphic type or id field, in plain attributes is refused with rule
+  `foreign_key_in_attributes` at `data.attributes.<field>` (was `deprecated_foreign_key` at `<field>` for belongs-to
+  keys), naming the plain relationship member to send.
+- Aggregates: **Newly refused.** A measure `where` value its field's type cannot read (`gt: 'abc'` on a number) is 422
+  at `measures.<name>.where.<field>` (`.<operator>` added for an operator such as `gt`); it reached the database.
+- Wording: these refusals now say why and what to send, codes, rules and statuses unchanged: `FIELD_NOT_ALLOWED`
+  (computed field, unknown attribute, unknown filter listing the resource's filters), an incomplete PUT (naming the
+  fields), autofilter consistency and missing owner, unknown row policy, resolver or preset (listing the registered
+  ones), `lockWhere`'s 1,000-row limit, malformed `email`, `uuid` and `xid8` values, DELETE on a to-one, a replacement
+  over hidden members, temporal and xid8 storage limits (at the filter sent, `filter[<name>]`, even one over another
+  field, and at a cursor's `page[after]` or `page[before]`), `RestApiBulkInsertIdsError` (rolled back, can be retried)
+  and a permission handler's `false` ("<method> on '<resource>' is not permitted for this caller").
+
+Quality pass: registration and install. Each refusal below throws when the plugin is installed or the resource is
+added, naming the option, resource or order.
+
+- Runtime: **Newly refused.** `new JsonRestApi()` throws a `TypeError` for an option other than `name` and `logger`
+  (`api.options` is always empty), and a hook registration names an unknown option and the supported ones.
+- Plugins: **Install order now refused.** `RestApiPlugin`, `RestApiKnexPlugin`, `RestApiAnyapiKnexPlugin`,
+  `BulkOperationsPlugin` and `LabelPlugin` installed after `addResource`, and `FileHandlingPlugin` after
+  `ExpressPlugin` with uploads on, throw naming the resources or the order to use; `ExpressPlugin` with
+  `enableFileUploads: true` and no `FileHandlingPlugin` throws.
+- Plugins: **Newly refused at install.** Unknown option names and wrongly typed values of `RestApiPlugin`,
+  `ExpressPlugin`, `FastifyPlugin` (which names the Express-only options and what to do instead), `CorsPlugin`,
+  `PositioningPlugin`, `LabelPlugin`, `SocketIOPlugin` and `startSocketServer` throw `RestApiValidationError` naming the
+  option, with a near-miss suggestion (`SocketIOPlugin` and `startSocketServer` list the supported names instead).
+  `BulkOperationsPlugin` refuses any option but `maxBulkOperations`; the storage, autofilter, row-policy, file-handling
+  and query-projection plugins still ignore names they do not read. Applications passing extra keys must remove them. A
+  misspelt CORS `origin` no longer falls back to `'*'`, an Express `mountPath` must start with `/` and
+  `requestSizeLimit` be a size body-parser reads, and a Socket.IO `allowClientProvidedAuth: 'false'` is refused, not
+  ignored. A non-boolean connector `httpValidators` throws that `RestApiValidationError` ("ExpressPlugin:
+  httpValidators must be true or false (got 'yes')"), not a `TypeError`; so do an `AutoFilterPlugin` `resolvers` and a
+  `RowPolicyPlugin` `policies` that is not an object, or an entry of one that is not a function ("RowPolicyPlugin:
+  policies.owner must be a function (got 'owner')"), not a plain `Error` (was "Row policy 'owner' must be a function.",
+  code `REST_API_ROW_POLICY_CONTRACT`).
+- RestApiPlugin: **Newly refused.** A `queryDefaultLimit` or `queryMaxLimit` that is not a positive safe integer, on
+  the plugin (at install) or a resource (at `addResource`), and a plugin `queryDefaultLimit` above its `queryMaxLimit`
+  (a side not given taking its default), at install. Before, `0` meant the default and other values failed every
+  collection read as the caller's `page[size]`.
+- Positioning: **Late install now checked (breaking for late installs).** `PositioningPlugin` installed after its
+  resources checks every resource already registered as it checks a later one, and with `autoIndex` declares and
+  builds their `idx_<table>_positioning`. A late install over a resource without a position field (or with a setter on
+  it, or an unknown group field) now throws; list such resources in `excludeResources`. Before, a late install skipped
+  every check and index.
+- Positioning: **Status 422 → 409.** A new key longer than the position field's `maxLength`, or a stored key that is
+  not a fractional key, fails with the new `RestApiPositionMaintenanceError` (`REST_API_POSITION_MAINTENANCE`, title
+  `Positions Need Maintenance`, `details.reason` `key_too_long` or `invalid_key`, no `source`; "This list needs
+  maintenance (an offline rebalance); try again later"); the repair goes to the error log. A lock table install cannot
+  create rejects naming the table and its provisioning statement (driver error as `cause`); the many-row refusal names
+  the fields sent and says to omit them, even unchanged.
+- Storage plugins: **Status 422 → 500 for writes.** A built-in method called without a storage plugin fails with the
+  new `RestApiConfigurationError` (`REST_API_CONFIGURATION`, subtype `missing_storage`, HTTP 500 `Server Configuration
+  Error` with its message) naming `RestApiKnexPlugin` and `RestApiAnyapiKnexPlugin`; before, a read failed with a
+  TypeError and a write with a 422.
+- Relationships: **Status 400 or 422 → 500.** A relationship to a resource never registered fails with
+  `RestApiConfigurationError` on every path, worded one way and naming the relationship (was "Related resource 'x' not
+  found", "Pivot table resource 'x' not found", "Via relationship ... not found or not polymorphic" and others). An
+  include of such a relationship is one of those paths (was `RestApiIncludeError` "Unsupported include path", 400); an
+  include naming no relationship stays that 400.
+- Relationships: **Newly refused at registration**, once both resources exist, in either order: a `hasMany`/`hasOne`
+  `foreignKey` the target does not declare, a `via` naming no belongsToPolymorphic of the target that lists the
+  parent, a pivot missing its `foreignKey` or `otherKey` field, an include `orderBy` naming a hidden, structured or
+  unknown target field; also a relationship `type` other than `hasOne`, `hasMany` or `manyToMany` (without
+  `belongsToPolymorphic`) and a definition that is not an object. On AnyAPI a field another server added counts.
+- Includes: **Newly refused at registration.** `include.strategy: 'window'` with a limit (`limit: null` or `false`
+  cuts nothing and registers) on a database whose settled capabilities lack window functions; after a provisional start, a request including it answers 500 `REST_API_CONFIGURATION` (was
+  400).
+- Sorting: **Newly refused at registration**, on both storages: a `sortableFields` or `defaultSort` entry naming no
+  field (rule `unknown_sort_field`; on AnyAPI before the registry stores the declaration) and a `defaultSort` entry
+  the sort contract refuses (`unsortable_default_sort`); before, `?sort=` on such a name answered 500.
+- Search: **Newly refused at registration.** A dotted `actualField`/`oneOf` path no request could follow (ambiguous,
+  unindexed, structured target, no relationship), once every resource on it is registered, and a `polymorphicField`
+  that is not a belongsToPolymorphic of the resource; before, the first request using it answered 500 or 422. On
+  AnyAPI a field another server added counts.
+  Circular-path messages list the walk in order.
+- Versions: **Newly refused at registration.** A `versionField` resource on a Knex client other than `pg`,
+  `postgresql`, `mysql2`, `mysql`, `better-sqlite3` or `sqlite3` (it was refused at each write with
+  `expectedVersion`); `versionField` and `lockVersionField` refusals name the rule broken.
+- Knex tables: **Newly refused before any SQL.** An unknown foreign-key `onDelete`/`onUpdate` rule, a `references`
+  without `table`, `indexes`, `foreignKeys` or `checkConstraints` that are not arrays (also at `addResource`), and a
+  `number` with `precision` or `scale` alone; `generateKnexMigrationDiff` refuses unknown options and the resource
+  method options beside `options`.
+- Knex tables: `alterKnexFields` gives one refusal per condition on every database: a missing column (on MySQL and
+  MariaDB too, before any change), SQLite's enum rebuild, and stored rows the new definition refuses (NULLs under
+  `required` included, driver error as `cause`); snapshots and diffs say when a table does not exist and how to create
+  it and refuse schema-qualified names clearly; `addKnexFields()` and `alterKnexFields()` without `fields` refuse
+  alike on both storages.
+- AnyAPI: refusals name the field and the next step: slot exhaustion (`ensureAnyApiSchema`), unsupported types,
+  declaring `unique` over records that share a value, the migration-required refusal (what would move), and
+  `alterKnexFields` (naming `migrateField`, `moveAnyApiFieldSlot`, `retireKnexFields`); direct registry calls see
+  their own option names (`canonicalFieldMap`, `canonicalField`).
+- Socket.IO: a refused filter names the filter and reason with `details.fields` and `violations`, and library refusals
+  carry their `subtype`. A refused connection's `connect_error.data` carries its `code` (`AUTHENTICATION_REQUIRED`, the
+  library error's code, or `AUTHENTICATION_FAILED`), and a library error's `subtype` and field `details`. A Redis
+  failure at start names the `redis` option, the driver error as `cause`. Without an acknowledgement, `unsubscribe`
+  emits `unsubscribe.error` and `restore-subscriptions` emits `restore-subscriptions.error` or `subscriptions.restored`;
+  their failures keep a library error's code (was `UNSUBSCRIBE_ERROR` / `RESTORE_ERROR`).
+- Files: upload refusals (MIME, size, unknown file field) point at `/data/attributes/<field>` with rules `file_type`,
+  `file_size` and `FIELD_NOT_ALLOWED`, and size refusals give both sides in bytes. **Status 500 → 422:** an extension
+  outside `LocalStorage`'s `allowedExtensions` (`RestApiValidationError`, rule `file_extension`), an upload to a field
+  whose storage has no `upload()` (`file_upload`) and an adapter's own `RestApiValidationError`, each at the field.
+  **Newly refused at `addResource`:** a storage `upload` or `delete` that is not a function.
+- LocalStorage: **Newly refused.** `new LocalStorage(options)` throws a `TypeError` naming an unknown option, an
+  unknown `nameStrategy`, `custom` without `nameGenerator`, an empty `directory` or `fileBaseUrl`, a non-boolean
+  `preserveExtension`, a malformed `allowedExtensions` entry or a `maxFilenameLength` that is not a positive integer
+  (`0` meant 255). It counts `maxFilenameLength` in UTF-8 bytes, keeps the letters, marks and digits of any script in
+  `original` names, percent-encodes the name in the URL it returns, and gives a file with no client name its MIME
+  extension.
+- Multipart: Busboy and Formidable refuse in the same words, naming the limit and pointing at
+  `/data/attributes/<part>` for a part's own limit; Formidable reads files and their types as Busboy does; a file
+  input left empty (no file name, no bytes) sends no file on either parser, so the stored file is kept.
+- Peers and runtime: an optional peer that is installed but fails to load is reported with its own error ("Plugin 'x'
+  could not load 'y': ..."), the import error as `cause`; a missing plugin dependency names the export to install
+  first; a forged `context.system` throws a `RestApiError` (`REST_API_SYSTEM_CONTEXT_FORGED`) naming
+  `createSystemContext(reason)`; `api.addRoute` names the member it refuses and refuses a handler that is not a
+  function.
+
 ### Added
 
 - File uploads: a storage adapter that declares `acceptsStream: true` receives `file.stream` (a `Readable`, closed by
@@ -407,7 +645,21 @@ These change behaviour an application may rely on; each was a defect or an unenf
 - Bulk HTTP routes: `POST` and `PATCH /RESOURCE/bulk?returning=minimal` answer the written identifiers,
   `{ data: [{ type, id }] }`, without reading the records back; the default stays full records.
   `DELETE /RESOURCE/bulk` takes `returning=minimal`, its only answer. Another `returning` value, a repeated one or
-  another query parameter is refused with 422.
+  another query parameter named with a-z only is refused with 400 at `source.parameter` (see the Quality pass's lines
+  under Changed).
+
+- Errors (Quality pass): new exported classes, typed in `types/errors.d.ts`: `RestApiWriteConflictError`
+  (`REST_API_WRITE_CONFLICT`, 409), `RestApiDatabaseUnavailableError` (`REST_API_DATABASE_UNAVAILABLE`, 503),
+  `RestApiTransactionRolledBackError` (`REST_API_TRANSACTION_ROLLED_BACK`, 500), `RestApiReferencedError`
+  (`REST_API_REFERENCED`, 409), `RestApiConfigurationError` (a `RestApiResourceError`, `REST_API_CONFIGURATION`, 500),
+  `RestApiPositionMaintenanceError` (`REST_API_POSITION_MAINTENANCE`, 409) and `RestApiStructuredDataError`
+  (`REST_API_STRUCTURED_DATA_INVALID`, 500, constant `REST_API_STRUCTURED_DATA_ERROR_CODE`).
+  `RestApiUniqueViolationError` takes an optional `message`, `RestApiPreconditionFailedError` a `reason`, and
+  `RestApiResourceError` details may carry `relationship`, `index` and `path` (type `RefusalLocation`).
+- Types (Quality pass): `ExpressPluginOptions` and `PositioningPluginOptions` are exported, and `api.use` checks the
+  options of every built-in plugin but `AutoFilterPlugin` and `RowPolicyPlugin` by the plugin's name at compile time
+  (file handling and query projections take none); `knex-constants.d.ts` declares `ROW_COUNT_KEY`,
+  `LINKAGE_READ_PAGE_SIZE` and `LINK_VISIBILITY_BATCH_SIZE`.
 
 ### Fixed
 
@@ -622,6 +874,13 @@ These change behaviour an application may rely on; each was a defect or an unenf
   again after writes to other resources, so a reverse hasMany removal reads its parent once instead of once per child
   (40 children: 43 reads, was 82).
 
+- `queryAll`, `lockByIds`, `lockWhere` and `claim` read `queryParams: null` as no parameters, as `query` does; they
+  threw a `TypeError`.
+- Links and `Location` no longer get `//` from a trailing slash on `urlPrefixOverride` or the URL prefix.
+- A numbered page past the end links `prev` to the last page with rows (with counts), and an empty cursor page reached
+  through `page[after]` or `page[before]` links `first`.
+- `splitBy` search terms are trimmed, so `Gamma , special` matches a note that is exactly `special`.
+
 ### Documentation, tests and CI
 
 - Guides: batch hooks register through `api.customize({ hooks })`; the README quick start runs without a Knex warning
@@ -700,6 +959,20 @@ These change behaviour an application may rely on; each was a defect or an unenf
 - `scripts/measure-write-lifecycles.js` fails when a reverse child costs more than its PATCH and the read its pipeline
   runs; MySQL and MariaDB lock-wait detection in tests reads `SHOW ENGINE INNODB STATUS`, not the cached `innodb_trx`
   (test-only).
+- Guides and API reference (Quality pass): an `httpValidators` entry (default, `ETag`, `If-Match` routes, 412 and
+  422); which plugin options and install orders are refused at install, and the Express options `requestSizeLimit`,
+  `router`, `middleware` and `beforeNotFound`; which error `fields` paths become `source.pointer`, `source.parameter`
+  or `source.header`; examples refuse with library errors that keep their status and pointer; corrected statements on
+  the Fastify route schema (published, not applied), `lockVersionField` on AnyAPI (refused at `addResource`), the
+  MySQL/MariaDB AnyAPI upsert refusal, date storage per database, `api.vars.cors` (change it in place), an oversized
+  `page[size]` (lowered to `queryMaxLimit`) and `LocalStorage` imported from the package root; the version-backfill
+  and AnyAPI temporal migration examples name the row or move they refuse.
+- Development (Quality pass): scripts refuse bad arguments and settings with the message and usage, without a stack
+  trace (`scripts/refuse.js`), and `npm run docs` says when Ruby or Bundler is missing; the database runner names the
+  variable to set when a server program is missing and says which storage mode it skips; test harness refusals list
+  the accepted values and the runner command, and `FC_SEED`/`FC_RUNS` must be decimal integers when set; the
+  conformance fixture moves PostgreSQL id sequences past seeded ids; the connector test client gives Fastify requests
+  Express's deadline; the Verify workflow's Verification job names each job that did not succeed.
 
 ## 3.7.1
 

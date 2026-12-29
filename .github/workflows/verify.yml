@@ -138,8 +138,15 @@ jobs:
           DATABASE_RESULT: ${{ needs.databases.result }}
           EXAMPLES_RESULT: ${{ needs.examples.result }}
           PACKAGE_RESULT: ${{ needs.package.result }}
+        # Every result is checked, and the step names each job that did not succeed before it fails.
         run: |
-          test "$LIBRARY_RESULT" = success
-          test "$DATABASE_RESULT" = success
-          test "$EXAMPLES_RESULT" = success
-          test "$PACKAGE_RESULT" = success
+          failed=0
+          for job in "library:$LIBRARY_RESULT" "databases:$DATABASE_RESULT" "examples:$EXAMPLES_RESULT" "package:$PACKAGE_RESULT"; do
+            if [ "${job#*:}" = success ]; then
+              echo "${job%%:*} job: success"
+            else
+              echo "::error::The ${job%%:*} job did not succeed: ${job#*:}"
+              failed=1
+            fi
+          done
+          exit "$failed"

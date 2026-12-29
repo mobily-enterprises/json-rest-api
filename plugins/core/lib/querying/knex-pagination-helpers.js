@@ -4,6 +4,9 @@ import { normalizeDateValue } from '../querying-writing/database-value-normalize
 import { DEFAULT_QUERY_LIMIT, DEFAULT_MAX_QUERY_LIMIT } from '../querying-writing/knex-constants.js'
 import { applyCursorPredicate, validateCursorValues } from './query-field-sort-helpers.js'
 import { RestApiValidationError } from '../../../../lib/rest-api-errors.js'
+import { atParameter } from '../../../../lib/error-context.js'
+
+const CURSOR_SOURCE = 'use meta.pagination.cursor.next or links.next from the previous page'
 
 // Page parameters have passed the shared request contract. Physical sort
 // columns and built-in value conversion remain with descriptors and adapters.
@@ -15,8 +18,8 @@ export const applyPaginationToQuery = ({ query, page = {}, vars, pageSizeLimit, 
   const pageSize = effectivePageSize({ page, vars, pageSizeLimit })
   if (!Number.isInteger(pageSize) || pageSize <= 0) {
     throw new RestApiValidationError('Page size must be a positive integer', {
-      fields: ['page.size'],
-      violations: [{ field: 'page.size', rule: 'min_value', message: 'Page size must be a positive integer' }]
+      fields: ['queryParams.page.size'],
+      violations: [{ field: 'queryParams.page.size', rule: 'min_value', message: 'Page size must be a positive integer' }]
     })
   }
   const parameter = page.before !== undefined ? 'before' : page.after !== undefined ? 'after' : null
@@ -28,8 +31,8 @@ export const applyPaginationToQuery = ({ query, page = {}, vars, pageSizeLimit, 
   // 2^63 the database fails; past the safe integers the offset is not exact.
   if (mode === 'offset' && !Number.isSafeInteger((pageNumber - 1) * pageSize)) {
     throw new RestApiValidationError('Page number is too large', {
-      fields: ['page.number'],
-      violations: [{ field: 'page.number', rule: 'max_value', message: `Page ${pageNumber} of ${pageSize} rows starts past the largest offset, ${Number.MAX_SAFE_INTEGER}` }]
+      fields: ['queryParams.page.number'],
+      violations: [{ field: 'queryParams.page.number', rule: 'max_value', message: `Page ${pageNumber} of ${pageSize} rows starts past the largest offset, ${Number.MAX_SAFE_INTEGER}` }]
     })
   }
 
@@ -38,19 +41,22 @@ export const applyPaginationToQuery = ({ query, page = {}, vars, pageSizeLimit, 
     try {
       values = parseCursor(page[parameter])
     } catch (error) {
-      const field = `page.${parameter}`
+      const field = `queryParams.page.${parameter}`
       throw new RestApiValidationError(`Invalid cursor format in page[${parameter}] parameter`, {
         fields: [field],
-        violations: [{ field, rule: 'invalid_cursor', message: error.message }]
+        violations: [{ field, rule: 'invalid_cursor', message: `page[${parameter}] is not a cursor this API issued (${error.cause?.reason ?? error.message}); ${CURSOR_SOURCE}` }]
       })
     }
     values = validateCursorValues(sortDescriptors, values, parameter, vars.schemaInfo.schemaInstance)
+    const cursorValue = (field, value) => {
+      try { return storageAdapter.translateCursorValue(field, value) } catch (error) { throw atParameter(error, `queryParams.page.${parameter}`) }
+    }
     applyCursorPredicate(query, sortDescriptors, values, direction => {
       const descending = direction.toUpperCase() === 'DESC'
       return before ? (descending ? '>' : '<') : (descending ? '<' : '>')
     }, (builder, descriptor, operator, value) => builder.where(
-      descriptor.column, operator, storageAdapter.translateCursorValue(descriptor.actualField, value)
-    ))
+      descriptor.column, operator, cursorValue(descriptor.actualField, value)
+    ), { parameter })
   }
 
   // One extra row tells whether another page follows: always for cursors (and
@@ -105,8 +111,9 @@ export const generatePaginationLinks = (urlPrefix, scopeName, queryParams, pagin
     links.first = buildJsonApiLink(baseUrl, queryParams, { number: 1, size: pageSize })
     links.last = buildJsonApiLink(baseUrl, queryParams, { number: Math.max(1, pageCount), size: pageSize })
 
+    // Past the end, prev leads back to the last page that holds rows.
     if (page > 1) {
-      links.prev = buildJsonApiLink(baseUrl, queryParams, { number: page - 1, size: pageSize })
+      links.prev = buildJsonApiLink(baseUrl, queryParams, { number: Math.min(page - 1, Math.max(1, pageCount)), size: pageSize })
     }
 
     if (page < pageCount) {
@@ -165,35 +172,27 @@ export const createCursor = (record, sortFields = ['id'], { schemaInfo = null, d
  * @throws {Error} If cursor format is invalid
  */
 export const parseCursor = (cursor) => {
-  try {
-    const data = Object.create(null)
-    if (!cursor || cursor.trim() === '') {
-      throw new Error('Empty cursor')
-    }
+  // Each reason is bare; the message says once that the format is wrong.
+  const invalid = reason => new Error(`Invalid cursor format: ${reason}`, { cause: { reason } })
+  const data = Object.create(null)
+  if (typeof cursor !== 'string' || cursor.trim() === '') throw invalid('it is empty')
 
-    const pairs = cursor.split(',')
+  for (const pair of cursor.split(',')) {
+    const colonIndex = pair.indexOf(':')
+    if (colonIndex === -1) throw invalid("missing ':' between field and value")
 
-    for (const pair of pairs) {
-      const colonIndex = pair.indexOf(':')
-      if (colonIndex === -1) {
-        throw new Error('Invalid cursor format: missing colon separator')
-      }
-
-      const field = pair.substring(0, colonIndex)
-      const encodedValue = pair.substring(colonIndex + 1)
-
-      if (!field) {
-        throw new Error('Invalid cursor format: empty field name')
-      }
-
-      if (Object.hasOwn(data, field)) throw new Error(`Duplicate cursor field '${field}'`)
+    const field = pair.substring(0, colonIndex)
+    const encodedValue = pair.substring(colonIndex + 1)
+    if (!field) throw invalid("a value has no field name before ':'")
+    if (Object.hasOwn(data, field)) throw invalid(`field '${field}' appears twice`)
+    try {
       data[field] = encodedValue === '~null' ? null : decodeURIComponent(encodedValue)
+    } catch {
+      throw invalid(`the value of '${field}' is not valid percent-encoding`)
     }
-
-    return data
-  } catch (e) {
-    throw new Error(`Invalid cursor format: ${e.message}`)
   }
+
+  return data
 }
 
 /**
@@ -219,12 +218,12 @@ export const generateCursorPaginationLinks = (
   sortFields = ['id'],
   { schemaInfo = null, definitions = {} } = {}
 ) => {
-  // Allow empty urlPrefix to generate relative links
-  if (!records.length) return null
+  const requested = queryParams.page || {}
+  // An empty page past a cursor still links back to the first page.
+  if (!records.length && requested.after === undefined && requested.before === undefined) return null
 
   const links = {}
   const baseUrl = `${urlPrefix}/${scopeName}`
-  const requested = queryParams.page || {}
   // The default page's self link is the request as made, without page parameters.
   const selfPage = requested.size === undefined && requested.after === undefined && requested.before === undefined
     ? {}

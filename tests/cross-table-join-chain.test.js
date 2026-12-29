@@ -81,9 +81,19 @@ it('refuses each misconfigured path with its configuration message', async () =>
     authors: scope('authors', { name: { type: 'string', indexed: true } }, { books: { type: 'hasMany', target: 'books', foreignKey: 'authorId' } }),
     shelves: scope('shelves')
   })
-  await assert.rejects(buildJoinChain(scopes(), log, 'books', 'shelves.name'), { message: "No searchable relationship from 'books' to 'shelves'. " })
-  await assert.rejects(buildJoinChain(scopes(), log, 'books', 'authors.books.name'), { message: 'Circular reference detected: books -> books -> authors' })
-  await assert.rejects(buildJoinChain(scopes(), log, 'books', 'authors.books.authors.name'), { message: 'Circular reference detected in path: books -> authors -> books' })
+  await assert.rejects(buildJoinChain(scopes(), log, 'books', 'shelves.name'), {
+    message: "No searchable relationship from 'books' to 'shelves' in path 'shelves.name'. Declare a belongsTo field of 'books' naming 'shelves', or a hasMany or manyToMany relationship to it."
+  })
+  await assert.rejects(buildJoinChain(scopes(), log, 'books', 'authors.books.name'), {
+    message: "Circular cross-table path 'authors.books.name' from 'books': books -> authors -> books returns to a resource it has passed. Filter on the field of 'books' directly or name a path that visits each resource once."
+  })
+  await assert.rejects(buildJoinChain(scopes(), log, 'books', 'authors.books.authors.name'), {
+    message: "Circular cross-table path 'authors.books.authors.name' from 'books': books -> authors -> books returns to a resource it has passed. Name a path that visits each resource once."
+  })
+  await assert.rejects(buildJoinChain(scopes(), log, 'books', 'ghosts.name'), {
+    code: 'REST_API_CONFIGURATION',
+    message: "Cross-table path 'ghosts.name' from 'books' passes through 'ghosts', which is not a registered resource. Add resource 'ghosts' or correct the path."
+  })
   await assert.rejects(buildJoinChain(scopes(), log, 'books', 'authors.nope'), { message: "Field 'nope' not found in scope 'authors'" })
   const schemaless = scopes()
   schemaless.authors.vars.schemaInfo.schemaInstance = null

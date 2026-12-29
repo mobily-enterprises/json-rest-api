@@ -37,6 +37,19 @@ describe(`Bulk configuration (${storageMode.mode})`, () => {
     }
   }
 
+  // Routes added later would sit behind each resource's /:id routes, so PATCH /bulk would reach the record 'bulk'.
+  it('refuses installation after resources are declared, naming them', async () => {
+    const fixture = await create(false)
+    try {
+      const { BulkOperationsPlugin } = await import('../plugins/core/bulk-operations-plugin.js')
+      const declared = Object.keys(fixture.api.resources)
+      assert.ok(declared.length > 0)
+      await assert.rejects(fixture.api.use(BulkOperationsPlugin), {
+        message: `Install BulkOperationsPlugin before declaring resources: resources declared earlier get no bulk routes (already declared: ${declared.join(', ')})`
+      })
+    } finally { await fixture.close() }
+  })
+
   it('installs with a custom limit and refuses a bulk request over it before writing', async () => {
     const app = express()
     const fixture = await create({ maxBulkOperations: 2 }, { connector: 'express', app })
@@ -47,7 +60,7 @@ describe(`Bulk configuration (${storageMode.mode})`, () => {
 
       const refused = await post(rows(3))
       assert.equal(refused.status, 422, JSON.stringify(refused.body))
-      assert.deepEqual(refused.body.errors.map(error => [error.detail, error.source?.pointer]), [['Cannot process more than 2 entries at once', '/data']])
+      assert.deepEqual(refused.body.errors.map(error => [error.detail, error.source?.pointer]), [['At most 2 entries per bulk request; send the rest in further requests', '/data']])
       assert.equal(await fixture.count('items'), 0)
 
       const accepted = await post(rows(2))

@@ -1,5 +1,6 @@
 import { addType, addValidator, createSchema } from 'json-rest-schema'
-import { RestApiValidationError } from '../../../../lib/rest-api-errors.js'
+import { RestApiIncludeError, RestApiValidationError } from '../../../../lib/rest-api-errors.js'
+import { checkOption, isBoolean, isPositiveSafeInteger } from '../../../../lib/plugin-options.js'
 import { requireDocumentResourceId, requireExistingResourceId } from './resource-id-normalization.js'
 import { getRelationshipCardinality } from './relationship-contracts.js'
 
@@ -79,16 +80,47 @@ function buildFieldMapJsonSchemaFragment () {
 const KNOWN_PAGE_SCHEMA = createSchema({
   number: { type: 'integer', min: 1 },
   size: { type: 'integer', min: 1 },
-  limit: { type: 'integer', min: 1 },
-  offset: { type: 'integer', min: 0 },
   // pageParamsValidator refuses a blank cursor with its own message.
   after: { type: 'string' },
-  before: { type: 'string' },
-  cursor: { type: 'string' }
+  before: { type: 'string' }
 })
+const PAGE_KEYS_HINT = 'use page[size] with page[number], page[after] or page[before]'
+
+/** Whether `key` is a page member a query reads (size, number, after, before). @param {string} key */
+export const isPageMember = key => Object.hasOwn(KNOWN_PAGE_SCHEMA.structure, key)
+/** The refusal of any other page member, programmatic (422) and over HTTP (400) alike. @param {string} key */
+export const unknownPageMemberMessage = key => `Unknown page parameter page[${key}]; ${PAGE_KEYS_HINT}.`
+
+/**
+ * The first between search filter in `filters` without exactly two non-null
+ * bounds, or null. Queries (through the query contract) and Socket.IO
+ * subscriptions refuse it before any SQL is built.
+ * @param {Record<string, any> | undefined} searchFields the search schema's structure
+ * @param {Record<string, unknown> | undefined} filters
+ * @returns {{ key: string, message: string } | null}
+ */
+export function betweenBoundsRefusal (searchFields = {}, filters = {}) {
+  for (const [key, value] of Object.entries(filters || {})) {
+    const definition = Object.hasOwn(searchFields || {}, key) ? searchFields[key] : null
+    if (String(definition?.filterOperator).toLowerCase() !== 'between' || typeof definition.applyFilter === 'function') continue
+    if (!Array.isArray(value) || value.length !== 2 || value.some(bound => bound == null)) {
+      return { key, message: `filter[${key}] needs two values, a lower and an upper bound.` }
+    }
+  }
+  return null
+}
 
 function pickFirstError (errors = {}) {
   return Object.values(errors)[0] || null
+}
+
+// A validator's refusal of one member of its value (page.size), located at that
+// member rather than at the whole value: json-rest-schema prefixes the field
+// with the enclosing path, as it does for its own nested errors.
+function throwMemberError (context, member, code, message) {
+  const error = new Error(message)
+  error.errorObject = { field: `${context.fieldName}.${member}`, code, message, params: {} }
+  throw error
 }
 
 function buildLooseObjectTransportSchema (propertiesSchema = null) {
@@ -232,12 +264,8 @@ function installRequestContractSupport () {
 
     for (const includePath of context.value || []) {
       const depth = String(includePath).split('.').length
-      if (depth > maxDepth) {
-        context.throwParamError(
-          'MAX_INCLUDE_DEPTH',
-          `Include path '${includePath}' exceeds maximum depth of ${maxDepth}.`
-        )
-      }
+      // The include refusals' own class, so a path too deep answers as an unknown one does (400, its code).
+      if (depth > maxDepth) throw new RestApiIncludeError({ path: String(includePath), resourceType: context.definition.includeResource, maxDepth })
     }
   }
   includePathsValidator.toJsonSchema = ({ parameterValue }) => ({
@@ -291,34 +319,42 @@ function installRequestContractSupport () {
   const stringMapValuesValidator = (context) => {
     for (const [key, value] of Object.entries(context.value || {})) {
       if (typeof value !== 'string') {
-        context.throwParamError(
-          'INVALID_MAP_VALUE',
-          `Value for key '${key}' must be a string.`
-        )
+        throwMemberError(context, key, 'INVALID_MAP_VALUE', `fields[${key}] must be a comma-separated string of field names.`)
       }
     }
   }
   stringMapValuesValidator.toJsonSchema = () => buildFieldMapJsonSchemaFragment()
   addValidator('stringMapValues', stringMapValuesValidator)
 
+  // A between search filter takes [lower, upper]; anything else is refused here, before any SQL is built.
+  const betweenFiltersValidator = (context) => {
+    const refused = betweenBoundsRefusal(context.parameterValue, context.value)
+    if (refused) throwMemberError(context, refused.key, 'BETWEEN_BOUNDS', refused.message)
+  }
+  betweenFiltersValidator.toJsonSchema = () => ({})
+  addValidator('betweenFilters', betweenFiltersValidator)
+
   const pageParamsValidator = (context) => {
     const pageSchema = KNOWN_PAGE_SCHEMA
     const knownPageParams = {}
 
-    for (const fieldName of Object.keys(pageSchema.structure)) {
-      if (Object.hasOwn(context.value || {}, fieldName)) {
-        knownPageParams[fieldName] = context.value[fieldName]
+    for (const fieldName of Object.keys(context.value || {})) {
+      if (!isPageMember(fieldName)) {
+        throwMemberError(context, fieldName, 'UNKNOWN_PAGE_PARAMETER', unknownPageMemberMessage(fieldName))
       }
+      knownPageParams[fieldName] = context.value[fieldName]
     }
 
     const { validatedObject, errors } = pageSchema.patch(knownPageParams)
     if (Object.keys(errors).length > 0) {
       const firstError = pickFirstError(errors)
-      context.throwParamError(firstError?.code || 'INVALID_PAGE', firstError?.message || 'Invalid page parameters.')
+      const member = firstError?.field
+      throwMemberError(context, member, firstError?.code || 'INVALID_PAGE',
+        member === 'size' || member === 'number' ? `page[${member}] must be a whole number of at least 1.` : `page[${member}] must be a string.`)
     }
     for (const direction of ['after', 'before']) {
       if (Object.hasOwn(knownPageParams, direction) && !validatedObject[direction]?.trim()) {
-        context.throwParamError('INVALID_PAGE', `page[${direction}] must contain a cursor.`)
+        throwMemberError(context, direction, 'INVALID_PAGE', `page[${direction}] must contain a cursor.`)
       }
     }
 
@@ -340,7 +376,7 @@ function installRequestContractSupport () {
 
     return {
       properties: pageSchema.properties,
-      additionalProperties: true
+      additionalProperties: false
     }
   }
   addValidator('pageParams', pageParamsValidator)
@@ -469,16 +505,36 @@ function buildWriteDocumentContract (scopeName, schemaInfo, mode) {
   return {
     schema,
     mode: mode === 'post' ? 'create' : mode === 'put' ? 'replace' : 'patch',
-    document: true
+    document: true,
+    resourceType: scopeName
   }
 }
 
-function buildGetRequestContract ({ includeDepthLimit }) {
+const DOCUMENT_MEMBERS = new Set(['data', 'meta', 'links', 'jsonapi', 'errors', 'included'])
+
+/**
+ * A write body without `data` whose other members are not a document's is
+ * plain record data: refused as a whole, saying what a document looks like.
+ * @param {Record<string, unknown>} payload
+ * @param {string} resourceType
+ */
+function refuseNonDocument (payload, resourceType) {
+  if (Object.hasOwn(payload, 'data')) return
+  const members = Object.keys(payload).filter(key => !DOCUMENT_MEMBERS.has(key))
+  if (!members.length) return
+  const named = members.map(member => `'${member}'`)
+  const list = named.length > 1 ? `${named.slice(0, -1).join(', ')} and ${named.at(-1)} are not members of one` : `${named[0]} is not a member of one`
+  const message = `A write body must be a JSON:API document, { "data": { "type": "${resourceType}", "attributes": { ... } } }; ${list}: attributes go in data.attributes`
+  throw new RestApiValidationError(message, { fields: ['data'], violations: [{ field: 'data', rule: 'not_a_document', message }] })
+}
+
+function buildGetRequestContract ({ includeDepthLimit, scopeName }) {
   const queryParamsSchema = createSchema({
     include: {
       type: 'array',
       items: { type: 'string' },
-      includePaths: includeDepthLimit
+      includePaths: includeDepthLimit,
+      includeResource: scopeName
     },
     fields: {
       type: 'object',
@@ -502,12 +558,13 @@ function buildGetRequestContract ({ includeDepthLimit }) {
   }
 }
 
-function buildQueryRequestContract ({ includeDepthLimit, sortableFields, searchSchemaInstance }) {
+function buildQueryRequestContract ({ includeDepthLimit, scopeName, sortableFields, searchSchemaInstance }) {
   const queryParamsSchema = createSchema({
     include: {
       type: 'array',
       items: { type: 'string' },
-      includePaths: includeDepthLimit
+      includePaths: includeDepthLimit,
+      includeResource: scopeName
     },
     fields: {
       type: 'object',
@@ -516,7 +573,8 @@ function buildQueryRequestContract ({ includeDepthLimit, sortableFields, searchS
     },
     filters: {
       type: 'object',
-      schema: searchSchemaInstance || createSchema({})
+      schema: searchSchemaInstance || createSchema({}),
+      betweenFilters: searchSchemaInstance?.structure || {}
     },
     sort: {
       type: 'array',
@@ -537,7 +595,9 @@ function buildQueryRequestContract ({ includeDepthLimit, sortableFields, searchS
         schema: queryParamsSchema
       }
     }),
-    mode: 'patch'
+    mode: 'patch',
+    // An unknown filter is refused naming the ones the resource takes.
+    filters: { resourceType: scopeName, names: Object.keys(searchSchemaInstance?.structure || {}) }
   }
 }
 
@@ -556,6 +616,18 @@ function buildRelationshipRouteBodyContract (operation) {
     mode: 'replace',
     document: true
   }
+}
+
+/**
+ * The page limits and the count switch, on the plugin or a resource: a bad limit would otherwise refuse every
+ * collection read as the caller's page[size].
+ * @param {string} owner @param {Record<string, unknown>} options
+ */
+export function checkQueryOptions (owner, options) {
+  for (const name of ['queryDefaultLimit', 'queryMaxLimit']) {
+    checkOption(owner, name, options[name], isPositiveSafeInteger, 'a positive safe integer')
+  }
+  checkOption(owner, 'enablePaginationCounts', options.enablePaginationCounts, isBoolean, 'true or false')
 }
 
 /**
@@ -592,11 +664,12 @@ export function getRequestContracts ({ scopeName, schemaInfo, includeDepthLimit 
     get post () { return write('post') },
     get put () { return write('put') },
     get patch () { return write('patch') },
-    get get () { return cached(`get:${includeDepthLimit}`, () => buildGetRequestContract({ includeDepthLimit })) },
+    get get () { return cached(`get:${includeDepthLimit}`, () => buildGetRequestContract({ includeDepthLimit, scopeName })) },
     get query () {
       const sorted = Array.isArray(sortableFields) ? [...sortableFields].sort() : []
       return cached(`query:${includeDepthLimit}:${JSON.stringify(sorted)}`, () => buildQueryRequestContract({
         includeDepthLimit,
+        scopeName,
         sortableFields,
         searchSchemaInstance: schemaInfo.searchSchemaInstance
       }))
@@ -618,6 +691,7 @@ export function validateRequestContractOrThrow (contract, payload, message = 'Re
   if (!isPlainObject(payload)) {
     throw new RestApiValidationError('document must be an object', { fields: ['document'] })
   }
+  if (contract.resourceType) refuseNonDocument(payload, contract.resourceType)
 
   const { validatedObject, errors } = schema[mode](payload)
   if (Object.keys(errors).length === 0) {
@@ -629,10 +703,17 @@ export function validateRequestContractOrThrow (contract, payload, message = 'Re
   const documentField = (/** @type {unknown} */ field) => contract.document && typeof field === 'string' && field.split('.')[0] !== 'data'
     ? `document.${field}`
     : field
+  const filterPrefix = 'queryParams.filters.'
+  const unknownFilter = (/** @type {any} */ error) => contract.filters && error.code === 'FIELD_NOT_ALLOWED' &&
+    typeof error.field === 'string' && error.field.startsWith(filterPrefix) && !error.field.slice(filterPrefix.length).includes('.')
   const violations = Object.values(errors).map((error) => ({
     field: documentField(error.field),
     rule: error.code || 'invalid_value',
-    message: error.message
+    message: unknownFilter(error)
+      ? `Unknown filter '${error.field.slice(filterPrefix.length)}'; ${contract.filters.names.length
+        ? `${contract.filters.resourceType} filters are: ${contract.filters.names.join(', ')}`
+        : `${contract.filters.resourceType} has no filters`}`
+      : error.message
   }))
 
   const firstViolationMessage = violations[0]?.message
@@ -656,11 +737,11 @@ export function selectWriteInput (params) {
     }
     const unsupported = ['errors', 'included'].filter(key => Object.hasOwn(params.document, key))
     if (unsupported.length) {
-      const message = 'Write documents do not support errors or included resources'
+      const message = `Write documents do not support ${unsupported.map(key => `'${key}'`).join(' or ')}`
       throw new RestApiValidationError(message, {
         fields: unsupported.map(key => `document.${key}`),
         // One per member, so each refusal names its own.
-        violations: unsupported.map(key => ({ field: `document.${key}`, rule: 'unsupported_member', message }))
+        violations: unsupported.map(key => ({ field: `document.${key}`, rule: 'unsupported_member', message: `Write documents do not support '${key}'` }))
       })
     }
   }
@@ -683,6 +764,8 @@ export function validateUpdateRequest ({ method, params, context, vars, scopeOpt
       scopeName
     })
 
+  // Before the path id gives the body a data member of its own.
+  if (isPlainObject(context.inputRecord)) refuseNonDocument(context.inputRecord, scopeName)
   if (normalizedPathId && context.inputRecord?.data?.id === undefined) {
     context.inputRecord = {
       ...context.inputRecord,

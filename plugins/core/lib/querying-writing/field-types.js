@@ -15,13 +15,15 @@ const isTextSearch = definition => TEXT_SEARCH_OPERATORS.has(String(definition?.
 
 // json-rest-schema checks minLength and maxLength on 'string' fields only, so these
 // types check the declared ones themselves, as their columns are sized by maxLength.
-const formattedStringType = (pattern, format, maxLength) => {
+// A value that is not of the format is refused with the cast rule, saying what the format is.
+const formattedStringType = (pattern, format, maxLength, expected) => {
   const type = (context) => {
-    if (typeof context.value !== 'string') context.throwTypeError()
+    const refuse = () => context.throwParamError('TYPE_CAST_FAILED', expected, { format })
+    if (typeof context.value !== 'string') refuse()
     const { definition } = context
     const value = definition.noTrim ? context.value : context.value.trim()
     if (isTextSearch(definition)) return value
-    if ((maxLength !== undefined && value.length > maxLength) || !pattern.test(value)) context.throwTypeError()
+    if ((maxLength !== undefined && value.length > maxLength) || !pattern.test(value)) refuse()
     if (value.length < definition.minLength) {
       context.throwParamError('MIN_LENGTH', `Length must be at least ${definition.minLength} characters.`, { min: definition.minLength, actual: value.length })
     }
@@ -64,7 +66,7 @@ export function xid8Text (value) {
 /** @param {any} context */
 const xid8Type = (context) => {
   const text = xid8Text(context.value)
-  if (text === undefined) context.throwTypeError()
+  if (text === undefined) context.throwParamError('TYPE_CAST_FAILED', 'Must be an xid8: decimal digits below 2^64', { format: 'xid8' })
   return text
 }
 xid8Type.toJsonSchema = () => ({ type: 'string', format: 'xid8', pattern: XID8_PATTERN.source })
@@ -100,8 +102,8 @@ let installed = false
 export function installFieldTypes () {
   if (installed) return
   installed = true
-  addType('email', formattedStringType(EMAIL_PATTERN, 'email', EMAIL_MAX_LENGTH))
-  addType('uuid', formattedStringType(UUID_PATTERN, 'uuid'))
+  addType('email', formattedStringType(EMAIL_PATTERN, 'email', EMAIL_MAX_LENGTH, `Must be an email address such as name@example.com, at most ${EMAIL_MAX_LENGTH} characters`))
+  addType('uuid', formattedStringType(UUID_PATTERN, 'uuid', undefined, 'Must be a UUID such as 123e4567-e89b-12d3-a456-426614174000'))
   addType('xid8', xid8Type)
   addType('blob', blobType)
   addValidator('maxBytes', maxBytesValidator)

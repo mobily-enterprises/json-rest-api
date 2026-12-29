@@ -7,6 +7,7 @@ import {
   RestApiRecordsNotFoundError,
   RestApiResourceError,
   RestApiScopedQueryReadOnlyError,
+  RestApiUniqueViolationError,
   RestApiValidationError,
   createSystemContext
 } from '../index.js'
@@ -40,7 +41,7 @@ it('refuses to scope an include read for a resource it cannot filter', async () 
   try {
     for (const scopes of [{}, { notes: { vars: { schemaInfo: { tableName: 'notes' } } } }]) {
       await assert.rejects(applyScopeFiltersToIncludeQuery({ query: knex('notes'), scopes, scopeName: 'notes', requestContext: {}, db: knex }),
-        error => error instanceof RestApiResourceError && error.subtype === 'related_type_not_found' && error.message === "Related resource 'notes' not found")
+        error => error instanceof RestApiResourceError && error.subtype === 'related_type_not_found' && error.message === "Related resource type 'notes' is not registered. Add resource 'notes' or correct the relationship that names it.")
     }
   } finally { await knex.destroy() }
 })
@@ -283,7 +284,7 @@ describe(`Data-access hardening (${storageMode.mode})`, () => {
 
   // The owner refusal, with no field or filter it could describe.
   const ownerRefusal = error => cause(error)?.code === 'REST_API_AUTOFILTER_CONTEXT' &&
-    cause(error).message === "Missing autofilter value for resolver 'workspace' on resource 'da_entries'" && cause(error).details?.violations === undefined
+    cause(error).message === "'da_entries' records belong to an owner, and none was found for this caller (autofilter resolver 'workspace')" && cause(error).details?.violations === undefined
 
   it('refuses a many-row write to a caller without its owner before it validates, reads or locks anything', async () => {
     await resetAll()
@@ -393,9 +394,13 @@ describe(`Data-access hardening (${storageMode.mode})`, () => {
       await assert.rejects(labels.postMany({ data: [{ id: '2', name: 'urgent', color: 'black' }], onConflict: byName('merge') }, workspaceA()), isA(RestApiValidationError))
       const skipped = await labels.postMany({ data: [{ id: '2', name: 'urgent', color: 'black' }], returning: 'minimal', onConflict: byName('ignore') }, workspaceA())
       assert.deepEqual(skipped.data, [])
-      const primaryKeyClash = error => causesOf(error).some(reason => reason.code === 'SQLITE_CONSTRAINT_PRIMARYKEY' ||
-        (reason.code === '23505' && /pkey/.test(reason.constraint)) ||
-        (reason.code === 'ER_DUP_ENTRY' && /PRIMARY/.test(reason.sqlMessage)))
+      // The refusal names the id, never whose row holds it.
+      const primaryKeyClash = error => {
+        assert.equal(error.code, 'REST_API_UNIQUE_VIOLATION', error.stack)
+        const refusal = causesOf(error).at(-1)
+        assert.deepEqual([refusal.message, refusal.details.field, refusal.details.value], ['da_labels already has a record with this id; choose another id', 'id', '2'])
+        return true
+      }
       await assert.rejects(labels.postMany({ data: [{ id: '2', name: 'other', color: 'black' }], onConflict: byName('ignore') }, workspaceA()), primaryKeyClash)
       assert.deepEqual((await fixture.rows('da_labels')).map(row => [row.workspace_id, row.color]), [['ws-a', 'red'], ['ws-b', 'blue']])
     })
@@ -478,10 +483,40 @@ describe(`Data-access hardening (${storageMode.mode})`, () => {
             await fixture.knex('da_stock').where('sku', 'AB').del()
           }
         }
+        if (databaseClient === 'mysql2') {
+          // The refusal names the row the database matched only by its collation, here the second.
+          const atSecondRow = error => isA(RestApiResourceError)(error) && /match exactly/.test(cause(error).message) &&
+            cause(error).details.index === 1 && cause(error).details.path === 'data.1'
+          for (const action of ['ignore', 'merge']) {
+            await assert.rejects(stock.postMany({ data: [{ sku: 'zz', active: true, qty: 1 }, { sku: 'AB', active: true, qty: 1 }], onConflict: onConflict(action) }), atSecondRow, action)
+          }
+        }
       } finally {
         if (databaseClient === 'mysql2') await sku('utf8mb4_bin')
       }
       assert.deepEqual((await fixture.knex('da_stock').select('sku', 'qty')).map(row => [row.sku, Number(row.qty)]), [['ab', 9]])
+    })
+
+    it('refuses two rows of one upsert whose keys only the collation equates, writing neither', { skip: databaseClient !== 'mysql2' && 'needs a case-insensitive collation' }, async () => {
+      await resetAll()
+      const stock = fixture.api.resources.da_stock
+      await fixture.knex('da_stock').insert({ id: 1, sku: 'ab', active: true, qty: 5, note: 'kept' })
+      const onConflict = action => ({ keys: ['sku', 'active'], action, ...(action === 'merge' ? { merge: ['qty'] } : {}) })
+      const sku = collation => fixture.knex.raw(`ALTER TABLE da_stock MODIFY sku VARCHAR(40) CHARACTER SET utf8mb4 COLLATE ${collation} NOT NULL`)
+      await sku('utf8mb4_general_ci')
+      try {
+        for (const action of ['ignore', 'merge']) {
+          // A stored key the second row matches only by the collation: refused at that row.
+          await assert.rejects(stock.postMany({ data: [{ sku: 'ab', active: true, qty: 2 }, { sku: 'AB', active: true, qty: 3 }], onConflict: onConflict(action) }),
+            error => isA(RestApiResourceError)(error) && /match exactly/.test(cause(error).message) && cause(error).details.index === 1, `${action}, stored`)
+          // A new key twice: the second insert meets the first as a duplicate.
+          await assert.rejects(stock.postMany({ data: [{ sku: 'cd', active: true, qty: 2 }, { sku: 'CD', active: true, qty: 3 }], onConflict: onConflict(action) }),
+            error => isA(RestApiUniqueViolationError)(error), `${action}, new`)
+        }
+      } finally {
+        await sku('utf8mb4_bin')
+      }
+      assert.deepEqual((await fixture.knex('da_stock').select('sku', 'qty')).map(row => [row.sku, Number(row.qty)]), [['ab', 5]])
     })
 
     it('refuses merge when no unique index covers the conflict keys', async () => {
@@ -543,7 +578,7 @@ describe(`Data-access hardening (${storageMode.mode})`, () => {
       ])
       const notes = fixture.api.resources.da_notes
       const missingOwner = error => cause(error)?.code === 'REST_API_AUTOFILTER_CONTEXT' &&
-        cause(error).message === "Missing autofilter value for resolver 'workspace' on resource 'da_notes'"
+        cause(error).message === "'da_notes' records belong to an owner, and none was found for this caller (autofilter resolver 'workspace')"
       // Reads are not narrowed by the optional owner.
       assert.equal(await count((await notes.scopedQuery({}, anonymous())).query), 3)
       assert.equal((await notes.query({}, anonymous())).data.length, 3)
@@ -623,6 +658,9 @@ describe(`Data-access hardening (${storageMode.mode})`, () => {
       await fixture.api.transaction(async transaction => {
         const locked = await entries.lockByIds({ ids: ['1', '2'], transaction }, { ...workspaceA(), maskField: 'code' })
         assert.deepEqual(locked.data.map(record => record.code), ['masked:true', 'masked:true'])
+        // queryParams: null reads as none, as query() takes it.
+        const nullParams = await entries.lockByIds({ ids: ['1', '2'], queryParams: null, transaction }, { ...workspaceA(), maskField: 'code' })
+        assert.deepEqual(nullParams.data.map(record => record.code), ['masked:true', 'masked:true'])
         await assert.rejects(entries.lockByIds({ ids: ['1', '2'], transaction }, { ...workspaceA(), denyIds: ['2'] }), forbidden)
         const claimed = await jobs.claim({ filters: { state: 'queued' }, sort: ['-priority'], limit: 2, transaction }, { ...workspaceA(), maskField: 'state' })
         assert.deepEqual(claimed.data.map(record => [String(record.id), record.state]), [['2', 'masked:true'], ['1', 'masked:true']])
@@ -702,7 +740,7 @@ describe(`Data-access hardening (${storageMode.mode})`, () => {
       const assets = fixture.api.resources.da_assets
       // Account 1 is visible to workspace A; its id is not workspace A's owner value.
       const document = id => ({ data: { type: 'da_assets', ...(id ? { id } : {}), attributes: { name: 'moved' }, relationships: { owner: { data: { type: 'da_accounts', id: '1' } } } } })
-      const refused = refusedAt('data.relationships.owner.data.id', { rule: 'autofilter_consistency', message: /^Scoped field 'owner_id' must match the resolved autofilter value$/ })
+      const refused = refusedAt('data.relationships.owner.data.id', { rule: 'autofilter_consistency', message: /^Relationship 'owner' must point to the record 'ws-a' this request is scoped to; leave it out/ })
       await assert.rejects(assets.patch({ id: '1', document: document('1'), format: 'jsonapi', returning: 'none' }, workspaceA()), refused)
       await assert.rejects(assets.put({ id: '1', document: document('1'), format: 'jsonapi', returning: 'none' }, workspaceA()), refused)
       await assert.rejects(assets.post({ document: document(), format: 'jsonapi', returning: 'none' }, workspaceA()), refused)

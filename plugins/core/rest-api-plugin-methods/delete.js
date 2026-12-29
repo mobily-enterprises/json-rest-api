@@ -4,10 +4,9 @@
  * } from './lifecycle-types.js' */
 import { initializeResourceVersion, applyResourceVersion, captureInverseVersions, invalidateInverseVersions } from '../lib/writing/resource-version.js'
 import { beginWriteTransaction } from '../../../lib/error-context.js'
-import { rejectRemovedOptions, resolveFormat } from '../lib/querying-writing/response-options.js'
-import { RestApiResourceError } from '../../../lib/rest-api-errors.js'
+import { rejectRemovedOptions, rejectReturning, resolveFormat } from '../lib/querying-writing/response-options.js'
 import { clearOperationState, commitOwnedTransaction, handleWriteMethodError, recordScope, storedRowRead, writePrecondition } from './common.js'
-import { requireExistingResourceId } from '../lib/querying-writing/resource-id-normalization.js'
+import { requireExistingResourceId, resourceNotFound } from '../lib/querying-writing/resource-id-normalization.js'
 
 /**
  * Delete an existing resource and complete only an owned transaction.
@@ -30,6 +29,7 @@ export default async function deleteMethod ({
 }) {
   // Make the method available to all hooks
   rejectRemovedOptions(params)
+  rejectReturning(params, 'delete')
   if (params.format !== undefined) resolveFormat(params.format)
   callerContext.method = 'delete'
   clearOperationState(callerContext)
@@ -54,7 +54,7 @@ export default async function deleteMethod ({
       scopeName
     })
 
-    const versionState = initializeResourceVersion({ context, expectedVersion: params.expectedVersion })
+    const versionState = initializeResourceVersion({ context, expectedVersion: params.expectedVersion, scopeName })
 
     // The stored row serves the permission check and the hooks; otherwise the
     // DELETE carries the caller's scope (see storedRowRead), and a row it does
@@ -71,14 +71,7 @@ export default async function deleteMethod ({
       })
 
       if (!minimalRecord) {
-        throw new RestApiResourceError(
-          'Resource not found',
-          {
-            subtype: 'not_found',
-            resourceType: scopeName,
-            resourceId: context.id
-          }
-        )
+        throw resourceNotFound(scopeName, context.id)
       }
 
       if (reads === 'row') {

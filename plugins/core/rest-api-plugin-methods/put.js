@@ -3,11 +3,10 @@
  * CompletedWriteContext, LifecycleArguments, PivotField
  * } from './lifecycle-types.js' */
 import { applyResourceVersion, captureInverseVersions, inverseVersionTypes, invalidateInverseVersions } from '../lib/writing/resource-version.js'
-import { RestApiResourceError } from '../../../lib/rest-api-errors.js'
+import { resourceNotFound } from '../lib/querying-writing/resource-id-normalization.js'
 import { lockRelationshipParent, processRelationships } from '../lib/writing/relationship-processor.js'
 import { updateReverseRelationship } from '../lib/writing/reverse-relationship-manipulations.js'
 import { updateManyToManyRelationship, createPivotRecords } from '../lib/writing/many-to-many-manipulations.js'
-import { ERROR_SUBTYPES } from '../lib/querying-writing/knex-constants.js'
 import { validateUpdateRequest } from '../lib/querying-writing/request-contracts.js'
 import {
   setupCommonRequest,
@@ -101,10 +100,7 @@ export default async function putMethod ({
       })
 
       if (!minimalRecord) {
-        throw new RestApiResourceError(
-          `Resource not found: ${scopeName}/${context.id}`,
-          { subtype: ERROR_SUBTYPES.NOT_FOUND }
-        )
+        throw resourceNotFound(scopeName, context.id)
       }
 
       context.minimalRecord = minimalRecord
@@ -204,7 +200,7 @@ export default async function putMethod ({
         continue
       }
 
-      await validatePivotResource(scopes, relDef, relName)
+      await validatePivotResource(scopes, relDef, relName, scopeName)
 
       if (context.isUpdate) {
         await updateManyToManyRelationship(null, {
@@ -223,8 +219,8 @@ export default async function putMethod ({
       }
     }
 
-    for (const { relDef, relData } of reverseRelationships) {
-      await updateReverseRelationship({ api, helpers, context, scopeName, relDef, relData })
+    for (const { relName, relDef, relData } of reverseRelationships) {
+      await updateReverseRelationship({ api, helpers, context, scopeName, relName, relDef, relData })
     }
 
     const response = await handleRecordReturnAfterWrite({

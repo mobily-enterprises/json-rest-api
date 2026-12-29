@@ -3,7 +3,7 @@ import { ensureSearchFieldsAreIndexed, generateSearchSchemaFromSchema, compileFi
 import { buildStorageInfo, normalizeStorageConfig } from '../storage/storage-mapping.js'
 import { compileQueryFields } from './query-field-helpers.js'
 import { buildEffectiveSortList } from '../querying/query-field-sort-helpers.js'
-import { assertScalarQueryField, assertFieldNameMap } from './field-utils.js'
+import { assertScalarQueryField, assertFieldNameMap, assertTableMetadataLists } from './field-utils.js'
 import { validateRelationshipFieldNames, validateSchemaFieldNames } from './scope-validations.js'
 import { assertFieldBounds, assertKnownFieldTypes, installFieldTypes } from './field-types.js'
 
@@ -28,6 +28,35 @@ import { assertFieldBounds, assertKnownFieldTypes, installFieldTypes } from './f
  * // schemaInfo.computed; schemaInfo.outputFields contains both definitions.
  * // The search schema, dependency orders and storageInfo share this publication.
  */
+
+// The first rule a versionField or lockVersionField declaration breaks, named before the whole rule. Both name a
+// stored attribute the library writes itself; `types` is what it holds and `declare` the declaration to suggest.
+function stateFieldReason (option, name, definition, { idProperty, scopeName, types, declare, versionField }) {
+  if (typeof name !== 'string' || !name) return `${option} in '${scopeName}' is ${JSON.stringify(name)}, not a field name`
+  const named = `${option} '${name}' in '${scopeName}'`
+  if (name === idProperty) return `${named} is the primary ID`
+  if (versionField !== undefined && name === versionField) return `${named} is also the versionField`
+  if (!definition) return `${named} is not a declared field; declare ${name}: ${declare}`
+  if (definition.computed) return `${named} is computed`
+  if (!types.includes(definition.type)) return `${named} has the type '${definition.type}', not '${types[0]}'`
+  if (definition.virtual) return `${named} is virtual`
+  if (definition.belongsTo) return `${named} is a relationship`
+  if (definition.getter) return `${named} has a getter`
+  if (definition.setter) return `${named} has a setter`
+  if (definition.storage?.serialize) return `${named} has a storage serializer`
+  return null
+}
+
+// A lock version must hold a number from creation on: an update advances NULL to NULL, and no compare-and-set then matches it.
+function lockVersionFieldReason (name, definition, context) {
+  const reason = stateFieldReason('lockVersionField', name, definition, { ...context, types: ['integer', 'number'], declare: "{ type: 'integer', defaultTo: 0 }" })
+  if (reason) return reason
+  const named = `lockVersionField '${name}' in '${context.scopeName}'`
+  if (definition.nullable === true) return `${named} is nullable`
+  if (definition.defaultTo == null && definition.required !== true) return `${named} has neither a default nor required: true, so a created row would hold NULL, which no compare-and-set matches`
+  return null
+}
+
 export async function compileSchemas (scope, deps) {
   // Extract scopeName from context
   const { context, runHooks } = deps
@@ -170,7 +199,7 @@ export async function compileSchemas (scope, deps) {
       throw new Error(
         `Field '${fieldName}' in resource '${scopeName}' has belongsTo: '${fieldDef.belongsTo}' but is missing the required 'as' property. ` +
         'The \'as\' property defines the relationship name used in JSON:API payloads. ' +
-        `Example: ${fieldName}: { type: 'number', belongsTo: '${fieldDef.belongsTo}', as: '${fieldName.replace(/_id$/, '')}' }`
+        `Example: ${fieldName}: { type: 'id', belongsTo: '${fieldDef.belongsTo}', as: '${fieldName.replace(/_id$/, '')}' }`
       )
     }
   }
@@ -205,6 +234,15 @@ export async function compileSchemas (scope, deps) {
     }
   }
 
+  // A polymorphic filter joins through one of the resource's own polymorphic relationships.
+  for (const [filterName, definition] of Object.entries(searchSchemaObject.structure)) {
+    const polymorphicField = definition?.polymorphicField
+    if (polymorphicField === undefined || schemaRelationships[polymorphicField]?.belongsToPolymorphic) continue
+    const polymorphic = Object.entries(schemaRelationships).filter(([, relDef]) => relDef?.belongsToPolymorphic).map(([name]) => name)
+    throw new Error(`Invalid searchSchema.${filterName} in '${scopeName}': polymorphicField '${polymorphicField}' is not a belongsToPolymorphic relationship of '${scopeName}' ` +
+      `(it has: ${polymorphic.join(', ') || 'none'}). Declare it under relationships or name an existing one.`)
+  }
+
   const querySchema = { schemaStructure: schemaObject.structure, searchSchemaStructure: searchSchemaObject.structure, queryFields }
   for (const [filterName, definition] of Object.entries(searchSchemaObject.structure)) {
     if (typeof definition.applyFilter === 'function' && !definition.oneOf) continue
@@ -233,30 +271,34 @@ export async function compileSchemas (scope, deps) {
     }
   }
 
+  assertTableMetadataLists(scopeOptions, `in '${scopeName}'`)
+
   const versionField = scopeOptions.versionField
   if (versionField !== undefined) {
     const definition = typeof versionField === 'string' && Object.hasOwn(schemaObject.structure, versionField)
       ? schemaObject.structure[versionField]
       : undefined
-    if (!versionField || versionField === idProperty || !definition || definition.type !== 'string' ||
-      definition.computed || definition.virtual || definition.belongsTo || definition.getter || definition.setter || definition.storage?.serialize) {
-      throw new Error(`versionField in '${scopeName}' must name a stored string attribute without getters, setters, serializers or relationships, distinct from the primary ID`)
+    // A computed field lives outside the stored structure, so it is named as computed rather than missing.
+    const computed = typeof versionField === 'string' && Object.hasOwn(computedSchemaContext.fields, versionField)
+      ? computedSchemaContext.fields[versionField]
+      : undefined
+    const reason = stateFieldReason('versionField', versionField, definition ?? computed, { idProperty, scopeName, types: ['string'], declare: "{ type: 'string' }" })
+    if (reason) {
+      throw new Error(`${reason}; versionField must name a stored string attribute without getters, setters, serializers or relationships, distinct from the primary ID`)
     }
   }
 
   // An integer every library update advances by one, for compare-and-set writes.
-  // A created row must hold a number, from its default or its required input:
-  // an update advances NULL to NULL, and no compare-and-set then matches it.
   const lockVersionField = scopeOptions.lockVersionField
   if (lockVersionField !== undefined) {
     const definition = typeof lockVersionField === 'string' && Object.hasOwn(schemaObject.structure, lockVersionField)
       ? schemaObject.structure[lockVersionField]
-      : undefined
-    if (!lockVersionField || lockVersionField === idProperty || lockVersionField === versionField || !definition ||
-      !['integer', 'number'].includes(definition.type) || definition.nullable === true ||
-      (definition.defaultTo == null && definition.required !== true) ||
-      definition.computed || definition.virtual || definition.belongsTo || definition.getter || definition.setter || definition.storage?.serialize) {
-      throw new Error(`lockVersionField in '${scopeName}' must name a stored, non-nullable integer attribute with a default or required, without getters, setters, serializers or relationships`)
+      : typeof lockVersionField === 'string' && Object.hasOwn(computedSchemaContext.fields, lockVersionField)
+        ? computedSchemaContext.fields[lockVersionField]
+        : undefined
+    const reason = lockVersionFieldReason(lockVersionField, definition, { idProperty, scopeName, versionField })
+    if (reason) {
+      throw new Error(`${reason}; lockVersionField must name a stored, non-nullable integer attribute with a default or required, without getters, setters, serializers or relationships`)
     }
   }
 

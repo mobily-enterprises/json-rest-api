@@ -3,14 +3,13 @@
  * IdentityContext, LifecycleArguments, ReadContext, Resource
  * } from './lifecycle-types.js' */
 import { enrichIncludedAttributes } from './enrich-attributes.js'
-import { rejectRemovedOptions, resolveFormat } from '../lib/querying-writing/response-options.js'
-import { RestApiResourceError } from '../../../lib/rest-api-errors.js'
+import { rejectRemovedOptions, rejectReturning, resolveFormat } from '../lib/querying-writing/response-options.js'
 import { normalizeRecordAttributes } from '../lib/querying-writing/database-value-normalizers.js'
 import { filterResponseFields, getResourceFieldset } from '../lib/querying-writing/field-utils.js'
 import { getRequestedComputedFields, validateRequestedFieldsets } from '../lib/querying-writing/knex-field-helpers.js'
 import { transformJsonApiToSimplified } from '../lib/querying-writing/simplified-helpers.js'
 import { getRequestContracts, validateRequestContractOrThrow } from '../lib/querying-writing/request-contracts.js'
-import { requireExistingResourceId } from '../lib/querying-writing/resource-id-normalization.js'
+import { requireExistingResourceId, resourceNotFound } from '../lib/querying-writing/resource-id-normalization.js'
 import { askedNamedTypes, checkNamedTypePermissions, validateRequestedIncludes, filterToOneResponseLinkage, snapshotReadRecord } from './common.js'
 import { assertBlobReads } from '../lib/querying-writing/blob-fields.js'
 import { linkageOf, queryConstraint, readsLockedRows } from '../lib/querying/query-constraint.js'
@@ -37,6 +36,7 @@ export default async function getMethod ({
   callerContext.method = 'get'
 
   rejectRemovedOptions(params)
+  rejectReturning(params, 'get')
   callerContext.format = resolveFormat(params.format, vars.format)
   callerContext.simplified = callerContext.format === 'plain'
 
@@ -91,11 +91,7 @@ export default async function getMethod ({
   const identityContext = /** @type {IdentityContext} */ (context)
   const locked = readsLockedRows(context, scopeName, context.db)
 
-  const notFound = () => new RestApiResourceError('Resource not found', {
-    subtype: 'not_found',
-    resourceType: scopeName,
-    resourceId: context.id
-  })
+  const notFound = () => resourceNotFound(scopeName, context.id)
 
   // The minimal record serves the permission checks and the hooks before the
   // data call. A resource without them reads once: the scoped full read also

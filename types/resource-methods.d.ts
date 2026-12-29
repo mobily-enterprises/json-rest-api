@@ -14,7 +14,8 @@ export interface SelectionParams {
   include?: string[]
   fields?: Record<string, string>
 }
-export type PageParams = { size?: number; [extension: string]: unknown } & (
+// The page members a query reads; the runtime refuses any other (offset, limit, cursor, ...).
+export type PageParams = { size?: number } & (
   { number?: number; after?: never; before?: never } |
   { number?: never; after: string; before?: never } |
   { number?: never; after?: never; before: string }

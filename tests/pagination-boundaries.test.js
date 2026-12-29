@@ -81,7 +81,7 @@ describe('Pagination boundary audit', () => {
       assert.equal(parseCursor(cursor).name, value)
       assert.equal(parseCursor(cursor).id, 'opaque:id')
     }
-    assert.throws(() => parseCursor('id:1,id:2'), /Duplicate/)
+    assert.throws(() => parseCursor('id:1,id:2'), { message: "Invalid cursor format: field 'id' appears twice" })
   })
 
   it('generates usable cursors when a sort field is repeated', async () => {

@@ -23,6 +23,36 @@ export function assertFieldNameMap (declarations, location) {
   for (const name of Object.keys(declarations)) assertFieldName(name, location)
 }
 
+/**
+ * The field map addKnexFields and alterKnexFields take, the same refusal on either storage.
+ * @param {{ fields?: unknown } | null | undefined} params @param {string} method
+ */
+export function requireFieldMap (params, method) {
+  const fields = params?.fields
+  if (!fields || typeof fields !== 'object' || Array.isArray(fields)) {
+    throw new Error(`fields parameter is required for ${method}: pass { fields: { name: { type: 'string' } } }`)
+  }
+  return fields
+}
+
+const TABLE_METADATA_SHAPES = {
+  indexes: '{ columns, unique?, name?, indexType? }',
+  foreignKeys: '{ columns, referencedTableName, referencedColumns?, name?, onDelete?, onUpdate? }',
+  checkConstraints: '{ clause, name? }'
+}
+
+/**
+ * A list given in another shape would otherwise build no index, key or check, and say nothing.
+ * @param {Record<string, unknown> | null | undefined} options @param {string} location
+ */
+export function assertTableMetadataLists (options, location) {
+  for (const [key, shape] of Object.entries(TABLE_METADATA_SHAPES)) {
+    if (options?.[key] != null && !Array.isArray(options[key])) {
+      throw new Error(`${key} ${location} must be an array of ${shape}.`)
+    }
+  }
+}
+
 /** @param {StorageFieldDefinition | null | undefined} definition @param {string} fieldName @param {string} operation */
 export function assertScalarQueryField (definition, fieldName, operation) {
   const type = definition?.type

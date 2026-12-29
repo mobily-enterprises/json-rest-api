@@ -4,6 +4,7 @@ import { createConformanceFixture } from './fixtures/conformance.js'
 import { createSchemaEnrichmentApi } from './fixtures/api-configs.js'
 import { assertWriteFailure, createJsonApiDocument } from './helpers/test-utils.js'
 import { storageMode } from './helpers/storage-mode.js'
+import { RestApiStructuredDataError } from '../index.js'
 
 for (const type of ['object', 'array']) {
   for (const custom of [false, true]) {
@@ -136,7 +137,15 @@ for (const type of ['object', 'array']) {
           const item = await fixture.seed('items', { payload: original })
           const wrong = type === 'object' ? [] : {}
           await adapter.buildBaseQuery().where(adapter.getIdColumn(), item.id).update({ [adapter.translateColumn('payload')]: JSON.stringify(wrong) })
-          await assert.rejects(items.get({ id: item.id }), /Invalid.*(object|array).*payload/)
+          // The server's own data is at fault: a typed error a caller and a log can classify, naming the field.
+          await assert.rejects(items.get({ id: item.id }), error => {
+            assert.ok(error instanceof RestApiStructuredDataError, `${error?.name}: ${error?.message}`)
+            assert.equal(error.code, 'REST_API_STRUCTURED_DATA_INVALID')
+            assert.equal(error.statusCode, 500)
+            assert.equal(error.message, `Invalid database value for ${type} field 'items.payload'.`)
+            assert.deepEqual(error.details, { field: 'payload', resourceType: 'items', fieldType: type, source: 'database' })
+            return true
+          })
         })
       }
     })

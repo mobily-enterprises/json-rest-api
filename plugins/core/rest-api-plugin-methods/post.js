@@ -157,12 +157,12 @@ export default async function postMethod ({
         continue
       }
 
-      validatePivotResource(scopes, relDef, relName)
+      validatePivotResource(scopes, relDef, relName, scopeName)
       await createPivotRecords(api, context.id, relDef, relData, context.transaction)
     }
 
-    for (const { relDef, relData } of reverseRelationships) {
-      await updateReverseRelationship({ api, helpers, context, scopeName, relDef, relData })
+    for (const { relName, relDef, relData } of reverseRelationships) {
+      await updateReverseRelationship({ api, helpers, context, scopeName, relName, relDef, relData })
     }
 
     const response = await handleRecordReturnAfterWrite({

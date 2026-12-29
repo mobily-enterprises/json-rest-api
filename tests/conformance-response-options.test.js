@@ -54,6 +54,12 @@ describe(`Response option rejection before storage (${storageMode.mode})`, () =>
         await rejectsBeforeStorage(method, { format: value }, 'format')
       }
     })
+    // A method that answers no write record has no returning; it is refused, not ignored.
+    if (!returningMethods.has(method) && method !== 'deleteMany') {
+      it(`${method} refuses returning, which it does not take`, async () => {
+        for (const value of ['full', 'none']) await rejectsBeforeStorage(method, { returning: value }, 'returning')
+      })
+    }
     if (returningMethods.has(method)) {
       it(`${method} rejects malformed returning values`, async () => {
         for (const value of [null, true, false, '', 'FULL', 'no', {}, { post: 'full' }, []]) {

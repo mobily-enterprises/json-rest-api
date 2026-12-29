@@ -194,7 +194,10 @@ describe(`Relationship target validation (${storageMode.mode})`, () => {
       const request = context({ hideTargets: hidden })
       const ids = targets(205)
       if (!hidden) ids[200].id = '999'
-      await assert.rejects(add(ids, request), { code: 'REST_API_RESOURCE', subtype: 'not_found', details: { resourceType: 'groups', resourceId: hidden ? '201' : '999' } })
+      // The refusal names the relationship and points at the entry of the route's body that links the target.
+      await assert.rejects(add(ids, request), {
+        code: 'REST_API_RESOURCE', subtype: 'not_found', details: { resourceType: 'groups', resourceId: hidden ? '201' : '999', relationship: 'groups', path: 'data.200' }
+      })
       assert.deepEqual(request.validationProbe.permissions.map(row => row.id), ids.slice(0, 200).map(row => row.id))
       assert.deepEqual(await linked(), [])
     })

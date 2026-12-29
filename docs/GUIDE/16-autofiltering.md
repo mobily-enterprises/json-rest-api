@@ -527,12 +527,12 @@ If a resolver of a required filter returns `undefined` or `null`, the plugin
 refuses the call, on reads and writes alike, with a `RestApiResourceError` of
 subtype `forbidden` and code `REST_API_AUTOFILTER_CONTEXT`. `null` is no owner:
 it would match, and stamp, ownerless rows. Over HTTP the refusal answers 403
-with its message and no field (a write's error also carries
-`meta.transactionOutcome`); a Socket.IO subscription answers its code and
-message.
+with its message, its code and `meta.subtype: 'forbidden'`, and no field (a
+write's error also carries `meta.transactionOutcome`); a Socket.IO
+subscription answers its code and message.
 
 ```text
-Missing autofilter value for resolver 'workspace' on resource 'projects'
+'projects' records belong to an owner, and none was found for this caller (autofilter resolver 'workspace')
 ```
 
 To make a filter optional, set `required: false`. When the resolver then returns

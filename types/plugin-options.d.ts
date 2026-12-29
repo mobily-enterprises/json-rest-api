@@ -2,6 +2,7 @@ import type { DirectResourceId, ResourceFormat, WriteReturning } from './represe
 import type { RemovedResourceOptions } from './resource-methods.js'
 import type { Knex } from 'knex'
 import type { AnyapiIndexedSlotCounts, AnyapiRegistry, AnyapiSchemaChange, AnyapiSlotCounts } from './anyapi.js'
+import type { ExpressFileOptions } from './file-detectors.js'
 
 export type RestApiPluginOptions = RemovedResourceOptions & {
   format?: ResourceFormat
@@ -22,6 +23,17 @@ export interface HttpConnectorOptions {
   httpValidators?: boolean
 }
 
+// Checks supplied host capabilities without depending on Express's own types (an optional peer).
+type ExpressHostFunction = (...args: never[]) => unknown
+export interface ExpressPluginOptions extends HttpConnectorOptions, ExpressFileOptions {
+  // The JSON body limit: a byte count, or a size such as '1mb' (the default) or '500kb'.
+  requestSizeLimit?: number | string
+  // A router of the host's own to carry the API routes; the connector makes one otherwise.
+  router?: ExpressHostFunction & { use: ExpressHostFunction }
+  // Middleware run on API paths before the request hooks, the media type checks and the body parser.
+  middleware?: { beforeAll?: ExpressHostFunction[] }
+}
+
 export interface ResourceVersionOptions {
   // Compilation validates that this names a stored, untransformed string attribute.
   versionField?: string
@@ -31,7 +43,8 @@ export interface ResourceVersionOptions {
 
 export type CorsOrigin = string | RegExp | ((origin: string) => boolean | Promise<boolean>) | CorsOrigin[]
 export interface CorsPluginOptions {
-  origin?: CorsOrigin
+  // false grants no origin.
+  origin?: CorsOrigin | false
   credentials?: boolean
   methods?: string[]
   allowedHeaders?: string[]
@@ -61,6 +74,18 @@ export interface RestApiAnyapiKnexPluginOptions extends RestApiKnexPluginOptions
 export interface BulkOperationsPluginOptions {
   // Entries one HTTP bulk request may carry (default 1000).
   maxBulkOperations?: number
+}
+export interface PositioningPluginOptions {
+  // The string field that holds each record's position (default 'position').
+  field?: string
+  // Fields whose values each keep an ordering of their own.
+  filters?: string[]
+  excludeResources?: string[]
+  // The virtual write field naming the record to place before (default 'beforeId').
+  beforeIdField?: string
+  defaultPosition?: 'first' | 'last'
+  strategy?: 'fractional'
+  autoIndex?: boolean
 }
 export interface LabelPluginOptions {
   preferNameFields?: string[]

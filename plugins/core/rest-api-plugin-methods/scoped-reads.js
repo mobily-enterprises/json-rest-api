@@ -14,7 +14,7 @@ import { ANY_OWNER, writeConditions } from '../lib/querying/query-constraint.js'
 import { applyDatabaseReadOptions, normalizeRecordAttributes, normalizeStoredFieldValue } from '../lib/querying-writing/database-value-normalizers.js'
 import { assertBlobReads, columnsWithoutBlobs } from '../lib/querying-writing/blob-fields.js'
 import { askedNamedTypes, checkNamedTypePermissions, filterToOneResponseLinkage, snapshotReadRecord } from './common.js'
-import { refuseDuplicateIds, requireLockTransaction, resolveLockMode, resolveMissing, validateFilters } from './many-row-common.js'
+import { refuseDuplicateIds, rejectUnknownMethodOptions, requireLockTransaction, resolveLockMode, resolveMissing, validateFilters } from './many-row-common.js'
 
 export const SCOPED_QUERY_PURPOSES = new Set(['report', 'bulk-write', 'lock', 'claim'])
 const DEFAULT_QUERY_ALL_PAGE = 1000
@@ -194,7 +194,9 @@ export async function distinctValuesMethod ({ params, context, vars, helpers, sc
  * @param {any} args
  */
 export async function queryAllMethod ({ params, context, vars, scopes, scopeName, api }) {
-  const { queryParams = {}, transaction, pageSize = DEFAULT_QUERY_ALL_PAGE, rowLimit, format, ...unknown } = params
+  const { queryParams: givenQueryParams, transaction, pageSize = DEFAULT_QUERY_ALL_PAGE, rowLimit, format, ...unknown } = params
+  // null reads as no parameters, as query() takes it.
+  const queryParams = givenQueryParams ?? {}
   const requestContext = { ...context, scopeName, schemaInfo: scopes[scopeName].vars.schemaInfo, transaction, db: transaction }
   await checkQueryPermission(api.resources[scopeName], requestContext, {}, 'request')
   if (Object.keys(unknown).length) throw invalid(Object.keys(unknown)[0], `Unknown queryAll options: ${Object.keys(unknown).join(', ')}`)
@@ -281,6 +283,7 @@ async function setupLockRead ({ params, context, vars, helpers, scope, scopes, s
   context.transaction = params.transaction
   context.db = params.transaction
   await checkQueryPermission(scope, context, { lock: true }, 'request')
+  rejectUnknownMethodOptions(params, operation)
   requireLockTransaction({ transaction: params.transaction, scopeName, operation })
   const lockMode = resolveLockMode(params.lockMode, operation)
   if (typeof helpers[storageHelper] !== 'function') {
@@ -289,7 +292,7 @@ async function setupLockRead ({ params, context, vars, helpers, scope, scopes, s
   context.format = resolveFormat(params.format, vars.format)
   context.simplified = context.format === 'plain'
   const fields = params.queryParams?.fields
-  if (params.queryParams !== undefined && Object.keys(params.queryParams).some(key => key !== 'fields')) {
+  if (params.queryParams != null && Object.keys(params.queryParams).some(key => key !== 'fields')) {
     throw invalid('queryParams', `${operation} takes only queryParams.fields`)
   }
   context.queryParams = { fields: fields ?? {} }

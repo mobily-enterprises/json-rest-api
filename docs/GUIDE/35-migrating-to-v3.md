@@ -198,7 +198,7 @@ The plugin now only adds the HTTP routes; programs call the resource methods.
 | `POST /bulk` body `{ data: [...] }` | unchanged; runs `postMany` |
 | `PATCH /bulk` body `{ operations: [{ id, data }] }` | `{ data: [{ type, id, attributes }] }`; runs `patchMany` |
 | `DELETE /bulk` body `{ ids: [...] }` | `{ data: [{ type, id }] }`; runs `deleteMany` |
-| `?atomic=true` / `?atomic=false` | removed; any query parameter is a 422 |
+| `?atomic=true` / `?atomic=false` | removed; a query parameter named with a-z only, but `returning`, is a 400 at that parameter |
 | `expectedVersions` in the body | removed; versioned resources answer 422 |
 | 200/201 with `{ meta, errors, data }`, even when entries failed | 201 or 200 with `{ data }` when every row was written; otherwise an error response (404, 403 or 422) and nothing is written |
 
@@ -358,7 +358,7 @@ takes their shared lock (see
 | --- | --- |
 | a scoped read of the targets' whole rows, then a second statement per type locking them | one scoped read per type that locks them, of their ids alone (of the minimal records, for a target resource with a `checkPermissions` hook, which receives them) |
 | the targets are locked after the `beforeDataCall` hooks | they are locked while the write checks its relationships, before `beforeSchemaValidate` |
-| in a system context every link is read | a belongs-to whose declared foreign key protects it is left to that key (see [system contexts](34-scoped-reads-and-locks.md#system-contexts)); a missing target then fails with the database's foreign key error, not `not_found` |
+| in a system context every link is read | a belongs-to whose declared foreign key protects it is left to that key (see [system contexts](34-scoped-reads-and-locks.md#system-contexts)); a missing target then fails with the foreign key's refusal, which is now answered as the check's `not_found` |
 
 A missing target, or one its row policy hides, is refused as before
 (`not_found`, with `resourceType` and `resourceId`). Upgrading: a hook that
@@ -525,7 +525,8 @@ that counts an upsert's statements there counts one more read when some keys
 are already stored (the plain read, then the lock of the rows it found). A
 lock's link check on MySQL and MariaDB now holds the targets shared until
 commit, so a transaction that changes a target waits for it. Same-key races
-still fail with 23505 or 1213: retry the batch.
+still fail with 23505 or 1213 (now a unique violation, or a
+`REST_API_WRITE_CONFLICT` with the driver's error as its cause): retry the batch.
 
 ## Index hints on read-only builders (3.2.0)
 

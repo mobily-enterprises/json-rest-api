@@ -22,7 +22,7 @@ it('refuses CORS before an HTTP connector is installed', async () => {
 for (const connector of ['express', 'fastify']) {
   describe(`Real ${connector} CORS boundaries (${storageMode.mode})`, { timeout: 15000 }, () => {
     let api, app, connectorApp, client, knex, defaults
-    let requests, responses, responseFailure
+    let requests, responses, responseFailure, unsendableErrors
     const send = async (method, url = '/api/countries', body, headers = {}) => {
       headers = { accept: jsonapi, origin: allowedOrigin, ...(body === undefined ? {} : { 'content-type': jsonapi }), ...headers }
       for (const key of Object.keys(headers)) if (headers[key] === undefined) delete headers[key]
@@ -91,8 +91,10 @@ for (const connector of ['express', 'fastify']) {
           'transport:response': {
             functionName: 'cors-response-failure',
             afterFunction: 'cors-headers',
-            handler: () => {
+            handler: ({ context }) => {
               if (responseFailure) throw new Error('Response hook failed')
+              // A body JSON cannot serialize: sending the error response itself fails.
+              if (unsendableErrors && context.transport.response.status >= 400) context.transport.response.body = { errors: [{ count: 1n }] }
             }
           }
         }
@@ -105,6 +107,7 @@ for (const connector of ['express', 'fastify']) {
       requests = []
       responses = []
       responseFailure = false
+      unsendableErrors = false
     })
     after(async () => {
       try { await connectorApp?.close() } finally {
@@ -143,6 +146,22 @@ for (const connector of ['express', 'fastify']) {
         } else assert.ok(result.body.errors.every(error => !Object.hasOwn(error.meta || {}, 'transactionOutcome')))
         assert.deepEqual(responses, [scenario.status])
         assert.equal(requests.length, scenario.requestHooks)
+        assert.deepEqual((await api.resources.countries.query()).data, [])
+      })
+    }
+
+    for (const [name, method, body] of [['a resource route', 'POST', createJsonApiDocument('countries', {})], ['the match-all route', 'OPTIONS']]) {
+      it(`answers 500 and keeps serving when the error response of ${name} cannot be sent`, async () => {
+        unsendableErrors = true
+        // The match-all (CORS) route fails on its origin decision, a resource route on the document.
+        if (method === 'OPTIONS') api.vars.cors.origin = async () => { throw new Error('Origin lookup failed') }
+        const result = await send(method, '/api/countries', body, method === 'OPTIONS' ? { 'access-control-request-method': 'POST' } : {})
+        assert.equal(result.status, 500, result.text)
+        assert.equal(result.headers['content-type'], jsonapi)
+        assert.deepEqual(result.body.errors.map(({ status, detail }) => ({ status, detail })), [{ status: '500', detail: 'An unexpected error occurred' }])
+        unsendableErrors = false
+        Object.assign(api.vars.cors, defaults)
+        assertCors(await send('GET'), 200)
         assert.deepEqual((await api.resources.countries.query()).data, [])
       })
     }

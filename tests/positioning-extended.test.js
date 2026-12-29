@@ -24,6 +24,7 @@ describe('Extended Positioning Plugin Tests', { timeout: 30000 }, () => {
     await api.use(PositioningPlugin, {
       field: 'position',
       filters: ['category'],
+      excludeResources: ['categories', 'projects', 'items'], // the resources without a position field or a category
       defaultPosition: 'last',
       autoIndex: true
     })

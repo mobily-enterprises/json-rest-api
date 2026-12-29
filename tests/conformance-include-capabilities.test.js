@@ -1,7 +1,44 @@
 import { after, before, beforeEach, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { createConformanceFixture } from './fixtures/conformance.js'
-import { createIdConformanceApi } from './fixtures/api-configs.js'
+import { createIdConformanceApi, registerResourceDeclarations } from './fixtures/api-configs.js'
+import { useRefusalDatabase } from './helpers/test-database.js'
+import { refusalOf } from './helpers/test-utils.js'
+import { RestApiConfigurationError } from '../lib/rest-api-errors.js'
+
+describe('Window includes declared on a database without window functions', () => {
+  const database = useRefusalDatabase()
+  const declarations = strategy => [
+    ['groups', { relationships: { items: { type: 'hasMany', target: 'items', foreignKey: 'groupId', include: { strategy, limit: 1 } } } }],
+    ['items', { schema: { groupId: { type: 'id', belongsTo: 'groups', as: 'group', nullable: true } } }]
+  ]
+  const capabilities = { windowFunctions: false, dbInfo: { client: 'sqlite', version: '3.22.0' } }
+
+  it('refuses strategy window at registration, naming the relationship and what to use instead', async () => {
+    await assert.rejects(registerResourceDeclarations(database.knex, declarations('window'), { capabilities }), error => {
+      const failure = refusalOf(error, RestApiConfigurationError)
+      assert.ok(failure, `${error?.name}: ${error?.message}`)
+      assert.equal(failure.message, "Per-parent include limits require window function support: relationship groups.items cuts each parent's list (include strategy 'window'), " +
+        "and this database (sqlite 3.22.0) has no window functions. Use include strategy 'standard', or SQLite 3.25+, MySQL 8 or MariaDB 10.2+.")
+      return true
+    })
+  })
+
+  it('registers strategy standard', async () => {
+    const api = await registerResourceDeclarations(database.knex, declarations('standard'), { capabilities })
+    assert.deepEqual(Object.keys(api.resources), ['groups', 'items'])
+  })
+
+  // With no limit there is no list to cut, so no request runs a window query.
+  for (const limit of [null, false]) {
+    it(`registers strategy window with limit ${limit}`, async () => {
+      const [groups, items] = declarations('window')
+      groups[1].relationships.items.include.limit = limit
+      const api = await registerResourceDeclarations(database.knex, [groups, items], { capabilities })
+      assert.deepEqual(Object.keys(api.resources), ['groups', 'items'])
+    })
+  }
+})
 
 describe('Unavailable include-window capability', () => {
   let fixture
@@ -58,9 +95,9 @@ describe('Unavailable include-window capability', () => {
       try {
         await assert.rejects(fixture.api.resources.groups[method]({
           id: '100',
-          returning: 'full',
           queryParams: { include: ['items'] },
-          ...(method === 'patch' ? { document: { data: { type: 'groups', id: '100', attributes: { name: 'Changed' } } } } : {})
+          // Only a write takes returning; get and query refuse it (aecc6d21).
+          ...(method === 'patch' ? { returning: 'full', document: { data: { type: 'groups', id: '100', attributes: { name: 'Changed' } } } } : {})
         }), error => { failure = error; return /Per-parent include limits require window function support/.test(error.message) })
       } finally { fixture.knex.off('query', observe); fixture.api.knex.capabilities.windowFunctions = true }
       assert.equal(queries.some(sql => /row_number\s*\(/i.test(sql)), false)

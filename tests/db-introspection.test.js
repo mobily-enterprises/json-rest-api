@@ -348,7 +348,15 @@ describe('dbIntrospection.introspectKnexTableSnapshot (sqlite)', () => {
 
     await assert.rejects(
       () => introspectKnexTableSnapshot(db, { tableName: 'missing_table', idColumn: 'id' }),
-      /Could not introspect table "missing_table"/
+      { message: 'Table "missing_table" does not exist; create it with createKnexTable() or the migration generateKnexMigration() writes.' }
+    )
+    await assert.rejects(
+      () => introspectKnexColumnConstraints(db, 'missing_table'),
+      { message: 'Table "missing_table" does not exist; create it with createKnexTable() or the migration generateKnexMigration() writes.' }
+    )
+    await assert.rejects(
+      () => introspectKnexTableSnapshot(db, { tableName: 'app.missing_table', idColumn: 'id' }),
+      { message: 'Table snapshots read the current schema only, and "app.missing_table" names a schema; generateKnexMigrationDiff cannot diff it, so change this table with a hand-written migration.' }
     )
 
     const unsupportedKnex = {
@@ -368,7 +376,7 @@ describe('dbIntrospection.introspectKnexTableSnapshot (sqlite)', () => {
     )
 
     await db.raw('CREATE TABLE untyped (id INTEGER PRIMARY KEY, x)')
-    await assert.rejects(introspectKnexTableSnapshot(db, { tableName: 'untyped', idColumn: 'id' }), { message: 'Unsupported column type "" for column "x".' })
+    await assert.rejects(introspectKnexTableSnapshot(db, { tableName: 'untyped', idColumn: 'id' }), { message: 'Column "x" of table "untyped" has the type "", which a table snapshot cannot represent; change this table with a hand-written migration.' })
     for (const knex of [undefined, {}]) {
       await assert.rejects(introspectKnexTableSnapshot(knex, { tableName: 'users' }), { name: 'TypeError', message: 'introspectKnexTableSnapshot requires knex with raw().' })
     }

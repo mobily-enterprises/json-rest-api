@@ -13,7 +13,7 @@ import {
   refusedAt
 } from './helpers/test-utils.js'
 import { storageMode } from './helpers/storage-mode.js'
-import { RestApiResourceError } from '../lib/rest-api-errors.js'
+import { RestApiResourceError, RestApiValidationError } from '../lib/rest-api-errors.js'
 import { createAutoFilterApi, createAutoFilterPivotApi, createLatePolicyPluginApi } from './fixtures/api-configs.js'
 
 import { createTestDatabase } from './helpers/test-database.js'
@@ -221,7 +221,7 @@ describe('AutoFilter Plugin', () => {
         const failure = refusalOf(error, RestApiResourceError)
         assert.ok(failure, `${error?.name}: ${error?.message}`)
         assert.equal(failure.subtype, 'not_found')
-        assert.equal(failure.message, 'Resource not found')
+        assert.equal(failure.message, `projects '${project.data.id}' not found`)
         return true
       },
       'Out-of-scope records should behave as not found'
@@ -281,7 +281,7 @@ describe('AutoFilter Plugin', () => {
           format: 'jsonapi'
         }, scopedContext('workspace-a', 101))
       },
-      refusedAt('data.attributes.workspace_id', { rule: 'autofilter_consistency', message: /^Scoped field 'workspace_id' must match the resolved autofilter value$/ }),
+      refusedAt('data.attributes.workspace_id', { rule: 'autofilter_consistency', message: /^'workspace_id' must be 'workspace-a', the value this request is scoped to; leave it out to keep it$/ }),
       'PATCH should reject inconsistent scope-field updates'
     )
   })
@@ -404,7 +404,7 @@ describe('AutoFilter Plugin', () => {
   it('refuses a required owner that resolves to null, like a missing one', async () => {
     const missingOwner = error => refusalOf(error, RestApiResourceError)?.subtype === 'forbidden' &&
       error.code === 'REST_API_AUTOFILTER_CONTEXT' &&
-      error.message === "Missing autofilter value for resolver 'currentProject' on resource 'optional_tasks'"
+      error.message === "'optional_tasks' records belong to an owner, and none was found for this caller (autofilter resolver 'currentProject')"
     for (const relationships of [undefined, { project: { data: null } }]) {
       await assert.rejects(api.resources.optional_tasks.post({
         document: createJsonApiDocument('optional_tasks', { title: 'No project' }, relationships),
@@ -415,20 +415,26 @@ describe('AutoFilter Plugin', () => {
     assert.equal(await countRecords(knex, 'autofilter_optional_tasks'), 0)
   })
 
-  for (const [title, relationships, attributes] of [
+  // Named in the caller's words: the relationship it sent, the record it must point to, and that it can be left out.
+  const otherOwner = "Relationship 'project' must point to the projects record '7' this request is scoped to; leave it out and it is set for you"
+  for (const [title, relationships, attributes, message = otherOwner] of [
     ['null linkage while the owner resolves', { project: { data: null } }, {}],
     ['an array linkage', { project: { data: [{ type: 'projects', id: '7' }] } }, {}],
     ['linkage to another owner', { project: { data: { type: 'projects', id: '8' } } }, {}],
-    ['linkage of another type', { project: { data: { type: 'tasks', id: '7' } } }, {}],
+    ['linkage of another type', { project: { data: { type: 'tasks', id: '7' } } }, {},
+      "Relationship 'project' must point to type 'projects', not 'tasks'; leave it out and it is set for you"],
     ['an attribute naming another owner', {}, { project_id: 8 }]
   ]) {
     it(`refuses a relationship-scoped write with ${title}`, async () => {
       await assert.rejects(api.resources.optional_tasks.post({
         document: { data: { type: 'optional_tasks', attributes: { title: 'Claimed', ...attributes }, relationships } },
         format: 'jsonapi'
-      }, scopedContext('workspace-a', 101, 7)), refusedAt('data.relationships.project.data.id', {
-        rule: 'autofilter_consistency', message: /^Scoped field 'project_id' must match the resolved autofilter value$/
-      }))
+      }, scopedContext('workspace-a', 101, 7)), error => {
+        refusedAt('data.relationships.project.data.id', { rule: 'autofilter_consistency' })(error)
+        const failure = refusalOf(error, RestApiValidationError)
+        assert.deepEqual([failure.message, failure.details.violations[0].message], [message, message])
+        return true
+      })
       assert.equal(await countRecords(knex, 'autofilter_optional_tasks'), 0)
     })
   }

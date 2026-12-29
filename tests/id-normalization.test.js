@@ -356,13 +356,24 @@ describe('Resource ID normalization', () => {
         format: 'jsonapi'
       }),
       (error) => {
-        assert.equal(error.code, 'REST_API_RESOURCE')
-        assert.equal(error.subtype, 'not_found')
-        assert.equal(error.details?.resourceType, 'tags')
-        assert.equal(error.details?.resourceId, '   ')
+        // A malformed identifier, as a blank document id is, not a missing publisher or tag.
+        const failure = error.cause ?? error
+        assert.equal(failure.code, 'REST_API_VALIDATION')
+        assert.deepEqual(failure.details.violations, [{ field: 'data.0.id', rule: 'invalid_resource_id', message: "A 'tags' identifier's id must normalize to a non-empty value." }])
         return true
       }
     )
+    // In a document, the identifier is named by its relationship.
+    await assert.rejects(overrideApi.resources.publishers.patch({
+      id: 'publisher-invalid-relationship',
+      document: { data: { type: 'publishers', id: 'publisher-invalid-relationship', relationships: { tags: { data: [{ type: 'tags', id: '  ' }] } } } },
+      format: 'jsonapi'
+    }), error => {
+      const failure = error.cause ?? error
+      assert.equal(failure.code, 'REST_API_VALIDATION')
+      assert.deepEqual(failure.details.fields, ['data.relationships.tags.data.0.id'])
+      return true
+    })
   })
 
   it('normalizes many-to-many relationship ids before pivot inserts and deletes', async () => {
@@ -449,7 +460,7 @@ describe('Default resource ID normalization', () => {
     assert.equal(normalizeResourceId('x', { vars: { normalizeId: () => ' padded ' } }), 'padded')
     assert.throws(() => requireExistingResourceId(NaN, { scopeName: 'books' }), error => {
       assert.equal(error.subtype, 'not_found')
-      assert.deepEqual([error.message, error.details.resourceType, error.details.resourceId], ['Resource not found', 'books', null])
+      assert.deepEqual([error.message, error.details.resourceType, error.details.resourceId], ['books record not found', 'books', null])
       return true
     })
   })

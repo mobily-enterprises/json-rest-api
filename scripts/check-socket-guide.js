@@ -91,7 +91,9 @@ try {
   anonymousSocket = client(strict.server)
   const refusal = waitForSocketEvent(anonymousSocket, 'connect_error', 5000)
   anonymousSocket.connect()
-  assert.equal((await refusal).message, 'Authentication required')
+  const refused = await refusal
+  assert.equal(refused.message, 'Authentication required')
+  assert.deepEqual(refused.data, { code: 'AUTHENTICATION_REQUIRED' })
   console.log('Literal Socket.IO server guide passed: subscription, filtered changes, deletion, unsubscribe, restore, refusals and the requireAuth default')
 } finally {
   anonymousSocket?.disconnect()

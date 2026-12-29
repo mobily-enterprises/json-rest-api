@@ -26,7 +26,7 @@ for (const connector of ['express', 'fastify']) {
     after(async () => { await connectorApp?.close(); await fixture?.close() })
 
     it('logs the route template without request IDs or query strings', async () => {
-      const url = '/api/countries/987654321?note=PRIVATE_URL_VALUE'
+      const url = '/api/countries/987654321?private_note=PRIVATE_URL_VALUE'
       const response = await connectorClient(app, connector).send('GET', url, { headers: { accept: 'application/vnd.api+json' } })
       assert.equal(response.status, 404)
       const diagnostic = logs.find(args => /HTTP request error|Fastify request error/.test(args[0]))?.[1]
@@ -42,7 +42,7 @@ for (const connector of ['express', 'fastify']) {
       assert.equal(diagnostic.transactionOutcome, 'none')
     })
 
-    it('answers and logs a duplicate key without the stored values', { skip: storageMode.isAnyApi() && 'needs table storage' }, async () => {
+    it('answers and logs a duplicate key on an undeclared index as a conflict, without the stored values', { skip: storageMode.isAnyApi() && 'needs table storage' }, async () => {
       const name = 'Private Duplicate Name'
       const body = JSON.stringify({ data: { type: 'countries', attributes: { name, code: 'PD' } } })
       const headers = { accept: 'application/vnd.api+json', 'content-type': 'application/vnd.api+json' }
@@ -52,12 +52,12 @@ for (const connector of ['express', 'fastify']) {
         assert.ok([201, 204].includes((await post()).status))
         const response = await post()
         const { text } = response
-        assert.equal(response.status, 500, text)
-        assert.equal(JSON.parse(text).errors[0].detail, 'An unexpected error occurred')
+        assert.equal(response.status, 409, text)
+        assert.equal(JSON.parse(text).errors[0].detail, 'A unique field of countries already holds this value in another record')
         const logged = JSON.stringify(logs)
         for (const output of [text, logged]) assert.ok(!output.includes(name), output)
         const diagnostic = logs.find(args => /HTTP request error|Fastify request error/.test(args[0]))?.[1]
-        assert.match(JSON.stringify(diagnostic.error), /23505|ER_DUP_ENTRY|SQLITE_CONSTRAINT/)
+        assert.match(JSON.stringify(diagnostic.error), /REST_API_UNIQUE_VIOLATION/)
       } finally {
         await fixture.knex.schema.alterTable('connector_countries', table => table.dropUnique(['name'], 'connector_countries_name_once'))
       }

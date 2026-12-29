@@ -24,6 +24,9 @@ function requireTableName (value) {
   if (!tableName) {
     throw new TypeError('introspectKnexTableSnapshot requires tableName.')
   }
+  if (/^[A-Za-z0-9_]+\.[A-Za-z0-9_]+$/.test(tableName)) {
+    throw new Error(`Table snapshots read the current schema only, and "${tableName}" names a schema; generateKnexMigrationDiff cannot diff it, so change this table with a hand-written migration.`)
+  }
   if (!TABLE_NAME_PATTERN.test(tableName)) {
     throw new Error(`Invalid table name "${tableName}". Use letters, numbers, and underscore only.`)
   }
@@ -137,7 +140,15 @@ function normalizeMysqlDefault (row, mariadb) {
   return literal ? parseEnumLikeValues(`enum(${literal[1]})`, 'enum', true)[0] : value
 }
 
-function resolveTypeKind ({ name = '', dataType = '', columnType = '' } = {}) {
+// What a table holding something the snapshot cannot describe can still do.
+const HAND_WRITTEN = 'change this table with a hand-written migration'
+
+/** The refusal for a table that is not there, where a caller would otherwise read "could not introspect". */
+export function missingTableError (tableName, schemaName) {
+  return new Error(`Table "${tableName}"${schemaName ? ` does not exist in schema "${schemaName}"` : ' does not exist'}; create it with createKnexTable() or the migration generateKnexMigration() writes.`)
+}
+
+function resolveTypeKind ({ name = '', dataType = '', columnType = '', tableName = '' } = {}) {
   const normalizedType = normalizeText(dataType).toLowerCase()
   const normalizedColumnType = normalizeText(columnType).toLowerCase()
 
@@ -208,7 +219,7 @@ function resolveTypeKind ({ name = '', dataType = '', columnType = '' } = {}) {
     return 'binary'
   }
 
-  throw new Error(`Unsupported column type "${normalizedType}" for column "${name}".`)
+  throw new Error(`Column "${name}"${tableName ? ` of table "${tableName}"` : ''} has the type "${normalizedType}", which a table snapshot cannot represent; ${HAND_WRITTEN}.`)
 }
 
 function buildColumnSnapshot ({
@@ -229,7 +240,8 @@ function buildColumnSnapshot ({
   collationName = '',
   ordinalPosition = null,
   enumValues = null,
-  setValues = null
+  setValues = null,
+  tableName = ''
 } = {}) {
   const normalizedName = normalizeText(name)
   const normalizedDataType = normalizeText(dataType).toLowerCase()
@@ -243,6 +255,7 @@ function buildColumnSnapshot ({
     columnType: normalizedColumnType,
     extra: normalizeText(extra).toLowerCase(),
     typeKind: resolveTypeKind({
+      tableName,
       name: normalizedName,
       dataType: normalizedDataType,
       columnType: normalizedColumnType
@@ -393,11 +406,11 @@ function normalizeCheckConstraints (constraints = [], tableName = '') {
     .sort((left, right) => left.name.localeCompare(right.name))
 }
 
-function requireIdColumn (columns, idColumn) {
+function requireIdColumn (columns, idColumn, tableName) {
   const normalizedIdColumn = normalizeText(idColumn) || 'id'
   const idSpec = columns.find((column) => column.name === normalizedIdColumn) || null
   if (!idSpec) {
-    throw new Error(`Could not find id column "${normalizedIdColumn}" in table.`)
+    throw new Error(`Could not find id column "${normalizedIdColumn}" in table "${tableName}"; set the resource's idProperty to the column holding its ids.`)
   }
   if (!['integer', 'string'].includes(idSpec.typeKind)) {
     throw new Error(`Id column "${normalizedIdColumn}" must use an integer or string type.`)
@@ -830,7 +843,7 @@ async function introspectSqliteColumns (knex, tableName) {
   ))
   const firstTableRow = Array.isArray(tableRows) ? tableRows[0] : null
   if (!firstTableRow?.sql) {
-    throw new Error(`Could not introspect table "${tableName}".`)
+    throw missingTableError(tableName)
   }
 
   const tableSql = String(firstTableRow.sql)
@@ -843,7 +856,7 @@ async function introspectSqliteColumns (knex, tableName) {
   const allColumnRows = normalizeRows(await knex.raw(`PRAGMA table_xinfo(${quotedTableName})`))
   const columnRows = allColumnRows.filter((row) => Number(row.hidden || 0) === 0)
   if (columnRows.length < 1) {
-    throw new Error(`Could not introspect table "${tableName}".`)
+    throw new Error(`Could not introspect table "${tableName}": it has no visible columns.`)
   }
 
   const columns = columnRows
@@ -860,6 +873,7 @@ async function introspectSqliteColumns (knex, tableName) {
         /\bPRIMARY\s+KEY\b/i.test(upperEntry)
 
       return buildColumnSnapshot({
+        tableName,
         name: row.name,
         dataType: declared.dataType,
         columnType: declared.columnType,
@@ -887,7 +901,7 @@ async function introspectSqliteColumns (knex, tableName) {
 
 async function introspectSqliteTableSnapshot (knex, { tableName, idColumn }) {
   const { columns, primaryKeyColumns, parsedConstraints, hiddenColumns } = await introspectSqliteColumns(knex, tableName)
-  if (hiddenColumns.length) throw new Error(`Column '${hiddenColumns[0].name}' is generated or hidden and cannot be represented by this table snapshot.`)
+  if (hiddenColumns.length) throw new Error(`Column '${hiddenColumns[0].name}' of table "${tableName}" is generated or hidden and cannot be represented by this table snapshot; ${HAND_WRITTEN}.`)
   const quotedTableName = quoteSqliteIdentifier(tableName)
 
   const indexListRows = normalizeRows(await knex.raw(`PRAGMA index_list(${quotedTableName})`))
@@ -902,7 +916,7 @@ async function introspectSqliteTableSnapshot (knex, { tableName, idColumn }) {
     const columnsForIndex = normalizeRows(await knex.raw(`PRAGMA index_xinfo(${quotedIndexName})`))
       .filter(column => Number(column.key) === 1)
     if (Number(row.partial) === 1 || columnsForIndex.some(column => Number(column.cid) < 0 || !column.name || Number(column.desc) === 1 || (column.coll && column.coll !== 'BINARY'))) {
-      throw new Error(`Index '${indexName}' cannot be represented by a simple column-index snapshot.`)
+      throw new Error(`Index '${indexName}' of table "${tableName}" cannot be represented by a simple column-index snapshot; ${HAND_WRITTEN}.`)
     }
 
     for (const columnRow of columnsForIndex) {
@@ -927,7 +941,7 @@ async function introspectSqliteTableSnapshot (knex, { tableName, idColumn }) {
       deleteRule: row.on_delete
     }))
 
-  const resolvedIdColumn = requireIdColumn(columns, idColumn)
+  const resolvedIdColumn = requireIdColumn(columns, idColumn, tableName)
   requirePrimaryKeyContainsId(primaryKeyColumns, resolvedIdColumn)
 
   return {
@@ -1001,10 +1015,10 @@ async function introspectMysqlTableSnapshot (knex, { tableName, idColumn }) {
     )
   )
   if (columnRows.length < 1) {
-    throw new Error(`Could not introspect table "${tableName}" in schema "${schemaName}".`)
+    throw missingTableError(tableName, schemaName)
   }
   const generatedColumn = columnRows.find(row => /\b(?:virtual|stored) generated\b/i.test(row.extra || ''))
-  if (generatedColumn) throw new Error(`Column '${generatedColumn.columnName}' is generated and cannot be represented by this table snapshot.`)
+  if (generatedColumn) throw new Error(`Column '${generatedColumn.columnName}' of table "${tableName}" is generated and cannot be represented by this table snapshot; ${HAND_WRITTEN}.`)
 
   const primaryRows = normalizeRows(
     await knex.raw(
@@ -1048,7 +1062,7 @@ async function introspectMysqlTableSnapshot (knex, { tableName, idColumn }) {
   )
 
   const unsupportedIndex = indexRows.find(row => !row.columnName || row.subPart != null || (row.collation && row.collation !== 'A'))
-  if (unsupportedIndex) throw new Error(`Index '${unsupportedIndex.indexName}' cannot be represented by a simple column-index snapshot.`)
+  if (unsupportedIndex) throw new Error(`Index '${unsupportedIndex.indexName}' of table "${tableName}" cannot be represented by a simple column-index snapshot; ${HAND_WRITTEN}.`)
 
   const foreignKeyRows = normalizeRows(
     await knex.raw(
@@ -1098,6 +1112,7 @@ async function introspectMysqlTableSnapshot (knex, { tableName, idColumn }) {
   const jsonCheck = (/** @type {any} */ row) => mariadb && /^json_valid\(`((?:``|[^`])+)`\)$/i.exec(normalizeText(row.checkClause))?.[1].replace(/``/g, '`')
   const jsonColumns = new Set(checkConstraintRows.map(jsonCheck).filter(Boolean))
   const columns = columnRows.map((row) => buildColumnSnapshot({
+    tableName,
     name: row.columnName,
     ...(jsonColumns.has(row.columnName) && normalizeText(row.dataType).toLowerCase() === 'longtext'
       ? { dataType: 'json', columnType: 'json' }
@@ -1117,7 +1132,7 @@ async function introspectMysqlTableSnapshot (knex, { tableName, idColumn }) {
     ordinalPosition: row.ordinalPosition
   }))
 
-  const resolvedIdColumn = requireIdColumn(columns, idColumn)
+  const resolvedIdColumn = requireIdColumn(columns, idColumn, tableName)
   const primaryKeyColumns = normalizePrimaryKeyColumns(primaryRows)
   requirePrimaryKeyContainsId(primaryKeyColumns, resolvedIdColumn)
 
@@ -1154,7 +1169,7 @@ async function introspectPostgresColumns (knex, tableName, explicitSchema) {
     WHERE c.table_schema = ? AND c.table_name = ?
     ORDER BY c.ordinal_position
   `, [schemaName, tableName]))
-  if (columnRows.length < 1) throw new Error(`Could not introspect table "${tableName}" in schema "${schemaName}".`)
+  if (columnRows.length < 1) throw missingTableError(tableName, schemaName)
 
   const columns = columnRows.map(row => {
     const autoIncrement = row.is_identity === 'YES' || /^nextval\(/.test(row.column_default || '')
@@ -1162,6 +1177,7 @@ async function introspectPostgresColumns (knex, tableName, explicitSchema) {
     const constant = /^'((?:''|[^'])*)'::[a-z ]+(?:\(\d+(?:,\d+)?\))?$/.exec(row.column_default || '')
     const defaultValue = constant ? constant[1].replace(/''/g, "'") : /^NULL(?:::.*)?$/i.test(row.column_default || '') ? null : row.column_default
     return buildColumnSnapshot({
+      tableName,
       name: row.column_name,
       dataType: row.data_type,
       columnType: row.column_type,
@@ -1214,7 +1230,7 @@ async function introspectPostgresColumns (knex, tableName, explicitSchema) {
 
 async function introspectPostgresTableSnapshot (knex, { tableName, idColumn }) {
   const { schemaName, columns, constraints, generatedColumns } = await introspectPostgresColumns(knex, tableName)
-  if (generatedColumns.length) throw new Error(`Column '${generatedColumns[0].column_name}' is generated and cannot be represented by this table snapshot.`)
+  if (generatedColumns.length) throw new Error(`Column '${generatedColumns[0].column_name}' of table "${tableName}" is generated and cannot be represented by this table snapshot; ${HAND_WRITTEN}.`)
   const indexRows = normalizeRows(await knex.raw(`
     SELECT idx.relname AS "indexName", CASE WHEN i.indisunique THEN 0 ELSE 1 END AS "nonUnique",
       am.amname AS "indexType", a.attname AS "columnName", k.position AS "seqInIndex",
@@ -1231,12 +1247,12 @@ async function introspectPostgresTableSnapshot (knex, { tableName, idColumn }) {
     ORDER BY idx.relname, k.position
   `, [schemaName, tableName]))
   const unsupportedIndex = indexRows.find(row => row.unsupported)
-  if (unsupportedIndex) throw new Error(`Index '${unsupportedIndex.indexName}' cannot be represented by a simple column-index snapshot.`)
+  if (unsupportedIndex) throw new Error(`Index '${unsupportedIndex.indexName}' of table "${tableName}" cannot be represented by a simple column-index snapshot; ${HAND_WRITTEN}.`)
   const unsupportedConstraint = constraints.find(row => row.contype === 'x' || (row.contype === 'f' && row.referenced_schema !== schemaName))
-  if (unsupportedConstraint) throw new Error(`Constraint '${unsupportedConstraint.conname}' cannot be represented by this table snapshot.`)
+  if (unsupportedConstraint) throw new Error(`Constraint '${unsupportedConstraint.conname}' of table "${tableName}" cannot be represented by this table snapshot; ${HAND_WRITTEN}.`)
 
   const primaryKeyColumns = constraints.find(row => row.contype === 'p')?.columns || []
-  const resolvedIdColumn = requireIdColumn(columns, idColumn)
+  const resolvedIdColumn = requireIdColumn(columns, idColumn, tableName)
   requirePrimaryKeyContainsId(primaryKeyColumns, resolvedIdColumn)
   const actions = { a: 'NO ACTION', r: 'RESTRICT', c: 'CASCADE', n: 'SET NULL', d: 'SET DEFAULT' }
   const foreignKeyRows = constraints.filter(row => row.contype === 'f').flatMap(row => row.columns.map((column, index) => ({

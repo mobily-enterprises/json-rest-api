@@ -31,8 +31,10 @@ every other subsystem only by re-exporting or exercising them.
 Owns the `JsonRestApi` instance that every plugin installs into: resource
 registration, the `api.resources` surface, managed transactions and their
 outcome callbacks, logging, and the typed error classes and formatters that
-every operation reports failures with. It also owns the system context used
-for population-wide work such as jobs. Plugins in `resource-api`, `connectors`
+every operation reports failures with, including the classification of
+database driver errors (lost races, an unreachable database) into those
+classes, and the shared install-time checks of plugin options. It also owns
+the system context used for population-wide work such as jobs. Plugins in `resource-api`, `connectors`
 and storage build on these seams rather than defining their own.
 
 ### Source

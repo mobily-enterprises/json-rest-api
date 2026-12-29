@@ -12,8 +12,11 @@ remote-service or NoSQL adapter interface. Assigning eight `data*` helpers does
 not supply a complete backend.
 
 The previous in-memory example did exactly that and fails its first POST with
-`No transaction factory is installed`. Supplying a dummy transaction would not
-make its changes atomic or implement the remaining storage requirements.
+`Resource '<name>' has no storage: install RestApiKnexPlugin or
+RestApiAnyapiKnexPlugin before adding resources; post() needs one`, a server
+error (HTTP 500) rather than a refusal of the caller's request. Supplying a dummy
+transaction would not make its changes atomic or implement the remaining storage
+requirements.
 
 ## Choose the integration boundary
 
@@ -66,7 +69,10 @@ await serviceApi.use(AvailabilityPlugin, {
 The method explicitly checks its application authorization and input, and
 refuses with the library's error classes: a `forbidden` resource error is a
 403 and a validation error a 422 when an HTTP route passes them on, where a
-plain `Error` would be reported as a 500 server fault. The loader is trusted
+plain `Error` would be reported as a 500 server fault. `fields: ['sku']` names
+the method's own parameter, which has no JSON:API `source`; when a route passes
+a request member or query value to the method, name it by its input path
+(`data.attributes.sku`, `queryParams.sku`) so the 422 points at it. The loader is trusted
 application configuration, not client-supplied code.
 
 ```javascript
@@ -76,7 +82,8 @@ await serviceApi.addResource('catalog', {
 ```
 
 Registration provides the scope for the custom method; it does not install
-storage or make the built-in CRUD methods usable.
+storage or make the built-in CRUD methods usable: each of them refuses with the
+error above, naming the storage plugins to install.
 
 ```javascript
 const availability = await serviceApi.resources.catalog.lookupAvailability(

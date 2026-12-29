@@ -421,7 +421,6 @@ describe('Nested Include Operations', () => {
         await api.resources.books.postRelationship({
           id: book.id,
           relationshipName: 'authors',
-          returning: 'none',
           relationshipData: authors.map(id => ({ type: 'authors', id: String(id) }))
         })
       }

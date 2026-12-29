@@ -12,3 +12,11 @@ it('getUrlPrefix takes the first of override, prefix, public base URL and mount 
   assert.equal(getUrlPrefix({}, { vars: { transport: { mountPath: '/api' } } }), '/api')
   assert.equal(getUrlPrefix(undefined, { vars: {} }), '')
 })
+
+// Links append '/<type>/<id>', so a trailing slash on any prefix would put '//' in every link and Location header.
+it('getUrlPrefix drops trailing slashes from an override and a precalculated prefix, as from the public base URL', () => {
+  assert.equal(getUrlPrefix({ urlPrefixOverride: 'https://tenant-a.example.com/api/' }), 'https://tenant-a.example.com/api')
+  assert.equal(getUrlPrefix({ urlPrefixOverride: 'https://tenant-a.example.com/api//' }), 'https://tenant-a.example.com/api')
+  assert.equal(getUrlPrefix({ urlPrefix: '/api/' }), '/api')
+  assert.equal(getUrlPrefix({ urlPrefixOverride: '/' }), '')
+})

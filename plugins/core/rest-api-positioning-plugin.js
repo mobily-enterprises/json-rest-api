@@ -6,9 +6,10 @@ import { ANYAPI_NAME_LENGTH, ensureIndexes } from './lib/anyapi/schema-utils.js'
 import { getStorageColumn } from './lib/storage/storage-mapping.js'
 import { applyDatabaseReadOptions, databaseIdentityExpression } from './lib/querying-writing/database-value-normalizers.js'
 import { databaseFamily } from './lib/querying-writing/database-capabilities.js'
-import { RestApiBulkWriteUnsupportedError, RestApiValidationError } from '../../lib/rest-api-errors.js'
+import { RestApiBulkWriteUnsupportedError, RestApiPositionMaintenanceError } from '../../lib/rest-api-errors.js'
 import { errorMessage, getOperationDiagnosticContext, isRestApiError } from '../../lib/error-context.js'
 import { createEnhancedLogger } from '../../lib/enhanced-logger.js'
+import { checkOption, givenOptions, isBoolean, isNonEmptyString, isStringArray, rejectUnknownOptions } from '../../lib/plugin-options.js'
 
 const lockTable = 'json_rest_api_positioning_locks'
 // The most bytes an InnoDB index key may hold (DYNAMIC rows, 16 KiB pages).
@@ -20,7 +21,10 @@ async function createLockTable (knex) {
     await knex.schema.createTable(lockTable, table => table.string('resource', 64).primary())
   } catch (error) {
     // Another application process may have initialized the same database.
-    if (!await knex.schema.hasTable(lockTable)) throw error
+    if (await knex.schema.hasTable(lockTable)) return
+    throw new Error(`Positioning could not create its ${lockTable} table (${errorMessage(error)}). ` +
+      `Create it before start-up, in a deployment migration run by an account that may create tables: knex.schema.createTable('${lockTable}', table => { table.string('resource', 64).primary() }); ` +
+      'this account then needs only read and write access to it', { cause: error })
   }
 }
 
@@ -37,6 +41,19 @@ function positionExpression (knex, column, bytewise) {
 
 const startsWith = (columns, prefix) => prefix.every((column, index) => columns[index] === column)
 
+const POSITIONING_OPTIONS = ['field', 'filters', 'excludeResources', 'beforeIdField', 'defaultPosition', 'strategy', 'autoIndex']
+
+// A mistyped filters would put every group in one ordering; a string excludeResources would match by substring.
+function checkPositioningOptions (options) {
+  rejectUnknownOptions('PositioningPlugin', options, POSITIONING_OPTIONS)
+  for (const name of ['field', 'beforeIdField']) {
+    checkOption('PositioningPlugin', name, options[name], isNonEmptyString, 'a non-empty field name')
+  }
+  checkOption('PositioningPlugin', 'filters', options.filters, isStringArray, "an array of field names such as ['status']")
+  checkOption('PositioningPlugin', 'excludeResources', options.excludeResources, isStringArray, 'an array of resource names')
+  checkOption('PositioningPlugin', 'autoIndex', options.autoIndex, isBoolean, 'true or false')
+}
+
 export const PositioningPlugin = {
   name: 'positioning',
   dependencies: ['rest-api', ['rest-api-knex', 'rest-api-anyapi-knex']],
@@ -45,6 +62,8 @@ export const PositioningPlugin = {
     log = createEnhancedLogger(log)
     const knex = api.knex?.instance
     if (!knex) throw new Error('Positioning requires Knex storage')
+    if (Object.hasOwn(pluginOptions, 'rebalanceThreshold')) throw new Error('rebalanceThreshold is not supported; automatic rebalancing is not implemented')
+    checkPositioningOptions(pluginOptions)
     const config = {
       field: 'position',
       filters: [],
@@ -53,13 +72,11 @@ export const PositioningPlugin = {
       defaultPosition: 'last',
       strategy: 'fractional',
       autoIndex: true,
-      ...pluginOptions
+      ...givenOptions(pluginOptions)
     }
     if (config.strategy !== 'fractional') throw new Error("Positioning supports only the 'fractional' strategy")
     if (!['first', 'last'].includes(config.defaultPosition)) throw new Error("defaultPosition must be 'first' or 'last'")
-    if (Object.hasOwn(config, 'rebalanceThreshold')) throw new Error('rebalanceThreshold is not supported; automatic rebalancing is not implemented')
     vars.positioning = config
-    await createLockTable(knex)
 
     function enabled (scopeName) {
       return !config.excludeResources.includes(scopeName) && Boolean(scopes[scopeName]?.vars.schemaInfo?.schemaStructure?.[config.field])
@@ -80,16 +97,17 @@ export const PositioningPlugin = {
       })
     }
 
-    addHook('resource:added', 'validate-position-field', {}, ({ context }) => {
-      if (config.excludeResources.includes(context.scopeName)) return
-      const schemaInfo = scopes[context.scopeName].vars.schemaInfo
+    function validatePositionField (scopeName) {
+      if (config.excludeResources.includes(scopeName)) return
+      const schemaInfo = scopes[scopeName].vars.schemaInfo
       const definition = schemaInfo.schemaStructure[config.field]
       if (!definition || definition.type !== 'string') {
-        throw new Error(`Resource '${context.scopeName}' must declare a string '${config.field}' field for positioning`)
+        throw new Error(`Resource '${scopeName}' must declare a string '${config.field}' field for positioning`)
       }
       if (definition.setter) throw new Error(`Positioning field '${config.field}' cannot have a setter`)
       filterFields(schemaInfo)
-    })
+    }
+    addHook('resource:added', 'validate-position-field', {}, ({ context }) => validatePositionField(context.scopeName))
 
     // The neighbour reads filter by the group fields and order by position.
     const indexFields = schemaInfo => [...new Set([...filterFields(schemaInfo).map(({ field }) => field), config.field])]
@@ -97,8 +115,7 @@ export const PositioningPlugin = {
 
     // Declared with the table, so createKnexTable and generated migrations build it
     // on a new table, where no rows wait on the build.
-    addHook('schema:compiled', 'declare-position-index', {}, ({ context }) => {
-      const { scopeName, schemaInfo } = context
+    function declarePositionIndex (scopeName, schemaInfo) {
       if (!config.autoIndex || api.anyapi || config.excludeResources.includes(scopeName)) return
       if (!schemaInfo.schemaStructure?.[config.field]) return
       let fields
@@ -109,11 +126,12 @@ export const PositioningPlugin = {
       const name = indexName(schemaInfo.tableName)
       if (schemaInfo.indexes.some(index => index.name === name || startsWith(declaredColumns(index), columns))) return
       schemaInfo.indexes.push({ name, columns: fields })
-    })
+    }
+    addHook('schema:compiled', 'declare-position-index', {}, ({ context }) => declarePositionIndex(context.scopeName, context.schemaInfo))
 
     // A table that exists already gets the index here, built without blocking its
     // writes: concurrently on PostgreSQL, in place on MySQL and MariaDB.
-    addHook('resource:added', 'add-position-index', { afterFunction: 'validate-position-field' }, async ({ context }) => {
+    async function addPositionIndex (context) {
       if (!enabled(context.scopeName) || !config.autoIndex) return
       const adapter = adapterFor(context.scopeName)
       const tableName = adapter.getTableName()
@@ -174,7 +192,8 @@ export const PositioningPlugin = {
       } catch (error) {
         await failed(error)
       }
-    })
+    }
+    addHook('resource:added', 'add-position-index', { afterFunction: 'validate-position-field' }, ({ context }) => addPositionIndex(context))
 
     // Whether each position column orders bytewise, read once per column.
     const bytewiseColumns = new Map()
@@ -282,15 +301,27 @@ export const PositioningPlugin = {
       const neighbor = target
         ? await select(base.clone()).where(position, '<', target.position).orderBy(position, 'desc').first()
         : await select(base.clone()).orderBy(position, 'desc').first()
+      // Only an offline repair helps: the caller is told to retry later, the operator how to repair.
+      const needsMaintenance = async (reason, repair) => {
+        try {
+          await log.error(`Positioning cannot place a row of ${scopeName}: ${repair}`, {
+            ...getOperationDiagnosticContext(context, { phase: 'position', method: context.method, backend: knex.client.config.client }), reason
+          })
+        } catch { /* The refusal stands even when its diagnostic cannot be written. */ }
+        return new RestApiPositionMaintenanceError({ resourceType: scopeName, field: config.field, reason })
+      }
       const items = [neighbor, target].filter(Boolean)
       if (items.some(item => !isValidPosition(item.position))) {
-        throw new RestApiValidationError('Existing positions must be valid fractional keys; migrate the list before positioning', { fields: [config.field] })
+        throw await needsMaintenance('invalid_key', `a neighbouring row's '${config.field}' value is not a valid fractional key. ` +
+          'Repair the list offline: read every row of its position group, give the rows without a valid key new ones with getUnpositionedItems and assignInitialPositions ' +
+          '(or renumber the whole group with rebalancePositions) and write them in a data migration while no positioned writes run')
       }
       const newPosition = calculatePosition(neighbor?.position, target?.position)
       const definition = schemaInfo.schemaStructure[config.field]
       const maximum = definition.maxLength || 255
       if (newPosition.length > maximum) {
-        throw new RestApiValidationError('Position key exceeds the field length; rebalance the list before retrying', { fields: [config.field] })
+        throw await needsMaintenance('key_too_long', `its new '${config.field}' key would be ${newPosition.length} characters long, over the field's maxLength of ${maximum}. ` +
+          `Rebalance the list offline: read every row of its position group in position order, pass them to rebalancePositions(rows, '${config.field}', 0) and write the new keys in a data migration while no positioned writes run`)
       }
       attributes[config.field] = newPosition
     }
@@ -307,20 +338,32 @@ export const PositioningPlugin = {
     // row moved to another group needs a key there.
     const refusePositions = ({ context, scopeName }) => {
       if (!enabled(scopeName)) return
+      if (context.method === 'postMany') {
+        throw new RestApiBulkWriteUnsupportedError({
+          resourceType: scopeName, operation: context.method, reason: 'it is positioned; create and move positioned rows with single writes'
+        })
+      }
       const schemaInfo = scopes[scopeName].vars.schemaInfo
       const groups = filterFields(schemaInfo)
       const fields = [config.field, config.beforeIdField, ...groups.map(({ field }) => field)]
       const relationships = groups.map(({ field }) => schemaInfo.schemaStructure[field].as).filter(Boolean)
-      const moves = fields.some(field => context.rawFields?.includes(field)) || context.inputRecords.some(record => {
+      // Refused before any row is read, so a value equal to the stored one counts too.
+      const sent = new Set(fields.filter(field => context.rawFields?.includes(field)))
+      for (const record of context.inputRecords) {
         const attributes = record?.data?.attributes || {}
         const links = record?.data?.relationships || {}
-        return fields.some(field => attributes[field] !== undefined) || relationships.some(name => links[name] !== undefined)
-      })
-      if (context.method !== 'postMany' && !moves) return
+        for (const field of fields) if (attributes[field] !== undefined) sent.add(field)
+        for (const name of relationships) if (links[name] !== undefined) sent.add(name)
+      }
+      if (!sent.size) return
+      const names = [...sent]
+      const one = names.length === 1
+      const list = one ? names[0] : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`
       throw new RestApiBulkWriteUnsupportedError({
         resourceType: scopeName,
         operation: context.method,
-        reason: 'it is positioned; create and move positioned rows with single writes'
+        reason: `it is positioned and sets ${list}, which place${one ? 's' : ''} rows in their position list; ` +
+          `a many-row write may not set ${one ? 'it' : 'them'}, even to the current value: omit ${one ? 'it' : 'them'} and move rows with single writes`
       })
     }
     addHook('beforeProcessingPostMany', 'refuse-positions-post-many', { guard: true }, refusePositions)
@@ -328,6 +371,15 @@ export const PositioningPlugin = {
     addHook('beforeDataQuery', 'apply-position-sort', {}, ({ context, scopeName }) => {
       if (enabled(scopeName) && !context.queryParams.sort?.length) context.queryParams.sort = [config.field]
     })
+    // Resources registered before the plugin get what the hooks give later ones: the
+    // field checks (all of them first, so a refused setup creates no table or index) and the index.
+    const existing = Object.keys(scopes)
+    for (const scopeName of existing) validatePositionField(scopeName)
+    await createLockTable(knex)
+    for (const scopeName of existing) {
+      declarePositionIndex(scopeName, scopes[scopeName].vars.schemaInfo)
+      await addPositionIndex({ scopeName })
+    }
     api.positioning = {
       getConfig: () => ({ ...config, filters: [...config.filters], excludeResources: [...config.excludeResources] }),
       isEnabled: enabled

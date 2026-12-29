@@ -47,7 +47,9 @@ function assertStoredTypeError (error) {
 const missingReverseMetadata = (relationshipName, missing) => error => {
   const chain = causesOf(error)
   const described = chain.map(current => `${current.name}: ${current.message} ${JSON.stringify(current.context)}`).join(' <- ')
-  assert.ok(chain.some(current => current.context?.phase === 'include' && current.context.includeName === relationshipName), described)
+  // A wrapped failure carries the include's context; the library's configuration refusal names the relationship itself.
+  assert.ok(chain.some(current => (current.context?.phase === 'include' && current.context.includeName === relationshipName) ||
+    (current.code === 'REST_API_CONFIGURATION' && current.details?.resourceType === 'groups' && current.details.relationship === relationshipName)), described)
   assert.ok(chain.some(current => current.message.includes(missing)), described)
   return true
 }

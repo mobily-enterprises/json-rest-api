@@ -654,7 +654,7 @@ describe(`Custom idProperty Relationship Operations (${databaseClient})`, () => 
       // One level more is refused before anything is read.
       await assert.rejects(
         api.resources.books.query({ queryParams: { include: ['publisher.country.publishers.books'] } }),
-        { name: 'RestApiValidationError', message: /Include path 'publisher\.country\.publishers\.books' exceeds maximum depth of 3/ }
+        { name: 'RestApiIncludeError', code: 'REST_API_INCLUDE_INVALID', message: /Include path 'publisher\.country\.publishers\.books' exceeds maximum depth of 3/ }
       )
     })
   })
@@ -877,7 +877,8 @@ describe(`Custom idProperty Relationship Operations (${databaseClient})`, () => 
           }
         }),
         (error) => {
-          assert.equal(error.message, 'PUT request omits persisted fields that already have stored values')
+          // The message names what to send, as the violations do.
+          assert.equal(error.message, "PUT must include 'code', which already has a stored value; send it (null clears a nullable field) or use PATCH")
           assert(error.details.fields.includes('data.attributes.code'))
           return true
         }

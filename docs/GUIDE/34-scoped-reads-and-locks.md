@@ -554,8 +554,9 @@ to choose rows in sort order without locking every row the sort examines, so it
 starts the transaction's snapshot. `claim` never waits for a lock, so that
 snapshot misses only what commits during the claim itself; with
 `innodb_snapshot_isolation=ON` a candidate that another transaction changes
-between the two reads makes the claim fail with `ER_CHECKREAD`, and the caller
-retries.
+between the two reads makes the claim fail with `RestApiWriteConflictError`
+(`REST_API_WRITE_CONFLICT`, the driver's `ER_CHECKREAD` as its cause), and the
+caller retries.
 
 A claim's statements do not grow with the free rows that match it. On
 PostgreSQL they do not grow with the rows other workers hold either. On MySQL
@@ -575,7 +576,8 @@ caller's transaction can stay a deferred `BEGIN`. Because the lock is a write,
 it fails with `SQLITE_READONLY` on a read-only connection. In WAL mode, a
 transaction that has already read keeps that snapshot, and if another
 connection has written since, taking the write lock fails with
-`SQLITE_BUSY_SNAPSHOT`; roll back and run the transaction again.
+`RestApiWriteConflictError` (`SQLITE_BUSY_SNAPSHOT` as its cause); roll back
+and run the transaction again.
 
 ### Locking aggregates
 
@@ -587,6 +589,8 @@ transaction ends; no row is read into the application, and there is no 1,000-row
 limit, as there is for `lockWhere`:
 
 ```js
+import { RestApiResourceError } from 'json-rest-api'
+
 await api.transaction(async transaction => {
   const { data: [totals] } = await api.resources.orders.aggregate({
     measures: { open: { count: '*' }, exposure: { sum: 'amount' } },
@@ -594,10 +598,16 @@ await api.transaction(async transaction => {
     lockMode: 'share',
     transaction
   }, context)
-  if (totals.open >= 10) throw new Error('ten orders are open already')
+  if (totals.open >= 10) {
+    throw new RestApiResourceError('Ten orders are already open; close one before placing another', { subtype: 'conflict', resourceType: 'orders' })
+  }
   await api.resources.orders.post({ data: order, transaction }, context)
 })
 ```
+
+Refuse with a library error, as here: over HTTP a `conflict` resource error
+answers 409 with its message, where a plain `Error` answers 500 `An unexpected
+error occurred` and the caller never learns why.
 
 The read is scoped as a lock is: permissions are checked as a `query`, hooks
 see `lock: true`, row policies and autofilters see `queryPurpose: 'lock'`, an
@@ -636,7 +646,8 @@ inside the caller's rows it is refused with the same
 Two transactions that each check the totals and then insert are not kept
 apart by shared locks alone. On PostgreSQL both inserts go through. On MySQL
 and MariaDB each insert waits for the other transaction's lock on the range,
-and the database fails one of them as a deadlock, to be retried. When such
+and the database fails one of them as a deadlock
+(`RestApiWriteConflictError`, `details.reason` `deadlock`), to be retried. When such
 saves must take turns, have each lock one row that governs the set first (the
 account or workspace the rows belong to, with `lockByIds`), then read the
 totals: the second save waits for the first to commit, and its totals include
@@ -729,8 +740,9 @@ have no index hints, and there it throws a `TypeError`. With MariaDB's `innodb_s
 on, a deciding row written since the transaction's snapshot may fail the lock
 with errno 1020 (`ER_CHECKREAD`) rather than be read as committed, and on
 PostgreSQL at REPEATABLE READ or SERIALIZABLE a deciding row changed or
-deleted since the snapshot fails it as a serialization failure (`40001`):
-retry the transaction.
+deleted since the snapshot fails it as a serialization failure (`40001`); both
+reach the caller as `RestApiWriteConflictError`, the driver's error as its
+cause: retry the transaction.
 
 PostgreSQL's default READ COMMITTED gives each statement the rows committed
 when it began, so there a plain subquery missed a change only when the lock
@@ -855,7 +867,8 @@ for (const workspaceId of workspaceIds) {
 }
 ```
 
-The groups are paged (at most `queryMaxLimit` per page), so the job reads every
+The groups are paged (at most `queryMaxLimit` per page; a larger `page.size` is
+capped, as `query` caps it), so the job reads every
 page before it writes: closing a workspace's entries would otherwise remove its
 group and shift the pages after it. Each `patchWhere` owns its transaction and
 changes one workspace's rows in the same few statements however many there are.
@@ -884,8 +897,9 @@ With a system context:
   link is read;
 - a write's belongs-to link to such a target is not checked with a read either:
   the foreign key checks the target, and locks it, when the write stores the
-  link, so a missing target fails with the database's foreign key error rather
-  than `not_found`. A target whose resource has a `checkPermissions` hook, and a
+  link, and a missing target fails with the foreign key's refusal, which the
+  library answers as the check would: `not_found`, `Cannot create relationship
+  to non-existent <type> with id <id>` (the id where one record gave it). A target whose resource has a `checkPermissions` hook, and a
   parent whose revision the write advances, are still read (and on SQLite every
   link is);
 - `aggregate` may group by, and count distinct, a hidden ownership field, so a

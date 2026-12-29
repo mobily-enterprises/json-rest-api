@@ -59,3 +59,15 @@ export async function createRouteProbeApi () {
 export function addProbeResource (api, name, declaration) {
   return api.addResource(name, declaration)
 }
+
+// A resource declared before RestApiPlugin (storage: false) or before a storage plugin on knex, then that plugin installed.
+export async function createLatePluginInstallApi (knex, storage) {
+  const { RestApiPlugin } = await import('../../plugins/core/rest-api-plugin.js')
+  const api = new JsonRestApi({ name: `late-${storage || 'rest-api'}` })
+  if (storage) await api.use(RestApiPlugin)
+  await api.addResource('late_books', { schema: { title: { type: 'string' } } })
+  if (!storage) return api.use(RestApiPlugin)
+  const { RestApiKnexPlugin } = await import('../../plugins/core/rest-api-knex-plugin.js')
+  const { RestApiAnyapiKnexPlugin } = await import('../../plugins/core/rest-api-anyapi-knex-plugin.js')
+  return api.use(storage === 'anyapi' ? RestApiAnyapiKnexPlugin : RestApiKnexPlugin, { knex, ...(storage === 'anyapi' ? { tenantId: 'late_storage' } : {}) })
+}

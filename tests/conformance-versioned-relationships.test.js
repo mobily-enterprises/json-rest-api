@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { createConformanceFixture } from './fixtures/conformance.js'
 import { createQueryConformanceApi } from './fixtures/api-configs.js'
 import { storageMode } from './helpers/storage-mode.js'
+import { writeConflict } from './helpers/test-utils.js'
 
 for (const relationshipName of ['items', 'members']) {
   for (const method of ['postRelationship', 'patchRelationship', 'deleteRelationship']) {
@@ -15,7 +16,7 @@ for (const relationshipName of ['items', 'members']) {
           tables: { items: 'conformance_items', groups: 'conformance_groups', memberships: 'conformance_memberships' },
           apiOptions: {
             groupOptions: {
-              schema: { id: { type: 'id' }, name: { type: 'string', required: true }, revision: { type: 'string', required: true } },
+              schema: { id: { type: 'id' }, name: { type: 'string', required: true, indexed: true }, revision: { type: 'string', required: true } },
               versionField: 'revision'
             }
           }
@@ -75,7 +76,8 @@ for (const relationshipName of ['items', 'members']) {
         // write lock and fail with SQLITE_BUSY instead; the conflict refusal of this
         // concurrent case is proved on the native drivers (npm run test:databases:proven),
         // and on SQLite by the sequential stale-revision test in this file.
-        const sqliteBusy = fixture.knex.client.config.client === 'better-sqlite3' && /^SQLITE_BUSY/.test(error.code)
+        const sqliteBusy = fixture.knex.client.config.client === 'better-sqlite3' && error.code === 'REST_API_WRITE_CONFLICT' &&
+          writeConflict(['SQLITE_BUSY', 'SQLITE_BUSY_SNAPSHOT'], 'busy')(error)
         assert.ok(sqliteBusy || error.subtype === 'conflict', error.stack)
         const winner = outcomes[0].status === 'fulfilled' ? first : second
         const loser = winner === first ? second : first

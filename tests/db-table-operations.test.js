@@ -1,7 +1,7 @@
 import { describe, it, before, after, beforeEach, afterEach } from 'node:test'
 import assert from 'node:assert/strict'
 import knexLib from 'knex'
-import { createMigrationScopeApi } from './fixtures/api-configs.js'
+import { createMigrationScopeApi, createRegularSchemaApi } from './fixtures/api-configs.js'
 import {
   createKnexTable,
   addKnexFields,
@@ -138,6 +138,46 @@ describe('dbTablesOperations.createKnexTable', () => {
     await assert.rejects(db('posts').insert({ title: 'Orphan', user_id: 999 }), /FOREIGN KEY constraint failed/)
     await db('users').where('id', user.id).delete()
     assert.deepEqual(await db('posts').select('title'), [])
+  })
+
+  it('refuses a foreign key with an unknown rule or no referenced table before any SQL, on every path', async () => {
+    const rules = 'use one of CASCADE, RESTRICT, SET NULL, SET DEFAULT, NO ACTION.'
+    const cases = [
+      [makeTableSchema({ ownerId: { type: 'id', references: { table: 'users', onDelete: 'cascde' } } }),
+        `Foreign key 'items_owner_id_foreign' on table 'items' has the unknown onDelete rule 'CASCDE'; ${rules}`],
+      [makeTableSchema({ ownerId: { type: 'id' } }, { foreignKeys: [{ columns: ['ownerId'], referencedTableName: 'users', onUpdate: 'nothing' }] }),
+        `Foreign key 'items_owner_id_foreign' on table 'items' has the unknown onUpdate rule 'NOTHING'; ${rules}`],
+      [makeTableSchema({ ownerId: { type: 'id', references: { column: 'id' } } }),
+        "Field 'ownerId' on table 'items' declares references without a table; use references: { table: 'users', column: 'id' }."],
+      [makeTableSchema({ ownerId: { type: 'id', references: 'users' } }),
+        "Field 'ownerId' on table 'items' declares references without a table; use references: { table: 'users', column: 'id' }."]
+    ]
+    for (const [schema, message] of cases) {
+      assert.throws(() => generateKnexMigration('items', schema), { message })
+      await assert.rejects(createKnexTable(db, makeSchemaInfo('items'), schema), { message })
+      assert.equal(await db.schema.hasTable('items'), false)
+    }
+  })
+
+  it('refuses table metadata that is not a list, and precision or scale alone, instead of building without them', async () => {
+    const cases = [
+      [makeTableSchema({ code: { type: 'string' } }, { indexes: { columns: ['code'], unique: true } }),
+        "indexes for table 'items' must be an array of { columns, unique?, name?, indexType? }."],
+      [makeTableSchema({ ownerId: { type: 'id' } }, { foreignKeys: { columns: ['ownerId'], referencedTableName: 'users' } }),
+        "foreignKeys for table 'items' must be an array of { columns, referencedTableName, referencedColumns?, name?, onDelete?, onUpdate? }."],
+      [makeTableSchema({ code: { type: 'string' } }, { checkConstraints: { clause: "code <> ''" } }),
+        "checkConstraints for table 'items' must be an array of { clause, name? }."],
+      [makeTableSchema({ price: { type: 'number', precision: 10 } }),
+        "Field 'price' declares precision without scale; declare both for a decimal column, or neither for a double."],
+      [makeTableSchema({ price: { type: 'number', scale: 2 } }),
+        "Field 'price' declares scale without precision; declare both for a decimal column, or neither for a double."]
+    ]
+    for (const [schema, message] of cases) {
+      assert.throws(() => generateKnexMigration('items', schema), { message })
+      assert.throws(() => generateKnexMigrationDiff('items', { columns: [] }, schema), { message })
+      await assert.rejects(createKnexTable(db, makeSchemaInfo('items'), schema), { message })
+      assert.equal(await db.schema.hasTable('items'), false)
+    }
   })
 
   it('respects a primary key defined in the schema', async () => {
@@ -517,6 +557,14 @@ describe('dbTablesOperations.generateKnexMigration', () => {
 describe('dbTablesOperations.generateKnexMigrationDiff', () => {
   freshDatabasePerTest()
 
+  it('refuses an option it does not know, naming the ones it takes', () => {
+    const known = 'autoIncrement, timestamps, allowDropColumns, allowDropIndexes, allowDropForeignKeys, widenFloatColumns, online, dialect, idProperty, storage'
+    assert.throws(() => generateKnexMigrationDiff('items', { columns: [] }, { structure: {} }, { allowDropColumn: true }), {
+      name: 'TypeError',
+      message: `Unknown generateKnexMigrationDiff option 'allowDropColumn'; use one of ${known}.`
+    })
+  })
+
   it('requires explicit booleans for destructive options', () => {
     for (const name of ['allowDropColumns', 'allowDropIndexes', 'allowDropForeignKeys']) {
       for (const value of ['false', 'true', 1, null]) {
@@ -814,7 +862,7 @@ describe('dbTablesOperations.generateKnexMigrationDiff', () => {
     const has = expected => assert.ok(diff.warnings.some(warning => typeof expected === 'string' ? warning === expected : expected.test(warning)), `${expected} in ${JSON.stringify(diff.warnings)}`)
     has(/^Column 'note' changes type semantics from '[a-z]+' to '[a-z]+'\.$/)
     has("Skipping setValues alteration for column 'flags' because it requires a MySQL-compatible ALTER target.")
-    has(/check constraint removal.*chk_ledgers_title/)
+    has("Skipping check constraint removal of 'chk_ledgers_title': the diff never drops a named check; drop it in a reviewed migration if it should go.")
     for (const name of ['created_at', 'updated_at']) {
       has(`Skipping timestamp column '${name}' because it cannot be added safely to an existing table; add it with table.timestamps(true, true).`)
     }
@@ -893,6 +941,60 @@ describe('RestApiKnexPlugin migration scope methods', () => {
     assert.equal(diff.plan.alterColumns.length, 0)
     assert.equal(diff.plan.addIndexes.length, 0)
     assert.equal(diff.plan.addCheckConstraints.length, 0)
+  })
+
+  it('refuses addKnexFields and alterKnexFields given no fields, as AnyAPI storage does', async () => {
+    const before = await db('scope_memberships').columnInfo()
+    for (const method of ['addKnexFields', 'alterKnexFields']) {
+      for (const params of [undefined, {}, { fields: null }, { fields: [] }]) {
+        await assert.rejects(api.resources.memberships[method](params), {
+          message: `fields parameter is required for ${method}: pass { fields: { name: { type: 'string' } } }`
+        }, `${method} ${JSON.stringify(params)}`)
+      }
+    }
+    assert.deepEqual(await db('scope_memberships').columnInfo(), before)
+  })
+
+  it('refuses diff options passed beside options, and diff options it does not know', async () => {
+    const memberships = api.resources.memberships
+    await assert.rejects(memberships.generateKnexMigrationDiff({ allowDropColumns: true }), {
+      name: 'TypeError',
+      message: "generateKnexMigrationDiff takes 'allowDropColumns' inside options: generateKnexMigrationDiff({ options: { allowDropColumns } })."
+    })
+    await assert.rejects(memberships.generateKnexMigrationDiff({ drop: true }), {
+      name: 'TypeError',
+      message: "Unknown generateKnexMigrationDiff parameter 'drop'; the method takes only options: { autoIncrement, timestamps, allowDropColumns, allowDropIndexes, allowDropForeignKeys, widenFloatColumns, online }."
+    })
+    await assert.rejects(memberships.generateKnexMigrationDiff({ options: { allowDropColumn: true } }), {
+      name: 'TypeError',
+      message: /^Unknown generateKnexMigrationDiff option 'allowDropColumn'; use one of /
+    })
+  })
+
+  it('says a table that is not there yet does not exist, and how to create it', async () => {
+    const { resources: { items } } = await createRegularSchemaApi(db, { schema: { id: { type: 'id' }, name: { type: 'string' } } })
+    const message = 'Table "schema_records" does not exist; create it with createKnexTable() or the migration generateKnexMigration() writes.'
+    await assert.rejects(items.generateKnexMigrationDiff(), { message })
+    await assert.rejects(items.introspectKnexTableSnapshot(), { message })
+    await assert.rejects(items.alterKnexFields({ fields: { name: { type: 'string', maxLength: 40 } } }), { message })
+  })
+
+  it('refuses to snapshot a schema-qualified table instead of calling its name invalid', async () => {
+    const { resources: { items } } = await createRegularSchemaApi(db, { schema: { id: { type: 'id' }, name: { type: 'string' } }, tableName: 'app.memberships' })
+    const message = 'Table snapshots read the current schema only, and "app.memberships" names a schema; generateKnexMigrationDiff cannot diff it, so change this table with a hand-written migration.'
+    await assert.rejects(items.introspectKnexTableSnapshot(), { message })
+    await assert.rejects(items.generateKnexMigrationDiff(), { message })
+  })
+
+  it('refuses table metadata lists given in another shape when the resource is added', async () => {
+    const schema = { id: { type: 'id' }, code: { type: 'string' }, ownerId: { type: 'id' } }
+    for (const [key, value, shape] of [
+      ['indexes', { columns: ['code'], unique: true }, '{ columns, unique?, name?, indexType? }'],
+      ['foreignKeys', { columns: ['ownerId'], referencedTableName: 'users' }, '{ columns, referencedTableName, referencedColumns?, name?, onDelete?, onUpdate? }'],
+      ['checkConstraints', { clause: "code <> ''" }, '{ clause, name? }']
+    ]) {
+      await assert.rejects(createRegularSchemaApi(db, { schema, [key]: value }), { message: `${key} in 'items' must be an array of ${shape}.` })
+    }
   })
 
   it('refuses table metadata given to the resource addKnexFields and alterKnexFields, leaving the table as it was', async () => {

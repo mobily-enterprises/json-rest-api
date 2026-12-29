@@ -2,7 +2,7 @@ import { after, before, beforeEach, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { createTestDatabase, databaseClient } from './helpers/test-database.js'
 import { createRegularSchemaApi } from './fixtures/api-configs.js'
-import { cleanTables } from './helpers/test-utils.js'
+import { causesOf, cleanTables } from './helpers/test-utils.js'
 import { abortTransactionBeforeCommit, interceptTransactionCompletion } from './helpers/transaction-completion.js'
 import { alterKnexFields, generateKnexMigrationDiff } from '../plugins/core/lib/dbTablesOperations.js'
 
@@ -15,6 +15,21 @@ const checkRefusal = {
   mysql2: /Data truncated for column|CONSTRAINT .* failed|Check constraint .* is violated/
 }[databaseClient]
 const foreignKeyRefusal = /FOREIGN KEY constraint failed/
+// A stored value the new definition refuses, named in the library's words; the driver's error is the refusal's cause
+// (a write wrapper may repeat the message above it, so the innermost one is read).
+const storedRowsRefused = (column, driver) => error => {
+  const refusal = causesOf(error).filter(cause => cause.message?.startsWith('Stored rows of')).at(-1)
+  assert.equal(refusal?.message, `Stored rows of '${tableName}' hold values of '${column}' that its new definition refuses; update those rows first, then alter the field.`, error.stack)
+  assert.match(refusal.cause?.message, driver)
+  return true
+}
+// Each database's own refusal of a stored NULL in a column made not-null
+const nullRefusal = {
+  'better-sqlite3': /NOT NULL constraint failed/,
+  pg: /contains null values/,
+  mysql2: /Data truncated for column 'optional_note'/
+}[databaseClient]
+const sqliteEnumRefusal = column => `Cannot change the allowed values of enum column '${column}' in '${tableName}' with alterKnexFields on SQLite: its check constraint can only be replaced by a table rebuild, which a column ALTER does not do. Nothing was changed; write a reviewed rebuild migration instead.`
 
 describe(`Direct field alterations (${databaseClient}, regular storage)`, () => {
   let database, db, items
@@ -75,7 +90,7 @@ describe(`Direct field alterations (${databaseClient}, regular storage)`, () => 
         }
       })
       if (databaseClient === 'better-sqlite3') {
-        await assert.rejects(operation, /SQLite.*table rebuild/)
+        await assert.rejects(operation, { message: sqliteEnumRefusal(change === 'add' ? 'optional_note' : 'role') })
         assert.deepEqual(await snapshot(), initial)
       } else {
         await operation()
@@ -92,13 +107,15 @@ describe(`Direct field alterations (${databaseClient}, regular storage)`, () => 
   it('preserves all column definitions and data after an incompatible enum change', async () => {
     await db(tableName).where({ record_key: 1 }).update({ role: 'Owner' })
     const initial = await snapshot()
-    // SQLite refuses before any change; PostgreSQL's new check and MySQL's narrower enum reject the stored 'Owner'.
-    const refusal = {
-      'better-sqlite3': /Skipping enum alteration for column 'role'/,
-      pg: /is violated by some row/,
-      mysql2: /Data truncated for column 'role'/
-    }[databaseClient]
-    await assert.rejects(items.alterKnexFields({ fields: { role: { ...role, enum: ['Admin', 'Member'], defaultTo: 'Admin' } } }), refusal)
+    // SQLite refuses before any change; PostgreSQL's new check and MySQL's narrower enum reject the stored 'Owner',
+    // which the refusal names in the library's words, keeping the driver's error as its cause.
+    await assert.rejects(items.alterKnexFields({ fields: { role: { ...role, enum: ['Admin', 'Member'], defaultTo: 'Admin' } } }), error => {
+      if (databaseClient === 'better-sqlite3') {
+        assert.equal(error.message, sqliteEnumRefusal('role'))
+        return true
+      }
+      return storedRowsRefused('role', databaseClient === 'pg' ? /is violated by some row/ : /Data truncated for column 'role'/)(error)
+    })
     assert.deepEqual(await snapshot(), initial)
     assert.equal((await db(tableName).first()).role, 'Owner')
     await assert.rejects(db(tableName).insert({ role: 'Admin' }), checkRefusal)
@@ -111,7 +128,7 @@ describe(`Direct field alterations (${databaseClient}, regular storage)`, () => 
         role: { ...role, defaultTo: 'Owner' },
         optionalNote: { type: 'string', required: true }
       }
-    }), /not.null/i)
+    }), storedRowsRefused('optional_note', nullRefusal))
     assert.deepEqual(await snapshot(), initial)
     await db(tableName).insert({ record_key: 2 })
     assert.deepEqual((await db(tableName).orderBy('record_key')).map(row => row.role), ['Member', 'Member'])
@@ -124,7 +141,7 @@ describe(`Direct field alterations (${databaseClient}, regular storage)`, () => 
         role: { ...role, defaultTo: 'Owner' },
         missing: { type: 'string' }
       }
-    }), databaseClient === 'mysql2' ? /Unknown column 'missing'/ : /Cannot alter missing column 'missing' in 'schema_records'/)
+    }), { message: "Cannot alter missing column 'missing' in 'schema_records'; add it with addKnexFields." })
     assert.deepEqual(await snapshot(), initial)
   })
 
@@ -162,7 +179,7 @@ describe(`Direct field alterations (${databaseClient}, regular storage)`, () => 
               role: { ...role, defaultTo: 'Owner' },
               optionalNote: { type: 'string', required: true }
             }
-          }), /not.null/i)
+          }), storedRowsRefused('optional_note', nullRefusal))
           await trx(tableName).where({ record_key: 1 }).update({ optional_note: 'Owner can continue' })
         })
       } finally {

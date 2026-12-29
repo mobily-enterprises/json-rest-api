@@ -196,23 +196,27 @@ for (const connector of ['express', 'fastify']) {
     })
 
     const malformed = () => {
-      const empty = ['Must be a non-empty array', { pointer: '/data' }]
+      const empty = ['A bulk request body is { data: [...] } with at least one entry', { pointer: '/data' }]
       const identifier = ["data[0] must be a resource identifier { type: 'policy_tasks', id }", { pointer: '/data/0' }]
+      const only = name => [`Bulk routes accept only the 'returning' query parameter; remove '${name}'`, { parameter: name }]
+      const returning = { parameter: 'returning' }
       return [
         ['POST', {}, '', empty],
         ['POST', { data: [] }, '', empty],
-        ['POST', { data: [resource('Unwritten')] }, '?atomic=false', ['Bulk routes take no query parameter but returning: atomic', undefined]],
-        ['POST', { data: [resource('Unwritten')] }, '?returning=minimal&fields[policy_tasks]=title', ['Bulk routes take no query parameter but returning: fields[policy_tasks]', undefined]],
-        ['POST', { data: [resource('Unwritten')] }, '?returning=ids', ["returning must be 'full' or 'minimal'", undefined]],
-        ['PATCH', { data: [resource('Unwritten', seeded.task.id)] }, '?returning=minimal&returning=full', ['returning takes one value', undefined]],
-        ['PATCH', { data: [resource('Unwritten', seeded.task.id)] }, '?returning=', ["returning must be 'full' or 'minimal'", undefined]],
-        ['DELETE', { data: [{ type: 'policy_tasks', id: seeded.task.id }] }, '?returning=full', ["A bulk delete answers identifiers: returning must be 'minimal'", undefined]],
-        ['POST', { data: Array.from({ length: 1001 }, (_, index) => resource(`Row ${index}`)) }, '', ['Cannot process more than 1000 entries at once', { pointer: '/data' }]],
+        ['POST', { data: [resource('Unwritten')] }, '?atomic=false', only('atomic')],
+        ['POST', { data: [resource('Unwritten')] }, '?returning=minimal&fields[policy_tasks]=title', only('fields[policy_tasks]')],
+        ['POST', { data: [resource('Unwritten')] }, '?returning=ids', ["returning must be 'full' or 'minimal'", returning]],
+        ['PATCH', { data: [resource('Unwritten', seeded.task.id)] }, '?returning=minimal&returning=full', ['returning takes one value', returning]],
+        ['PATCH', { data: [resource('Unwritten', seeded.task.id)] }, '?returning=', ["returning must be 'full' or 'minimal'", returning]],
+        ['DELETE', { data: [{ type: 'policy_tasks', id: seeded.task.id }] }, '?returning=full', ["A bulk delete answers identifiers: returning must be 'minimal'", returning]],
+        ['POST', { data: Array.from({ length: 1001 }, (_, index) => resource(`Row ${index}`)) }, '', ['At most 1000 entries per bulk request; send the rest in further requests', { pointer: '/data' }]],
         ['POST', { data: [{ type: 'policy_tasks', attributes: { title: 5 } }] }, '', undefined],
-        ['PATCH', { operations: [{ id: '1', data: resource('Old shape', '1') }] }, '', empty],
+        ['PATCH', { operations: [{ id: '1', data: resource('Old shape', '1') }] }, '', ["A bulk request body is { data: [...] } with at least one entry; 'operations' is no longer accepted", { pointer: '/data' }]],
         ['PATCH', { data: [resource('Probe', seeded.hiddenTask.id)] }, '', undefined],
         ['DELETE', { data: [seeded.task.id] }, '', identifier],
         ['DELETE', { data: [{ type: 'policy_projects', id: seeded.task.id }] }, '', identifier],
+        // A repeated identifier is refused at the entry that repeats it.
+        ['DELETE', { data: [{ type: 'policy_tasks', id: seeded.task.id }, { type: 'policy_tasks', id: seeded.task.id }] }, '', [`Identifier ${seeded.task.id} appears twice in the batch`, { pointer: '/data/1' }]],
         ['DELETE', { data: [{ type: 'policy_tasks', id: seeded.hiddenTask.id }] }, '', undefined]
       ]
     }
@@ -222,12 +226,26 @@ for (const connector of ['express', 'fastify']) {
       for (const [method, body, query, expected] of shapes) {
         const response = await send(method, body, query)
         const label = `${method} ${JSON.stringify(body).slice(0, 80)}: ${JSON.stringify(response.body)}`
-        assert.equal(response.status, 422, label)
+        // A query-parameter refusal is a 400, as every query refusal is; a body refusal a 422.
+        assert.equal(response.status, expected[1]?.parameter ? 400 : 422, label)
         assert.deepEqual(response.body.errors.map(error => [error.detail, error.source]), [expected], label)
       }
       // Each request was allowed first, once; no row reached its own check.
       assert.deepEqual(asked, shapes.map(([method]) => method.toLowerCase()))
       assert.deepEqual(seen, [])
+      assert.deepEqual(await titles(), original)
+    })
+
+    it('leaves a query parameter outside JSON:API\'s reserved a-z names to the application on every bulk route', async () => {
+      // As on resource routes: utm_source and _t are the application's; atomic (a-z only) is refused above.
+      const created = await send('POST', { data: [resource('Tracked')] }, '?returning=minimal&utm_source=mail&_t=1')
+      assert.equal(created.status, 201, JSON.stringify(created.body))
+      const [{ id }] = created.body.data
+      const patched = await send('PATCH', { data: [resource('Tracked again', id)] }, '?utm_source=mail')
+      assert.equal(patched.status, 200, JSON.stringify(patched.body))
+      assert.equal(patched.body.data[0].attributes.title, 'Tracked again')
+      const deleted = await send('DELETE', { data: [{ type: 'policy_tasks', id }] }, '?_t=1')
+      assert.deepEqual([deleted.status, deleted.body], [200, { data: [{ type: 'policy_tasks', id }] }])
       assert.deepEqual(await titles(), original)
     })
 
@@ -274,8 +292,9 @@ for (const connector of ['express', 'fastify']) {
         const label = `${method} ${url}: ${JSON.stringify(response.body)}`
         assert.equal(response.status, 403, label)
         assert.deepEqual(response.body.errors.map(({ meta: _, ...error }) => error), [{
-          status: '403', title: 'Forbidden', detail: "Missing autofilter value for resolver 'workspace' on resource 'policy_tasks'"
+          status: '403', code: 'REST_API_AUTOFILTER_CONTEXT', title: 'Forbidden', detail: "'policy_tasks' records belong to an owner, and none was found for this caller (autofilter resolver 'workspace')"
         }], label)
+        assert.equal(response.body.errors[0].meta.subtype, 'forbidden', label)
       }
       assert.deepEqual(await titles(), original)
     })

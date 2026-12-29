@@ -8,13 +8,18 @@ export async function migrateAnyApiTemporalFields (transaction, moves) {
   if (!transaction?.isTransaction) throw new Error('A caller-owned Knex transaction is required')
   if (!Array.isArray(moves)) throw new Error('Expected an explicit list of temporal field moves')
   const plans = []
-  const reserved = new Set()
-  const fields = new Set()
+  // The move (numbered from 1) that took each target and each field.
+  const reserved = new Map()
+  const fields = new Map()
+  const range = pool => `${SLOT_POOLS[pool][0]} to ${SLOT_POOLS[pool].at(-1)}`
 
-  for (const { tenant, resource, field, from, to, convert } of moves) {
-    if (!tenant || !resource || !field || !SLOT_POOLS.date.includes(from) || !SLOT_POOLS.string.includes(to) || typeof convert !== 'function') {
-      throw new Error('Each move requires tenant, resource, field, date_N source, string_N target and convert')
-    }
+  for (const [index, { tenant, resource, field, from, to, convert }] of moves.entries()) {
+    const move = `Move ${index + 1}`
+    if (!tenant || !resource || !field) throw new Error(`${move} needs its tenant, resource and field`)
+    const named = `${move} (${resource}.${field})`
+    if (!SLOT_POOLS.date.includes(from)) throw new Error(`${named}: source '${from}' is not a date slot; use one of ${range('date')}`)
+    if (!SLOT_POOLS.string.includes(to)) throw new Error(`${named}: target '${to}' is not a string slot; use one of ${range('string')}`)
+    if (typeof convert !== 'function') throw new Error(`${named} needs a convert function that returns the value to store as text`)
     const config = await transaction('any_resource_configs').where({ tenant_id: tenant, resource }).first()
     const definition = config && JSON.parse(config.schema_json)[field]
     if (!['date', 'time'].includes(definition?.type)) throw new Error(`Unknown calendar/time field '${resource}.${field}'`)
@@ -24,16 +29,19 @@ export async function migrateAnyApiTemporalFields (transaction, moves) {
       throw new Error(`Source mapping changed for '${resource}.${field}'; inspect metadata before retrying`)
     }
     const targetKey = JSON.stringify([tenant, resource, to])
-    if (fields.has(metadata.id) || reserved.has(targetKey) || rows.some(row => row.slot_column === to)) {
-      throw new Error(`Duplicate move or occupied target '${resource}.${to}'`)
+    if (fields.has(metadata.id)) throw new Error(`${move} moves '${resource}.${field}' again, as move ${fields.get(metadata.id)} does; move each field once`)
+    if (reserved.has(targetKey)) {
+      throw new Error(`${named} targets '${resource}.${to}', which move ${reserved.get(targetKey)} already targets; give each move its own string slot`)
     }
+    const occupant = rows.find(row => row.slot_column === to)
+    if (occupant) throw new Error(`${named}: target '${resource}.${to}' is already mapped to field '${occupant.field_name}'; choose a free string slot`)
     const scope = { tenant_id: tenant, resource }
     // The target is a plain slot, so when it is empty this reads every record of the resource, once per move.
     if (await transaction('any_records').where(scope).whereNotNull(to).first('id')) {
       throw new Error(`Target '${resource}.${to}' already contains data`)
     }
-    fields.add(metadata.id)
-    reserved.add(targetKey)
+    fields.set(metadata.id, index + 1)
+    reserved.set(targetKey, index + 1)
     plans.push({ field, from, to, convert, definition, metadata, scope })
   }
 

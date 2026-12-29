@@ -5,8 +5,9 @@ import { processRelationships } from '../lib/writing/relationship-processor.js'
 import { getRequestContracts, validateRequestContractOrThrow } from '../lib/querying-writing/request-contracts.js'
 import { requireDocumentResourceId } from '../lib/querying-writing/resource-id-normalization.js'
 import { rejectRemovedOptions, resolveFormat } from '../lib/querying-writing/response-options.js'
-import { beginWriteTransaction, handledQueryError } from '../../../lib/error-context.js'
+import { atIndex, beginWriteTransaction, handledQueryError } from '../../../lib/error-context.js'
 import { RestApiResourceError, RestApiValidationError } from '../../../lib/rest-api-errors.js'
+import { calledMethod } from '../../../lib/runtime/json-rest-api.js'
 import { chunk } from '../lib/storage/many-row-data-helpers.js'
 import { isDuplicateKeyError } from '../lib/storage/unique-violation.js'
 import { databaseFamily } from '../lib/querying-writing/database-capabilities.js'
@@ -20,13 +21,14 @@ import {
   validateResourceAttributesBeforeWrite
 } from './common.js'
 import {
-  atIndex,
   checkManyRowRequest,
   manyRowResponse,
   assertManyRowBlobReads,
   noHooks,
+  refuseDuplicateIds,
   refuseUnsupportedResource,
   rejectBulkOptions,
+  rejectUnknownMethodOptions,
   resolveChunkSize,
   resolveManyRowReturning,
   selectManyInput,
@@ -118,7 +120,7 @@ async function lockedMatches (helpers, { scopeName, context, attributes, keys, c
   if (databaseFamily(context.transaction) !== 'mysql') return helpers.dataIdsByKeys({ scopeName, context, rows: attributes, keys, chunkSize })
   const seen = await helpers.dataIdsByKeys({ scopeName, context, rows: attributes, keys, chunkSize, lock: false })
   const stored = attributes.flatMap((_row, index) => seen[index] === undefined ? [] : [index])
-  const locked = stored.length ? await helpers.dataIdsByKeys({ scopeName, context, rows: stored.map(index => attributes[index]), keys, chunkSize }) : []
+  const locked = stored.length ? await helpers.dataIdsByKeys({ scopeName, context, rows: stored.map(index => attributes[index]), keys, chunkSize, positions: stored }) : []
   const existing = new Array(attributes.length)
   stored.forEach((index, position) => { existing[index] = locked[position] })
   return existing
@@ -160,9 +162,9 @@ async function mergeRows ({ context, helpers, scope, scopes, runHooks, scopeName
       const minimalRecord = visible.get(id)
       try {
         if (!minimalRecord) {
-          throw new RestApiResourceError(`The ${scopeName} record these conflict keys match cannot be changed by the caller`, { subtype: 'forbidden', resourceType: scopeName })
+          throw new RestApiResourceError(`The ${scopeName} record these conflict keys match cannot be changed by the caller`, { subtype: 'forbidden', resourceType: scopeName, path: 'data' })
         }
-        await scope.checkPermissions({ method: 'patch', originalContext: { ...rows[index], method: 'patch', id, minimalRecord, originalMinimalRecord: minimalRecord } })
+        await scope.checkPermissions({ method: 'patch', originalContext: { ...rows[index], method: 'patch', id, minimalRecord, originalMinimalRecord: minimalRecord }, [calledMethod]: 'postMany' })
       } catch (error) { throw atIndex(error, index) }
     }
   }
@@ -186,13 +188,13 @@ async function mergeRows ({ context, helpers, scope, scopes, runHooks, scopeName
     const insertRows = missing.map(index => attributes[index])
     let late = []
     if (skipsClashes) {
-      const inserted = await helpers.dataInsertMany({ scopeName, context, rows: insertRows, chunkSize, needIds: true, onConflict: { keys: onConflict.keys, action: 'ignore' } })
+      const inserted = await helpers.dataInsertMany({ scopeName, context, rows: insertRows, chunkSize, needIds: true, onConflict: { keys: onConflict.keys, action: 'ignore' }, positions: missing })
       missing.forEach((index, position) => { ids[index] = inserted?.[position] })
       late = missing.filter(index => ids[index] === undefined)
     } else {
       const written = new Map()
       try {
-        await helpers.dataInsertMany({ scopeName, context, rows: insertRows, chunkSize, needIds, written })
+        await helpers.dataInsertMany({ scopeName, context, rows: insertRows, chunkSize, needIds, written, positions: missing })
       } catch (error) {
         if (family !== 'mysql' || !isDuplicateKeyError(error)) throw error
         handledQueryError(context.transaction, error)
@@ -201,16 +203,16 @@ async function mergeRows ({ context, helpers, scope, scopes, runHooks, scopeName
       late = missing.filter((_index, position) => !written.has(position))
     }
     if (late.length) {
-      const found = await helpers.dataIdsByKeys({ scopeName, context, rows: late.map(index => attributes[index]), keys: onConflict.keys, chunkSize })
+      const found = await helpers.dataIdsByKeys({ scopeName, context, rows: late.map(index => attributes[index]), keys: onConflict.keys, chunkSize, positions: late })
       const absent = late.filter((_index, position) => found[position] === undefined)
       if (skipsClashes && absent.length) {
         // Committed, then deleted before the lock: neither inserted nor merged.
-        throw atIndex(new RestApiResourceError(`The ${scopeName} record these conflict keys match changed during the upsert; retry it`, { subtype: 'conflict', resourceType: scopeName }), absent[0])
+        throw atIndex(new RestApiResourceError(`The ${scopeName} record these conflict keys match changed during the upsert; retry it`, { subtype: 'conflict', resourceType: scopeName, path: 'data' }), absent[0])
       }
       if (absent.length) {
         // No stored row holds their keys: they clashed on another unique index, which fails the batch here, or the row
         // they met is gone again.
-        const inserted = await helpers.dataInsertMany({ scopeName, context, rows: absent.map(index => attributes[index]), chunkSize, needIds })
+        const inserted = await helpers.dataInsertMany({ scopeName, context, rows: absent.map(index => attributes[index]), chunkSize, needIds, positions: absent })
         absent.forEach((index, position) => { ids[index] = inserted?.[position] })
       }
       const merged = late.filter((_index, position) => found[position] !== undefined)
@@ -240,10 +242,11 @@ async function mergeRows ({ context, helpers, scope, scopes, runHooks, scopeName
       rows: matched.map((index, position) => ({ updates: merges[position], stored: visible.get(String(existing[index])) })),
       locked: true
     })
-    const updates = matched.map((index, position) => ({
-      id: existing[index],
-      row: storageAdapter.toStorageRow(merges[position], { context: rows[index], operation: 'patch' })
-    }))
+    const updates = matched.map((index, position) => {
+      try {
+        return { id: existing[index], row: storageAdapter.toStorageRow(merges[position], { context: rows[index], operation: 'patch' }) }
+      } catch (error) { throw atIndex(error, index) }
+    })
     await helpers.dataUpdateByIds({ scopeName, context, updates, chunkSize })
   }
   return ids
@@ -256,13 +259,14 @@ export default async function postManyMethod ({
   try {
     await checkManyRowRequest({ scope, helpers, context, scopeName, operation: 'postMany', method: 'post' })
     // A merge updates the rows its keys match, which needs patch permission; rows that only insert do not.
-    const patchRefusal = params.onConflict?.action === 'merge' ? await refusalOf(scope.checkPermissions({ method: 'patch', originalContext: context, stage: 'request' })) : undefined
+    const patchRefusal = params.onConflict?.action === 'merge' ? await refusalOf(scope.checkPermissions({ method: 'patch', originalContext: context, stage: 'request', [calledMethod]: 'postMany' })) : undefined
     rejectRemovedOptions(params)
     rejectBulkOptions(params)
     context.schemaInfo = scopes[scopeName].vars.schemaInfo
     context.format = resolveFormat(params.format, vars.format)
     context.simplified = context.format === 'plain'
     context.returning = resolveManyRowReturning(params.returning)
+    rejectUnknownMethodOptions(params, 'postMany')
     context.params = params
     const chunkSize = resolveChunkSize(params.chunkSize)
     const { inputKey, records } = selectManyInput(params)
@@ -296,10 +300,12 @@ export default async function postManyMethod ({
       try {
         const validated = validateRequestContractOrThrow(contracts.post, document, 'POST request body is invalid')
         if (validated.data.id !== undefined) validated.data.id = requireDocumentResourceId(validated.data.id, { scopeOptions, vars })
-        collectRelationshipTargets(validated, api, targets)
+        collectRelationshipTargets(validated, api, targets, index)
         return validated
       } catch (error) { throw atIndex(error, index) }
     })
+    // Two rows with one id would meet at the insert as a duplicate key; an upsert on the id refuses them by its keys.
+    if (conflict?.keys[0] !== 'id') refuseDuplicateIds(context.inputRecords.map(document => document.data.id), helpers.getStorageAdapter(scopeName), 'data.id', { atRow: true })
     // One scoped read per related type for the whole batch, which also locks the targets.
     await validateRelationshipTargets(context, [...targets.values()], helpers, api, { hasHooks, hookNames, lock: {} })
 
@@ -325,7 +331,7 @@ export default async function postManyMethod ({
             attributes: structuredClone(document.data.attributes || {}),
             relationships: structuredClone(document.data.relationships || {})
           }
-          await scope.checkPermissions({ method: 'post', originalContext: rowContext })
+          await scope.checkPermissions({ method: 'post', originalContext: rowContext, [calledMethod]: 'postMany' })
         }
         rows.push(rowContext)
       } catch (error) { throw atIndex(error, index) }

@@ -6,6 +6,8 @@ import { ensureAnyApiSchema } from '../plugins/core/lib/anyapi/schema-utils.js'
 import { inListLimit } from '../plugins/core/lib/querying/in-lists.js'
 import { addProvisionalCapabilityResources, createProvisionalCapabilitiesApi, registerBlobResource } from './fixtures/api-configs.js'
 import { storageMode } from './helpers/storage-mode.js'
+import { causesOf } from './helpers/test-utils.js'
+import { RestApiDatabaseUnavailableError } from '../lib/rest-api-errors.js'
 import { createTestDatabase, databaseClient } from './helpers/test-database.js'
 
 // A port nothing listens on: bound, read and released.
@@ -67,6 +69,12 @@ describe(`Capabilities a start could not observe (${storageMode.mode})`, {
       await addResources()
       const away = await Promise.allSettled(Array.from({ length: 4 }, () => api.resources.groups.query({})))
       assert.deepEqual(away.map(outcome => outcome.status), ['rejected', 'rejected', 'rejected', 'rejected'])
+      // Each says the database is away, the driver's refusal kept as its cause.
+      for (const { reason } of away) {
+        assert.ok(reason instanceof RestApiDatabaseUnavailableError, reason?.stack)
+        assert.deepEqual([reason.code, reason.message, reason.details], ['REST_API_DATABASE_UNAVAILABLE', 'The database is not reachable; retry shortly', { reason: 'unreachable' }])
+        assert.ok(causesOf(reason).some(cause => cause.code === 'ECONNREFUSED'), reason.stack)
+      }
       assert.equal(failures().length, 2)
       assert.match(JSON.stringify(failures()[1]), /ECONNREFUSED/)
       assert.equal(capabilities.dbInfo.version, 'unknown')

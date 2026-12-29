@@ -5,7 +5,8 @@ import { serializableTransaction } from '../../../../lib/knex-transaction.js'
 import { cloneRequestHeaders } from './request-helpers.js'
 import { RestApiPreconditionFailedError, RestApiValidationError, RestApiWriteError } from '../../../../lib/rest-api-errors.js'
 import { createStrongEntityTag, matchesIfMatch, parseIfMatch } from './http-validators.js'
-import { causeChain, getOperationDiagnosticContext, getWriteOutcome, isRestApiError, wrapWriteError } from '../../../../lib/error-context.js'
+import { causeChain, getOperationDiagnosticContext, getWriteOutcome, isRestApiError, keepWriteOutcome, wrapWriteError } from '../../../../lib/error-context.js'
+import { isSerializationFailure } from '../../../../lib/database-errors.js'
 import { createEnhancedLogger } from '../../../../lib/enhanced-logger.js'
 import {
   determineResponseStatus,
@@ -148,6 +149,8 @@ export function getConnectorLocationHeader ({
 }) {
   if (String(method || '').toUpperCase() !== 'POST') return null
   if (context?.id === undefined || context.id === null || !routeMeta?.scopeName || !helpers?.getLocation) return null
+  // A bulk create makes many records, so no one of them is its location.
+  if (routeMeta.kind === 'bulk') return null
 
   const location = helpers.getLocation({
     scopeName: routeMeta.scopeName,
@@ -160,11 +163,6 @@ export function getConnectorLocationHeader ({
   return `${baseUrl}${location}`
 }
 
-// Serialization failure, deadlock or busy database: how each database refuses
-// the second of two serializable writes that read the same row.
-const SERIALIZATION_FAILURE_CODES = new Set(['40001', '40P01', 'ER_LOCK_DEADLOCK', 'ER_CHECKREAD'])
-const SERIALIZATION_FAILURE_ERRNOS = new Set([1020, 1213])
-
 /**
  * Two strong-tag writes that both matched the representation race; the database
  * refuses the loser, whose tag is no longer current: it fails as a stale tag does.
@@ -172,16 +170,10 @@ const SERIALIZATION_FAILURE_ERRNOS = new Set([1020, 1213])
  * @param {{ resourceType: string, resourceId: unknown }} target
  */
 function asLostRace (error, target) {
-  if (error?.transactionOutcome === 'committed') return error
-  for (const current of causeChain(error)) {
-    const code = String(current.code ?? '')
-    if (SERIALIZATION_FAILURE_CODES.has(code) || SERIALIZATION_FAILURE_ERRNOS.has(current.errno) || code.startsWith('SQLITE_BUSY')) {
-      const failure = new RestApiPreconditionFailedError(target)
-      if (!(isRestApiError(error) && error instanceof RestApiWriteError)) return failure
-      return new RestApiWriteError(failure.message, { cause: failure, transactionOutcome: error.transactionOutcome })
-    }
-  }
-  return error
+  // Serialization failure, deadlock or busy database: how each database refuses
+  // the second of two serializable writes that read the same row.
+  if (error?.transactionOutcome === 'committed' || !isSerializationFailure(error)) return error
+  return keepWriteOutcome(error, new RestApiPreconditionFailedError(target))
 }
 
 /** @param {any} error */
@@ -212,7 +204,7 @@ export async function executeConnectorRoute ({
   const isGet = ['GET', 'HEAD'].includes(requestMethod)
   const conditionalWrite = condition !== undefined && !isGet && routeMeta?.kind === 'resource' && ['put', 'patch', 'delete'].includes(routeMeta.operation)
   if (condition !== undefined && !isGet && !conditionalWrite) {
-    throw new RestApiValidationError('If-Match is not supported for this route', { fields: ['headers.if-match'] })
+    throw new RestApiValidationError('If-Match applies only to GET and HEAD, and to PUT, PATCH and DELETE of a single resource; remove it from this request', { fields: ['headers.if-match'] })
   }
   const request = {
     queryString,
@@ -251,7 +243,7 @@ export async function executeConnectorRoute ({
         } catch (error) {
           // Conditional PUT requires an existing visible representation.
           if (routeMeta.operation === 'put' && isRestApiError(error) && error.subtype === 'not_found') {
-            throw new RestApiPreconditionFailedError({ resourceType: routeMeta.scopeName, resourceId: params.id })
+            throw new RestApiPreconditionFailedError({ resourceType: routeMeta.scopeName, resourceId: params.id, reason: 'missing' })
           }
           throw error
         }
@@ -266,7 +258,10 @@ export async function executeConnectorRoute ({
         preconditionPassed = true
       }
       const result = await handler({ ...request, transaction, precondition })
-      if (!preconditionPassed) throw new RestApiValidationError('Resource handler did not evaluate its HTTP precondition', { fields: ['headers.if-match'] })
+      // The route's author broke the contract, not the client: a server error, logged with this message.
+      if (!preconditionPassed) {
+        throw new Error(`The ${requestMethod} handler of a routeMeta.kind 'resource' route for '${routeMeta.scopeName}' did not call the precondition callback the connector passes it; call it before writing`)
+      }
       return result
     }, { [serializableTransaction]: !condition.wildcard })
     result = await attempt().catch(error => {
@@ -344,11 +339,12 @@ export async function handleConnectorError ({
   error,
   context,
   transportData,
-  runHooks
+  runHooks,
+  bodyLimit
 }) {
   const write = isWriteMethod(transportData?.request?.method)
   if (write && !(isRestApiError(error) && error instanceof RestApiWriteError)) error = wrapWriteError(error, context)
-  const { status, body } = mapRestApiErrorToHttp(error)
+  const { status, body } = mapRestApiErrorToHttp(error, { bodyLimit })
   try {
     const headers = await applyTransportResponseLifecycle({ context, transportData, status, body, runHooks })
     return { status, body: context && transportData ? transportData.response.body : body, headers }

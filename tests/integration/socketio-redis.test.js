@@ -9,7 +9,7 @@ import { cleanTables } from '../helpers/test-utils.js'
 import { drainSocketEvents, installSocketBarrier, waitForSocketEvent } from '../helpers/socketio.js'
 import { closeWebSocketApi, createConformanceApi, createRowPolicyApi, createWebSocketApi, seedPolicyConformanceApi } from '../fixtures/api-configs.js'
 
-if (!process.env.JSON_REST_API_REDIS_CONNECTION) throw new Error('Redis integration requires the disposable runner: node scripts/test-databases.js redis')
+if (!process.env.JSON_REST_API_REDIS_CONNECTION) throw new Error('Redis integration requires the disposable Redis runner: npm run test:redis')
 const redis = JSON.parse(process.env.JSON_REST_API_REDIS_CONNECTION)
 // The Redis files share one server and run side by side, each in key space of its own.
 const key = basename(import.meta.filename, '.test.js')

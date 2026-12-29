@@ -11,7 +11,7 @@ import { storageMode } from '../helpers/storage-mode.js'
 import { waitForSocketEvent } from '../helpers/socketio.js'
 import { closeWebSocketApi, createConformanceApi, createWebSocketApi } from '../fixtures/api-configs.js'
 
-if (!process.env.JSON_REST_API_REDIS_CONNECTION) throw new Error('Socket lifecycle integration requires the disposable Redis runner')
+if (!process.env.JSON_REST_API_REDIS_CONNECTION) throw new Error('Socket lifecycle integration requires the disposable Redis runner: npm run test:redis')
 const redis = JSON.parse(process.env.JSON_REST_API_REDIS_CONNECTION)
 // The Redis files share one server and run side by side, each in key space of its own.
 const redisAdapter = { key: basename(import.meta.filename, '.test.js') }
@@ -189,6 +189,7 @@ describe(`Redis secondary failures (${storageMode.mode})`, { timeout: 10000 }, (
       try {
         await assert.rejects(api.startSocketServer(server, { redis }), error => {
           assert.ok(error instanceof AggregateError)
+          assert.equal(error.message, 'Socket.IO could not connect to Redis with the redis option, and closing its clients failed')
           assert.equal(error.cause, primary)
           assert.deepEqual(error.errors, [primary, cleanup])
           return true
@@ -289,7 +290,18 @@ for (const failure of ['missing-socket', 'invalid-credentials', 'second-client',
       }
       await assert.rejects(api.startSocketServer(server, {
         redis: options, auth: { authenticate: () => { throw new Error('Failed authentication override leaked') } }
-      }), ['missing-socket', 'retry-exhausted'].includes(failure) ? { code: 'ENOENT' } : /WRONGPASS/)
+      }), error => {
+        // The driver's own error stays the cause, and its code stays on the refusal.
+        assert.match(error.message, /^Socket\.IO could not connect to Redis with the redis option: .+; check redis\.url or redis\.socket and the credentials$/)
+        if (['missing-socket', 'retry-exhausted'].includes(failure)) {
+          assert.equal(error.code, 'ENOENT')
+          assert.equal(error.cause.code, 'ENOENT')
+        } else {
+          assert.match(error.message, /WRONGPASS/)
+          assert.match(error.cause.message, /WRONGPASS/)
+        }
+        return true
+      })
       if (failure === 'second-client') assert.equal(credentials, 2)
       if (failure === 'retry-exhausted') {
         assert.equal(retries.filter(attempts => attempts === 0).length, 2)
@@ -390,12 +402,12 @@ describe(`Socket.IO startup ownership (${storageMode.mode})`, { timeout: 10000 }
     })
     try {
       await entered
-      await assert.rejects(api.startSocketServer(server), /already starting or started/)
+      await assert.rejects(api.startSocketServer(server), /^Error: Socket\.IO server is already starting; wait for that startSocketServer call to finish$/)
     } finally { release() }
     const io = await start
     const clients = api.vars.socketIORedisClients
     const listeners = server.listeners('request')
-    await assert.rejects(api.startSocketServer(server), /already starting or started/)
+    await assert.rejects(api.startSocketServer(server), /^Error: Socket\.IO server is already started; close api\.io before starting it again$/)
     assert.equal(api.io, io)
     assert.equal(api.vars.socketIORedisClients, clients)
     assert.deepEqual(server.listeners('request'), listeners)

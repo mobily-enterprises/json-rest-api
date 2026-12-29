@@ -1,5 +1,5 @@
-import { RestApiUniqueViolationError, RestApiWriteError } from '../../../../lib/rest-api-errors.js'
-import { causeChain } from '../../../../lib/error-context.js'
+import { RestApiUniqueViolationError } from '../../../../lib/rest-api-errors.js'
+import { causeChain, keepWriteOutcome } from '../../../../lib/error-context.js'
 
 /**
  * A MySQL or MariaDB duplicate-key error (ER_DUP_ENTRY, ER_DUP_ENTRY_WITH_KEY_NAME):
@@ -8,18 +8,123 @@ import { causeChain } from '../../../../lib/error-context.js'
  */
 export const isDuplicateKeyError = error => error?.errno === 1062 || error?.errno === 1586
 
+const ABSENT = Symbol('absent')
+
+// The value one input record gives `field`: an id beside the attributes in a
+// document (among them in plain input), an attribute, or a belongs-to field's
+// linkage, which a document sends under its relationship and plain input by
+// the relationship's name. ABSENT when the record does not name it.
+const givenValue = (entry, field, definition) => {
+  if (!entry || typeof entry !== 'object' || field === undefined) return ABSENT
+  if (field === 'id') return Object.hasOwn(entry, 'id') ? entry.id : ABSENT
+  const attributes = entry.attributes && typeof entry.attributes === 'object' ? entry.attributes : entry
+  if (Object.hasOwn(attributes, field)) return attributes[field]
+  const relationship = definition?.belongsTo ? definition.as : undefined
+  if (relationship === undefined) return ABSENT
+  const linkage = entry.relationships?.[relationship]
+  if (linkage && typeof linkage === 'object' && Object.hasOwn(linkage, 'data')) return linkage.data?.id ?? null
+  if (Object.hasOwn(entry, relationship)) {
+    const link = entry[relationship]
+    return link && typeof link === 'object' ? link.id ?? null : link
+  }
+  return ABSENT
+}
+
 /**
- * Whether a write's input records name `field` (`named`), and the value its
- * one record that names it gave (`value`), otherwise null.
+ * The values a write's input records give `field`, each with its record's
+ * position in the input (0 for a single record).
  * @param {any} params
  * @param {string | undefined} field
+ * @param {Record<string, any>} [schemaStructure]
+ * @returns {Array<{ index: number, value: unknown }>}
  */
-export function givenUniqueValue (params, field) {
+export function givenValues (params, field, schemaStructure = {}) {
   const input = params?.document?.data ?? params?.data
-  const given = (Array.isArray(input) ? input : input ? [input] : [])
-    .map(entry => entry?.attributes ?? entry)
-    .filter(attributes => attributes && typeof attributes === 'object' && field !== undefined && Object.hasOwn(attributes, field))
-  return { named: given.length > 0, value: given.length === 1 ? given[0][field] : null }
+  const rows = Array.isArray(input) ? input : input ? [input] : []
+  const given = []
+  rows.forEach((entry, index) => {
+    const value = givenValue(entry, field, field === undefined ? undefined : schemaStructure[field])
+    if (value !== ABSENT) given.push({ index, value })
+  })
+  return given
+}
+
+/**
+ * Whether a write's input records name `field` (`named`), the value its one
+ * record that names it gave (`value`, otherwise null) and, in a many-row
+ * write, that record's row (`index`).
+ * @param {any} params
+ * @param {string | undefined} field
+ * @param {Record<string, any>} [schemaStructure]
+ * @returns {{ named: boolean, value: unknown, index?: number }}
+ */
+export function givenUniqueValue (params, field, schemaStructure = {}) {
+  const input = params?.document?.data ?? params?.data
+  const given = givenValues(params, field, schemaStructure)
+  if (!given.length && field === 'id' && params?.id !== undefined) return { named: true, value: params.id }
+  const one = given.length === 1 ? given[0] : undefined
+  return { named: given.length > 0, value: one ? one.value : null, ...(Array.isArray(input) && one ? { index: one.index } : {}) }
+}
+
+/**
+ * Where a refusal of a write's unique key points: its fields, less the
+ * ownership fields the library fills itself when others remain; the
+ * relationship each belongs-to field among them is sent as; and the request
+ * member, as a dotted path. A single write points at the one field; a
+ * many-row write only at a known row (`index`), at its field or, for a key of
+ * several fields, at the row. An unknown row, or an unknown field, has no path.
+ * @param {{ fields: string[], schemaInfo?: { schemaStructure?: Record<string, any>, ownershipFields?: string[] }, batch: boolean, index?: number }} key
+ * @returns {{ field?: string, fields?: string[], relationships: Record<string, string>, index?: number, path?: string }}
+ */
+export function locateUniqueViolation ({ fields, schemaInfo = {}, batch, index }) {
+  const structure = schemaInfo.schemaStructure || {}
+  const owners = new Set(schemaInfo.ownershipFields || [])
+  const sent = fields.filter(field => !owners.has(field))
+  const key = fields.length > 1 && sent.length ? sent : fields
+  const relationships = Object.fromEntries(key.flatMap(field => {
+    const definition = structure[field]
+    return definition?.belongsTo && typeof definition.as === 'string' ? [[field, definition.as]] : []
+  }))
+  const row = batch ? (index === undefined ? undefined : `data.${index}`) : 'data'
+  const field = key.length === 1 ? key[0] : undefined
+  const member = field === undefined
+    ? (batch && key.length > 1 ? '' : undefined)
+    : field === 'id' ? '.id' : Object.hasOwn(relationships, field) ? `.relationships.${relationships[field]}.data` : `.attributes.${field}`
+  const path = row === undefined || member === undefined ? undefined : `${row}${member}`
+  return {
+    ...(key.length > 1 ? { fields: key } : { field }),
+    relationships,
+    ...(batch && index !== undefined ? { index } : {}),
+    ...(path === undefined ? {} : { path })
+  }
+}
+
+/**
+ * The refusal options of a write's clash on the unique key of `fields`: where
+ * it points (see locateUniqueViolation) and, for a key of one field, the
+ * value the write gave it.
+ * @param {any} params
+ * @param {string[]} fields
+ * @param {{ resourceType: string, schemaInfo?: { schemaStructure?: Record<string, any>, ownershipFields?: string[] } }} write
+ */
+export function uniqueViolationOf (params, fields, { resourceType, schemaInfo = {} }) {
+  const input = params?.document?.data ?? params?.data
+  const batch = Array.isArray(input)
+  const key = locateUniqueViolation({ fields, schemaInfo, batch })
+  const keyFields = key.fields ?? (key.field === undefined ? [] : [key.field])
+  // The row of a many-row write: the one row that names the key's fields.
+  const rows = new Set(keyFields.flatMap(field => {
+    const given = givenUniqueValue(params, field, schemaInfo.schemaStructure)
+    return given.index === undefined ? (given.named ? [-1] : []) : [given.index]
+  }))
+  const index = batch && rows.size === 1 && !rows.has(-1) ? [...rows][0] : undefined
+  const located = batch ? locateUniqueViolation({ fields, schemaInfo, batch, index }) : key
+  return {
+    resourceType,
+    resourceId: params?.id,
+    ...located,
+    ...(located.field === undefined ? {} : { value: givenUniqueValue(params, located.field, schemaInfo.schemaStructure).value })
+  }
 }
 
 /**
@@ -29,15 +134,13 @@ export function givenUniqueValue (params, field) {
  * @param {{ resourceType: string, resourceId?: unknown, field?: string, fields?: string[], value?: unknown }} violation
  */
 export function asUniqueViolationError (error, violation) {
-  const refusal = new RestApiUniqueViolationError(violation)
-  if (!(error instanceof RestApiWriteError)) return refusal
-  return new RestApiWriteError(refusal.message, { cause: refusal, transactionOutcome: error.transactionOutcome })
+  return keepWriteOutcome(error, new RestApiUniqueViolationError(violation))
 }
 
 const SQLITE_UNIQUE = /UNIQUE constraint failed: (.+)$/
 const PG_KEY = /^Key \((.+?)\)=\(/
 const PG_COLUMN = /^(?:"((?:[^"]|"")+)"|([^",()\s]+))$/
-const MYSQL_KEY = /for key '(?:[^']*\.)?([^'.]+)'$/
+const MYSQL_KEY = /for key '(?:([^']*)\.)?([^'.]+)'$/
 
 const sameColumns = (left, right) => left.length === right.length && left.every(column => right.includes(column))
 
@@ -82,34 +185,45 @@ function declaredUniqueKeys (schemaInfo, adapter) {
   return keys
 }
 
+// The table a MySQL or MariaDB statement writes: MariaDB's duplicate-key
+// message names only the index, so the statement says whose it is.
+const MYSQL_WRITE_TARGET = /^\s*(?:insert(?:\s+ignore)?\s+into|replace\s+into|update(?:\s+ignore)?)\s+(?:`(?:[^`]|``)+`\.)?`((?:[^`]|``)+)`/i
+
 /**
- * The fields of the declared unique key of a table resource that a driver's
- * duplicate-key error reports, or undefined for any other error or index.
+ * The fields of the unique key of a table resource that a driver's
+ * duplicate-key error reports: a declared key's fields, `['id']` for its
+ * primary key, and `[]` for another unique index of its table (one the schema
+ * does not declare, or a declared one created under another name). Undefined
+ * for any other error, and for a clash in another table.
  * PostgreSQL and SQLite name the columns; MySQL and MariaDB name the index.
  * @param {any} error
  * @param {{ schemaStructure?: Record<string, any>, indexes?: any[] }} schemaInfo
- * @param {{ getTableName: () => string, translateColumn: (field: string) => string }} adapter
+ * @param {{ getTableName: () => string, getIdColumn: () => string, translateColumn: (field: string) => string }} adapter
  * @returns {string[] | undefined}
  */
 export function violatedUniqueKey (error, schemaInfo, adapter) {
   const keys = declaredUniqueKeys(schemaInfo, adapter)
-  if (!keys.length) return undefined
   const relation = adapter.getTableName().split('.').pop()
+  const idColumn = adapter.getIdColumn()
+  const byColumns = columns => columns && (sameColumns(columns, [idColumn])
+    ? ['id']
+    : keys.find(candidate => sameColumns(candidate.columns, columns))?.fields ?? [])
   for (const current of causeChain(error)) {
+    if (!current || typeof current !== 'object') break
     const text = String(current.message ?? '')
-    let key
     if (current.code === '23505' && current.table === relation) {
-      const columns = pgColumns(PG_KEY.exec(String(current.detail ?? ''))?.[1] ?? '')
-      key = columns && keys.find(candidate => sameColumns(candidate.columns, columns))
+      return byColumns(pgColumns(PG_KEY.exec(String(current.detail ?? ''))?.[1] ?? '')) ?? []
     } else if (isDuplicateKeyError(current)) {
-      const name = MYSQL_KEY.exec(text)?.[1]
-      key = keys.find(candidate => candidate.name === name)
-    } else if (String(current.code ?? '').startsWith('SQLITE_CONSTRAINT')) {
+      const [, table, name] = MYSQL_KEY.exec(text) ?? []
+      const target = table ?? MYSQL_WRITE_TARGET.exec(String(current.sql ?? text))?.[1]?.replaceAll('``', '`')
+      if (target !== relation) continue
+      if (name === 'PRIMARY') return ['id']
+      return keys.find(candidate => candidate.name === name)?.fields ?? []
+    } else if (/^SQLITE_CONSTRAINT_(?:UNIQUE|PRIMARYKEY)$/.test(String(current.code ?? ''))) {
       const qualified = SQLITE_UNIQUE.exec(text)?.[1]?.split(', ')
-      const columns = qualified?.every(column => column.startsWith(`${relation}.`)) ? qualified.map(column => column.slice(relation.length + 1)) : null
-      key = columns && keys.find(candidate => sameColumns(candidate.columns, columns))
+      if (!qualified?.every(column => column.startsWith(`${relation}.`))) continue
+      return byColumns(qualified.map(column => column.slice(relation.length + 1)))
     }
-    if (key) return key.fields
   }
   return undefined
 }

@@ -169,9 +169,10 @@ for (const connector of ['express', 'fastify']) {
     it('rolls back a resource handler that omits its precondition callback', async () => {
       const body = { data: { type: 'items', id: parent.id, attributes: { name: 'Unchecked' } } }
       const result = await send('PATCH', `/api/unchecked-items/${parent.id}`, body, { 'if-match': '"stale"' })
-      assert.equal(result.status, 422)
+      // The route's author, not the client, broke the contract: a server error, still rolled back.
+      assert.equal(result.status, 500)
       assert.equal(JSON.parse(result.text).errors[0].meta.transactionOutcome, 'rolledBack')
-      assert.equal(JSON.parse(result.text).errors[0].detail, 'Resource handler did not evaluate its HTTP precondition')
+      assert.equal(JSON.parse(result.text).errors[0].detail, 'An unexpected error occurred')
       assert.equal((await fixture.api.resources.items.get({ id: parent.id })).data.attributes.name, 'Parent')
     })
     it('ignores valid and malformed If-Match on OPTIONS', async () => {
@@ -190,7 +191,9 @@ for (const connector of ['express', 'fastify']) {
         for (const condition of ['*', '"tag"']) {
           const result = await send(method, path.replace(':id', parent.id), body, { 'if-match': condition })
           assert.equal(result.status, 422)
-          assert.match(result.text, /If-Match is not supported for this route/)
+          const [error] = JSON.parse(result.text).errors
+          assert.equal(error.detail, 'If-Match applies only to GET and HEAD, and to PUT, PATCH and DELETE of a single resource; remove it from this request')
+          assert.deepEqual(error.source, { header: 'If-Match' })
         }
         assert.equal(await fixture.count('items'), 2)
         assert.equal((await send('GET', `/api/items/${parent.id}?include=children`)).text, original.text)
@@ -344,7 +347,12 @@ for (const connector of ['express', 'fastify']) {
     })
     it('preserves normal missing-resource errors and rejects malformed GET conditions', async () => {
       assert.equal((await send('GET', '/api/items/999', undefined, { 'if-match': '*' })).status, 404)
-      assert.equal((await send('GET', `/api/items/${parent.id}`, undefined, { 'if-match': '*,"tag"' })).status, 422)
+      const malformed = await send('GET', `/api/items/${parent.id}`, undefined, { 'if-match': '*,"tag"' })
+      assert.equal(malformed.status, 422)
+      assert.deepEqual(JSON.parse(malformed.text).errors.map(({ detail, source }) => ({ detail, source })), [{
+        detail: 'If-Match must be * or a comma-separated list of quoted entity tags (at most 128 tags and 8192 characters)',
+        source: { header: 'If-Match' }
+      }])
     })
     it('does not emit a validator after transformed PUT', async () => {
       const result = await send('PUT', `/api/items/${parent.id}`, { data: { type: 'items', id: parent.id, attributes: { name: 'Updated' } } })
@@ -429,6 +437,13 @@ for (const connector of ['express', 'fastify']) {
         const missingBody = body ? { data: { ...body.data, id: '999' } } : undefined
         const missing = await send(method, '/api/items/999', missingBody, { 'if-match': '*' })
         assert.equal(missing.status, method === 'PUT' ? 412 : 404)
+        if (method === 'PUT') {
+          assert.deepEqual(JSON.parse(missing.text).errors.map(({ code, detail, source }) => ({ code, detail, source })), [{
+            code: 'REST_API_PRECONDITION_FAILED',
+            detail: "items '999' does not exist, so If-Match cannot match it; send the PUT without If-Match to create it",
+            source: { header: 'If-Match' }
+          }])
+        }
         await assert.rejects(fixture.api.resources.items.get({ id: '999' }), error => error.subtype === 'not_found')
       })
     }
@@ -523,6 +538,11 @@ for (const connector of ['express', 'fastify']) {
       const before = await fixture.api.resources.items.get({ id: parent.id })
       const result = await send('PATCH', `/api/items/${parent.id}`, { data: { type: 'items', id: parent.id, attributes: { name: 'Rejected' } } }, { 'if-match': '"pending"' })
       assert.equal(result.status, 412)
+      assert.deepEqual(JSON.parse(result.text).errors.map(({ code, detail, source }) => ({ code, detail, source })), [{
+        code: 'REST_API_PRECONDITION_FAILED',
+        detail: `items '${parent.id}' changed since the ETag in If-Match was read; GET it again and retry with its current ETag`,
+        source: { header: 'If-Match' }
+      }])
       assert.deepEqual(await fixture.api.resources.items.get({ id: parent.id }), before)
     })
   })

@@ -1,6 +1,6 @@
 import { whereInIdentifiers } from '../querying/identifier-query.js'
 import { applyScopeFiltersToIncludeQuery } from '../querying/include-query-helpers.js'
-import { RestApiResourceError } from '../../../../lib/rest-api-errors.js'
+import { requireRelatedResource, unregisteredResource } from '../querying-writing/relationship-declarations.js'
 import { lockRelationshipTargets } from '../writing/relationship-processor.js'
 import {
   assertVersionedRelationshipTransaction,
@@ -95,6 +95,7 @@ export function createCanonicalLinkStore ({ api, getDescriptor, getScopeStorageA
     const descriptor = getDescriptor(scopeName)
     const relInfo = Object.hasOwn(descriptor.manyToMany || {}, relName) ? descriptor.manyToMany[relName] : undefined
     if (!relInfo) return null
+    requireRelatedResource(api.resources, relInfo.target, { owner: scopeName, relName })
     const relationshipKey = relInfo.relationship || `${descriptor.tenant}:${descriptor.resource}:${relName}`
     const inverse = findInverseManyToMany({ descriptor, relInfo })
     const inverseRelationshipKey = inverse?.relationshipKey || null
@@ -130,7 +131,7 @@ export function createCanonicalLinkStore ({ api, getDescriptor, getScopeStorageA
   // each link row it reads (`whereVisibleTarget`).
   const buildVisibleLinkTargets = async ({ descriptor, relInfo, relationshipKey, parentIds, db, context }) => {
     const adapter = getScopeStorageAdapter(relInfo.target)
-    if (!adapter) throw new RestApiResourceError(`Related resource '${relInfo.target}' not found`, { subtype: 'related_type_not_found' })
+    if (!adapter) throw unregisteredResource(relInfo.target)
     const tableName = adapter.getTableName()
     const column = `${tableName}.${adapter.getIdColumn()}`
     const query = adapter.buildBaseQuery({ transaction: context.transaction }).distinct(column)

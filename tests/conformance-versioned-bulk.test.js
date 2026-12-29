@@ -43,6 +43,15 @@ describe(`Many-row writes on versioned resources (${storageMode.mode})`, () => {
     assert.deepEqual(await items.query({ format: 'plain', queryParams: { sort: ['id'] } }), before)
   })
 
+  // A caller tried on an empty table must meet the refusal it would meet on a full one.
+  it('refuses patchWhere and deleteWhere when the selection matches no rows', async () => {
+    await assert.rejects(items.patchWhere({ filters: { name: 'nobody' }, data: { name: 'Changed' } }), unsupported, 'patchWhere')
+    await assert.rejects(items.deleteWhere({ filters: { name: 'nobody' } }), unsupported, 'deleteWhere')
+    await fixture.reset()
+    await assert.rejects(items.patchWhere({ all: true, data: { name: 'Changed' } }), unsupported, 'patchWhere on an empty table')
+    await assert.rejects(items.deleteWhere({ all: true }), unsupported, 'deleteWhere on an empty table')
+  })
+
   it('rejects the 2.x bulk options with their replacements', async () => {
     for (const [option, message] of [['atomic', /all-or-nothing/], ['expectedVersions', /lockVersionField and onlyIf/], ['operations', /data: \[\{ id/]]) {
       await assert.rejects(items.deleteMany({ ids: [first.id], [option]: option === 'atomic' ? false : [] }),
@@ -93,7 +102,8 @@ for (const connector of ['express', 'fastify']) {
         for (const condition of ['*', '"stale"']) {
           const result = await send(method, bodyFor(method), { 'if-match': condition })
           assert.equal(result.status, 422)
-          assert.match(result.body.errors[0].detail, /If-Match is not supported for this route/)
+          assert.equal(result.body.errors[0].detail, 'If-Match applies only to GET and HEAD, and to PUT, PATCH and DELETE of a single resource; remove it from this request')
+          assert.deepEqual(result.body.errors[0].source, { header: 'If-Match' })
           await unchanged()
         }
       })
@@ -102,6 +112,7 @@ for (const connector of ['express', 'fastify']) {
         const result = await send(method, bodyFor(method))
         assert.equal(result.status, 422, JSON.stringify(result.body))
         assert.equal(result.body.errors[0].code, 'REST_API_BULK_WRITE_UNSUPPORTED')
+        assert.match(result.body.errors[0].detail, /: the resource is versioned by 'revision'; write its records one at a time, each with its own version condition$/)
         await unchanged()
       })
     }

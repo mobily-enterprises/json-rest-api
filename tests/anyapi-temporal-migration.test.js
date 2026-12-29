@@ -205,20 +205,27 @@ describe(`Existing AnyAPI temporal migration (${databaseClient}, canonical stora
     })
   }
 
+  // Each refusal names the move (by its position) and the part of it that is wrong.
   const unsafeMappingErrors = {
-    occupied: /^Error: Duplicate move or occupied target 'events\.string_1'$/,
-    duplicate: /^Error: Duplicate move or occupied target 'events\.string_8'$/,
+    occupied: /^Error: Move 1 \(events\.day\): target 'events\.string_1' is already mapped to field 'name'; choose a free string slot$/,
+    duplicate: /^Error: Move 2 \(events\.atTime\) targets 'events\.string_8', which move 1 already targets; give each move its own string slot$/,
+    sameField: /^Error: Move 2 moves 'events\.day' again, as move 1 does; move each field once$/,
     data: /^Error: Target 'events\.string_8' already contains data$/,
     source: /^Error: Source mapping changed for 'events\.day'/,
     missing: /^Error: Unknown calendar\/time field 'events\.unknown'$/,
-    invalidSlot: /^Error: Each move requires tenant, resource, field, date_N source, string_N target and convert$/,
-    noConverter: /^Error: Each move requires tenant, resource, field, date_N source, string_N target and convert$/
+    invalidSlot: /^Error: Move 1 \(events\.day\): target 'string_11' is not a string slot; use one of string_1 to string_10$/,
+    invalidSource: /^Error: Move 1 \(events\.day\): source 'date_9' is not a date slot; use one of date_1 to date_5$/,
+    noTenant: /^Error: Move 1 needs its tenant, resource and field$/,
+    noConverter: /^Error: Move 1 \(events\.day\) needs a convert function that returns the value to store as text$/
   }
   for (const failure of Object.keys(unsafeMappingErrors)) {
     it(`rejects an unsafe mapping without changing stored data (${failure})`, async () => {
       const selected = moves()
       if (failure === 'occupied') selected[0].to = 'string_1'
       if (failure === 'duplicate') selected[1].to = selected[0].to
+      if (failure === 'sameField') selected[1] = { ...selected[0], to: 'string_9' }
+      if (failure === 'invalidSource') selected[0].from = 'date_9'
+      if (failure === 'noTenant') delete selected[0].tenant
       if (failure === 'data') await db('any_records').where({ tenant_id: 'migration_a', resource: 'events', logical_id: '4' }).update({ string_8: 'preserve me' })
       if (failure === 'source') selected[0].from = 'date_4'
       if (failure === 'missing') selected[0].field = 'unknown'

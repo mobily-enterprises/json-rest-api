@@ -95,8 +95,8 @@ describe('File handling cleanup', () => {
     await assert.rejects(api.resources.documents.post({
       document: { data: { type: 'documents', attributes: {} } }, format: 'jsonapi'
     }), error => {
-      refusedAt('attachment', { message: /^File too large for field 'attachment'$/ })(error)
-      assert.deepEqual(refusalOf(error, RestApiValidationError).details.violations.map(violation => violation.message), ['Maximum size is 1mb, got 1.0MB'])
+      refusedAt('data.attributes.attachment', { rule: 'file_size', message: /^File too large for field 'attachment'$/ })(error)
+      assert.deepEqual(refusalOf(error, RestApiValidationError).details.violations.map(violation => violation.message), ['Maximum size is 1.0MB (1048576 bytes), got 1.0MB (1048577 bytes)'])
       return true
     })
     detectorState.payload = { fields: { title: 'Exact' }, files: { attachment: { ...createTestFile(), size: 1024 * 1024 } } }
@@ -310,22 +310,22 @@ describe('File field settings', () => {
     assert.equal(created.data.attributes.attachment, '/uploads/photo.jpg')
     assert.deepEqual(wildcardStorage.uploaded, ['/uploads/photo.jpg'])
     await assert.rejects(uploadTo(wildcardApi, wildcardState, createTestFile({ filename: 'odd.png', mimetype: 'imagex/png' })), error => {
-      refusedAt('attachment', { message: /^Invalid file type for field 'attachment'$/ })(error)
+      refusedAt('data.attributes.attachment', { rule: 'file_type', message: /^Invalid file type for field 'attachment'$/ })(error)
       assert.deepEqual(refusalOf(error, RestApiValidationError).details.violations.map(violation => violation.message), ['Expected image/*, got imagex/png'])
       return true
     })
     assert.deepEqual(wildcardStorage.uploaded, ['/uploads/photo.jpg'])
   })
 
-  it('refuses a file over a numeric maxSize with the limit and the size it got', async () => {
+  it('refuses a file over a numeric maxSize with the limit and the size it got, both in bytes', async () => {
     await assert.rejects(uploadTo(wildcardApi, wildcardState, { ...createTestFile(), size: 2048 }), error => {
-      refusedAt('attachment', { message: /^File too large for field 'attachment'$/ })(error)
-      assert.deepEqual(refusalOf(error, RestApiValidationError).details.violations.map(violation => violation.message), ['Maximum size is 1024, got 2.0KB'])
+      refusedAt('data.attributes.attachment', { rule: 'file_size', message: /^File too large for field 'attachment'$/ })(error)
+      assert.deepEqual(refusalOf(error, RestApiValidationError).details.violations.map(violation => violation.message), ['Maximum size is 1.0KB (1024 bytes), got 2.0KB (2048 bytes)'])
       return true
     })
   })
 
-  it('refuses an upload to a file field that has no storage', async () => {
+  it('refuses an upload to a file field that has no storage as a field that takes no uploads, storing nothing', async () => {
     const state = { payload: null }
     const unstored = await createFileUploadApi(settingsKnex, {
       apiName: 'file-unstored-api',
@@ -335,9 +335,40 @@ describe('File field settings', () => {
       fieldStorage: null
     })
     await assert.rejects(uploadTo(unstored, state, createTestFile()), error => {
-      assert.ok(causesOf(error).some(cause => cause.message === "No storage configured for file field 'attachment'"), `${error?.name}: ${error?.message}`)
+      refusedAt('data.attributes.attachment', { rule: 'file_upload', message: /^File field 'attachment' takes no uploads$/ })(error)
+      assert.deepEqual(refusalOf(error, RestApiValidationError).details.violations.map(violation => violation.message),
+        ["File field 'attachment' takes no uploads: send its URL as a string in a JSON:API document"])
       return true
     })
+    // Its URL, written as JSON, is stored as before.
+    const linked = await unstored.resources.documents.post({ document: { data: { type: 'documents', attributes: { title: 'Linked', attachment: '/uploads/kept.png' } } }, format: 'jsonapi' })
+    assert.equal(linked.data.attributes.attachment, '/uploads/kept.png')
+    assert.equal((await unstored.resources.documents.query()).data.length, 1)
+  })
+
+  for (const [index, [method, value, got]] of [['upload', 'local', 'string'], ['delete', true, 'boolean'], ['upload', null, 'null']].entries()) {
+    it(`refuses a file field whose storage ${method} is ${got} when the resource is added`, async () => {
+      await assert.rejects(createFileUploadApi(settingsKnex, {
+        apiName: 'file-bad-storage-api',
+        tableName: `file_bad_storage_documents_${index}`,
+        tablePrefix: `file_bad_storage_${index}`,
+        storage: { ...createTrackingStorage(), [method]: value }
+      }), { message: `${method} of the storage of file field 'attachment' in resource 'documents' must be a function, got ${got}: storage is an adapter with upload(file) and, for rollback cleanup, delete(url), such as new LocalStorage({ directory: './uploads' }).` })
+    })
+  }
+
+  it("answers a storage adapter's validation refusal that names no violation at the file's field, with its own message", async () => {
+    const { upload } = wildcardStorage
+    const before = (await wildcardApi.resources.documents.query()).data.length
+    wildcardStorage.upload = async () => { throw new RestApiValidationError('The bucket is full') }
+    try {
+      await assert.rejects(uploadTo(wildcardApi, wildcardState, createTestFile({ filename: 'photo.png' })), error => {
+        refusedAt('data.attributes.attachment', { rule: 'file_storage', message: /^The storage of field 'attachment' refused the file$/ })(error)
+        assert.deepEqual(refusalOf(error, RestApiValidationError).details.violations.map(violation => violation.message), ['The bucket is full'])
+        return true
+      })
+    } finally { wildcardStorage.upload = upload }
+    assert.equal((await wildcardApi.resources.documents.query()).data.length, before)
   })
 
   it('answers a file without a MIME type with a validation error for a typed field', async () => {
@@ -350,7 +381,8 @@ describe('File field settings', () => {
         document: { data: { type: 'documents', attributes: {} } }, format: 'jsonapi'
       }), error => {
         assertWriteFailure(error, { type: RestApiValidationError })
-        assert.match(error.message, /Invalid file type for field 'attachment'/)
+        refusedAt('data.attributes.attachment', { rule: 'file_type', message: /^Invalid file type for field 'attachment'$/ })(error)
+        assert.deepEqual(refusalOf(error, RestApiValidationError).details.violations.map(violation => violation.message), ['Expected image/*, got no type'])
         return true
       })
     } finally {

@@ -184,7 +184,7 @@ describe(`Visibility identifier batches (${storageMode.mode})`, () => {
   it('refuses an undeclared or prototype-named type before any query', async () => {
     for (const type of ['nope', 'constructor', '__proto__']) {
       const { queries } = await measure(fixture, () => assert.rejects(visible([{ type, id: '1' }]), error =>
-        error instanceof RestApiResourceError && error.subtype === 'related_type_not_found' && error.message === `Related resource '${type}' not found`))
+        error instanceof RestApiResourceError && error.subtype === 'related_type_not_found' && error.message === `Related resource type '${type}' is not registered. Add resource '${type}' or correct the relationship that names it.`))
       assert.deepEqual(queries, [], type)
     }
   })

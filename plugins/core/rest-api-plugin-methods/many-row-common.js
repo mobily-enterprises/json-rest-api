@@ -6,6 +6,9 @@ import {
   RestApiRecordsNotFoundError,
   RestApiValidationError
 } from '../../../lib/rest-api-errors.js'
+import { atIndex } from '../../../lib/error-context.js'
+import { closestOption } from '../../../lib/plugin-options.js'
+import { calledMethod } from '../../../lib/runtime/json-rest-api.js'
 import { transformSimplifiedToJsonApi } from '../lib/querying-writing/simplified-helpers.js'
 import { inverseVersionTypes, manyToManyLinksOf } from '../lib/writing/resource-version.js'
 import { isRawValue } from '../lib/storage/many-row-data-helpers.js'
@@ -54,7 +57,7 @@ export async function checkManyRowRequest ({ scope, helpers, context, scopeName,
     decidedRequests.delete(context)
     return
   }
-  await scope.checkPermissions({ method, originalContext: context, stage: 'request' })
+  await scope.checkPermissions({ method, originalContext: context, stage: 'request', [calledMethod]: operation })
   await helpers.requireWriteOwners?.({ scopeName, context })
 }
 
@@ -71,6 +74,49 @@ export function rejectBulkOptions (params) {
   }
 }
 
+// The options each many-row write and lock read takes; any other is refused, naming these.
+const METHOD_OPTIONS = {
+  postMany: ['data', 'document', 'onConflict', 'returning', 'format', 'queryParams', 'chunkSize', 'transaction'],
+  patchMany: ['data', 'document', 'onlyIf', 'missing', 'returning', 'format', 'queryParams', 'chunkSize', 'transaction'],
+  patchWhereIds: ['ids', 'data', 'document', 'onlyIf', 'missing', 'returning', 'format', 'queryParams', 'chunkSize', 'transaction'],
+  // missing has a refusal of its own that says why a selection takes none.
+  patchWhere: ['filters', 'all', 'data', 'document', 'onlyIf', 'lockMode', 'missing', 'returning', 'format', 'queryParams', 'chunkSize', 'transaction'],
+  deleteMany: ['ids', 'missing', 'returning', 'format', 'chunkSize', 'transaction'],
+  deleteWhere: ['filters', 'all', 'missing', 'returning', 'format', 'chunkSize', 'transaction'],
+  lockByIds: ['ids', 'missing', 'lockMode', 'queryParams', 'format', 'transaction'],
+  lockWhere: ['filters', 'sort', 'limit', 'after', 'lockMode', 'queryParams', 'format', 'transaction'],
+  claim: ['filters', 'sort', 'limit', 'lockMode', 'queryParams', 'format', 'transaction']
+}
+
+/**
+ * Refuses an option the method does not take: a mistyped onlyIf would
+ * otherwise drop the guard and write every row, and a returning sent to a
+ * lock read would be ignored. An option set to undefined configures nothing
+ * and passes.
+ * @param {Record<string, unknown>} params @param {keyof typeof METHOD_OPTIONS} operation
+ */
+export function rejectUnknownMethodOptions (params, operation) {
+  const known = METHOD_OPTIONS[operation]
+  const unknown = Object.keys(params).filter(name => !known.includes(name) && params[name] !== undefined)
+  if (!unknown.length) return
+  const named = unknown.map(name => {
+    const meant = closestOption(name, known)
+    return meant ? `'${name}' (did you mean '${meant}'?)` : `'${name}'`
+  })
+  const message = `Unknown ${operation} option${unknown.length > 1 ? 's' : ''} ${named.join(', ')}. ${operation} takes: ${known.join(', ')}`
+  throw new RestApiValidationError(message, { fields: unknown, violations: unknown.map(field => ({ field, rule: 'unknown_option', message })) })
+}
+
+/**
+ * A list of records or ids that is not an array or is empty. A job whose list
+ * came out empty has nothing to write: it skips the call.
+ * @param {string} field
+ */
+export const emptyListRefusal = (field, what = '') => {
+  const message = `${field} must be a non-empty array${what}; skip the call when there is nothing to write`
+  return new RestApiValidationError(message, { fields: [field], violations: [{ field, rule: 'required_array', message }] })
+}
+
 /** @param {string} resourceType @param {string} operation @param {string} reason */
 export const unsupported = (resourceType, operation, reason) => new RestApiBulkWriteUnsupportedError({ resourceType, operation, reason })
 
@@ -83,7 +129,7 @@ export function refuseUnsupportedResource ({ api, helpers, perRecordHooks, scope
     throw unsupported(scopeName, operation, 'its storage plugin has no many-row support')
   }
   if (schemaInfo.versionField) {
-    throw unsupported(scopeName, operation, `the resource is versioned by '${schemaInfo.versionField}'; use single writes with expectedVersion`)
+    throw unsupported(scopeName, operation, `the resource is versioned by '${schemaInfo.versionField}'; write its records one at a time, each with its own version condition`)
   }
   const parents = [...inverseVersionTypes(api, scopeName, schemaInfo)]
   if (parents.length) {
@@ -177,12 +223,7 @@ export function selectManyInput (params) {
     throw new RestApiValidationError('Supply exactly one of data or document', { fields: ['data', 'document'] })
   }
   const records = hasData ? params.data : params.document?.data
-  if (!Array.isArray(records) || records.length === 0) {
-    const field = hasData ? 'data' : 'document.data'
-    throw new RestApiValidationError(`${field} must be a non-empty array of records`, {
-      fields: [field], violations: [{ field, rule: 'required_array', message: 'Must be a non-empty array' }]
-    })
-  }
+  if (!Array.isArray(records) || records.length === 0) throw emptyListRefusal(hasData ? 'data' : 'document.data', ' of records')
   records.forEach((record, index) => {
     if (!record || typeof record !== 'object' || Array.isArray(record)) {
       throw new RestApiValidationError(`Record ${index} must be an object`, { fields: [`data.${index}`] })
@@ -222,22 +263,6 @@ export function toDocument ({ record, inputKey, scopeName, schemaInfo, allowRaw 
 }
 
 /**
- * Prefixes a row's validation paths with its position in the batch.
- * @param {unknown} error @param {number} index
- */
-export function atIndex (error, index) {
-  if (!(error instanceof RestApiValidationError)) return error
-  // `data` itself is the row: data.N, not data.N.data.
-  const prefix = path => typeof path !== 'string' ? path : path === 'data' ? `data.${index}` : path.replace(/^(data\.)?/, `data.${index}.`)
-  const details = /** @type {any} */ (error.details || {})
-  if (Array.isArray(details.fields)) details.fields = details.fields.map(prefix)
-  if (Array.isArray(details.violations)) details.violations = details.violations.map(violation => ({ ...violation, field: prefix(violation.field) }))
-  details.index = index
-  error.details = details
-  return error
-}
-
-/**
  * Throws when a requested identifier is missing or outside the caller's scope.
  * @param {{ requested: unknown[], visible: Map<string, unknown> | Set<string>, missing: 'throw' | 'skip', scopeName: string, storageAdapter: any }} request
  * @returns {unknown[]} requested identifiers that are visible
@@ -253,12 +278,20 @@ export function keepVisible ({ requested, visible, missing, scopeName, storageAd
   return kept
 }
 
-/** @param {unknown[]} ids */
-export function refuseDuplicateIds (ids, storageAdapter, field = 'data') {
+/**
+ * `atRow`: the ids are the rows' own, in row order, and a row may have none
+ * (postMany): the refusal names the row that repeats an id.
+ * @param {unknown[]} ids
+ */
+export function refuseDuplicateIds (ids, storageAdapter, field = 'data', { atRow = false } = {}) {
   const seen = new Set()
-  for (const id of ids) {
+  for (const [index, id] of ids.entries()) {
+    if (atRow && (id === undefined || id === null)) continue
     const key = String(storageAdapter.translateFilterValue('id', id))
-    if (seen.has(key)) throw new RestApiValidationError(`Identifier ${id} appears twice in the batch`, { fields: [field] })
+    if (seen.has(key)) {
+      const refusal = new RestApiValidationError(`Identifier ${id} appears twice in the batch`, { fields: [field] })
+      throw atRow ? atIndex(refusal, index) : refusal
+    }
     seen.add(key)
   }
 }

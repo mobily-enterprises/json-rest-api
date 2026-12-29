@@ -102,7 +102,9 @@ Methods and hooks receive the common runtime envelope. Internal names `scope`,
 
 Use `{}` to append a hook, or specify one named `beforeFunction` or `afterFunction`
 anchor in the same event. A missing anchor rejects registration. Numeric order
-and per-plugin ordering options are unsupported. Handlers run sequentially over
+and per-plugin ordering options are unsupported: an option other than
+`beforeFunction`, `afterFunction`, `batch`, `guard` and `recordBlind` rejects
+registration, naming it. Handlers run sequentially over
 a snapshot of the list. Returning `false` stops that list; throw an error to reject
 an operation. The dispatcher propagates thrown values unchanged. Security lists
 never fail open on `false`: every `knexQueryFiltering` and `subscriptionFilters`

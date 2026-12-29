@@ -85,6 +85,19 @@ for (const connector of ['express', 'fastify']) {
       assert.ok(bytes.includes('<Selected & original>'))
       assert.equal(selected.headers.get('ETag'), createStrongEntityTag(bytes))
     })
+    it('keeps the server\'s status, code and detail when the read is refused', async () => {
+      const url = `${baseUrl}/api/items/999999`
+      const sent = await (await fetch(url, { headers: { Accept: 'application/vnd.api+json' } })).json()
+      assert.equal(sent.errors[0].code, 'REST_API_RESOURCE')
+      assert.ok(sent.errors[0].detail)
+      await assert.rejects(readForConditionalUpdate(url, { headers: { origin }, credentials: 'include' }), error => {
+        assert.equal(error.message, `Read failed: 404 ${sent.errors[0].detail}`)
+        assert.equal(error.status, 404)
+        assert.equal(error.code, 'REST_API_RESOURCE')
+        assert.deepEqual(error.errors, sent.errors)
+        return true
+      })
+    })
     it('saves an edit and returns a readable stale failure without overwriting it', async () => {
       const url = `${baseUrl}/api/items/${item.id}?fields[items]=name`
       const selected = await readForConditionalUpdate(url, { headers: { origin }, credentials: 'include' })

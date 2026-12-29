@@ -1,12 +1,14 @@
+import { unregisteredResource } from '../querying-writing/relationship-declarations.js'
 import { assertScalarQueryField } from '../querying-writing/field-utils.js'
 import { buildJoinChain } from './knex-cross-table-search.js'
 import { createStorageAdapterUtilities } from './storage-adapter-utils.js'
 import { unwrapQueryBuilderState } from './query-builder-utils.js'
-import { RestApiResourceError, RestApiValidationError } from '../../../../lib/rest-api-errors.js'
+import { RestApiConfigurationError, RestApiValidationError } from '../../../../lib/rest-api-errors.js'
 import { resolveSortField } from './query-field-sort-helpers.js'
 import { databaseIdentityExpression } from '../querying-writing/database-value-normalizers.js'
 import { databaseFamily } from '../querying-writing/database-capabilities.js'
 import { belongsToFieldsByAlias } from '../querying-writing/schema-link-facts.js'
+import { atParameter } from '../../../../lib/error-context.js'
 
 /**
  * Whether a field's column holds text: on AnyAPI the id, belongsTo, id and string slots; in a table, a string field.
@@ -87,10 +89,15 @@ const escapeLikeText = text => text.replace(/[\\%_]/g, character => `${LIKE_ESCA
 // SQL never matches null against a non-null operand with these.
 const NULL_REJECTING_OPERATORS = new Set(['=', '==', '!=', '<>', '<', '<=', '>', '>=', 'in', 'between', 'like', 'contains', 'startswith', 'endswith'])
 
+// A filter's value normalized for storage; a refusal names the filter the caller sent, which may search another field.
+const atFilter = (filterKey, normalize) => (field, value) => {
+  try { return normalize(field, value) } catch (error) { throw atParameter(error, `filters.${filterKey}`) }
+}
+
 async function buildSearchJoinQuery ({ scopeName, scopes, context, adapterUtils, db }) {
   const scope = scopes[scopeName]
   const storageAdapter = adapterUtils.fetchStorageAdapter(scopeName)
-  if (!scope || !storageAdapter) throw new RestApiResourceError(`Related resource '${scopeName}' not found`, { subtype: 'related_type_not_found' })
+  if (!scope || !storageAdapter) throw unregisteredResource(scopeName)
   const tableName = storageAdapter.getTableName()
   const query = storageAdapter.buildBaseQuery({ transaction: db }).select(`${tableName}.*`)
   const state = await scope.applyQueryFilters({
@@ -376,8 +383,8 @@ export const polymorphicFiltersHook = async (hookParams, dependencies) => {
     const polyRel = relationships[polymorphicField]
 
     if (!polyRel?.belongsToPolymorphic) {
-      throw new Error(
-        `Polymorphic field '${polymorphicField}' not found in relationships for scope '${scopeName}'`
+      throw new RestApiConfigurationError(
+        `Polymorphic field '${polymorphicField}' not found in relationships for scope '${scopeName}'`, { subtype: 'invalid_search_path', resourceType: scopeName }
       )
     }
 
@@ -449,8 +456,8 @@ export const polymorphicFiltersHook = async (hookParams, dependencies) => {
           }
 
           if (!foreignKeyField) {
-            throw new Error(
-              `Cannot resolve relationship '${relationshipName}' in path '${targetFieldPath}' for scope '${currentScope}'`
+            throw new RestApiConfigurationError(
+              `Cannot resolve relationship '${relationshipName}' in path '${targetFieldPath}' for scope '${currentScope}'`, { subtype: 'invalid_search_path', resourceType: scopeName }
             )
           }
 
@@ -794,6 +801,7 @@ export const crossTableFiltersHook = async (hookParams, dependencies) => {
           !fieldDef.oneOf?.some(f => f.includes('.'))) {
         continue
       }
+      const normalizeFilter = atFilter(filterKey, normalizeFieldValue)
 
       // Process cross-table filters
       switch (true) {
@@ -802,12 +810,12 @@ export const crossTableFiltersHook = async (hookParams, dependencies) => {
 
           let searchTerms = [filterValue]
           if (fieldDef.splitBy && typeof filterValue === 'string') {
-            searchTerms = filterValue.split(fieldDef.splitBy).filter(term => term.trim())
+            searchTerms = filterValue.split(fieldDef.splitBy).map(term => term.trim()).filter(Boolean)
           }
 
           const applyTermComparison = (builder, method, field, raw) => {
             const columnRef = resolveFieldColumn(field)
-            const normalized = normalizeFieldValue(field, raw)
+            const normalized = normalizeFilter(field, raw)
             applyWhereForOperator({
               builder,
               columnRef,
@@ -834,7 +842,7 @@ export const crossTableFiltersHook = async (hookParams, dependencies) => {
         case fieldDef.applyFilter && typeof fieldDef.applyFilter === 'function':
           fieldDef.applyFilter.call(this, this, filterValue, {
             column: field => translateQualifiedColumn(fieldPathMap.get(field) || field),
-            value: normalizeFieldValue,
+            value: normalizeFilter,
             context: hookParams.context,
             scopeName
           })
@@ -844,7 +852,7 @@ export const crossTableFiltersHook = async (hookParams, dependencies) => {
           const targetField = fieldDef.actualField || filterKey
           const columnRef = resolveFieldColumn(targetField)
           const operator = resolveSearchOperator(fieldDef)
-          const normalized = normalizeFieldValue(targetField, filterValue)
+          const normalized = normalizeFilter(targetField, filterValue)
           applyWhereForOperator({ builder: this, columnRef, operator, value: normalized, knex })
           break
         }
@@ -915,6 +923,7 @@ export const basicFiltersHook = async (hookParams, dependencies) => {
         log.trace(`[DEBUG basicFiltersHook] Skipping filter ${filterKey} - is cross-table or polymorphic`)
         continue
       }
+      const normalizeFilter = atFilter(filterKey, normalizeValue)
 
       // Process basic filters
       switch (true) {
@@ -925,7 +934,7 @@ export const basicFiltersHook = async (hookParams, dependencies) => {
           // Handle split search terms
           let searchTerms = [filterValue]
           if (fieldDef.splitBy && typeof filterValue === 'string') {
-            searchTerms = filterValue.split(fieldDef.splitBy).filter(term => term.trim())
+            searchTerms = filterValue.split(fieldDef.splitBy).map(term => term.trim()).filter(Boolean)
           }
 
           this.where(function () {
@@ -937,7 +946,7 @@ export const basicFiltersHook = async (hookParams, dependencies) => {
                     builder: this,
                     columnRef: qualifyField(field),
                     operator,
-                    value: normalizeValue(field, term),
+                    value: normalizeFilter(field, term),
                     knex,
                     or: index !== 0,
                   })
@@ -952,7 +961,7 @@ export const basicFiltersHook = async (hookParams, dependencies) => {
           // Custom filter
           fieldDef.applyFilter.call(this, this, filterValue, {
             column: field => adapterUtils.translateColumn(scopeName, field, tableAlias),
-            value: normalizeValue,
+            value: normalizeFilter,
             context: hookParams.context,
             scopeName
           })
@@ -965,7 +974,7 @@ export const basicFiltersHook = async (hookParams, dependencies) => {
           const dbField = qualifyField(actualField)
 
           const operator = resolveSearchOperator(fieldDef)
-          const normalized = normalizeValue(actualField, filterValue)
+          const normalized = normalizeFilter(actualField, filterValue)
           log.trace(`[DEBUG basicFiltersHook] Applying filter: ${dbField} ${operator}`)
           applyWhereForOperator({ builder: this, columnRef: dbField, operator, value: normalized, knex })
           break

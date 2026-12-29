@@ -5,20 +5,23 @@
 import { lockRelationshipParent } from '../lib/writing/relationship-processor.js'
 import { advanceResourceVersion } from '../lib/writing/resource-version.js'
 import { beginWriteTransaction } from '../../../lib/error-context.js'
-import { rejectRemovedOptions, resolveFormat } from '../lib/querying-writing/response-options.js'
+import { rejectRemovedOptions, rejectReturning, resolveFormat } from '../lib/querying-writing/response-options.js'
 import { requireRelationshipDefinition } from '../lib/querying-writing/relationship-contracts.js'
-import { RestApiResourceError, RestApiValidationError } from '../../../lib/rest-api-errors.js'
+import { requireRelatedResource } from '../lib/querying-writing/relationship-declarations.js'
+import { RestApiValidationError } from '../../../lib/rest-api-errors.js'
 import {
   clearOperationState,
   commitOwnedTransaction,
   getVisibleRelationshipParent,
   handleWriteMethodError,
   targetReadsNarrow,
+  validatePivotResource,
   validateRelationshipRoutePayload
 } from './common.js'
 import {
   normalizeRelationshipIdentifiers,
-  requireExistingResourceId
+  requireExistingResourceId,
+  resourceNotFound
 } from '../lib/querying-writing/resource-id-normalization.js'
 import { updateReverseRelationship } from '../lib/writing/reverse-relationship-manipulations.js'
 import { invalidateRemovedPivotVersions } from '../lib/writing/many-to-many-manipulations.js'
@@ -58,6 +61,7 @@ async function removableTargets (context, identifiers, api, hooks) {
  */
 export default async function deleteRelationshipMethod ({ params, context: callerContext, vars, helpers, scope, scopes, runHooks, hasHooks, hookNames, scopeOptions, scopeName, api, log }) {
   rejectRemovedOptions(params)
+  rejectReturning(params, 'deleteRelationship')
   if (params.format !== undefined) resolveFormat(params.format)
   callerContext.method = 'deleteRelationship'
   clearOperationState(callerContext)
@@ -84,7 +88,7 @@ export default async function deleteRelationshipMethod ({ params, context: calle
 
     if (relDef.type !== 'hasMany' && relDef.type !== 'manyToMany') {
       throw new RestApiValidationError(
-        `Cannot DELETE from to-one relationship '${context.relationshipName}'`,
+        `Cannot DELETE from to-one relationship '${context.relationshipName}'. PATCH it with data: null to clear it.`,
         { fields: ['data'] }
       )
     }
@@ -107,7 +111,7 @@ export default async function deleteRelationshipMethod ({ params, context: calle
     })
 
     if (!parentRecord) {
-      throw new RestApiResourceError('Resource not found', { subtype: 'not_found' })
+      throw resourceNotFound(scopeName, context.id)
     }
     context.minimalRecord = parentRecord
     context.originalMinimalRecord = parentRecord
@@ -120,6 +124,8 @@ export default async function deleteRelationshipMethod ({ params, context: calle
 
     // Remove relationships
     if (relDef?.through) {
+      if (!api.anyapi?.links?.removeMany) validatePivotResource(api.resources, relDef, context.relationshipName, scopeName)
+      requireRelatedResource(api.resources, relDef.target, { owner: scopeName, relName: context.relationshipName })
       params.relationshipData = await removableTargets(context, params.relationshipData, api, { hookNames, hasHooks })
       if (api.anyapi?.links?.removeMany) {
         await api.anyapi.links.removeMany({
@@ -148,7 +154,7 @@ export default async function deleteRelationshipMethod ({ params, context: calle
         }
       }
     } else {
-      await updateReverseRelationship({ api, helpers, context, scopeName, relDef, relData: params.relationshipData, operation: 'remove' })
+      await updateReverseRelationship({ api, helpers, context, scopeName, relName: context.relationshipName, relDef, relData: params.relationshipData, operation: 'remove' })
     }
 
     await runHooks('finish')

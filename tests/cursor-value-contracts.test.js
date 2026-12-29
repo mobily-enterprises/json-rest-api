@@ -18,7 +18,7 @@ describe('Cursor scalar validation contracts', () => {
       first.rank = 999
       assert.throws(() => validateCursorValues(descriptors, { rank: 'invalid', id: 'other' }, 'before', schema), error => {
         assert.equal(error.code, 'REST_API_VALIDATION')
-        assert.deepEqual(error.details.fields, ['page.before'])
+        assert.deepEqual(error.details.fields, ['queryParams.page.before'])
         assert.equal(error.details.violations[0].rule, 'invalid_cursor_value')
         return true
       })

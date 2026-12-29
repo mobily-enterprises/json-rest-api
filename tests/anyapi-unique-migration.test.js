@@ -14,12 +14,17 @@ const base = {
   owner: { type: 'string', nullable: true },
   gone_at: { type: 'dateTime', nullable: true }
 }
-const sharedValue = (field, value) => error => {
+// A declaration meeting records that already share a value says so, naming the value and what to do; a migration names the record.
+const declarationRefusal = (field, value) => `Cannot make 'items.${field}' unique (tenant '${tenant}'): live records already share the value '${value}'. ` +
+  'Make those values differ, or put the extra records away, then declare it again'
+const sharedValue = (field, value, message = declarationRefusal(field, value)) => error => {
   const refusal = causesOf(error).at(-1)
   assert.ok(refusal instanceof RestApiUniqueViolationError, `${error?.name}: ${error?.message}`)
   assert.equal(error.code, 'REST_API_UNIQUE_VIOLATION')
   assert.equal(refusal.details.field, field)
   assert.deepEqual(refusal.details.value, value)
+  if (typeof message === 'string') assert.equal(refusal.message, message)
+  else assert.match(refusal.message, message)
   return true
 }
 
@@ -133,7 +138,7 @@ describe(`AnyAPI unique fields on populated resources (${databaseClient})`, () =
     await post(api, { code: 'y', note: 'same' })
 
     const before = await state()
-    await assert.rejects(api.resources.items.migrateField({ from: 'note', to: { name: 'noteKey', type: 'string', nullable: true, unique: true } }), sharedValue('noteKey', 'same'))
+    await assert.rejects(api.resources.items.migrateField({ from: 'note', to: { name: 'noteKey', type: 'string', nullable: true, unique: true } }), sharedValue('noteKey', 'same', /^Cannot migrate into unique 'items\.noteKey': record '\d+' would share its value 'same' with another live record\. Make those values differ, then migrate again$/))
     assert.deepEqual(await state(), before)
 
     const [y] = (await api.resources.items.query({ queryParams: { filters: { code: 'y' } } })).data

@@ -152,7 +152,11 @@ await api.customize({ hooks: {
       if (scopeName !== 'products') return
       const label = context.inputRecord.data.attributes.previewLabel
       if (label !== undefined && label.length > 20) {
-        throw new RestApiValidationError('Preview label is too long', { fields: ['previewLabel'] })
+        const field = 'data.attributes.previewLabel'
+        throw new RestApiValidationError('Preview label is too long', {
+          fields: [field],
+          violations: [{ field, rule: 'max_length', message: 'Preview label is at most 20 characters' }]
+        })
       }
     }
   }
@@ -160,6 +164,11 @@ await api.customize({ hooks: {
 ```
 
 This illustrates hook registration and access to the internal JSON:API input.
+The refusal names the input path, so over HTTP it answers 422 with
+`source.pointer` `/data/attributes/previewLabel`: a `data.…` path becomes a
+pointer, `queryParams.<name>` a `source.parameter` and `headers.<name>` a
+`source.header`, while a bare field name such as `previewLabel` carries no
+`source` (see [error handling](../API.md#error-handling)).
 A handler registered through `api.customize` runs for every resource, which is
 why it checks `scopeName`; in an application with several resources, give one
 resource's handlers to that resource through the `hooks` option of

@@ -14,7 +14,7 @@ import { databaseClient } from './helpers/test-database.js'
 import { connectionId, waitForLockWait } from './helpers/lock-wait.js'
 import { NOWAIT_MYSQL_CODE, holdManagedTransaction } from './helpers/transaction-completion.js'
 import { addLedgerResources, createDataAccessFixture, seedLedger, workspaceA, workspaceB } from './fixtures/data-access-api.js'
-import { causesOf, refusalOf, refusedAt } from './helpers/test-utils.js'
+import { causesOf, refusalOf, refusedAt, writeConflict } from './helpers/test-utils.js'
 
 const cause = error => error?.cause ?? error
 const isA = Class => error => Boolean(refusalOf(error, Class))
@@ -465,7 +465,7 @@ describe(`Row locks and claims (${storageMode.mode})`, tableOnly, () => {
       await assert.rejects(entries.lockWhere({ filters: { status: 'open' }, transaction }, workspaceA()), error => {
         const failure = refusalOf(error, RestApiRowLimitError)
         assert.ok(failure, String(error))
-        assert.equal(failure.message, "lockWhere on 'da_entries' matched more than 1000 rows; narrow the filters")
+        assert.equal(failure.message, "lockWhere on 'da_entries' matched more than 1000 rows; narrow the filters, or lock them in pages with limit (at most 1000) and after")
         assert.deepEqual(failure.details, { resourceType: 'da_entries', rowLimit: 1000, operation: 'lockWhere' })
         return true
       })
@@ -637,7 +637,7 @@ describe(`Row locks and claims (${storageMode.mode})`, tableOnly, () => {
           .then(result => result.meta.count, error => error)
         assert.equal(first.meta.count, 1)
         // With snapshot isolation, InnoDB refuses the stale row instead.
-        if (snapshotIsolation === 'ON' && outcome instanceof Error) assert.match(String(cause(outcome)?.message), /changed since last read/i, method)
+        if (snapshotIsolation === 'ON' && outcome instanceof Error) writeConflict(['ER_CHECKREAD'], 'serialization')(outcome)
         else assert.equal(outcome, 0, method)
         const row = await fixture.knex('da_entries').where({ id: 1 }).first()
         assert.deepEqual({ status: row?.status, amount: Number(row?.amount) }, { status: 'held', amount: 10 }, method)
@@ -682,7 +682,7 @@ describe(`Row locks and claims (${storageMode.mode})`, tableOnly, () => {
         assert.deepEqual(plain, isMysql ? [] : ['2', '50'], `${method}: ${outcome?.message ?? 'the plain read'}`)
         // With snapshot isolation, InnoDB refuses the row that changed since the snapshot instead.
         if (snapshotIsolation === 'ON') {
-          assert.match(String(cause(outcome)?.message), /changed since last read/i, method)
+          writeConflict(['ER_CHECKREAD'], 'serialization')(outcome)
           continue
         }
         assert.equal(outcome, 2, method)
@@ -735,7 +735,7 @@ describe(`Row locks and claims (${storageMode.mode})`, tableOnly, () => {
     // A file database in WAL mode with busy_timeout 0: a second writer fails at once.
     const local = await createDataAccessFixture({ databaseOptions: { concurrent: true, maxConnections: 4 } })
     try {
-      const busy = error => /SQLITE_BUSY|database is locked/.test(`${cause(error)?.code} ${cause(error)?.message}`)
+      const busy = writeConflict(['SQLITE_BUSY', 'SQLITE_BUSY_SNAPSHOT'], 'busy')
       const entries = local.api.resources.da_entries
       const open = { filters: { code: 'E1', status: 'open' }, returning: 'count' }
       const second = {
@@ -1073,6 +1073,36 @@ describe(`Lock and claim refusals name the rule that refused (${storageMode.mode
       }
       await refused(() => jobs.claim({ sort: ['priority', 'label'], transaction }, workspaceA()), scopedRead('sort.1', /'label' is not a stored field that sorts/), 'claim sort')
       await refused(() => jobs.claim({ sort: '-priority', transaction }, workspaceA()), scopedRead('sort', /sort must be an array of fields/), 'claim sort text')
+    })
+  })
+
+  it('refuses an option a lock read does not take, naming the ones it takes, before any statement', async () => {
+    await seedLedger(fixture)
+    await fixture.seed('da_jobs', [{ id: '1', state: 'queued', priority: 1, workspace_id: 'ws-a', account_id: 1 }])
+    const entries = fixture.api.resources.da_entries
+    const jobs = fixture.api.resources.da_jobs
+    const takes = {
+      lockByIds: 'ids, missing, lockMode, queryParams, format, transaction',
+      lockWhere: 'filters, sort, limit, after, lockMode, queryParams, format, transaction',
+      claim: 'filters, sort, limit, lockMode, queryParams, format, transaction'
+    }
+    const unknown = (method, option, hint = '') => refusedAt(option, {
+      rule: 'unknown_option', message: new RegExp(`^${`Unknown ${method} option '${option}'${hint}. ${method} takes: ${takes[method]}`.replace(/[.?()]/g, '\\$&')}$`)
+    })
+    await fixture.api.transaction(async transaction => {
+      for (const [label, work, check] of [
+        // A lock read answers locked records; returning, which writes take, was ignored.
+        ['lockByIds returning', () => entries.lockByIds({ ids: ['1'], transaction, returning: 'full' }, workspaceA()), unknown('lockByIds', 'returning')],
+        ['lockWhere limt', () => entries.lockWhere({ filters: { status: 'open' }, transaction, limt: 1 }, workspaceA()), unknown('lockWhere', 'limt', " (did you mean 'limit'?)")],
+        ['lockWhere filter', () => entries.lockWhere({ filter: { status: 'open' }, transaction }, workspaceA()), unknown('lockWhere', 'filter', " (did you mean 'filters'?)")],
+        ['claim lockmode', () => jobs.claim({ transaction, lockmode: 'share' }, workspaceA()), unknown('claim', 'lockmode', " (did you mean 'lockMode'?)")],
+        ['claim returning', () => jobs.claim({ transaction, returning: 'none' }, workspaceA()), unknown('claim', 'returning')]
+      ]) {
+        const { statements, sql } = await fixture.measure(() => assert.rejects(work(), check, label))
+        assert.equal(statements, 0, `${label}: ${sql.join(' | ')}`)
+      }
+      // An option set to undefined configures nothing and passes.
+      assert.equal((await entries.lockByIds({ ids: ['1'], transaction, returning: undefined }, workspaceA())).data.length, 1)
     })
   })
 })

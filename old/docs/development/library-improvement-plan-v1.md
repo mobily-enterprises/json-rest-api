@@ -1,4 +1,4 @@
-> Archived revision 1, preserved on 2026-09-09. This is historical evidence, not an active checklist. Follow the root `library-improvement-plan.md` revision 2. Its compatibility constraints have been superseded by the maintainer.
+> Historical record, superseded: its commands, counts, paths, test evidence and API names describe 2026-09 work, not the current project, and its relative links may point at pre-archive paths. Do not follow it; see `old/README.md`, and [tests/README.md](../../../tests/README.md) for how the current suite runs. Its revision 2 is `old/library-improvement-plan.md`, archived as well.
 
 # Library improvement execution plan
 

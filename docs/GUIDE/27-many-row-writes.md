@@ -174,6 +174,14 @@ does not declare with `defaultTo` does not apply to them.
 | `all` | `patchWhere`, `deleteWhere` | | `true` acts on every row the caller can see; needed when there are no `filters` |
 | `onConflict` | `postMany` | | Upsert, below |
 
+Any other option is refused with `RestApiValidationError` (rule
+`unknown_option`), naming the options the method takes, so a mistyped `onlyIf`
+cannot drop its condition and write every row. An empty `data` or `ids` is
+refused too (rule `required_array`): skip the call when there is nothing to
+write. A `patchWhere` or `deleteWhere` whose selection matches no row refuses
+its options, a resource it cannot write and the record it would write as it
+would if rows matched.
+
 Ids that do not exist or that the caller cannot see (another owner's rows,
 rows a row policy hides) throw `RestApiRecordsNotFoundError` (subtype
 `not_found`, HTTP 404) before anything is written. The error gives only a
@@ -225,8 +233,7 @@ MariaDB check the scope and the filters in the locking read itself, which
 therefore also locks the rows it joins from other tables. With MariaDB's
 `innodb_snapshot_isolation` on, the waiting transaction fails instead ("Record
 has changed since last read", errno 1020); retry it. SQLite has one writer:
-the second transaction fails with `SQLITE_BUSY` rather than write over the
-first, or, if it starts after the first commits, finds the row the first
+the second transaction fails rather than write over the first, or, if it starts after the first commits, finds the row the first
 committed.
 
 A filter on another table's field (a `searchSchema` field whose `actualField`
@@ -306,7 +313,8 @@ identify the record it updates. An ignore's rows may carry the ids they insert
 with, as a table keyed by a random UUID the caller generates needs: a row whose
 keys match a stored record is skipped, and that record keeps its own id, while
 an id that another record already has, under other keys, fails the batch as a
-duplicate on every database rather than being skipped. On a resource with no
+`RestApiUniqueViolationError` on `id` (409) on every database rather than being
+skipped. On a resource with no
 autofilter (ownership) fields and no row policy, `keys: ['id']` makes the id
 itself the key (the `idProperty` name, such
 as `email` for a natural key, means the same); every row then carries its id,
@@ -325,7 +333,9 @@ Keys compare exactly. A stored value is first read as its field reads it, so
 strings compare as they are, without the column's collation. When the database
 finds a record that matches the keys only by its own comparison, for example
 `'Urgent'` against `'urgent'` under MySQL's case-insensitive collations, the
-batch fails with a `conflict` error (409) instead of guessing.
+batch fails with a `conflict` error (409) instead of guessing, at the row the
+database matched it to (`details.index`, `details.path` `data.<index>`, or its
+key field for a single key).
 
 Upserts cannot reach another owner's rows:
 
@@ -342,10 +352,14 @@ Upserts cannot reach another owner's rows:
   examine, and on MySQL lock, every row of the table. The index on exactly the
   keys is used when there is one. When the only one has fewer columns (the
   keys add an ownership column, say), a row that clashes on it with a stored
-  record the keys do not match fails the batch: with `ignore`, as a `conflict`
-  error (409) on every database; with `merge`, as that conflict on PostgreSQL
-  and as the database's duplicate-key error on SQLite, MySQL and MariaDB. The
-  first upsert on a table reads its indexes once.
+  record the keys do not match fails the batch as that index's
+  `RestApiUniqueViolationError` (409), naming its field (`'slug' of labels
+  already holds this value in another record`), on every database. An
+  `ignore`, and a `merge` on PostgreSQL, find that row among the ones the
+  insert skipped and name it (`details.index`, `details.path`
+  `data.<index>.attributes.slug`); a `merge` elsewhere meets the clash as its
+  insert's duplicate key, which names the row when exactly one row gives the
+  field. The first upsert on a table reads its indexes once.
 
 `merge` reads the records that match the keys under a row lock, inserts the
 other rows with a plain INSERT and updates the matched records by id, a fixed
@@ -396,10 +410,11 @@ the locks the transaction decides on before its first upsert, as before its
 first plain read.
 
 Two transactions that upsert the same new key at the same time can still fail
-with a unique-key error or a deadlock (MySQL 1213); retry the batch. When the key
-is a declared unique field or a unique entry of `indexes`, the error is
-`RestApiUniqueViolationError` (409); otherwise it is the driver's (PostgreSQL
-23505). On MySQL and MariaDB a deleted row's key stays in the index until InnoDB
+with a unique-key error or a deadlock (MySQL 1213); retry the batch. The
+unique-key error is `RestApiUniqueViolationError` (409), naming the field when
+the key is a declared unique field or a unique entry of `indexes`; the deadlock
+is `RestApiWriteConflictError` (409). Either keeps the driver's error (PostgreSQL
+23505, MySQL 1213) as its cause. On MySQL and MariaDB a deleted row's key stays in the index until InnoDB
 purges it, shortly after the delete commits, and an INSERT of that key in the
 meantime checks the deleted entry with a shared lock on it and the gap before
 it: upserts that re-create keys deleted moments before can still wait for each
@@ -492,8 +507,9 @@ HTTP 422) before writing when:
   (the error's `details.hooks` names them; HTTP responses leave details out);
 - rows set many-to-many or reverse relationships;
 - rows set file fields (`FileHandlingPlugin`), directly or with raw values;
-- rows create positioned records or move them (`PositioningPlugin`), directly
-  or with raw values, including a change to one of its grouping `filters`.
+- rows create positioned records, or set the position, `beforeId` or one of
+  its grouping `filters` (`PositioningPlugin`), directly or with raw values,
+  even to the value already stored.
 
 ## AnyAPI storage
 
@@ -510,6 +526,11 @@ storage. The differences:
 - The canonical table's only unique key is the record id, so `onConflict` takes
   `keys: ['id']` on a resource without ownership fields or a row policy, and
   refuses other keys with `RestApiBulkWriteUnsupportedError`.
+- On MySQL and MariaDB, a `postMany` with `onConflict` on a resource that has a
+  `unique` field is refused before any statement, with
+  `RestApiBulkWriteUnsupportedError` (422 over HTTP): those databases' upserts
+  act on every unique key, so one could update the record another field clashes
+  with. Write such rows with `postMany` without `onConflict`, or one at a time.
 - A delete also removes the records' many-to-many links, one statement per chunk.
 - A raw expression names the field's slot column (see Input).
 - Row locks and claims ([chapter 34](34-scoped-reads-and-locks.md)) still need
@@ -518,7 +539,8 @@ storage. The differences:
 ## HTTP routes
 
 `BulkOperationsPlugin` exposes the methods over HTTP. Install it after the
-connector and before declaring resources:
+connector and before declaring resources; installing it after a resource is
+declared is refused, naming the resources, since they would get no bulk routes:
 
 ```js
 import { BulkOperationsPlugin } from 'json-rest-api/plugins/core/bulk-operations-plugin.js'
@@ -560,7 +582,12 @@ PATCH /api/books/bulk?returning=minimal
 
 `returning` takes `full` (the default) or `minimal`; a DELETE answers
 identifiers only, so it takes `minimal` alone. Another value, a repeated
-`returning` or any other query parameter fails with 422. The routes take no
+`returning` or any other query parameter named with the letters a-z only
+(JSON:API's reserved names, such as `atomic`) fails with 400, located at the
+parameter (`"source": { "parameter": "returning" }`); other names (`utm_source`,
+`_t`) are left to the application. An empty body, or a body
+without `data`, fails at `/data`; a repeated identifier fails at its second
+entry (`/data/1`). The routes take no
 `If-Match`. The request's authenticated context reaches every permission
 check. Access is decided first: a caller the request-stage check refuses gets
 403 before the query string, the body's shape, its size limit, identifiers or

@@ -95,7 +95,7 @@ describe('A conditional write that loses a serializable race', () => {
   })
   const preconditionFailed = error => {
     assert.ok(error instanceof RestApiPreconditionFailedError, `${error?.name}: ${error?.message}`)
-    assert.deepEqual([error.code, error.message, error.details], ['REST_API_PRECONDITION_FAILED', 'HTTP representation precondition failed', { resourceType: 'items', resourceId: '7' }])
+    assert.deepEqual([error.code, error.message, error.details], ['REST_API_PRECONDITION_FAILED', "items '7' changed since the ETag in If-Match was read; GET it again and retry with its current ETag", { resourceType: 'items', resourceId: '7' }])
     return true
   }
   for (const [driver, failure] of [

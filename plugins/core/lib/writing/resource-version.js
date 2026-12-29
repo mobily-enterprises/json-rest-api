@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
-import { RestApiResourceError, RestApiValidationError, RestApiVersionConflictError } from '../../../../lib/rest-api-errors.js'
+import { RestApiValidationError, RestApiVersionConflictError } from '../../../../lib/rest-api-errors.js'
+import { resourceNotFound } from '../querying-writing/resource-id-normalization.js'
 import { applyDatabaseReadOptions, databaseIdentityExpression } from '../querying-writing/database-value-normalizers.js'
 import { RELATIONSHIP_WRITE_BATCH_SIZE } from '../querying-writing/knex-constants.js'
 
@@ -179,12 +180,53 @@ export async function invalidateInverseVersions ({ state, context, helpers, api,
   }
 }
 
+const expectedVersionRefusal = (rule, message) => new RestApiValidationError(message, {
+  fields: ['expectedVersion'], violations: [{ field: 'expectedVersion', rule, message }]
+})
+
+/**
+ * Refuses an expectedVersion that cannot apply, naming which mistake it is: a
+ * resource without a versionField, a create, or a malformed token.
+ * @param {{ expectedVersion: unknown, field: string | undefined, scopeName: string, creates?: boolean }} request
+ */
+function checkExpectedVersion ({ expectedVersion, field, scopeName, creates = false }) {
+  if (expectedVersion === undefined) return
+  if (!field) {
+    throw expectedVersionRefusal('expected_version_unversioned', `Resource '${scopeName}' has no versionField; declare versionField to use expectedVersion`)
+  }
+  if (creates) {
+    throw expectedVersionRefusal('expected_version_create', 'expectedVersion applies only to an existing record; omit it when creating one')
+  }
+  if (typeof expectedVersion !== 'string' || !expectedVersion.length || expectedVersion.length > 128) {
+    throw expectedVersionRefusal('expected_version_token', 'expectedVersion must be a non-empty string of at most 128 characters')
+  }
+}
+
+// Revision tokens use byte equality, independent of column collation: the condition for each Knex client that has one.
+const pgEquals = "convert_to(??, 'UTF8') = convert_to(?, 'UTF8')"
+const mysqlEquals = 'CAST(?? AS BINARY) = CAST(? AS BINARY)'
+const sqliteEquals = 'CAST(?? AS BLOB) = CAST(? AS BLOB)'
+const REVISION_EQUALS = {
+  pg: pgEquals, postgresql: pgEquals, mysql2: mysqlEquals, mysql: mysqlEquals, 'better-sqlite3': sqliteEquals, sqlite3: sqliteEquals
+}
+const REVISION_CLIENTS = Object.keys(REVISION_EQUALS)
+
+/**
+ * Refuses a versioned resource on a Knex client with no conditional revision, when the resource is added: the
+ * client name is in the Knex configuration, so every expectedVersion write would otherwise fail at request time.
+ * @param {{ versionField?: string }} schemaInfo @param {string} scopeName @param {any} knex
+ */
+export function assertVersionedClient (schemaInfo, scopeName, knex) {
+  if (!schemaInfo?.versionField || !knex) return
+  const client = knex.client?.config?.client
+  if (Object.hasOwn(REVISION_EQUALS, client)) return
+  throw new Error(`versionField in '${scopeName}' needs conditional revisions, which json-rest-api implements for the Knex clients ${REVISION_CLIENTS.slice(0, -1).join(', ')} and ${REVISION_CLIENTS.at(-1)}; client '${client}' is unverified. Use one of those clients, or remove versionField.`)
+}
+
 // Called after resource authorization, within the transaction containing the write.
 export async function advanceResourceVersion ({ scopeName, context, helpers, expectedVersion, nextVersion = randomUUID() }) {
   const field = context.schemaInfo.versionField
-  if (expectedVersion !== undefined && (!field || typeof expectedVersion !== 'string' || !expectedVersion.length || expectedVersion.length > 128)) {
-    throw new RestApiValidationError('expectedVersion requires a versioned resource and a non-empty token of at most 128 characters', { fields: ['expectedVersion'] })
-  }
+  checkExpectedVersion({ expectedVersion, field, scopeName })
   if (!field) return undefined
   if (!context.transaction) throw new Error('Versioned writes require a transaction')
 
@@ -193,34 +235,26 @@ export async function advanceResourceVersion ({ scopeName, context, helpers, exp
   const query = adapter.buildBaseQuery({ transaction: context.transaction })
     .where(adapter.getIdColumn(), adapter.translateFilterValue('id', context.id))
   if (expectedVersion !== undefined) {
-    // Revision tokens use byte equality, independent of column collation.
     const client = context.transaction.client.config.client
-    if (client === 'pg' || client === 'postgresql') {
-      query.whereRaw("convert_to(??, 'UTF8') = convert_to(?, 'UTF8')", [column, expectedVersion])
-    } else if (client === 'mysql2' || client === 'mysql') {
-      query.whereRaw('CAST(?? AS BINARY) = CAST(? AS BINARY)', [column, expectedVersion])
-    } else if (client === 'better-sqlite3' || client === 'sqlite3') {
-      query.whereRaw('CAST(?? AS BLOB) = CAST(? AS BLOB)', [column, expectedVersion])
-    } else {
-      throw new Error(`Conditional revisions are not implemented for database client '${client}'`)
-    }
+    if (!Object.hasOwn(REVISION_EQUALS, client)) throw new Error(`Conditional revisions are not implemented for database client '${client}'`)
+    query.whereRaw(REVISION_EQUALS[client], [column, expectedVersion])
   }
   const matched = await query.update({ [column]: nextVersion })
   if (!matched) {
+    // Without a condition the row can only have gone: a concurrent delete.
+    if (expectedVersion === undefined) throw resourceNotFound(scopeName, context.id)
     throw new RestApiVersionConflictError({ resourceType: scopeName, resourceId: context.id })
   }
   return nextVersion
 }
 
-export function initializeResourceVersion ({ context, expectedVersion }) {
+export function initializeResourceVersion ({ context, expectedVersion, scopeName = context.scopeName }) {
   const field = context.schemaInfo.versionField
-  if (expectedVersion !== undefined && (!field || typeof expectedVersion !== 'string' || !expectedVersion.length || expectedVersion.length > 128 || context.method === 'post')) {
-    throw new RestApiValidationError('expectedVersion requires an existing versioned resource and a non-empty token of at most 128 characters', { fields: ['expectedVersion'] })
-  }
+  checkExpectedVersion({ expectedVersion, field, scopeName, creates: context.method === 'post' })
   if (!field) return undefined
   const attributes = context.inputRecord?.data?.attributes
   if (context.method !== 'delete' && attributes && Object.hasOwn(attributes, field)) {
-    throw new RestApiValidationError('The version field is managed by the library; use expectedVersion', { fields: [`data.attributes.${field}`] })
+    throw new RestApiValidationError(`'${field}' is managed by the library; leave it out of the write`, { fields: [`data.attributes.${field}`] })
   }
   const state = { field, expectedVersion, nextVersion: randomUUID() }
   const data = context.inputRecord?.data
@@ -235,7 +269,7 @@ export async function applyResourceVersion ({ state, context, helpers, scopeName
   if (!state) return
   if (isCreate) {
     if (state.expectedVersion !== undefined) {
-      throw new RestApiResourceError(`Resource not found: ${scopeName}/${context.id}`, { subtype: 'not_found' })
+      throw resourceNotFound(scopeName, context.id)
     }
   } else {
     await advanceResourceVersion({ scopeName, context, helpers, expectedVersion: state.expectedVersion, nextVersion: state.nextVersion })

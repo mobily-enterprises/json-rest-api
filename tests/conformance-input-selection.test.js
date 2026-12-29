@@ -195,9 +195,9 @@ describe(`Write input selection refusals (${storageMode.mode})`, () => {
     [{ data: { name: 'Bad' }, document: documentFor({ name: 'Bad' }) }, 'Supply exactly one of data or document', ['data', 'document']],
     [{ document: null }, 'document must be an object', ['document']],
     [{ document: [documentFor({ name: 'Bad' }).data] }, 'document must be an object', ['document']],
-    [{ document: { ...documentFor({ name: 'Bad' }), included: [] } }, 'Write documents do not support errors or included resources', ['document.included']],
-    [{ document: { ...documentFor({ name: 'Bad' }), errors: [] } }, 'Write documents do not support errors or included resources', ['document.errors']],
-    [{ document: { ...documentFor({ name: 'Bad' }), errors: [], included: [] } }, 'Write documents do not support errors or included resources', ['document.errors', 'document.included']]
+    [{ document: { ...documentFor({ name: 'Bad' }), included: [] } }, "Write documents do not support 'included'", ['document.included']],
+    [{ document: { ...documentFor({ name: 'Bad' }), errors: [] } }, "Write documents do not support 'errors'", ['document.errors']],
+    [{ document: { ...documentFor({ name: 'Bad' }), errors: [], included: [] } }, "Write documents do not support 'errors' or 'included'", ['document.errors', 'document.included']]
   ]) {
     it(`refuses ${JSON.stringify(params)} naming ${fields.join(', ')}`, async () => {
       const statements = []

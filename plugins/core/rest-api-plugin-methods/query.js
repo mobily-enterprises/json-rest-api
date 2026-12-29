@@ -3,7 +3,7 @@
  * LifecycleArguments, QueryContext, Resource
  * } from './lifecycle-types.js' */
 import { enrichIncludedAttributes } from './enrich-attributes.js'
-import { rejectRemovedOptions, resolveFormat } from '../lib/querying-writing/response-options.js'
+import { rejectRemovedOptions, rejectReturning, resolveFormat } from '../lib/querying-writing/response-options.js'
 import { normalizeRecordAttributes } from '../lib/querying-writing/database-value-normalizers.js'
 import { filterResponseFields, getResourceFieldset } from '../lib/querying-writing/field-utils.js'
 import { getRequestedComputedFields, validateRequestedFieldsets } from '../lib/querying-writing/knex-field-helpers.js'
@@ -53,6 +53,7 @@ export default async function queryMethod ({
   callerContext.pageSizeLimit = validatePageSizeLimit(params.pageSizeLimit)
 
   rejectRemovedOptions(params)
+  rejectReturning(params, 'query')
   callerContext.format = resolveFormat(params.format, vars.format)
   callerContext.simplified = callerContext.format === 'plain'
 

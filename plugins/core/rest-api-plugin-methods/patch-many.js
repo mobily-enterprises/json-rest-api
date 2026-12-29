@@ -6,7 +6,8 @@ import { processRelationships } from '../lib/writing/relationship-processor.js'
 import { rejectRemovedOptions, resolveFormat } from '../lib/querying-writing/response-options.js'
 import { requireDocumentResourceId, requireExistingResourceId } from '../lib/querying-writing/resource-id-normalization.js'
 import { validateUpdateRequest } from '../lib/querying-writing/request-contracts.js'
-import { beginWriteTransaction } from '../../../lib/error-context.js'
+import { atIndex, beginWriteTransaction } from '../../../lib/error-context.js'
+import { calledMethod } from '../../../lib/runtime/json-rest-api.js'
 import { RestApiRecordsNotFoundError, RestApiValidationError } from '../../../lib/rest-api-errors.js'
 import { chunk } from '../lib/storage/many-row-data-helpers.js'
 import { databaseFamily } from '../lib/querying-writing/database-capabilities.js'
@@ -20,8 +21,8 @@ import {
   validateResourceAttributesBeforeWrite
 } from './common.js'
 import {
-  atIndex,
   checkManyRowRequest,
+  emptyListRefusal,
   keepVisible,
   manyRowResponse,
   assertManyRowBlobReads,
@@ -29,6 +30,7 @@ import {
   refuseDuplicateIds,
   refuseUnsupportedResource,
   rejectBulkOptions,
+  rejectUnknownMethodOptions,
   requireWhereScope,
   resolveChunkSize,
   resolveLockMode,
@@ -144,6 +146,45 @@ function resolveOnlyIf (onlyIf, { schemaInfo, storageAdapter }) {
   return conditions
 }
 
+// The checks of a write's options and resource that depend on no row.
+function patchOptions ({ params, context, helpers, perRecordHooks, scopeName, api }, operation) {
+  const schemaInfo = context.schemaInfo
+  const storageAdapter = helpers.getStorageAdapter(scopeName)
+  const chunkSize = resolveChunkSize(params.chunkSize)
+  refuseUnsupportedResource({ api, helpers, perRecordHooks, scopeName, schemaInfo, operation, kind: 'patch', storageHelper: 'dataUpdateByIds' })
+  return { chunkSize, storageAdapter }
+}
+
+// A row's request check, before its targets are read; checkRowAttributes runs after.
+function checkRowRequest ({ vars, scopeOptions, scopeName, context }, { rowContext, entry, index }) {
+  // A row of raw values alone, or one that only advances a lock version,
+  // still carries an (empty) attributes object.
+  if (Object.keys(entry.raw).length || context.schemaInfo.lockVersionField) entry.document.data.attributes ||= {}
+  try {
+    validateUpdateRequest({ method: 'patch', params: {}, context: rowContext, vars, scopeOptions, scopeName })
+  } catch (error) { throw atIndex(error, index) }
+}
+
+async function checkRowAttributes ({ scope, scopeName, context }, row, operation) {
+  const { rowContext, index } = row
+  const schemaInfo = context.schemaInfo
+  try {
+    const { belongsToUpdates, manyToManyRelationships, reverseRelationships } = processRelationships(scope, { context: rowContext })
+    if (manyToManyRelationships.length || reverseRelationships.length) {
+      throw unsupported(scopeName, operation, 'rows set many-to-many or reverse relationships; change those links with single writes')
+    }
+    await validateResourceAttributesBeforeWrite({ context: rowContext, schema: schemaInfo.schemaInstance, belongsToUpdates, runHooks: noHooks, isPartialValidation: true })
+    rowContext.inputRecord.data.attributes = { ...rowContext.inputRecord.data.attributes, ...belongsToUpdates }
+    row.clearsLink = Object.values(belongsToUpdates).includes(null)
+    // A polymorphic relationship writes its own type and id columns, which may be ownership fields.
+    refuseProtectedFields(Object.keys(rowContext.inputRecord.data.attributes), schemaInfo, index)
+    // A row with no fields still advances a lock version.
+    if (!Object.keys(rowContext.inputRecord.data.attributes).length && !Object.keys(row.raw).length && !schemaInfo.lockVersionField) {
+      throw invalid('data', 'A patch row must change at least one field')
+    }
+  } catch (error) { throw atIndex(error, index) }
+}
+
 /**
  * The shared path: `entries` are { id, document, raw } in input order. A
  * `selection` (patchWhere) gives the filters that found the ids: its rows are
@@ -152,12 +193,10 @@ function resolveOnlyIf (onlyIf, { schemaInfo, storageAdapter }) {
  * @param {{ operation: string, entries: Array<{ id: unknown, document: any, raw: Record<string, unknown> }>, started?: boolean, selection?: { filters?: Record<string, unknown>, lockMode?: 'update' | 'noKeyUpdate' } }} batch
  */
 async function runPatchMany (args, { operation, entries, started = false, selection, shared = false }) {
-  const { params, context, vars, helpers, scope, runHooks, hasHooks, hookNames, perRecordHooks, scopeOptions, scopeName, api } = args
+  const { params, context, vars, helpers, scope, runHooks, hasHooks, hookNames, scopeOptions, scopeName, api } = args
   const schemaInfo = context.schemaInfo
-  const storageAdapter = helpers.getStorageAdapter(scopeName)
-  const chunkSize = resolveChunkSize(params.chunkSize)
+  const { chunkSize, storageAdapter } = patchOptions(args, operation)
   const missing = selection ? 'skip' : resolveMissing(params.missing)
-  refuseUnsupportedResource({ api, helpers, perRecordHooks, scopeName, schemaInfo, operation, kind: 'patch', storageHelper: 'dataUpdateByIds' })
   const asked = await assertManyRowBlobReads({ api, scopeName, context, returning: context.returning, queryParams: params.queryParams, rows: entries.length })
   const onlyIf = resolveOnlyIf(params.onlyIf, { schemaInfo, storageAdapter })
   entries.forEach((entry, index) => refuseProtectedInput({ ...entry, schemaInfo, index }))
@@ -190,13 +229,8 @@ async function runPatchMany (args, { operation, entries, started = false, select
       rows.push({ rowContext, raw: entry.raw, index, clearsLink: false })
       continue
     }
-    // A row of raw values alone, or one that only advances a lock version,
-    // still carries an (empty) attributes object.
-    if (Object.keys(entry.raw).length || schemaInfo.lockVersionField) entry.document.data.attributes ||= {}
-    try {
-      validateUpdateRequest({ method: 'patch', params: {}, context: rowContext, vars, scopeOptions, scopeName })
-    } catch (error) { throw atIndex(error, index) }
-    collectRelationshipTargets(rowContext.inputRecord, api, targets)
+    checkRowRequest(args, { rowContext, entry, index })
+    collectRelationshipTargets(rowContext.inputRecord, api, targets, index)
     rows.push({ rowContext, raw: entry.raw, index, clearsLink: false })
   }
   refuseDuplicateIds(rows.map(row => row.rowContext.id), storageAdapter)
@@ -212,21 +246,7 @@ async function runPatchMany (args, { operation, entries, started = false, select
       row.clearsLink = rows[0].clearsLink
       continue
     }
-    try {
-      const { belongsToUpdates, manyToManyRelationships, reverseRelationships } = processRelationships(scope, { context: rowContext })
-      if (manyToManyRelationships.length || reverseRelationships.length) {
-        throw unsupported(scopeName, operation, 'rows set many-to-many or reverse relationships; change those links with single writes')
-      }
-      await validateResourceAttributesBeforeWrite({ context: rowContext, schema: schemaInfo.schemaInstance, belongsToUpdates, runHooks: noHooks, isPartialValidation: true })
-      rowContext.inputRecord.data.attributes = { ...rowContext.inputRecord.data.attributes, ...belongsToUpdates }
-      row.clearsLink = Object.values(belongsToUpdates).includes(null)
-      // A polymorphic relationship writes its own type and id columns, which may be ownership fields.
-      refuseProtectedFields(Object.keys(rowContext.inputRecord.data.attributes), schemaInfo, index)
-      // A row with no fields still advances a lock version.
-      if (!Object.keys(rowContext.inputRecord.data.attributes).length && !Object.keys(row.raw).length && !schemaInfo.lockVersionField) {
-        throw invalid('data', 'A patch row must change at least one field')
-      }
-    } catch (error) { throw atIndex(error, index) }
+    await checkRowAttributes(args, row, operation)
   }
 
   // Which of the requested rows the caller may change. With missing: 'skip' and
@@ -259,7 +279,7 @@ async function runPatchMany (args, { operation, entries, started = false, select
     })
     for (const { rowContext, index } of keptRows) {
       try {
-        await scope.checkPermissions({ method: 'patch', originalContext: rowContext })
+        await scope.checkPermissions({ method: 'patch', originalContext: rowContext, [calledMethod]: operation })
       } catch (error) { throw atIndex(error, index) }
     }
   }
@@ -270,10 +290,11 @@ async function runPatchMany (args, { operation, entries, started = false, select
 
   const updates = []
   for (const { rowContext, raw, index } of keptRows) {
+    let row
     try {
       await applyFieldSetters(rowContext, api, helpers)
+      row = storageAdapter.toStorageRow(rowContext.inputRecord.data.attributes || {}, { context: rowContext, operation: 'patch' })
     } catch (error) { throw atIndex(error, index) }
-    const row = storageAdapter.toStorageRow(rowContext.inputRecord.data.attributes || {}, { context: rowContext, operation: 'patch' })
     delete row[storageAdapter.getIdColumn()]
     for (const [field, value] of Object.entries(raw)) row[storageAdapter.translateColumn(field)] = value
     updates.push({ id: rowContext.id, row })
@@ -316,6 +337,7 @@ async function setupManyWrite ({ params, context, vars, helpers, scope, scopes, 
   context.format = resolveFormat(params.format, vars.format)
   context.simplified = context.format === 'plain'
   context.returning = resolveManyRowReturning(params.returning)
+  rejectUnknownMethodOptions(params, method)
   context.params = params
 }
 
@@ -339,8 +361,34 @@ function entriesFor (ids, shared, { scopeName, schemaInfo }) {
   })
 }
 
+/**
+ * A selection that matches no row still refuses the record it would write, as
+ * one that matches refuses it at its first row: a caller tried on an empty
+ * table meets the refusal it would meet on a full one. The record is checked
+ * as given, without the hooks (they see no rows) or its targets' reads. The
+ * document contract needs an id, so it gets a placeholder that the field
+ * checks then do not see: a declared id field's rules need a row's own id.
+ */
+async function refuseSharedRecord (args, shared) {
+  const { context, scopeName } = args
+  const schemaInfo = context.schemaInfo
+  const [entry] = entriesFor(['0'], shared, { scopeName, schemaInfo })
+  refuseProtectedInput({ ...entry, schemaInfo, index: 0 })
+  const rowContext = { ...context, method: 'patch', inputRecord: entry.document, originalInputAttributes: undefined, bulkIndex: 0 }
+  try {
+    checkRowRequest(args, { rowContext, entry, index: 0 })
+  } catch (error) {
+    // A resource's id normalizer may refuse the placeholder; no row id is the caller's here.
+    if (!(error instanceof RestApiValidationError) || !error.details.fields.every(field => field === 'data.0.id')) throw error
+    rowContext.inputRecord = entry.document
+  }
+  delete rowContext.inputRecord.data.id
+  rowContext.id = undefined
+  await checkRowAttributes(args, { rowContext, raw: entry.raw, index: 0, clearsLink: false }, 'patchWhere')
+}
+
 function requireIds (ids, { scopeOptions, vars, scopeName }) {
-  if (!Array.isArray(ids) || !ids.length) throw invalid('ids', 'ids must be a non-empty array')
+  if (!Array.isArray(ids) || !ids.length) throw emptyListRefusal('ids')
   return ids.map(id => requireExistingResourceId(id, { scopeOptions, vars, scopeName }))
 }
 
@@ -405,11 +453,15 @@ export async function patchWhereMethod (args) {
     const filters = validateFilters({ filters: params.filters, scopeName, schemaInfo: context.schemaInfo, vars })
     requireWhereScope({ filters, all: params.all, missing: params.missing, operation: 'patchWhere' })
     const lockMode = resolveLockMode(params.lockMode, 'patchWhere')
+    // What does not depend on the rows is refused before the selection is read.
+    patchOptions(args, 'patchWhere')
+    resolveOnlyIf(params.onlyIf, { schemaInfo: context.schemaInfo, storageAdapter: helpers.getStorageAdapter(scopeName) })
     // The visible ids are read in the write's transaction, so open it first.
     await beginWriteTransaction(context, params.transaction, helpers.newTransaction, args.runHooks)
     context.db = context.transaction
     const ids = await visibleIdsByFilters(args, filters, lockMode)
     if (!ids.length) {
+      await refuseSharedRecord(args, shared)
       await commitOwnedTransaction(context)
       return context.returning === 'count' ? { meta: { count: 0 } } : context.returning === 'none' ? undefined : { data: [] }
     }

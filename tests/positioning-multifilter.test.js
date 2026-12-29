@@ -22,6 +22,7 @@ describe('Multi-Filter Positioning Tests', { timeout: 30000 }, () => {
     await api.use(PositioningPlugin, {
       field: 'position',
       filters: ['project', 'status'], // Default filters for most tests
+      excludeResources: ['categories', 'tasks', 'projects'], // the resources without a position field or a project and status
       defaultPosition: 'last'
     })
   })
@@ -288,6 +289,7 @@ describe('Multi-Filter Positioning Tests', { timeout: 30000 }, () => {
       await multiApi.use(PositioningPlugin, {
         field: 'position',
         filters: ['project', 'status', 'priority'],
+        excludeResources: ['categories', 'tasks', 'projects'],
         defaultPosition: 'last'
       })
     })
@@ -495,6 +497,25 @@ describe('Multi-Filter Positioning Tests', { timeout: 30000 }, () => {
       await api.resources.items.patchMany({ format: 'plain', data: [{ id: item.id, name: 'Renamed' }] })
       const { data: stored } = await api.resources.items.get({ id: item.id, format: 'jsonapi' })
       assert.deepEqual([stored.attributes.name, stored.relationships.project.data.id, stored.attributes.status, stored.attributes.position], ['Renamed', String(project1.id), 'active', item.position])
+    })
+
+    // The refusal runs before any row is read, so it cannot tell an unchanged group value from a move.
+    it('refuses a many-row patch that sends its grouping fields unchanged, naming the fields to omit', async () => {
+      const project = await api.resources.projects.post({ format: 'plain', data: { name: 'Project' } })
+      const item = await api.resources.items.post({ format: 'plain', data: { name: 'Kept', project: project.id, status: 'active' } })
+      for (const [data, message] of [
+        [{ id: item.id, status: 'active', name: 'Renamed' }, "patchMany on 'items' is not supported: it is positioned and sets status, which places rows in their position list; a many-row write may not set it, even to the current value: omit it and move rows with single writes"],
+        [{ id: item.id, project: project.id, status: 'active', name: 'Renamed' }, "patchMany on 'items' is not supported: it is positioned and sets status and project, which place rows in their position list; a many-row write may not set them, even to the current value: omit them and move rows with single writes"]
+      ]) {
+        await assert.rejects(api.resources.items.patchMany({ format: 'plain', data: [data] }), error => {
+          const refusal = error?.cause ?? error
+          assert.ok(refusal instanceof RestApiBulkWriteUnsupportedError, String(error))
+          assert.equal(refusal.message, message)
+          return true
+        })
+      }
+      const stored = await api.resources.items.get({ id: item.id, format: 'plain' })
+      assert.equal(stored.name, 'Kept')
     })
   })
 

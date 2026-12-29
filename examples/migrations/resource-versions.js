@@ -28,7 +28,8 @@ export async function backfillResourceVersions (transaction, { tableName, idColu
       const token = row[versionColumn]
       if (token === null) missing.push(row[idColumn])
       else if (typeof token !== 'string' || !token.length || token.length > 128) {
-        throw new Error('Existing version must be a non-empty string of at most 128 characters')
+        const found = typeof token !== 'string' ? `is a ${typeof token}` : token.length ? `has ${token.length} characters` : 'is empty'
+        throw new Error(`Existing version in ${tableName}.${versionColumn} for ${idColumn} ${row[idColumn]} ${found}; a version is a non-empty string of at most 128 characters: set it to NULL (the backfill then generates one) or to a valid token, and run the backfill again`)
       }
     }
     if (missing.length) {

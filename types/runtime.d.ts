@@ -4,9 +4,13 @@ import type { ResourceFormat, WriteReturning } from './representations.js'
 import type { ResourceCoreMethods } from './resource-methods.js'
 import type { ResourceField, ResourceSchema, ResourceSearchSchema, ResourceRelationship, InferInput, InferOutput } from './resource-schema.js'
 import type { KnownHookName, HookHandler } from './hook-context.js'
-import type { RestApiPluginOptions } from './plugin-options.js'
-import type { ResourceAutoFilter } from './autofilter.js'
-import type { ResourceRowPolicy } from './row-policy.js'
+import type {
+  BulkOperationsPluginOptions, CorsPluginOptions, ExpressPluginOptions, LabelPluginOptions, PositioningPluginOptions,
+  RestApiAnyapiKnexPluginOptions, RestApiKnexPluginOptions, RestApiPluginOptions, SocketIOPluginOptions
+} from './plugin-options.js'
+import type { FastifyPluginOptions } from './fastify-options.js'
+import type { AutoFilterPluginOptions, ResourceAutoFilter } from './autofilter.js'
+import type { ResourceRowPolicy, RowPolicyPluginOptions } from './row-policy.js'
 import type { CanonicalDescriptor, StorageConfig } from '../plugins/core/lib/storage/storage-types.js'
 
 export type RuntimeLogger = Record<'trace' | 'debug' | 'info' | 'warn' | 'error' | 'fatal', DiagnosticWriter>
@@ -93,6 +97,23 @@ export interface PluginInstallation extends RuntimeArguments {
   // batch: true marks a per-record handler batch-safe; guard: true a protection; recordBlind one that sees no record (see HookDefinition).
   addHook(event: string, name: string, placement: HookPlacement & { batch?: boolean; guard?: boolean; recordBlind?: HookRecordBlind }, handler: RuntimeMethod): void
 }
+// The options of each built-in plugin, by its name: api.use checks them, and refuses an unknown one at install.
+export interface PluginOptionsByName {
+  'rest-api': RestApiPluginOptions
+  'rest-api-knex': RestApiKnexPluginOptions
+  'rest-api-anyapi-knex': RestApiAnyapiKnexPluginOptions
+  express: ExpressPluginOptions
+  fastify: FastifyPluginOptions
+  'rest-api-cors': CorsPluginOptions
+  'bulk-operations': BulkOperationsPluginOptions
+  positioning: PositioningPluginOptions
+  'rest-api-label': LabelPluginOptions
+  socketio: SocketIOPluginOptions
+  // Any context and API: an application's resolvers and policies type their own.
+  autofilter: AutoFilterPluginOptions<any, any>
+  'row-policy': RowPolicyPluginOptions<any, any>
+}
+export type PluginOptions<Name extends string> = Name extends keyof PluginOptionsByName ? PluginOptionsByName[Name] : object
 export interface LibraryPlugin<Name extends string = string> {
   name: Name
   dependencies?: (string | string[])[]
@@ -124,7 +145,7 @@ export class JsonRestApi<Resources extends object = Record<string, RuntimeResour
   vars: Record<string, unknown>
   helpers: Record<string, unknown>
   resources: Resources
-  use(plugin: LibraryPlugin, options?: object): Promise<this>
+  use<Name extends string>(plugin: LibraryPlugin<Name>, options?: PluginOptions<Name>): Promise<this>
   addResource<
     const Name extends keyof Resources & string,
     const Schema extends ResourceSchema,

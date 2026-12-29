@@ -8,7 +8,7 @@ import { databaseClient } from './helpers/test-database.js'
 import { storageMode } from './helpers/storage-mode.js'
 import { PositioningPlugin } from '../plugins/core/rest-api-positioning-plugin.js'
 import { RestApiValidationError } from '../lib/rest-api-errors.js'
-import { assertWriteFailure } from './helpers/test-utils.js'
+import { assertWriteFailure, writeConflict } from './helpers/test-utils.js'
 
 describe(`Positioning transaction coordination (${databaseClient}, ${storageMode.mode})`, { timeout: 30000 }, () => {
   let fixture, entering, calculated, permission, readTarget, finish, nextTransactionOptions
@@ -178,7 +178,7 @@ describe(`Positioning transaction coordination (${databaseClient}, ${storageMode
       const outcome = await pending
       if (sqlite || (snapshot && databaseClient === 'pg')) {
         assert.ok(outcome.error, 'A stale/locked snapshot must reject instead of allocating a duplicate')
-        assert.ok(['SQLITE_BUSY', 'SQLITE_BUSY_SNAPSHOT', '40001'].includes(outcome.error.code), outcome.error.stack)
+        writeConflict(['SQLITE_BUSY', 'SQLITE_BUSY_SNAPSHOT', '40001'])(outcome.error)
         await second.rollback()
         await secondOperation()
       } else {

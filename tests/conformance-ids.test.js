@@ -2,7 +2,8 @@ import { after, before, beforeEach, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { createConformanceFixture } from './fixtures/conformance.js'
 import { createIdConformanceApi } from './fixtures/api-configs.js'
-import { createJsonApiDocument } from './helpers/test-utils.js'
+import { createJsonApiDocument, refusalOf, refusedAt } from './helpers/test-utils.js'
+import { RestApiUniqueViolationError } from '../lib/rest-api-errors.js'
 import { storageMode } from './helpers/storage-mode.js'
 
 describe(`Generated mapped ID conformance (${storageMode.mode})`, () => {
@@ -49,6 +50,22 @@ describe(`Generated mapped ID conformance (${storageMode.mode})`, () => {
       })
     }
   }
+})
+
+// The fixture's seeds carry ids of their own, which PostgreSQL's id sequence does not see. A database of its own,
+// so the sequence starts where a new table's does rather than past the ids earlier tests generated.
+describe(`Seeded and generated IDs (${storageMode.mode})`, () => {
+  let fixture
+  before(async () => { fixture = await createConformanceFixture() })
+  after(async () => { await fixture?.close() })
+  it('gives a write without an id an id that no seeded row holds', async () => {
+    const seeded = [await fixture.seed('items', { name: 'Seeded one' }), await fixture.seed('items', { name: 'Seeded two' })]
+    assert.deepEqual(seeded.map(row => row.id), ['1', '2'])
+    const created = await fixture.api.resources.items.post({ document: createJsonApiDocument('items', { name: 'Generated' }), returning: 'full' })
+    assert.ok(!['1', '2'].includes(created.data.id), created.data.id)
+    const names = (await fixture.api.resources.items.query()).data.map(row => row.attributes.name).sort()
+    assert.deepEqual(names, ['Generated', 'Seeded one', 'Seeded two'])
+  })
 })
 
 for (const idType of ['integer', 'string']) {
@@ -198,6 +215,30 @@ for (const idType of ['integer', 'string']) {
           const row = await fixture.knex('conformance_items').where('items_key', '7').first()
           assert.deepEqual({ key: String(row.items_key), name: row.display_name }, { key: '7', name: 'Seven' })
         }
+        assert.equal(await fixture.count('items'), 1)
+      })
+      it(`refuses a client id another record has as a unique violation on id, changing nothing (${format})`, async () => {
+        const create = (id, name) => format === 'plain' ? { id, name } : { type: 'items', id, attributes: { name } }
+        const input = data => format === 'plain' ? { data } : { document: { data } }
+        await items.post({ format, ...input(create('7', 'Seven')) })
+        // `path`: the member the refusal points at, the id of a single write; in a batch whose rows all carry ids, none.
+        const taken = (value, path) => error => {
+          assert.equal(error.code, 'REST_API_UNIQUE_VIOLATION', error.stack)
+          const refusal = refusalOf(error, RestApiUniqueViolationError)
+          assert.ok(refusal, error.stack)
+          assert.equal(refusal.message, 'items already has a record with this id; choose another id')
+          // The id as given; an integer id may reach the refusal as a number.
+          assert.deepEqual({ ...refusal.details, value: refusal.details.value == null ? null : String(refusal.details.value) }, {
+            resourceType: 'items', resourceId: undefined, field: 'id', value, ...(path === undefined ? {} : { path })
+          })
+          return true
+        }
+        await assert.rejects(items.post({ format, ...input(create('7', 'Again')) }), taken('7', 'data.id'))
+        await assert.rejects(items.postMany({ format, ...input([create('8', 'Eight'), create('7', 'Again')]) }), taken(null))
+        // Two rows with one id are refused before the insert, naming the second.
+        await assert.rejects(items.postMany({ format, ...input([create('9', 'Nine'), create('9', 'Again')]) }),
+          refusedAt('data.1.id', { message: /^Identifier 9 appears twice in the batch$/ }))
+        assert.equal((await items.get({ id: '7', format: 'jsonapi' })).data.attributes.name, 'Seven')
         assert.equal(await fixture.count('items'), 1)
       })
       for (const returning of ['none', 'minimal', 'full']) {

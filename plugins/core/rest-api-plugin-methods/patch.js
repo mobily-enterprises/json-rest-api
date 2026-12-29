@@ -3,11 +3,10 @@
  * CompletedWriteContext, LifecycleArguments
  * } from './lifecycle-types.js' */
 import { applyResourceVersion, captureInverseVersions, inverseVersionTypes, invalidateInverseVersions } from '../lib/writing/resource-version.js'
-import { RestApiResourceError } from '../../../lib/rest-api-errors.js'
+import { resourceNotFound } from '../lib/querying-writing/resource-id-normalization.js'
 import { lockRelationshipParent, processRelationships } from '../lib/writing/relationship-processor.js'
 import { updateReverseRelationship } from '../lib/writing/reverse-relationship-manipulations.js'
 import { updateManyToManyRelationship } from '../lib/writing/many-to-many-manipulations.js'
-import { ERROR_SUBTYPES } from '../lib/querying-writing/knex-constants.js'
 import { validateUpdateRequest } from '../lib/querying-writing/request-contracts.js'
 import {
   setupCommonRequest,
@@ -85,10 +84,7 @@ export default async function patchMethod ({
       isPartialValidation: true
     })
 
-    const notFound = () => new RestApiResourceError(
-      `Resource not found: ${scopeName}/${context.id}`,
-      { subtype: ERROR_SUBTYPES.NOT_FOUND }
-    )
+    const notFound = () => resourceNotFound(scopeName, context.id)
     // The stored row serves the permission check and the hooks, and keeps a
     // cleared link to a hidden target. A field setter runs before the UPDATE, so
     // it would answer before a missing row does, and a full response's get runs
@@ -170,7 +166,7 @@ export default async function patchMethod ({
         continue
       }
 
-      validatePivotResource(scopes, relDef, relName)
+      validatePivotResource(scopes, relDef, relName, scopeName)
 
       await updateManyToManyRelationship(null, {
         api,
@@ -185,8 +181,8 @@ export default async function patchMethod ({
       })
     }
 
-    for (const { relDef, relData } of reverseRelationships) {
-      await updateReverseRelationship({ api, helpers, context, scopeName, relDef, relData })
+    for (const { relName, relDef, relData } of reverseRelationships) {
+      await updateReverseRelationship({ api, helpers, context, scopeName, relName, relDef, relData })
     }
 
     const response = await handleRecordReturnAfterWrite({

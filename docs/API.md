@@ -60,9 +60,9 @@ compound writes and JSON:API extensions are not enabled by accepting a document.
 
 On a resource configured with `versionField`, PUT/PATCH/DELETE and relationship
 writes accept an `expectedVersion` string; unconditional writes may omit it.
-POST does not accept that condition. See [optimistic concurrency](GUIDE/33-migrating-to-v2.md)
-for version-field configuration and the separate opt-in HTTP validator
-contract. Many-row writes refuse versioned resources; a
+POST does not accept that condition. See [version-field migrations](GUIDE/22-version-field-migrations.md)
+for version-field configuration and the separate opt-in
+[HTTP validators](#http-validators). Many-row writes refuse versioned resources; a
 [`lockVersionField`](GUIDE/34-scoped-reads-and-locks.md#lock-versions) with
 `onlyIf` gives them compare-and-set instead.
 
@@ -105,6 +105,7 @@ a separate context for each enlisted operation. See [transaction support](#trans
    - [Sparse Fieldsets](#sparse-fieldsets)
    - [Including Related Resources](#including-related-resources)
 7. [Configuration Options](#configuration-options)
+   - [HTTP validators](#http-validators)
 8. [Schema Configuration](#schema-configuration)
 9. [Error Handling](#error-handling)
 10. [Advanced Features](#advanced-features)
@@ -126,7 +127,12 @@ await api.addResource('books', bookOptions)
 The [quickstart](QUICKSTART.md) supplies a complete setup with imports and schemas.
 `name` and `logger` are optional. The logger accepts `trace`, `debug`, `info`,
 `warn`, `error` and `fatal` methods; omitted methods are silent. Configure log
-formatting and filtering in your logger. Old `log` and `logging` options reject.
+formatting and filtering in your logger. Old `log` and `logging` options reject,
+and so does any other option, with a `TypeError` naming it.
+
+Install `RestApiPlugin` and the storage plugin before the first `addResource`:
+a resource added earlier never gets its schema compiled or its storage set up,
+so installing either plugin after it throws, naming the resources already added.
 
 | Member | Contract |
 | --- | --- |
@@ -151,6 +157,45 @@ resources without their own local override.
 Await setup sequentially. Setup failure is not rolled back; discard that instance
 and correct its configuration before starting again. Registration and
 `customize()` do not migrate stored data or rebuild arbitrary schema mutations.
+
+`RestApiPlugin`, `ExpressPlugin`, `FastifyPlugin`, `CorsPlugin`, `LabelPlugin`,
+`PositioningPlugin`, `BulkOperationsPlugin` and `SocketIOPlugin` check their
+options when installed: an option name the plugin does not take is refused with
+the names it takes (the first six also suggest the likely one meant), and a
+known option with a wrong type or range is refused naming the option and what
+it takes. The storage plugins check the `knex` instance (and on AnyAPI
+`tenantId`, `registry`, `onSchemaChanged` and `schemaCheckInterval`), and
+`AutoFilterPlugin` and `RowPolicyPlugin` that their resolvers and policies are
+functions; these four do not refuse other names. In TypeScript, `api.use` takes
+the options type of the eight plugins above and of the two storage plugins by
+the plugin's name, so a misspelt or wrongly typed option of theirs is a compile
+error. A missing dependency names the plugin to install first, for example
+`install RestApiKnexPlugin or RestApiAnyapiKnexPlugin first`. Plugins whose
+behaviour is set while a resource is declared refuse to install after one:
+`RestApiPlugin`, the storage plugins, `BulkOperationsPlugin` and `LabelPlugin`
+after any resource, `AutoFilterPlugin` and `RowPolicyPlugin` after one that
+declares `autofilter` or `rowPolicy`, and `FileHandlingPlugin` after
+`ExpressPlugin` with uploads on; `PositioningPlugin` installed late checks the
+resources already added as it checks later ones.
+
+### Connector options
+
+| Option | Connector | Default | Behavior |
+| --- | --- | --- | --- |
+| `app` | Fastify | required | The Fastify instance the routes are registered on |
+| `mountPath` | both | `''` | Path prefix of every API route; starts with `/` |
+| `publicBaseUrl` | both | `''` | Public URL prefix for generated links ([URL management](GUIDE/25-url-management.md)) |
+| `strictContentType` | both | `true` | Refuse write bodies that are not JSON:API or JSON with 415 |
+| `handle404` | both | `true` | Answer unknown paths under `mountPath` with a JSON:API 404 |
+| `httpValidators` | both | `false` | ETag and If-Match support |
+| `requestSizeLimit` | Express | `'1mb'` | JSON body limit: a byte count or a size such as `'500kb'` (Fastify: `fastify({ bodyLimit })`) |
+| `enableFileUploads`, `fileParser`, `fileParserOptions` | Express | on with `FileHandlingPlugin`, `'busboy'` | Multipart uploads ([file uploads](GUIDE/26-file-uploads.md)) |
+| `router` | Express | its own | An Express router of the host's to carry the API routes |
+| `middleware.beforeAll` | Express | none | Middleware functions run on API paths before the request hooks and body parsing |
+
+`api.http.express.mount(app, path?)` mounts the routes on an Express app; a
+plugin can add middleware that runs after the routes and before the 404 answer
+with `api.http.express.beforeNotFound(middleware)`.
 
 ### TypeScript resources and hooks
 
@@ -1172,7 +1217,7 @@ await api.resources.sales.aggregate(params, context)
 | `measures` | object | Output names mapped to `{ count \| countDistinct \| sum \| avg \| min \| max: field, where? }`. Only `count` accepts `'*'`; `sum` and `avg` also accept a [product of fields](#products-of-fields) `{ multiply: [field, field, ...] }`. |
 | `queryParams.filters` | object | Search schema filters, validated as for `query`. |
 | `queryParams.sort` | string[] | Grouped field or measure names, `-` for descending. Grouped fields break ties. |
-| `queryParams.page` | object | `size` and `number`, for grouped results only. `size` defaults to `queryDefaultLimit` and cannot exceed `queryMaxLimit`. |
+| `queryParams.page` | object | `size` and `number`, for grouped results only. `size` defaults to `queryDefaultLimit` and is capped at `queryMaxLimit`, as `query` caps it; `meta.page.size` reports the size applied. |
 | `transaction` | Knex transaction | Optional transaction to read in; required with `lockMode`. |
 | `lockMode` | `'share'` \| `'update'` \| `'noKeyUpdate'` | Read the totals with this row lock on the rows they read, held until the transaction ends: a [locking aggregate](#locking-aggregates). Table storage only; refuses `groupBy`. |
 
@@ -1262,6 +1307,8 @@ shared rows are left out, and a query that joins another table is refused),
 and no row is read into the application, however many there are:
 
 ```javascript
+import { RestApiValidationError } from 'json-rest-api';
+
 await api.transaction(async transaction => {
   const { data: [totals] } = await api.resources.sales.aggregate({
     measures: { open: { count: '*' }, exposure: { sum: 'amount' } },
@@ -1269,10 +1316,19 @@ await api.transaction(async transaction => {
     lockMode: 'share',
     transaction
   }, context)
-  if (totals.exposure + order.amount > limit) throw new Error('over the limit')
+  if (totals.exposure + order.amount > limit) {
+    throw new RestApiValidationError('Order exceeds the credit limit', {
+      fields: ['data.attributes.amount'],
+      violations: [{ field: 'data.attributes.amount', rule: 'credit_limit', message: `Open orders may total at most ${limit}` }]
+    });
+  }
   await api.resources.sales.post({ data: order, transaction }, context)
 })
 ```
+
+The refusal is a library error, so over HTTP it answers 422 at
+`/data/attributes/amount` with its message; a plain `Error` would answer 500
+`An unexpected error occurred`.
 
 `'share'` lets other transactions read and share-lock the rows while an update
 or delete of them waits; `'update'` and `'noKeyUpdate'` lock them as
@@ -1506,8 +1562,10 @@ many-to-many or reverse relationships, file fields, or positions.
 `BulkOperationsPlugin` exposes `postMany`, `patchMany` and `deleteMany` as
 `POST`, `PATCH` and `DELETE /RESOURCE/bulk`. POST and PATCH answer full records
 by default; `?returning=minimal` answers the written identifiers without reading
-the records back (DELETE always answers identifiers). Any other value or query
-parameter is refused with 422 ([guide](GUIDE/27-many-row-writes.md#http-routes)).
+the records back (DELETE always answers identifiers). Any other value, or another
+query parameter named with the letters a-z only (JSON:API's reserved names), is
+refused with 400 at that parameter; other names (`utm_source`, `_t`) are left to
+the application ([guide](GUIDE/27-many-row-writes.md#http-routes)).
 
 ### lockByIds, lockWhere and claim - Row Locks
 
@@ -1521,6 +1579,10 @@ await api.transaction(async transaction => {
 
 To lock the totals of the rows rather than read the rows, pass `lockMode` to
 `aggregate` ([locking aggregates](#locking-aggregates)).
+
+Any other option (`returning`, a mistyped `limit`, …) is refused with
+`RestApiValidationError` (rule `unknown_option`), naming the options the method
+takes, before anything is checked or locked.
 
 All three need a transaction (`RestApiLockOutsideTransactionError` otherwise)
 and return the records as the locking read saw them, through the read hooks of
@@ -1602,7 +1664,8 @@ const context = createSystemContext('nightly report', { jobId })
 A system context skips autofilter ownership predicates; creates must set every
 ownership field explicitly. Row policies receive `system: true`. The marker is
 a private symbol that object spread keeps and serialization drops; a context
-with `system: true` but no marker throws `REST_API_SYSTEM_CONTEXT_FORGED`.
+with `system: true` but no marker throws a `RestApiError` with code
+`REST_API_SYSTEM_CONTEXT_FORGED`.
 Autofilter filters may be `shared: true` (on a nullable field): reads include
 rows whose field is NULL, while many-row writes, locks and single writes stay
 on the owner's rows. On table storage a unique index that includes the shared
@@ -1612,6 +1675,20 @@ see [unique values within an owner](GUIDE/16-autofiltering.md#unique-values-with
 ---
 
 ## Relationship Methods
+
+Resources may be added in any order. Each relationship is checked against the
+resources it names once both are registered, and the `addResource` call that
+completes the pair fails with a `RestApiConfigurationError` naming the
+relationship, its option and the fix: a `hasMany` or `hasOne` `foreignKey`
+the target does not declare, a `via` that names no `belongsToPolymorphic`
+relationship of the target listing the parent among its types, or a
+`manyToMany` pivot missing its `foreignKey` or `otherKey` field. A relationship
+`type` other than `hasMany`, `hasOne` or `manyToMany` (a `belongsTo` is
+declared on its foreign key field, a polymorphic one with
+`belongsToPolymorphic`) is refused when its resource registers. A resource a
+relationship names that is never registered is found by the first call that
+needs it, which fails with the same error class (HTTP 500,
+`REST_API_CONFIGURATION`), the same wording on every path.
 
 ### getRelated - Retrieve Related Resources
 
@@ -2144,8 +2221,12 @@ const result = await api.resources.articles.query({
 });
 ```
 
-Use the [structured-query transport contract](GUIDE/33-migrating-to-v2.md) when
-encoding non-scalar filter values for HTTP. Declared field equality/search
+Over HTTP, send a null, array or object filter value as JSON with the `[json]`
+suffix: `filter[articleIds][json]=["1","2","3"]` (URL-encoded),
+`filter[author][json]=null`, `filter[articleIds][json]=[]`. Plain
+`filter[name]=null` searches for the text `null`, and malformed JSON is refused
+with 400 at that parameter. Generated pagination links use this form; follow
+them rather than rebuilding the query. Declared field equality/search
 capabilities and mandatory row policies still apply.
 
 #### Custom Filter Logic
@@ -2212,14 +2293,21 @@ const result = await api.resources.articles.query({
 
 #### Sorting on Related Fields
 
-```javascript
-// Sort by related resource fields (if configured)
-const result = await api.resources.articles.query({
-  queryParams: {
-    sort: ['author.name', '-category.priority']
-  }
-});
-```
+A sort names the resource's own fields, never a dotted path into another
+resource. A belongs-to link sorts by its relationship name or its foreign key
+field (`sort: ['author']` orders by the author's id). To sort by a related
+attribute, declare a query field that selects it and sort by that name; see
+[query projections](GUIDE/15-query-projections.md#sorting-and-cursor-pagination).
+
+Registration refuses a `sortableFields` or `defaultSort` entry that names no
+stored field, field alias, query field or search alias, and a `defaultSort`
+entry missing from `sortableFields`; the error names the entry and the names it
+can use. A relationship's `include.orderBy` is checked against its target's
+fields once both resources are registered. On AnyAPI storage a name may be a
+field only the stored descriptor has (one another server added), as it may for a
+relationship's keys and a joined search path, and the check runs before the
+registry stores the declaration, so a refused start stores nothing; resources
+loaded from storage are not checked again.
 
 ### Pagination
 
@@ -2232,7 +2320,14 @@ const result = await api.resources.articles.query({
 | `{ before: cursor, size: 20 }` | Backward cursor page |
 
 Use one of `number`, `after` or `before`. Sizes/numbers must be positive integers;
-empty or malformed cursors reject. Treat cursors as opaque and follow generated
+empty or malformed cursors reject. Any other page member (`offset`, `limit`,
+`cursor`) is refused rather than ignored. Each refusal names the member at fault,
+as `queryParams.page.size` in `details.fields` and `"source": { "parameter": "page[size]" }`
+over HTTP, with a detail such as `page[size] must be a whole number of at least 1.`;
+a cursor that is malformed or was made for another sort says to use the
+previous page's `meta.pagination.cursor.next` or `links.next`. A numbered page
+past the end links `prev` to the last page that holds rows, and an empty cursor
+page still links `first`. Treat cursors as opaque and follow generated
 links to preserve the resource, selection, filters, sort and effective size.
 Do not construct base64 cursor payloads yourself.
 
@@ -2394,8 +2489,15 @@ A list the limit cut says so, as default linkage does: the relationship object
 carries `meta: { hasMore: true, limit }`, and a plain record names it in
 `_relationshipMeta`. When one limit over the whole set cut it, every parent's
 list is marked, since any of them may be incomplete. Window includes need
-database window functions (`api.knex.capabilities.windowFunctions`) and are
-refused without them. See
+database window functions (`api.knex.capabilities.windowFunctions`): on a
+database without them, registering a resource whose relationship declares
+`strategy: 'window'` with a limit fails with a `RestApiConfigurationError`
+naming the relationship (with `limit: null` or `false` no list is cut). A resource registered before the database first answers is
+accepted; if the database then lacks window functions, each request including
+that relationship fails with the same error (HTTP 500, `REST_API_CONFIGURATION`). The
+include `orderBy` is checked against the target's fields once both resources
+are registered: a hidden, structured or unknown field fails
+the registration that completes the pair. See
 [window includes](GUIDE/34-scoped-reads-and-locks.md#window-includes).
 
 #### Default To-Many Linkage
@@ -2436,6 +2538,29 @@ await api.use(RestApiPlugin, {
   }
 });
 ```
+
+### HTTP validators
+
+`httpValidators` is an option of both connectors, `ExpressPlugin` and
+`FastifyPlugin`; install the connector with it before registering resources:
+
+```js
+await api.use(ExpressPlugin, { mountPath: '/api', httpValidators: true });
+```
+
+| | |
+| --- | --- |
+| Default | `false`: no `ETag` is sent and `If-Match` is ignored. Anything but a boolean is refused when the connector is installed |
+| `ETag` | A strong tag on each successful GET/HEAD with a body, computed over the exact bytes sent (the connector serializes that body itself, so framework JSON settings and serializers do not touch it). No tag after a PUT: read again for the new one |
+| `If-Match` | Accepted on GET and HEAD and on PUT, PATCH and DELETE of a single resource; the write runs only if the tag still matches what a GET with the same query would return. `*` checks only that the record exists and is visible |
+| 412 | `REST_API_PRECONDITION_FAILED`, `source.header` `If-Match`: the tag no longer matches (on a read too, and when a concurrent write with the same tag won), or a conditional PUT names a missing record. Read again before resubmitting |
+| 422 | `source.header` `If-Match`: the header is malformed, or sent to a route that does not take it (collection POST, relationship routes, bulk routes) |
+
+Validation and permission refusals come before the comparison; a stored
+`expectedVersion` conflict stays a 409. For cross-origin clients, allow
+`If-Match` and expose `ETag` in `CorsPlugin`. The full contract, a client
+example and the speculative read a conditional write performs are in
+[opt-in HTTP representation conditions](GUIDE/33-migrating-to-v2.md#opt-in-http-representation-conditions).
 
 ---
 
@@ -2700,9 +2825,29 @@ clash on a declared unique field fails with `RestApiUniqueViolationError` (409,
 code `REST_API_UNIQUE_VIOLATION`, `details.field` naming the field). On table
 storage that covers the index `unique: true` creates (`uq_<table>_<column>`) and
 every `unique: true` entry of the resource's `indexes` (`uq_<table>_<columns>`
-unless it has a `name`). A clash on a key of several columns names them all in
-`details.fields`, with no `details.field` and no `source.pointer`. A clash on an
-index the schema does not declare stays the database's error (500 over HTTP). A
+unless it has a `name`). A clash on a key of several fields names them all in
+`details.fields`, with no `details.field`; its message names a belongs-to field
+by its relationship (`'holder' and 'badge' of badge_holders already hold these
+values in another record`), and leaves out the ownership (autofilter) fields the
+library fills in while others remain, so a name unique within its workspace
+clashes as `'name'`, with `details.field` `name`, on both storages. A unique
+belongs-to field is named by its relationship too, with `details.relationship`.
+`details.path` is the request member the clash is at, which HTTP answers as
+`source.pointer`: `data.attributes.<field>`, `data.id` for the id, or
+`data.relationships.<relationship>.data` for a belongs-to field. A many-row
+write points at a row (`data.<index>.attributes.<field>`, or `data.<index>` for
+a key of several fields, with `details.index`) only when exactly one of its rows
+gives the key's fields; otherwise the clash has no path. A key of several fields
+in a single write has none either. A client-chosen
+id another record of the resource has fails the same way with `details.field`
+`id` and the message `<resource> already has a record with this id; choose
+another id` (on AnyAPI storage too, and for each row of a `postMany`; two rows
+of one `postMany` with the same id are refused first, as `Identifier <id>
+appears twice in the batch` at `data.<index>.id`). A clash on another unique
+index of the table, one the schema does not declare or a declared key whose
+index has another name on MySQL and MariaDB, fails the same way naming no
+field: `A unique field of <resource> already holds this value in another
+record`, with no `source.pointer`. A
 bare `unique: true` spans every owner of an autofiltered resource; see
 [unique values within an owner](GUIDE/16-autofiltering.md#unique-values-within-an-owner). See
 [AnyAPI unique fields](GUIDE/21-schema-and-migrations.md#anyapi-unique-fields).
@@ -2738,13 +2883,21 @@ The library uses standard JSON:API error format:
 
 ### Error Response Format
 
-HTTP connectors return JSON:API `errors` arrays. Fields depend on the mapped
-error; a programmatic error's `code` is not copied into every HTTP error object.
-For example, a resource not-found error maps to:
+HTTP connectors return JSON:API `errors` arrays. Every error object of a
+library error carries that error's `code`, the one a programmatic caller reads,
+so a client branches on `code` rather than on `detail`. A validation
+violation also carries its rule as `meta.rule` (`REQUIRED`, `MAX_LENGTH`,
+`storage_range`, `not_a_document`, ...), and a resource error its subtype as
+`meta.subtype` (`not_found`, `forbidden`, `conflict`, ...), the
+`RestApiResourceError` subclasses with codes of their own included (a unique
+violation `conflict`, a precondition failure `precondition_failed`, a
+configuration error `related_type_not_found`, for example). Errors that are not
+the library's (a database driver's, a framework's, a plain `Error`) carry no
+`code`. For example, `GET /api/articles/999` for a missing article answers:
 
 ```javascript
 {
-  errors: [{ status: '404', title: 'Not Found', detail: 'Article not found' }]
+  errors: [{ status: '404', code: 'REST_API_RESOURCE', title: 'Not Found', detail: "articles '999' not found", meta: { subtype: 'not_found' } }]
 }
 ```
 
@@ -2758,19 +2911,36 @@ For example, a resource not-found error maps to:
 | `RestApiResourceError`, subtype `forbidden` | 403 |
 | `RestApiResourceError`, subtype `conflict` | 409 |
 | Other resource/relationship subtypes | 400 |
-| `RestApiPayloadError` | 400, or 413 for a size rejection |
+| `RestApiPayloadError` | its `statusCode` when that is a 4xx status (413 for a size rejection), otherwise 400 |
 | `REST_API_FIELDSET_INVALID`, `REST_API_INCLUDE_INVALID` | 400 |
 | `REST_API_VERSION_CONFLICT` | 409 |
-| `RestApiUniqueViolationError` / `REST_API_UNIQUE_VIOLATION` (subtype `conflict`) | 409, title `Already Used`, `source.pointer` at the field |
-| `REST_API_PRECONDITION_FAILED` | 412 |
+| `RestApiReferencedError` / `REST_API_REFERENCED` (subtype `conflict`): a delete of a record a foreign key still references, or a write that removes rows (a relationship's links) other rows still reference | 409, title `Still Referenced` |
+| `RestApiWriteConflictError` / `REST_API_WRITE_CONFLICT`: a serialization failure, deadlock, lock timeout or busy SQLite database | 409, title `Write Conflict` |
+| `RestApiPositionMaintenanceError` / `REST_API_POSITION_MAINTENANCE`: a positioned write found a new key longer than the position field's `maxLength` (`details.reason` `key_too_long`) or a neighbour's stored key invalid (`invalid_key`); the detail tells the caller to try again later, and the plugin logs the offline repair at error level | 409, title `Positions Need Maintenance`, no `source` |
+| `RestApiDatabaseUnavailableError` / `REST_API_DATABASE_UNAVAILABLE`: the database refused or dropped the connection, or the pool or a statement timed out (a connection lost during COMMIT stays the driver's error, `transactionOutcome` `unknown`: the write may have been saved) | 503 |
+| `RestApiTransactionRolledBackError` / `REST_API_TRANSACTION_ROLLED_BACK`: PostgreSQL answered COMMIT with ROLLBACK | 500 |
+| `RestApiUniqueViolationError` / `REST_API_UNIQUE_VIOLATION` (subtype `conflict`) | 409, title `Already Used`, `source.pointer` at `details.path` (see [Unique Fields](#unique-fields)) |
+| `REST_API_PRECONDITION_FAILED` | 412, `source.header` `If-Match` |
 | `RestApiRecordsNotFoundError` (subtype `not_found`) | 404 |
 | `RestApiBulkWriteUnsupportedError` / `REST_API_BULK_WRITE_UNSUPPORTED` | 422 |
+| `RestApiConfigurationError` / `REST_API_CONFIGURATION` (a `RestApiResourceError` whose declaration the library cannot follow: a relationship naming a resource that is not registered, a pivot never registered on table storage, a window include on a database without window functions, a search path no request can follow) | 500, title `Server Configuration Error`, `code` and the message naming the declaration |
 | `RestApiLockOutsideTransactionError` (a validation error) | 422 |
 | `RestApiBulkInsertIdsError` / `REST_API_BULK_INSERT_IDS` | 500 |
 | `RestApiScopedQueryReadOnlyError` / `REST_API_SCOPED_QUERY_READ_ONLY` | programmatic only |
 | `RestApiRowLimitError` / `REST_API_ROW_LIMIT` | 500 |
 | `REST_API_SYSTEM_CONTEXT_FORGED` | 500 |
 | Unexpected or temporal output failure | 500 |
+
+The library translates the database errors that are not a fault of the
+request's code: a unique key's or foreign key's refusal (on table storage; a
+write that links a missing record fails as the link check's `not_found`), a
+write that lost to another transaction, and a database that cannot be reached
+(`details.reason`: `unreachable` or `timeout`). The lost race and the
+unreachable database keep the driver's error as their `cause`, so code that
+matched the driver's code (`40001`, `ER_LOCK_DEADLOCK`, `SQLITE_BUSY`,
+`ECONNREFUSED`) finds it there, and are worth retrying as a new transaction. A
+unique or foreign key refusal carries no driver error: its message, fields and
+`details.path` say what clashed, and retrying the same write fails the same way.
 
 A 500 answer carries the error's message only for the library's own
 `RestApi…Error` classes. Any other error, a database error or a plain `Error`
@@ -2783,12 +2953,36 @@ Another error that carries a 4xx `status` or `statusCode`, such as an HTTP
 client's error thrown by a hook, answers with that status and the status's
 generic text as both `title` and `detail` (`Not Found` for 404), never its own
 message. The library's own errors and the HTTP framework's refusals of a
-request body (Express body-parser's, Fastify's `FST_ERR_…`) keep their message.
+request body (Express body-parser's, Fastify's `FST_ERR_…`) keep their message,
+except a body over the size limit: both connectors answer it 413 with
+`The request body is larger than this API accepts (<limit> bytes); send a smaller body`.
+A 415 says why the media type was refused: a JSON:API media type with a
+parameter other than `profile` (`charset`, `ext`) names the parameter, and a
+`multipart/form-data` body sent where no file uploads are accepted (the Fastify
+connector, or Express without file handling) says so.
+
+If sending the error response itself fails, for example because a
+`transport:response` hook put a value JSON cannot serialize into the body, the
+connector answers 500 `An unexpected error occurred` instead.
 
 Validation violations produce individual HTTP errors with their message and
 location: a document member as a JSON Pointer
 (`"source": { "pointer": "/data/attributes/name" }`), a query value as its
-parameter (`"source": { "parameter": "page[size]" }`, `filter[name]`, `sort`).
+parameter (`"source": { "parameter": "page[size]" }`, `filter[name]`, `sort`,
+`include`, or a removed parameter such as `simplified`), and a request header as
+its name (`"source": { "header": "If-Match" }`); an unknown sparse field is a
+400 at `fields[<type>]`. A query
+parameter family named with the letters a-z only (JSON:API's reserved names)
+that the API does not read, such as `filters[status]` or `includes`, or a
+family without its bracketed name (`filter=x`, `fields[]=x`), is refused with
+400 at that parameter, naming the supported `include`, `sort`, `filter[...]`,
+`fields[...]` and `page[...]`; other names (`utm_source`, `_t`) are left to the
+application. A removed parameter (`simplified`, `inputRecord`) and a page member
+other than `size`, `number`, `after` and `before` (`page[offset]`) are 400 at
+that parameter too, each saying what to send instead.
+A write body without `data` whose members are not a document's (plain record
+data such as `{ "name": "Spain" }`) is refused once, at `/data`, with rule
+`not_a_document`, saying what a JSON:API document looks like.
 A write document's refusal points at the member it refuses: an unknown
 top-level member (`/name`, `/document`) or an invalid one (`/meta` for a `meta`
 that is not an object), `/included` and `/errors`
@@ -2796,7 +2990,20 @@ that is not an object), `/included` and `/errors`
 `/data/relationships/author/data`; a relationship route's linkage is its body's
 `/data`. A body that is not an object is refused at the whole document
 (`"pointer": ""`). A validation error without violations is located by its
-first field; one naming none carries no `source`.
+first field; one naming none carries no `source`. A many-row write's refusal of
+one row points into that row (`/data/1/attributes/title`) and carries
+`details.index`. A resource error that carries `details.path` points at it too:
+a link to a missing or hidden target (404) at its linkage, with
+`details.relationship` (`/data/relationships/tag/data`, `/data/2/relationships/tag/data`
+in a many-row write, `/data/relationships/tags/data/1` for an entry of a
+to-many linkage, `/data/0` on a relationship route); an upsert's conflict at the
+row it is about.
+An application's
+`RestApiValidationError` is located the same way, so name each of its `fields`
+and `violations[].field` by its input path: `data.attributes.<name>` (any
+`data.…` path) becomes a pointer, `queryParams.<name>` a parameter and
+`headers.<name>` a header, while a bare field name such as `title` carries no
+`source`.
 Relationship validation/access failures follow their actual typed classification,
 not a universal `INVALID_RELATIONSHIP` code. Write errors additionally carry
 transaction outcome metadata as described below.
@@ -2842,7 +3049,7 @@ await api.customize({
         if (context.scopeName !== 'articles') return;
         const title = context.inputRecord.data.attributes?.title;
         if (typeof title === 'string' && title.length < 10) {
-          throw new RestApiValidationError('Title too short', { fields: ['title'] });
+          throw new RestApiValidationError('Title too short', { fields: ['data.attributes.title'] });
         }
       }
     }

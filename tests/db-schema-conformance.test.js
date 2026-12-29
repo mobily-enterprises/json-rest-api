@@ -151,7 +151,7 @@ describe(`Real table schema and migration contracts (${databaseClient}, regular 
   const diff = (current, schema) => generateKnexMigrationDiff(tableName, current, schema, schemaOptions)
 
   for (const [name, build, message] of [
-    ['missing', table => table.integer('other').primary(), /Could not find id column/],
+    ['missing', table => table.integer('other').primary(), { message: 'Could not find id column "record_key" in table "schema_records"; set the resource\'s idProperty to the column holding its ids.' }],
     ['nullable', table => table.integer(idColumn).nullable(), /must be not-null/],
     ['non-primary', table => table.integer(idColumn).notNullable(), /Primary key must include id column/],
     ['floating-point', table => table.float(idColumn).notNullable().primary(), /must use an integer or string type/],
@@ -673,7 +673,7 @@ describe(`Real table schema and migration contracts (${databaseClient}, regular 
     const desired = { ...initial, checkConstraints: [{ ...initial.checkConstraints[0], clause: "role <> 'owner'" }] }
     const change = diff(await snapshot(), desired)
     assert.deepEqual(change.plan.addCheckConstraints, [])
-    assert.ok(change.warnings.some(warning => /check constraint alteration.*ck_schema_role/.test(warning)))
+    assert.ok(change.warnings.includes("Skipping check constraint alteration of 'ck_schema_role': the diff never alters a named check; drop and add it in a reviewed migration."), JSON.stringify(change.warnings))
     await loadMigration(change.migration).up(db)
     await assert.rejects(db(tableName).insert({ role: 'Owner' }), violates('value'))
   })
@@ -759,9 +759,9 @@ describe(`Real table schema and migration contracts (${databaseClient}, regular 
         refusals.push(await snapshot().then(() => 'no refusal', error => error.message))
       }
       assert.deepEqual(refusals, [
-        'Unsupported column type "uuid" for column "token".',
-        "Constraint 'schema_records_exclusive' cannot be represented by this table snapshot.",
-        "Constraint 'schema_records_elsewhere' cannot be represented by this table snapshot."
+        'Column "token" of table "schema_records" has the type "uuid", which a table snapshot cannot represent; change this table with a hand-written migration.',
+        'Constraint \'schema_records_exclusive\' of table "schema_records" cannot be represented by this table snapshot; change this table with a hand-written migration.',
+        'Constraint \'schema_records_elsewhere\' of table "schema_records" cannot be represented by this table snapshot; change this table with a hand-written migration.'
       ])
     } finally {
       await db.schema.dropTableIfExists(tableName)

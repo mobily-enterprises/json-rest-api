@@ -112,6 +112,9 @@ describe(`Shared query conformance (${storageMode.mode})`, () => {
       [{ eitherText: 'special' }, ['2', '6']],
       [{ allWords: 'Alpha,other' }, ['5']],
       [{ anyWords: 'Gamma,special' }, ['2', '1', '6']],
+      // Split terms are trimmed: a space after the separator is not searched for.
+      [{ allWords: 'Alpha, other ' }, ['5']],
+      [{ anyWords: 'Gamma , special' }, ['2', '1', '6']],
       [{ relatedWords: 'Void,First' }, ['2', '3', '1', '4', '6']],
       [{ relatedAllWords: 'Alpha,First' }, caseInsensitiveLike ? ['2', '3'] : ['2']],
       [{ eitherRange: [-1, 0] }, ['5', '2', '3', '1', '4', '6']],
@@ -257,6 +260,24 @@ describe(`Shared query conformance (${storageMode.mode})`, () => {
           return true
         }, JSON.stringify(queryParams))
       }
+    })
+
+    it(`refuses a between filter without two bounds at its parameter, before SQL (${format})`, async () => {
+      const statements = []
+      const capture = event => statements.push(event.sql)
+      fixture.knex.on('query', capture)
+      try {
+        for (const [key, value] of [['range', [1]], ['range', []], ['range', [0, 1, 2]], ['range', [null, 1]], ['range', [1, null]], ['eitherRange', [0]]]) {
+          await assert.rejects(items.query({ format, queryParams: { filters: { [key]: value } } }), error => {
+            const message = `filter[${key}] needs two values, a lower and an upper bound.`
+            assert.equal(error.code, 'REST_API_VALIDATION')
+            assert.equal(error.message, message, JSON.stringify(value))
+            assert.deepEqual(error.details.violations, [{ field: `queryParams.filters.${key}`, rule: 'BETWEEN_BOUNDS', message }])
+            return true
+          }, JSON.stringify(value))
+        }
+      } finally { fixture.knex.off('query', capture) }
+      assert.deepEqual(statements, [])
     })
 
     it(`rejects unknown include paths even when matching collections are empty (${format})`, async () => {

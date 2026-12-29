@@ -20,6 +20,9 @@ import { RestApiResourceError, RestApiValidationError } from '../lib/rest-api-er
 import { storageMode } from './helpers/storage-mode.js'
 import { multipartBody, waitForPartialUpload } from './helpers/multipart.js'
 
+// The refusal a caller reads; the write's transaction outcome is checked by the rollback tests.
+const errorsOf = response => response.body.errors?.map(({ meta, ...error }) => error)
+
 for (const parser of ['busboy', 'formidable']) {
   describe(`Real express multipart (${parser}, ${storageMode.mode})`, () => {
     let api, app, knex, directory, temporary, stored, rollback, storage, refuse
@@ -157,13 +160,33 @@ for (const parser of ['busboy', 'formidable']) {
       assert.deepEqual((await api.resources.documents.query()).data.map(record => record.attributes.title), ['Upload'])
     })
 
-    it('rejects MIME and schema size violations without retaining files', async () => {
-      for (const upload of [file(bytes, 'attachment', 'text/plain'), file(Buffer.alloc(9))]) {
+    it('rejects MIME and schema size violations at the file field, without retaining files', async () => {
+      for (const [upload, detail] of [
+        [file(bytes, 'attachment', 'text/plain'), 'Expected image/png, got text/plain'],
+        [file(Buffer.alloc(9)), 'Maximum size is 8 bytes, got 9 bytes']
+      ]) {
         const response = await send([title, upload])
         assert.equal(response.status, 422, JSON.stringify(response.body))
+        assert.deepEqual(errorsOf(response), [{ status: '422', code: 'REST_API_VALIDATION', title: 'Validation Error', detail, source: { pointer: '/data/attributes/attachment' } }])
         await assertEmpty()
       }
       assert.equal((await send([title, file(Buffer.alloc(8))])).status, 201)
+    })
+
+    it("refuses a file whose extension LocalStorage's allowedExtensions refuses, at its field, storing nothing", async () => {
+      storage.allowedExtensions = ['.jpg']
+      try {
+        const response = await send([title, file()])
+        assert.equal(response.status, 422, JSON.stringify(response.body))
+        assert.deepEqual(errorsOf(response), [{
+          status: '422',
+          code: 'REST_API_VALIDATION',
+          title: 'Validation Error',
+          detail: "File extension '.png' is not allowed; allowed: .jpg",
+          source: { pointer: '/data/attributes/attachment' }
+        }])
+        await assertEmpty()
+      } finally { storage.allowedExtensions = undefined }
     })
 
     it('uses the resource schema to require a file on creation', async () => {
@@ -177,10 +200,15 @@ for (const parser of ['busboy', 'formidable']) {
       await assertEmpty()
     })
 
-    it('rejects duplicate files and parser limits before persisting anything', async () => {
-      for (const [parts, status] of [[[title, file(), file()], 400], [[title, file(Buffer.alloc(65))], 413]]) {
+    it('rejects duplicate files and parser limits before persisting anything, in the same words for either parser', async () => {
+      for (const [parts, error] of [
+        [[title, file(), file()], { status: '400', code: 'REST_API_PAYLOAD', title: 'Bad Request', detail: "Multiple files for field 'attachment' are not supported", source: { pointer: '/data/attributes/attachment' } }],
+        [[title, file(Buffer.alloc(65))], { status: '413', code: 'REST_API_PAYLOAD', title: 'Content Too Large', detail: "File 'attachment' is larger than the 64-byte upload limit", source: { pointer: '/data/attributes/attachment' } }],
+        // A count limit is about no one part.
+        [[title, ...['a', 'b', 'c', 'd'].map(name => ({ name, data: 'x' }))], { status: '413', code: 'REST_API_PAYLOAD', title: 'Content Too Large', detail: 'A multipart request may carry at most 4 text fields' }]
+      ]) {
         const response = await send(parts)
-        assert.equal(response.status, status, JSON.stringify(response.body))
+        assert.deepEqual([response.status, errorsOf(response)], [Number(error.status), [error]])
         await assertEmpty()
       }
     })
@@ -189,12 +217,14 @@ for (const parser of ['busboy', 'formidable']) {
       const raw = multipartBody([title, file()])
       const response = await send(null, { raw: { ...raw, body: raw.body.subarray(0, raw.body.length - 12) } })
       assert.equal(response.status, 400, JSON.stringify(response.body))
+      assert.deepEqual(errorsOf(response), [{ status: '400', code: 'REST_API_PAYLOAD', title: 'Bad Request', detail: 'Malformed multipart body: it is cut short or not valid multipart/form-data' }])
       await assertEmpty()
     })
 
-    it('rejects unknown uploaded fields without orphaning a file', async () => {
+    it('rejects unknown uploaded fields at their pointer without orphaning a file', async () => {
       const response = await send([title, file(bytes, 'unknown')])
       assert.equal(response.status, 422, JSON.stringify(response.body))
+      assert.deepEqual(errorsOf(response), [{ status: '422', code: 'REST_API_VALIDATION', title: 'Validation Error', detail: "Unknown file field 'unknown'", source: { pointer: '/data/attributes/unknown' } }])
       await assertEmpty()
     })
 
@@ -261,7 +291,10 @@ for (const parser of ['busboy', 'formidable']) {
         fileMaxSize: '100kb',
         storage: new LocalStorage({ directory: stored, fileBaseUrl: '/uploads' }),
         // The parsers' own per-file limit stays at its 10 MB default.
-        fileParserOptions: { uploadDir: temporary }
+        fileParserOptions: { uploadDir: temporary },
+        // A resource without file fields beside one with them, and their bulk routes.
+        withNotes: true,
+        bulk: true
       })
     })
     after(async () => {
@@ -288,8 +321,8 @@ for (const parser of ['busboy', 'formidable']) {
       }
       try {
         assert.deepEqual({ small: await upload(200 * 1024), large: await upload(2 * 1024 * 1024) }, {
-          small: { status: 422, message: 'Maximum size is 100kb, got 200.0KB', kept: [0] },
-          large: { status: 422, message: 'Maximum size is 100kb, got 2.0MB', kept: [0] }
+          small: { status: 422, message: 'Maximum size is 100.0KB (102400 bytes), got 200.0KB (204800 bytes)', kept: [0] },
+          large: { status: 422, message: 'Maximum size is 100.0KB (102400 bytes), got 2.0MB (2097152 bytes)', kept: [0] }
         })
         // A file within the limit goes to LocalStorage, which takes a stream: no byte is held, every byte is stored.
         const within = await upload(100 * 1024)
@@ -297,6 +330,70 @@ for (const parser of ['busboy', 'formidable']) {
         const [name] = await readdir(stored)
         assert.deepEqual(await readFile(path.join(stored, name)), Buffer.alloc(100 * 1024, 7))
       } finally { detector.parse = parse }
+      assert.deepEqual(await readdir(temporary), [])
+    })
+
+    it('refuses a multipart write to a resource without file fields, and to a relationship, as Fastify does, writing nothing', async () => {
+      const note = await api.resources.notes.post({ document: { data: { type: 'notes', attributes: { text: 'Kept' } } }, format: 'jsonapi' })
+      const { body, contentType } = multipartBody([{ name: 'text', data: 'Changed' }])
+      const refused = detail => [{ status: '415', title: 'Unsupported Media Type', detail }]
+      const noFileFields = "multipart/form-data is not accepted: 'notes' has no file fields; send application/vnd.api+json or application/json"
+      // documents has file fields: they are uploaded through its own writes, not its relationship routes.
+      const elsewhere = 'Content-Type must be application/vnd.api+json or application/json'
+      for (const [method, url, detail] of [
+        ['post', '/api/notes', noFileFields], ['patch', `/api/notes/${note.data.id}`, noFileFields], ['put', `/api/notes/${note.data.id}`, noFileFields],
+        ['patch', '/api/documents/1/relationships/notes', elsewhere]
+      ]) {
+        const response = await request(app)[method](url).set('Accept', 'application/vnd.api+json').set('Content-Type', contentType).send(body)
+        assert.deepEqual([response.status, errorsOf(response)], [415, refused(detail)], `${method} ${url}: ${JSON.stringify(response.body)}`)
+      }
+      assert.deepEqual((await api.resources.notes.query()).data.map(record => [record.id, record.attributes.text]), [[note.data.id, 'Kept']])
+      // The same write as JSON goes through.
+      const json = await request(app).patch(`/api/notes/${note.data.id}`).set('Content-Type', 'application/vnd.api+json')
+        .send({ data: { type: 'notes', id: note.data.id, attributes: { text: 'Changed' } } })
+      assert.equal(json.status, 200, JSON.stringify(json.body))
+      assert.equal(json.body.data.attributes.text, 'Changed')
+      await api.resources.notes.delete({ id: note.data.id })
+    })
+
+    it('refuses a multipart body on the bulk routes, with or without file fields, as on the other routes', async () => {
+      const { body, contentType } = multipartBody([{ name: 'text', data: 'Bulk' }])
+      for (const [scope, detail] of [
+        ['notes', "multipart/form-data is not accepted: 'notes' has no file fields; send application/vnd.api+json or application/json"],
+        // documents has file fields, uploaded one record at a time through its own writes.
+        ['documents', 'Content-Type must be application/vnd.api+json or application/json']
+      ]) {
+        for (const method of ['post', 'patch', 'delete']) {
+          const response = await request(app)[method](`/api/${scope}/bulk`).set('Accept', 'application/vnd.api+json').set('Content-Type', contentType).send(body)
+          assert.deepEqual([response.status, errorsOf(response)], [415, [{ status: '415', title: 'Unsupported Media Type', detail }]], `${method} ${scope}: ${JSON.stringify(response.body)}`)
+        }
+      }
+      assert.deepEqual((await api.resources.notes.query()).data, [])
+      // As JSON the bulk create answers as before: 201, and no Location, since it creates many.
+      const created = await request(app).post('/api/notes/bulk').set('Content-Type', 'application/vnd.api+json')
+        .send({ data: [{ type: 'notes', attributes: { text: 'One' } }, { type: 'notes', attributes: { text: 'Two' } }] })
+      assert.equal(created.status, 201, JSON.stringify(created.body))
+      assert.equal(created.headers.location, undefined)
+      assert.deepEqual(created.body.data.map(record => record.attributes.text), ['One', 'Two'])
+      for (const record of created.body.data) await api.resources.notes.delete({ id: record.id })
+    })
+
+    it('leaves the attribute alone when a form is sent without choosing a file (an empty file input)', async () => {
+      const send = (method, url, parts) => {
+        const { body, contentType } = multipartBody(parts)
+        return request(app)[method](url).set('Accept', 'application/vnd.api+json').set('Content-Type', contentType).send(body)
+      }
+      const emptyInput = { name: 'attachment', filename: '', data: Buffer.alloc(0) }
+      const created = await send('post', '/api/documents', [{ name: 'title', data: 'First' }, { name: 'attachment', data: Buffer.alloc(4, 1), filename: 'a.png', mimetype: 'image/png' }])
+      assert.equal(created.status, 201, JSON.stringify(created.body))
+      const kept = await readdir(stored)
+      const patched = await send('patch', `/api/documents/${created.body.data.id}`, [{ name: 'title', data: 'Renamed' }, emptyInput])
+      assert.equal(patched.status, 200, JSON.stringify(patched.body))
+      assert.deepEqual([patched.body.data.attributes.title, patched.body.data.attributes.attachment], ['Renamed', created.body.data.attributes.attachment])
+      const posted = await send('post', '/api/documents', [{ name: 'title', data: 'No file' }, emptyInput])
+      assert.equal(posted.status, 201, JSON.stringify(posted.body))
+      assert.equal(posted.body.data.attributes.attachment ?? null, null)
+      assert.deepEqual(await readdir(stored), kept)
       assert.deepEqual(await readdir(temporary), [])
     })
   })
@@ -484,10 +581,10 @@ for (const parser of ['busboy', 'formidable']) {
     })
 
     it("refuses a streamed file past its field's maxSize with its whole size, keeping none of it", async () => {
-      for (const [size, got] of [[200 * 1024, '200.0KB'], [2 * MiB, '2.0MB']]) {
+      for (const [size, got] of [[200 * 1024, '200.0KB (204800 bytes)'], [2 * MiB, '2.0MB (2097152 bytes)']]) {
         const { response, held } = await parsedBytes(() => send([{ name: 'title', data: 'Large' }, part('limited', Buffer.alloc(size, 1))]))
         assert.equal(response.status, 422, JSON.stringify(response.body))
-        assert.equal(response.body.errors[0].detail, `Maximum size is 100kb, got ${got}`)
+        assert.equal(response.body.errors[0].detail, `Maximum size is 100.0KB (102400 bytes), got ${got}`)
         assert.deepEqual(held, { limited: 0 })
         assert.deepEqual(streaming.received, [])
         await assertNothingKept()

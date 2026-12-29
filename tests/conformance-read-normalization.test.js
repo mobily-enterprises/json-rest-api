@@ -9,7 +9,8 @@ import { normalizeAttributes, normalizeRecordAttributes } from '../plugins/core/
 // What a read costs beyond its statements: the schemas it validates with and the values it parses, per read.
 
 const tables = { events: 'temporal_events', people: 'temporal_people' }
-const PAGE_PARAMETERS = ['after', 'before', 'cursor', 'limit', 'number', 'offset', 'size']
+// The page members a query reads; any other is refused.
+const PAGE_PARAMETERS = ['after', 'before', 'number', 'size']
 const TEMPORAL_TYPES = new Set(['date', 'dateTime', 'time'])
 // Every json-rest-schema schema validates through its prototype's validateWith (patch, create and replace call it).
 const schemaPrototype = Object.getPrototypeOf(createSchema({}))
@@ -94,23 +95,30 @@ describe(`Read validation per read (${storageMode.mode})`, () => {
     assert.equal(schemas.filter(isTemporalValueSchema).length, 0)
   })
 
-  it('refuses invalid page parameters with the same codes and messages', async () => {
-    const atLeastOne = ['MIN_VALUE', 'Value must be at least 1.']
-    const notAnInteger = ['TYPE_CAST_FAILED', 'Value could not be cast to the required type.']
-    const noCursor = ['INVALID_PAGE', 'page[after] must contain a cursor.']
-    const oneMode = ['INVALID_PAGE', 'Use either page[number], page[after], or page[before].']
-    for (const [page, [rule, message]] of [
-      [{ size: 0 }, atLeastOne], [{ size: -1 }, atLeastOne], [{ size: 0.5 }, notAnInteger], [{ size: 'two' }, notAnInteger],
-      [{ number: 0 }, atLeastOne], [{ number: -1 }, atLeastOne], [{ number: 1.5 }, notAnInteger],
+  it('refuses invalid page parameters naming the page member at fault', async () => {
+    const wholeNumber = member => `page[${member}] must be a whole number of at least 1.`
+    const atLeastOne = member => ['MIN_VALUE', wholeNumber(member), `queryParams.page.${member}`]
+    const notAnInteger = member => ['TYPE_CAST_FAILED', wholeNumber(member), `queryParams.page.${member}`]
+    const noCursor = ['INVALID_PAGE', 'page[after] must contain a cursor.', 'queryParams.page.after']
+    const oneMode = ['INVALID_PAGE', 'Use either page[number], page[after], or page[before].', 'queryParams.page']
+    // Offset/limit spellings and other page members are refused rather than ignored.
+    const unknown = member => ['UNKNOWN_PAGE_PARAMETER',
+      `Unknown page parameter page[${member}]; use page[size] with page[number], page[after] or page[before].`, `queryParams.page.${member}`]
+    for (const [page, [rule, message, field]] of [
+      [{ size: 0 }, atLeastOne('size')], [{ size: -1 }, atLeastOne('size')], [{ size: 0.5 }, notAnInteger('size')], [{ size: 'two' }, notAnInteger('size')],
+      [{ number: 0 }, atLeastOne('number')], [{ number: -1 }, atLeastOne('number')], [{ number: 1.5 }, notAnInteger('number')],
+      [{ number: 3, size: 0 }, atLeastOne('size')],
       [{ after: '' }, noCursor], [{ after: ' ' }, noCursor],
-      [{ after: 'id:1', before: 'id:8' }, oneMode], [{ number: 1, after: 'id:1' }, oneMode]
+      [{ after: 'id:1', before: 'id:8' }, oneMode], [{ number: 1, after: 'id:1' }, oneMode],
+      [{ offset: 40, limit: 20 }, unknown('offset')], [{ limit: 20 }, unknown('limit')], [{ cursor: 'id:1' }, unknown('cursor')],
+      [{ size: 2, sizes: 3 }, unknown('sizes')]
     ]) {
       await assert.rejects(events.query({ queryParams: { page } }), error => {
         assert.equal(error.code, 'REST_API_VALIDATION', JSON.stringify(page))
         assert.equal(error.message, message, JSON.stringify(page))
         assert.deepEqual(error.details, {
-          fields: ['queryParams.page'],
-          violations: [{ field: 'queryParams.page', rule, message }]
+          fields: [field],
+          violations: [{ field, rule, message }]
         }, JSON.stringify(page))
         return true
       })

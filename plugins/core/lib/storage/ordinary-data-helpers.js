@@ -14,7 +14,7 @@ import { runAggregateQuery } from '../querying/aggregate-query.js'
 import { RestApiResourceError } from '../../../../lib/rest-api-errors.js'
 import { getOperationDiagnosticContext } from '../../../../lib/error-context.js'
 import { applyInsertReturning, databaseFamily } from '../querying-writing/database-capabilities.js'
-import { ERROR_SUBTYPES } from '../querying-writing/knex-constants.js'
+import { resourceNotFound } from '../querying-writing/resource-id-normalization.js'
 import { calculatePaginationMeta, generatePaginationLinks, generateCursorPaginationLinks, buildCursorMeta, applyPaginationToQuery } from '../querying/knex-pagination-helpers.js'
 import { getUrlPrefix } from '../querying/url-helpers.js'
 import { unwrapQueryBuilderState, withQueryFilteringContext } from '../querying/query-builder-utils.js'
@@ -248,14 +248,7 @@ export function createOrdinaryDataHelpers ({ api, scopes, knex, log, getScopeSto
     const record = await applyDatabaseReadOptions(query).first()
 
     if (!record) {
-      throw new RestApiResourceError(
-        'Resource not found',
-        {
-          subtype: ERROR_SUBTYPES.NOT_FOUND,
-          resourceType: scopeName,
-          resourceId: id
-        }
-      )
+      throw resourceNotFound(scopeName, id)
     }
 
     const records = [record]

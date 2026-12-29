@@ -1,3 +1,4 @@
+import { requireRelatedResource, viaInverse } from '../querying-writing/relationship-declarations.js'
 import { whereInIdentifiers } from './identifier-query.js'
 import { LINKAGE_READ_PAGE_SIZE, RELATIONSHIPS_KEY } from '../querying-writing/knex-constants.js'
 import { databaseIdentityExpression } from '../querying-writing/database-value-normalizers.js'
@@ -139,8 +140,8 @@ export const loadRelationshipIdentifiers = async (records, scopeName, scopes, kn
       if (!foreignKey) {
         throw new Error(`Missing foreignKey in ${relDef.type} relationship '${relName}' for scope '${scopeName}'`)
       }
-      const targetScope = scopes[relDef.target]
-      const targetTable = targetScope?.vars?.schemaInfo?.tableName || relDef.target
+      const targetScope = requireRelatedResource(scopes, relDef.target, { owner: scopeName, relName })
+      const targetTable = targetScope.vars.schemaInfo.tableName || relDef.target
       const targetIdColumn = getIdColumnForScope(scopes, relDef.target)
       const foreignKeyColumn = translateColumnForScope(scopes, relDef.target, foreignKey)
 
@@ -172,6 +173,8 @@ export const loadRelationshipIdentifiers = async (records, scopeName, scopes, kn
       // Many-to-many relationship
       // Example: { type: 'manyToMany', through: 'article_tags', foreignKey: 'article_id', otherKey: 'tag_id' }
       const { through, foreignKey, otherKey } = relDef
+      requireRelatedResource(scopes, through, { owner: scopeName, relName, option: 'through' })
+      requireRelatedResource(scopes, relDef.target || relName, { owner: scopeName, relName })
       const fk = translateColumnForScope(scopes, through, foreignKey)
       const ok = translateColumnForScope(scopes, through, otherKey)
 
@@ -221,13 +224,8 @@ export const loadRelationshipIdentifiers = async (records, scopeName, scopes, kn
       // Polymorphic reverse (via)
       // Example: publishers hasMany reviews via reviewable (where reviews.reviewable_type = 'publishers')
       const targetScope = relDef.target
-      const targetRelationships = scopes[targetScope]?.vars?.schemaInfo?.schemaRelationships
-      const viaRel = targetRelationships?.[relDef.via]
-
-      if (!viaRel?.belongsToPolymorphic) {
-        throw new Error(`Reverse relationship '${scopeName}.${relName}' requires polymorphic relationship '${targetScope}.${relDef.via}'`)
-      }
-      const { typeField, idField } = viaRel.belongsToPolymorphic
+      const targetRelationships = requireRelatedResource(scopes, targetScope, { owner: scopeName, relName }).vars.schemaInfo.schemaRelationships
+      const { typeField, idField } = viaInverse({ owner: scopeName, relName, target: targetScope, via: relDef.via, targetRelationships })
 
       // Get the actual table name
       const targetTable = scopes[targetScope]?.vars?.schemaInfo?.tableName || targetScope

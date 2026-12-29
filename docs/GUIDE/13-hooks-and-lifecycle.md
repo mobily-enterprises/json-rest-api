@@ -36,7 +36,7 @@ await api.addResource('notes', {
 })
 await api.resources.notes.createKnexTable()
 const events = []
-api.customize({
+await api.customize({
   hooks: {
     beforeProcessingPost: {
       functionName: 'prepare-note-title',

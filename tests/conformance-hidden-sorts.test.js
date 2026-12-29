@@ -1,7 +1,7 @@
 import { after, before, beforeEach, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { createConformanceFixture } from './fixtures/conformance.js'
-import { createSchemaEnrichmentApi } from './fixtures/api-configs.js'
+import { createSchemaEnrichmentApi, registerResourceDeclarations } from './fixtures/api-configs.js'
 import { storageMode } from './helpers/storage-mode.js'
 import { useRefusalDatabase } from './helpers/test-database.js'
 import { RestApiValidationError } from '../lib/rest-api-errors.js'
@@ -18,6 +18,9 @@ const invalidHiddenSort = error => {
   assert.ok(error instanceof RestApiValidationError)
   assert.equal(error.details.violations[0].rule, 'hidden_sort')
   assert.match(error.message, /hidden.*sort|sort.*hidden/i)
+  // Located at the sort parameter, and the violation itself names the field and why.
+  assert.equal(error.details.violations[0].field, 'sort')
+  assert.match(error.details.violations[0].message, /^Hidden field '\w+' cannot be used for sorting: sort values appear in pagination cursors\.$/)
   return true
 }
 
@@ -105,7 +108,10 @@ describe(`Hidden sort runtime boundaries (${storageMode.mode})`, () => {
     })
 
     it(`rejects a ${field} sort introduced by a query hook`, async () => {
-      await assert.rejects(items.query({ queryParams: { page: { size: 1 } } }, { forcedSort: field }), invalidHiddenSort)
+      await assert.rejects(items.query({ queryParams: { page: { size: 1 } } }, { forcedSort: field }), error => {
+        assert.equal(error.details?.violations?.[0]?.message, `Hidden field '${field}' cannot be used for sorting: sort values appear in pagination cursors.`)
+        return invalidHiddenSort(error)
+      })
       assert.deepEqual(statements, [])
     })
   }
@@ -141,19 +147,24 @@ describe(`Hidden sort runtime boundaries (${storageMode.mode})`, () => {
   }
 })
 
-for (const strategy of ['standard', 'window']) {
-  describe(`Hidden include sort ${strategy} (${storageMode.mode})`, () => {
-    let fixture
-    before(async () => {
-      fixture = await createConformanceFixture({
-        apiOptions: { groupOptions: { relationships: { items: { type: 'hasMany', target: 'items', foreignKey: 'groupId', include: { strategy, orderBy: ['secret'], limit: 1 } } } } }
+describe(`Hidden include sort declarations (${storageMode.mode})`, () => {
+  // Registration refuses each, so one database serves them all.
+  const database = useRefusalDatabase()
+  for (const strategy of ['standard', 'window']) {
+    const groups = ['groups', { relationships: { items: { type: 'hasMany', target: 'items', foreignKey: 'groupId', include: { strategy, orderBy: ['secret'], limit: 1 } } } }]
+    const items = ['items', { schema: { secret: { type: 'string', hidden: true }, groupId: { type: 'id', belongsTo: 'groups', as: 'group', nullable: true } } }]
+    for (const order of [[groups, items], [items, groups]]) {
+      it(`rejects a hidden ${strategy} include orderBy when ${order[1][0]} registers after ${order[0][0]}`, async () => {
+        // A declaration's refusal names the relationship option, not the request's sort parameter.
+        await assert.rejects(registerResourceDeclarations(database.knex, order), error => {
+          const message = "Invalid include orderBy for groups.items: Hidden field 'secret' cannot be used for sorting: sort values appear in pagination cursors. Sort the included 'items' by a public, scalar field."
+          assert.ok(error instanceof RestApiValidationError)
+          assert.equal(error.message, message)
+          assert.deepEqual(error.details.fields, ['relationships.items.include.orderBy'])
+          assert.deepEqual(error.details.violations, [{ field: 'relationships.items.include.orderBy', rule: 'hidden_sort', message }])
+          return true
+        })
       })
-      const group = await fixture.seed('groups', { name: 'Parent' })
-      await fixture.seed('items', { name: 'Child', secret: 'sensitive' }, { group: { data: { type: 'groups', id: group.id } } })
-    })
-    after(async () => fixture?.close())
-    it('rejects hidden orderBy when the forward-declared target is resolved', async () => {
-      await assert.rejects(fixture.api.resources.groups.query({ queryParams: { include: ['items'] } }), invalidHiddenSort)
-    })
-  })
-}
+    }
+  }
+})

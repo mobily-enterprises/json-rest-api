@@ -1,5 +1,6 @@
 // @ts-check
 /** @import { HookContext, PermissionHookContext } from '../../../types/hook-context.js' */
+import { calledMethod } from '../../../lib/runtime/json-rest-api.js'
 
 const STAGES = new Set(['request', 'record'])
 
@@ -23,6 +24,9 @@ export default async function checkPermissionsMethod ({ context, params, runHook
     stage,
   })
   Object.assign(context, permissionContext)
+  // Not a hook-visible field: only a refusal's wording reads it.
+  const asked = /** @type {any} */ (params)[calledMethod]
+  if (asked !== undefined) /** @type {any} */ (context)[calledMethod] = asked
 
   await runHooks('checkPermissions')
 }

@@ -10,7 +10,9 @@ const taken: RestApiResourceError = new RestApiUniqueViolationError({ resourceTy
 const takenCode: 'REST_API_UNIQUE_VIOLATION' = new RestApiUniqueViolationError().code
 const takenField: string | undefined = new RestApiUniqueViolationError({ field: 'email' }).details.field
 const takenFields: string[] | undefined = new RestApiUniqueViolationError({ resourceType: 'memberships', fields: ['workspace_id', 'user_id'] }).details.fields
-void [taken, takenCode, takenField, takenFields]
+const takenAt: string | undefined = new RestApiUniqueViolationError({ field: 'user_id', relationships: { user_id: 'user' }, index: 1, path: 'data.1.relationships.user.data' }).details.path
+const missingLink: string | undefined = new RestApiResourceError('Missing', { subtype: 'not_found', relationship: 'tag', index: 2, path: 'data.2.relationships.tag.data' }).details.relationship
+void [taken, takenCode, takenField, takenFields, takenAt, missingLink]
 const http: RestApiResourceError = new RestApiPreconditionFailedError({ resourceId: 1 })
 const wrapped = new RestApiWriteError('Write failed', { cause: stale, transactionOutcome: 'rolledBack' })
 const validation = new RestApiValidationError('Invalid', { violations: [{ field: 'name', rule: 'required', message: 'Required' }] })
@@ -35,6 +37,9 @@ wrapped.cause.message
 wrapped.code.toLowerCase()
 // @ts-expect-error TS2322 Resource identifiers cannot be arrays.
 new RestApiPreconditionFailedError({ resourceId: ['1'] })
+void new RestApiPreconditionFailedError({ resourceType: 'items', resourceId: '1', reason: 'missing' })
+// @ts-expect-error TS2322 A precondition fails as stale or missing.
+new RestApiPreconditionFailedError({ reason: 'gone' })
 // @ts-expect-error TS2741 Validation violations need a message and field.
 new RestApiValidationError('Invalid', { violations: [{ field: 'name' }] })
 

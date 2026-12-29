@@ -162,6 +162,12 @@ export function observeCapabilitiesAgain (capabilities, db) {
 }
 
 /**
+ * Whether `capabilities` are still provisional: the database has not yet answered what it supports.
+ * @param {import('../storage/storage-types.js').DatabaseCapabilities} capabilities
+ */
+export const capabilitiesProvisional = capabilities => provisional.has(capabilities)
+
+/**
  * Runs `check` once provisional capabilities settle, for what registration could
  * not check without them; settled ones were checked by the caller already. A
  * check that throws refuses the settling call and every later one. A key holds

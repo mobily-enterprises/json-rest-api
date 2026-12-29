@@ -76,8 +76,9 @@ destroy its database connection during application shutdown.
 
 The Fastify connector listens to the same `addRoute` hook as the Express connector and registers the generated REST routes on the Fastify instance you pass in `pluginOptions.app`.
 
-It publishes the transport schema exported by `json-rest-schema` and uses the
-existing compiled request contract through Fastify's route validator compiler:
+It publishes each write route's request contract, exported by
+`json-rest-schema`, as the route's `schema.body`, for tools that read route
+schemas:
 
 - `POST` routes use the schema export in `create` mode
 - `PUT` routes use the schema export in `replace` mode
@@ -89,14 +90,16 @@ Those field schemas are wrapped in the JSON:API document envelope expected by
 responses explicitly, regardless of the programmatic or resource defaults.
 Relationship writes and resource DELETE return 204 with no body.
 
-The route validator resolves the current cached contract for each payload, so
-canonical field additions also update resource write validation. The JSON
-Schema published when registering the route is an initialization snapshot;
-finalize declarations before generating route-based API documentation.
+Fastify does not validate the body against that schema: the connector gives
+these routes a validator compiler that passes every payload through unchanged,
+so Ajv never rejects `json-rest-schema` metadata at startup, strips unknown
+fields or coerces values. The resource method validates the document, with the
+same contract as a programmatic call, after the permission decision (see
+[Request order](#request-order)). The published schema is a snapshot taken when
+the route is registered: later canonical field additions change validation but
+not the published schema, so finalize declarations before generating route-based
+API documentation.
 
-The route validator uses the same contract as programmatic calls. This avoids
-Ajv rejecting `json-rest-schema` metadata at server startup, stripping unknown
-fields, or applying different coercion rules before the resource sees the input.
 The connector registers routes and JSON parsers in a child Fastify scope. The
 host application's parser and validator configuration is not replaced. Register
 resources before calling `app.ready()` or `app.listen()`. Custom routes
@@ -111,15 +114,13 @@ a 415, 400, 413 or field error that would describe the route. Then come the
 `Accept` check (406), the media-type check (415), parsing (400) and the body
 limit (413).
 
-Write routes carry a JSON Schema of their request document (`schema.body`), for
-tools that read route schemas. It describes the write contract:
+The published `schema.body` describes the write contract:
 
 - output-only computed fields are left out of `data.attributes`
 - direct `belongsTo` foreign keys are left out of `data.attributes`
 - relationship linkage belongs under `data.relationships`
 
-The connector does not validate the body against that schema. The resource
-method validates the document after its own permission decision, as on Express,
+The resource method validates the document after its own permission decision, as on Express,
 so a refused caller gets 403 and no field errors. Invalid request documents use
 the library's typed validation error and HTTP 422 response; malformed JSON uses
 HTTP 400. Errors with an existing request context pass through the transport
@@ -142,7 +143,13 @@ rules follow [JSON:API content negotiation](https://jsonapi.org/format/#content-
 
 Configure the body size limit on the Fastify instance (`fastify({ bodyLimit:
 1048576 })`). The Express connector's corresponding option is
-`requestSizeLimit`. Oversized bodies produce 413 before storage runs.
+`requestSizeLimit`; the Fastify connector refuses it at install, as it refuses
+any option it does not take. Oversized bodies produce 413 before storage runs,
+worded the same on both connectors and naming the limit. The Fastify connector
+takes no file uploads: a `multipart/form-data` write is refused with 415 saying so.
+
+`httpValidators: true` adds `ETag` to reads and honours `If-Match` on single
+resource writes, as on Express; see [HTTP validators](../API.md#http-validators).
 
 Unknown routes under `mountPath` return a JSON:API 404 and run the transport
 response hook. `handle404: false` leaves these responses to the host application.

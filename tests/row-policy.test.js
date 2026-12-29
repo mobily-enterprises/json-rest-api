@@ -392,6 +392,8 @@ describe('RowPolicy Plugin', () => {
       assert.equal(error.code, 'REST_API_RESOURCE')
       assert.equal(error.subtype, 'forbidden')
       assert.equal(error.message.includes(`policy_tasks/${hidden.data.id}`), false)
+      // What to do instead, still naming no hidden id.
+      assert.equal(error.message, "Cannot replace relationship 'tasks': it has members you cannot access; add or remove the members you can see with POST or DELETE on the relationship instead")
       assert.equal(error.details.resourceId, undefined)
       assert.equal(error.cause.code, 'REST_API_RESOURCE')
       return true

@@ -71,11 +71,25 @@ describe('Computed Fields and Sparse Fieldsets', () => {
         assert.equal(error.code, 'REST_API_VALIDATION')
         assert.deepEqual(error.details.fields, ['data.attributes.profit_margin'])
         assert.equal(error.details.violations[0].rule, 'FIELD_NOT_ALLOWED')
+        // Why it is refused and what to do, not only that it is not allowed.
+        assert.equal(error.details.violations[0].message, "'profit_margin' is computed by products and cannot be written; leave it out")
         return true
       })
       assert.deepEqual(await api.resources.products.query({}), before)
     })
   }
+
+  it('names an attribute the resource does not have', async () => {
+    await assert.rejects(api.resources.products.post({
+      format: 'jsonapi',
+      document: { data: { type: 'products', attributes: { name: 'Unknown member', price: 1, cost: 1, colour: 'red' } } }
+    }), error => {
+      const failure = error.cause ?? error
+      assert.deepEqual(failure.details.violations.map(({ field, rule, message }) => [field, rule, message]),
+        [['data.attributes.colour', 'FIELD_NOT_ALLOWED', "products has no attribute 'colour'"]])
+      return true
+    })
+  })
 
   describe('Basic Computed Fields', () => {
     it('should compute fields automatically when fetching', async () => {
@@ -430,7 +444,8 @@ describe('Computed Fields and Sparse Fieldsets', () => {
             status: '400',
             code: REST_API_FIELDSET_ERROR_CODE,
             title: 'Invalid Sparse Fieldset',
-            detail: "Unknown sparse field 'definitelyHidden' requested for 'reviews'"
+            detail: "Unknown sparse field 'definitelyHidden' requested for 'reviews'",
+            source: { parameter: 'fields[reviews]' }
           }]
         }
       })

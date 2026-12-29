@@ -25,6 +25,7 @@ describe('Advanced Positioning Plugin Tests', { timeout: 30000 }, () => {
     await api.use(PositioningPlugin, {
       field: 'position',
       filters: ['category'],
+      excludeResources: ['categories', 'projects', 'items'], // the resources without a position field or a category
       defaultPosition: 'last',
       autoIndex: true
     })
@@ -59,6 +60,7 @@ describe('Advanced Positioning Plugin Tests', { timeout: 30000 }, () => {
       api = await configured('pos_first_def', {
         field: 'position',
         filters: ['category'],
+        excludeResources: ['categories', 'projects', 'items'],
         defaultPosition: 'first' // New items go to beginning
       })
     })
@@ -125,11 +127,13 @@ describe('Advanced Positioning Plugin Tests', { timeout: 30000 }, () => {
       customFieldApi = await configured('pos_custom_fld', {
         field: 'sort_order', // Custom field name
         filters: ['project'],
+        excludeResources: ['categories', 'tasks', 'projects'], // only items declares sort_order and a project
         defaultPosition: 'last'
       })
       customBeforeIdApi = await configured('pos_custom_bid', {
         field: 'position',
         filters: ['project'],
+        excludeResources: ['categories', 'tasks', 'projects'],
         beforeIdField: 'insertBefore', // Custom virtual field name
         defaultPosition: 'last'
       })
@@ -387,13 +391,13 @@ describe('Advanced Positioning Plugin Tests', { timeout: 30000 }, () => {
         field: 'position',
         filters: ['category'],
         defaultPosition: 'last',
-        excludeResources: ['system_migrations', 'system_logs', 'categories', 'projects']
+        excludeResources: ['system_migrations', 'system_logs', 'categories', 'projects', 'items']
       })
       versionApi = await configured('pos_ver', {
         field: 'position',
         filters: ['category', 'version'],
         defaultPosition: 'last',
-        excludeResources: ['system_migrations', 'system_logs', 'categories', 'projects']
+        excludeResources: ['system_migrations', 'system_logs', 'categories', 'projects', 'items']
       })
     })
 

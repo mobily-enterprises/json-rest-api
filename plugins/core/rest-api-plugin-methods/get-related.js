@@ -2,13 +2,13 @@
 /** @import {
  * Document, PivotField, RelationshipArguments, RelationshipContext
  * } from './lifecycle-types.js' */
-import { rejectRemovedOptions, resolveFormat } from '../lib/querying-writing/response-options.js'
+import { rejectRemovedOptions, rejectReturning, resolveFormat } from '../lib/querying-writing/response-options.js'
 import { transformJsonApiToSimplified } from '../lib/querying-writing/simplified-helpers.js'
-import { RestApiResourceError } from '../../../lib/rest-api-errors.js'
+import { relationshipOption, unregisteredResource, viaInverse } from '../lib/querying-writing/relationship-declarations.js'
 import { askedNamedTypes, checkNamedTypePermissions, getVisibleRelationshipParent, relationshipTargetTypes, validateRequestedIncludes } from './common.js'
 import { requireRelationshipDefinition } from '../lib/querying-writing/relationship-contracts.js'
 import { buildRelationshipUrl, buildJsonApiLink } from '../lib/querying/url-helpers.js'
-import { normalizeResourceId, requireExistingResourceId } from '../lib/querying-writing/resource-id-normalization.js'
+import { normalizeResourceId, requireExistingResourceId, resourceNotFound } from '../lib/querying-writing/resource-id-normalization.js'
 import { queryConstraint } from '../lib/querying/query-constraint.js'
 
 /**
@@ -40,7 +40,7 @@ async function getRelatedDocument ({ params, context: callerContext, vars, helpe
   const asked = await checkNamedTypePermissions(context, scopes, { resourceTypes: targetTypes })
   const parentRecord = await getVisibleRelationshipParent({ context, helpers, scopeName, runHooks })
   if (!parentRecord) {
-    throw new RestApiResourceError('Resource not found', { subtype: 'not_found' })
+    throw resourceNotFound(scopeName, context.id)
   }
 
   if (relDef.belongsTo || relDef.belongsToPolymorphic || relDef.type === 'hasOne') {
@@ -69,10 +69,7 @@ async function getRelatedDocument ({ params, context: callerContext, vars, helpe
 
   const targetScope = targetType ? scopes[targetType] : undefined
   if (!targetType || !targetScope) {
-    throw new RestApiResourceError(
-      `Related resource type '${targetType}' not found`,
-      { subtype: 'related_type_not_found' }
-    )
+    throw unregisteredResource(targetType, { owner: scopeName, relName: context.relationshipName, option: relationshipOption(relDef) })
   }
 
   if (relDef.belongsTo || relDef.belongsToPolymorphic || relDef.type === 'hasOne') {
@@ -109,15 +106,9 @@ async function getRelatedDocument ({ params, context: callerContext, vars, helpe
   if (relDef.type === 'hasMany') {
     let values
     if (relDef.via) {
-      const targetRelationships = targetScope.vars.schemaInfo.schemaRelationships
-      const viaRel = targetRelationships?.[relDef.via]
-      if (!viaRel?.belongsToPolymorphic) {
-        throw new RestApiResourceError(
-          `Via relationship '${relDef.via}' not found or not polymorphic in '${targetType}'`,
-          { subtype: 'invalid_via_relationship' }
-        )
-      }
-      const { typeField, idField } = viaRel.belongsToPolymorphic
+      const { typeField, idField } = viaInverse({
+        owner: scopeName, relName: context.relationshipName, target: targetType, via: relDef.via, targetRelationships: targetScope.vars.schemaInfo.schemaRelationships
+      })
       values = { [typeField]: scopeName, [idField]: context.id }
     } else {
       values = { [/** @type {string} */ (relDef.foreignKey)]: context.id }
@@ -152,6 +143,7 @@ async function getRelatedDocument ({ params, context: callerContext, vars, helpe
 export default async function getRelatedMethod (args) {
   const { params, vars, scopes } = args
   rejectRemovedOptions(params)
+  rejectReturning(params, 'getRelated')
   const format = resolveFormat(params.format, vars.format)
   const record = await getRelatedDocument(args)
   if (params.queryParams?.include != null) record.included ||= []
