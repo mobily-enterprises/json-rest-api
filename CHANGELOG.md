@@ -722,6 +722,9 @@ added, naming the option, resource or order.
 - In table storage, the `links` of a relationship read through `include` (`GET /api/books/1?include=author`) left out
   the connector's `mountPath` or `publicBaseUrl` (`/books/1/relationships/author`); they are now built like every
   other link, under the API prefix.
+- AnyAPI: a reload of a resource whose stored definition is gone (`RestApiResourceError`, subtype `not_found`, "Resource
+  '<name>' is not registered in AnyAPI storage") names the resource in `details.resourceType` and has no
+  `details.resourceId`; before, it said `resourceType: 'scope'` with the name as `resourceId`. **Changed details.**
 - AnyAPI: resources reloaded at the same moment (schema notices, schema checks, `reloadSchema()`) read their stored
   settings together, one statement per registry table, instead of three statements per resource (20 resources: 6
   statements instead of 60). `registry.listDescriptors(tenant, { resources })` reads only the named resources.

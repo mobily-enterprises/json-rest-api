@@ -217,7 +217,7 @@ export const RestApiAnyapiKnexPlugin = {
         const descriptor = await readStored(scopeName)
         if (!descriptor) {
           throw new RestApiResourceError(`Resource '${scopeName}' is not registered in AnyAPI storage`, {
-            subtype: 'not_found', resourceType: 'scope', resourceId: scopeName
+            subtype: 'not_found', resourceType: scopeName
           })
         }
         await publish(scopeName, descriptor)
