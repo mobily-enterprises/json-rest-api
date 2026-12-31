@@ -372,6 +372,21 @@ describe(`An indexes entry with nullsDistinct: false (${storageMode.mode})`, () 
         await fixture.reset()
       }
     })
+
+    it('replaces a unique index whose NULLs count as distinct when only nullsDistinct differs', async () => {
+      const name = `uq_${NULL_KEY_LABELS_TABLE}_owner_name`
+      await fixture.knex.schema.alterTable(NULL_KEY_LABELS_TABLE, table => table.dropUnique(['owner', 'name'], name))
+      await fixture.knex.schema.alterTable(NULL_KEY_LABELS_TABLE, table => table.unique(['owner', 'name'], { indexName: name }))
+      const { plan, migration, warnings } = await labels().generateKnexMigrationDiff()
+      assert.deepEqual([plan.dropIndexes.map(index => [index.name, index.nullsDistinct ?? true]), plan.addIndexes.map(index => [index.name, index.nullsDistinct])],
+        [[[name, true]], [[name, false]]])
+      assert.ok(warnings.some(warning => warning.includes(`Index '${name}' will be dropped and recreated`)), warnings.join('; '))
+      await loadMigration(migration).up(fixture.knex)
+      await post({ owner: null, name: 'gold' })
+      await assert.rejects(post({ owner: null, name: 'gold' }), keyViolation('null_key_labels', ['owner', 'name']))
+      const after = await labels().generateKnexMigrationDiff()
+      assert.deepEqual([after.plan.addIndexes, after.plan.dropIndexes], [[], []])
+    })
   })
 
   it('refuses nullsDistinct: false where the database cannot hold it, naming the option and why', async () => {
