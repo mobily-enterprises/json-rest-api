@@ -900,7 +900,7 @@ export const basicFiltersHook = async (hookParams, dependencies) => {
   const tableName = schemaInfo.tableName
   const tableAlias = adapterUtils.defaultAliasForScope(scopeName)
 
-  log.trace('[DEBUG basicFiltersHook] Called with:', {
+  log.trace('basicFiltersHook: Called with:', {
     scopeName,
     hasFilters: !!filters,
     tableName
@@ -927,16 +927,16 @@ export const basicFiltersHook = async (hookParams, dependencies) => {
     for (const [filterKey, filterValue] of Object.entries(filters)) {
       const fieldDef = schemaInfo.searchSchemaStructure[filterKey]
       if (!fieldDef) {
-        log.trace(`[DEBUG basicFiltersHook] No field definition for filter key: ${filterKey}`)
+        log.trace(`basicFiltersHook: No field definition for filter key: ${filterKey}`)
         continue
       }
-      log.trace(`[DEBUG basicFiltersHook] Processing filter: ${filterKey}`)
+      log.trace(`basicFiltersHook: Processing filter: ${filterKey}`)
 
       // Skip if this is a cross-table filter
       if (fieldDef.actualField?.includes('.') ||
           fieldDef.oneOf?.some(f => f.includes('.')) ||
           fieldDef.polymorphicField) {
-        log.trace(`[DEBUG basicFiltersHook] Skipping filter ${filterKey} - is cross-table or polymorphic`)
+        log.trace(`basicFiltersHook: Skipping filter ${filterKey} - is cross-table or polymorphic`)
         continue
       }
       const normalizeFilter = atFilter(filterKey, normalizeValue)
@@ -991,7 +991,7 @@ export const basicFiltersHook = async (hookParams, dependencies) => {
 
           const operator = resolveSearchOperator(fieldDef)
           const normalized = normalizeFilter(actualField, filterValue)
-          log.trace(`[DEBUG basicFiltersHook] Applying filter: ${dbField} ${operator}`)
+          log.trace(`basicFiltersHook: Applying filter: ${dbField} ${operator}`)
           applyWhereForOperator({ builder: this, columnRef: dbField, operator, value: normalized, knex })
           break
         }
