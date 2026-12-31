@@ -1,14 +1,13 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { RestApiConfigurationError, RestApiValidationError } from '../lib/rest-api-errors.js'
-import { refusalOf } from './helpers/test-utils.js'
+import { refusalOf, rootCauseOf } from './helpers/test-utils.js'
 import { processIncludes } from '../plugins/core/lib/querying/knex-process-includes.js'
 import { loadRelationshipIdentifiers } from '../plugins/core/lib/querying/relationship-identifiers.js'
 import { buildJsonApiResponse, toJsonApiRecord } from '../plugins/core/lib/querying/knex-json-api-transformers-querying.js'
 import { includeLimitFor } from '../plugins/core/lib/querying/knex-window-queries.js'
 import { buildFieldSelection } from '../plugins/core/lib/querying-writing/knex-field-helpers.js'
 import { processIncludes as processIncludeTree } from '../plugins/core/lib/querying/knex-relationship-includes.js'
-import { rootCauseOf } from './helpers/test-utils.js'
 
 const resource = (tableName, structure = {}, schemaRelationships = {}) => ({
   vars: { schemaInfo: { tableName, idProperty: 'id', schemaStructure: { id: { type: 'integer' }, ...structure }, schemaRelationships } }
