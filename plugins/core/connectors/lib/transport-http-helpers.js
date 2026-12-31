@@ -209,6 +209,19 @@ function libraryIdentity (origin) {
 const withMeta = (item, meta) => Object.keys(meta).length ? { ...item, meta: { ...item.meta, ...meta } } : item
 
 /**
+ * The level a failure is logged at: `info` for the library's own refusal of a request, an error the
+ * mapping below answers with a 4xx (validation, not found, conflict, forbidden, unique violation,
+ * referenced, precondition); `error` for anything else, a 500 or 503, a driver's or another library's error.
+ * @param {unknown} error
+ * @returns {'info' | 'error'}
+ */
+export function failureLogLevel (error) {
+  if (!isRestApiError(writeErrorOrigin(error))) return 'error'
+  const { status } = mapRestApiErrorToHttp(error)
+  return status >= 400 && status < 500 ? 'info' : 'error'
+}
+
+/**
  * @param {unknown} error
  * @param {{ bodyLimit?: number }} [options] `bodyLimit` names the limit of a framework refusal that does not carry it.
  */

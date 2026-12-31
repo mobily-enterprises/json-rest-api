@@ -87,6 +87,6 @@ export async function patchRelationshipMethod ({ params, context: callerContext,
 
     await commitOwnedTransaction(context)
   } catch (error) {
-    await handleWriteMethodError(atRelationshipRoute(error, params.relationshipName), context, 'PATCH_RELATIONSHIP', scopeName, log)
+    await handleWriteMethodError(atRelationshipRoute(error, params.relationshipName), context, 'PATCH_RELATIONSHIP', scopeName, log, { scope, params })
   }
 }

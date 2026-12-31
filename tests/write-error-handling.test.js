@@ -2,8 +2,35 @@ import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { handleWriteMethodError } from '../plugins/core/rest-api-plugin-methods/common.js'
-import { RestApiValidationError } from '../lib/rest-api-errors.js'
+import {
+  RestApiBulkInsertIdsError, RestApiConfigurationError, RestApiPreconditionFailedError, RestApiReferencedError,
+  RestApiResourceError, RestApiUniqueViolationError, RestApiValidationError, RestApiWriteError
+} from '../lib/rest-api-errors.js'
+import { failureLogLevel } from '../plugins/core/connectors/lib/transport-http-helpers.js'
 import { beginWriteTransaction } from '../lib/error-context.js'
+
+describe('Write failure log level', () => {
+  const rolledBack = cause => new RestApiWriteError('Write failed', { cause, transactionOutcome: 'rolledBack' })
+  for (const [name, error] of [
+    ['validation', new RestApiValidationError('Invalid')],
+    ['not found', new RestApiResourceError('Missing', { subtype: 'not_found', resourceType: 'items' })],
+    ['forbidden', new RestApiResourceError('Denied', { subtype: 'forbidden', resourceType: 'items' })],
+    ['unique violation inside a write error', rolledBack(new RestApiUniqueViolationError({ resourceType: 'items', field: 'code' }))],
+    ['referenced', new RestApiReferencedError({ resourceType: 'items', resourceId: '1' })],
+    ['precondition', new RestApiPreconditionFailedError({ resourceType: 'items', resourceId: '1' })]
+  ]) {
+    it(`logs a ${name} refusal at info`, () => { assert.equal(failureLogLevel(error), 'info') })
+  }
+  for (const [name, error] of [
+    ['configuration error (500)', new RestApiConfigurationError('Misdeclared')],
+    ['passing condition (503)', new RestApiBulkInsertIdsError({ resourceType: 'items', expected: 2, verified: 1 })],
+    ['driver error inside a write error', rolledBack(Object.assign(new Error('SQLITE_BUSY'), { code: 'SQLITE_BUSY' }))],
+    ['foreign error carrying a client status', Object.assign(new Error('Not here'), { status: 404 })],
+    ['thrown non-error', undefined]
+  ]) {
+    it(`logs a ${name} at error`, () => { assert.equal(failureLogLevel(error), 'error') })
+  }
+})
 
 describe('Write error cleanup', () => {
   for (const [method, label] of [['postRelationship', 'POST_RELATIONSHIP'], ['patchRelationship', 'PATCH_RELATIONSHIP'], ['deleteRelationship', 'DELETE_RELATIONSHIP'], [undefined, 'PATCH']]) {
@@ -33,7 +60,8 @@ describe('Write error cleanup', () => {
             if (failedPhase === 'rollback') throw secondary
           }
         })
-        const log = { error: () => { events.push('logging'); if (failedPhase === 'logging') throw secondary } }
+        const write = () => { events.push('logging'); if (failedPhase === 'logging') throw secondary }
+        const log = { info: write, error: write }
         const runHooks = async name => {
           events.push(name)
           if (failedPhase === name) throw secondary

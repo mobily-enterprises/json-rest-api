@@ -199,6 +199,6 @@ export async function patchMethod ({
 
     return response
   } catch (error) {
-    await handleWriteMethodError(error, callerContext, 'PATCH', scopeName, log)
+    await handleWriteMethodError(error, callerContext, 'PATCH', scopeName, log, { scope, params })
   }
 }

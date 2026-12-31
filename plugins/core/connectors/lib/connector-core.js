@@ -10,6 +10,7 @@ import { isSerializationFailure } from '../../../../lib/database-errors.js'
 import { createEnhancedLogger } from '../../../../lib/enhanced-logger.js'
 import {
   determineResponseStatus,
+  failureLogLevel,
   getHttpDiagnosticError,
   isWriteMethod,
   mapRestApiErrorToHttp,
@@ -329,7 +330,7 @@ export async function logHttpRequestError ({ error, context, log, scopes, routeM
         backend: api.knex?.instance?.client?.config?.client
       }),
       path
-    })
+    }, failureLogLevel(error))
   } catch (error) {
     (context.cleanupErrors ||= []).push({ phase: 'logging', during: 'httpError', error })
   }

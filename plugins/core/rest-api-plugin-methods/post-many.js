@@ -415,6 +415,6 @@ export async function postManyMethod ({
     await commitOwnedTransaction(context)
     return response
   } catch (error) {
-    await handleWriteMethodError(error, context, 'POST_MANY', scopeName, log)
+    await handleWriteMethodError(error, context, 'POST_MANY', scopeName, log, { scope, params })
   }
 }

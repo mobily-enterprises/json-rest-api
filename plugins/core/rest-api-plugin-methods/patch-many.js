@@ -429,7 +429,7 @@ export async function patchManyMethod (args) {
     })
     return await runPatchMany(args, { operation: 'patchMany', entries })
   } catch (error) {
-    await handleWriteMethodError(error, context, 'PATCH_MANY', scopeName, log)
+    await handleWriteMethodError(error, context, 'PATCH_MANY', scopeName, log, { scope: args.scope, params })
   }
 }
 
@@ -442,7 +442,7 @@ export async function patchWhereIdsMethod (args) {
     const ids = requireIds(params.ids, args)
     return await runPatchMany(args, { operation: 'patchWhereIds', entries: entriesFor(ids, shared, { scopeName, schemaInfo: context.schemaInfo }), shared: true })
   } catch (error) {
-    await handleWriteMethodError(error, context, 'PATCH_WHERE_IDS', scopeName, log)
+    await handleWriteMethodError(error, context, 'PATCH_WHERE_IDS', scopeName, log, { scope: args.scope, params })
   }
 }
 
@@ -474,6 +474,6 @@ export async function patchWhereMethod (args) {
       operation: 'patchWhere', entries: entriesFor(ids, shared, { scopeName, schemaInfo: context.schemaInfo }), started: true, selection: { filters, lockMode }, shared: true
     })
   } catch (error) {
-    await handleWriteMethodError(error, context, 'PATCH_WHERE', scopeName, log)
+    await handleWriteMethodError(error, context, 'PATCH_WHERE', scopeName, log, { scope: args.scope, params })
   }
 }

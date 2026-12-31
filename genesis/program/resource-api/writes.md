@@ -35,6 +35,7 @@ These methods create, replace, update and delete one resource, or change one of 
 ## Implementation map
 
 - `setupCommonRequest` resolves input, format, returning, transaction and version state; `handleRecordReturnAfterWrite` builds the response; `commitOwnedTransaction` and `handleWriteMethodError` finish.
+- `handleWriteMethodError(error, context, method, scopeName, log, { scope, params })` rolls back, then words the failure as the resource's storage registered with `setWriteFailureRefusal(scope, refusal)` (a driver's duplicate or foreign key as the library refusal; table and AnyAPI storage register theirs), logs `Error in <METHOD> method` with only the resource, operation and code at the level `failureLogLevel` gives (`transport-http-helpers.js`: `info` for a `RestApiError` the HTTP mapping answers 4xx, else `error`), and throws the worded failure; `context.error` keeps what was thrown.
 - `storedRowRead` decides whether patch/delete read the stored row first or let the UPDATE/DELETE carry the caller's scope, and `handleRecordReturnAfterWrite` whether post/put/patch read the row again after writing; both count only hooks that can see a record (`recordHookNames`: `hookNames(..., { seesRecord: true })`), so a handler registered `recordBlind` adds neither read.
 - A connector-only `writePrecondition` symbol param runs after authorization, before the data call (put, patch, delete).
 - Many-to-many pivots and reverse `hasMany`/`hasOne` updates run after the main row write in the same transaction.

@@ -8,13 +8,14 @@ describe(`Compiled write diagnostic visibility (${storageMode.mode})`, () => {
   let fixture
   const calls = []
   before(async () => {
-    const capture = (...args) => calls.push(args)
+    // Each entry keeps the level it was written at.
+    const capture = level => (...args) => calls.push(Object.assign(args, { level }))
     fixture = await createConformanceFixture({
       createApi: createSchemaEnrichmentApi,
       tables: { items: 'schema_enrichment_items' },
       apiOptions: {
         fields: { accessKey: { type: 'string', hidden: true }, privateNote: { type: 'string', normallyHidden: true } },
-        logging: { level: 'error', format: 'pretty', logger: { log: capture, warn: capture, error: capture } },
+        logging: { logger: Object.fromEntries(['log', 'info', 'warn', 'error'].map(level => [level, capture(level)])) },
         hooks: { beforeDataCall: { functionName: 'reject-diagnostic-write', handler: () => { throw new Error('Deliberate write failure') } } }
       }
     })
@@ -26,7 +27,7 @@ describe(`Compiled write diagnostic visibility (${storageMode.mode})`, () => {
     const inputRecord = { data: { type: 'items', attributes: { name: 'Visible name', accessKey: 'PRIVATE_COMPILED_ACCESS', privateNote: 'PRIVATE_COMPILED_NOTE' } } }
     await assert.rejects(fixture.api.resources.items.post({ document: inputRecord, format: 'jsonapi' }), /Deliberate write failure/)
     const diagnostic = calls.find(args => args[0].includes('Error in POST method'))
-    assert.ok(diagnostic)
+    assert.equal(diagnostic?.level, 'error')
     assert.equal(diagnostic[1].phase, 'writeFailure')
     assert.equal(diagnostic[1].backend, fixture.knex.client.config.client)
     assert.equal(diagnostic[1].transactionOutcome, 'rolledBack')
@@ -45,7 +46,7 @@ describe(`Compiled write diagnostic visibility (${storageMode.mode})`, () => {
     const inputRecord = [{ accessKey: 'PRIVATE_EARLY_ACCESS', privateNote: 'PRIVATE_EARLY_NOTE' }]
     await assert.rejects(fixture.api.resources.items.post({ document: inputRecord, format: 'jsonapi' }), /document must be an object/)
     const diagnostic = calls.find(args => args[0].includes('Error in POST method'))
-    assert.ok(diagnostic)
+    assert.equal(diagnostic?.level, 'info')
     assert.equal(diagnostic[1].code, 'REST_API_VALIDATION')
     assert.ok(!JSON.stringify(diagnostic).includes('PRIVATE_EARLY_'))
     assert.equal(inputRecord[0].accessKey, 'PRIVATE_EARLY_ACCESS')

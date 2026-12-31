@@ -162,6 +162,6 @@ export async function deleteRelationshipMethod ({ params, context: callerContext
 
     await commitOwnedTransaction(context)
   } catch (error) {
-    await handleWriteMethodError(error, context, 'DELETE_RELATIONSHIP', scopeName, log)
+    await handleWriteMethodError(error, context, 'DELETE_RELATIONSHIP', scopeName, log, { scope, params })
   }
 }

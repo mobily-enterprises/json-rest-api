@@ -237,6 +237,6 @@ export async function putMethod ({
 
     return response
   } catch (error) {
-    await handleWriteMethodError(error, callerContext, 'PUT', scopeName, log)
+    await handleWriteMethodError(error, callerContext, 'PUT', scopeName, log, { scope, params })
   }
 }

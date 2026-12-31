@@ -131,7 +131,13 @@ await api.addResource('books', bookOptions)
 The [quickstart](QUICKSTART.md) supplies a complete setup with imports and schemas.
 `name` and `logger` are optional. The logger accepts `trace`, `debug`, `info`,
 `warn`, `error` and `fatal` methods; omitted methods are silent. Configure log
-formatting and filtering in your logger. Old `log` and `logging` options reject,
+formatting and filtering in your logger. A failed write (`Error in <METHOD> method`)
+and a connector's failed request (`HTTP request error`, `Fastify request error`)
+are logged at `info` when the library refused the caller, a `RestApi…Error`
+answered with a 4xx (validation, not found, forbidden, a conflict, a unique
+violation, a record still referenced, a failed precondition); anything else, a
+500 or 503, a database or other foreign error (even one carrying a 4xx status),
+is logged at `error`. A logger without `info` drops the refusals. Old `log` and `logging` options reject,
 and so does any other option, with a `TypeError` naming it.
 
 Install `RestApiPlugin` and the storage plugin before the first `addResource`:

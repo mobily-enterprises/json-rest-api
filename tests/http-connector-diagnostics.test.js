@@ -15,11 +15,12 @@ for (const connector of ['express', 'fastify']) {
     before(async () => {
       connectorApp = await createConnectorApp(connector)
       app = connectorApp.app
-      const capture = (...args) => logs.push(args)
+      // Each entry keeps the level it was written at.
+      const capture = level => (...args) => logs.push(Object.assign(args, { level }))
       fixture = await createConformanceFixture({
         createApi: createConnectorParityApi,
         tables: { countries: 'connector_countries', cities: 'connector_cities' },
-        apiOptions: { app, connector, logging: { level: 'error', format: 'pretty', logger: { log: capture, warn: capture, error: capture } } }
+        apiOptions: { app, connector, logging: { logger: Object.fromEntries(['log', 'info', 'warn', 'error'].map(level => [level, capture(level)])) } }
       })
     })
     beforeEach(async () => { await fixture.reset(); logs.length = 0 })
@@ -29,8 +30,10 @@ for (const connector of ['express', 'fastify']) {
       const url = '/api/countries/987654321?private_note=PRIVATE_URL_VALUE'
       const response = await connectorClient(app, connector).send('GET', url, { headers: { accept: 'application/vnd.api+json' } })
       assert.equal(response.status, 404)
-      const diagnostic = logs.find(args => /HTTP request error|Fastify request error/.test(args[0]))?.[1]
-      assert.ok(diagnostic)
+      const entry = logs.find(args => /HTTP request error|Fastify request error/.test(args[0]))
+      // A refusal the client can correct is logged at info.
+      assert.equal(entry?.level, 'info')
+      const diagnostic = entry[1]
       assert.equal(diagnostic.url, undefined)
       assert.match(diagnostic.path, /countries\/:id$/)
       assert.ok(!diagnostic.path.includes('987654321'))
@@ -56,8 +59,9 @@ for (const connector of ['express', 'fastify']) {
         assert.equal(JSON.parse(text).errors[0].detail, 'A unique field of countries already holds this value in another record')
         const logged = JSON.stringify(logs)
         for (const output of [text, logged]) assert.ok(!output.includes(name), output)
-        const diagnostic = logs.find(args => /HTTP request error|Fastify request error/.test(args[0]))?.[1]
-        assert.match(JSON.stringify(diagnostic.error), /REST_API_UNIQUE_VIOLATION/)
+        const entry = logs.find(args => /HTTP request error|Fastify request error/.test(args[0]))
+        assert.equal(entry?.level, 'info')
+        assert.match(JSON.stringify(entry[1].error), /REST_API_UNIQUE_VIOLATION/)
       } finally {
         await fixture.knex.schema.alterTable('connector_countries', table => table.dropUnique(['name'], 'connector_countries_name_once'))
       }
@@ -88,7 +92,7 @@ for (const connector of ['express', 'fastify']) {
         apiOptions: {
           app,
           connector,
-          logging: { logger: { error: capture } },
+          logging: { logger: { info: capture, error: capture } },
           hooks: {
             beforeDataCall: { handler: () => { if (rejectWrite) throw writeFailure } },
             beforeDataGet: { handler: () => { if (rejectRead) throw readFailure } },

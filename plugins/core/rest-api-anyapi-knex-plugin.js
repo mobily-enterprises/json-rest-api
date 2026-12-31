@@ -11,6 +11,7 @@ import { assertAnyApiTableConstraints, validateUniqueDeclarations } from './lib/
 import { validateReverseRelationshipKeys } from './lib/anyapi/reverse-relationship-keys.js'
 import { describeStoredValue, readUniqueKeyMapping, violatedUniqueKey } from './lib/anyapi/unique-keys.js'
 import { asUniqueViolationError, givenUniqueValue, uniqueViolationOf } from './lib/storage/unique-violation.js'
+import { setWriteFailureRefusal } from './rest-api-plugin-methods/common.js'
 import { RestApiBulkWriteUnsupportedError, RestApiConfigurationError, RestApiResourceError, RestApiUniqueViolationError, RestApiValidationError } from '../../lib/rest-api-errors.js'
 import { compileSchemas } from './lib/querying-writing/compile-schemas.js'
 import { snapshotResourceConfiguration } from './lib/querying-writing/schema-helpers.js'
@@ -330,16 +331,10 @@ export const RestApiAnyapiKnexPlugin = {
     // Every write method reports a broken unique key as such; with
     // schemaCheckInterval, requests also reread a schema another server changed.
     const wrapMethods = (scope) => {
+      setWriteFailureRefusal(scope, (error, params) => asUniqueViolation(error, scope.name, params))
       for (const name of REQUEST_METHODS) {
         const method = scope[name]
         if (typeof method !== 'function') continue
-        const call = async (self, params, context) => {
-          try {
-            return await method.call(self, params, context)
-          } catch (error) {
-            throw await asUniqueViolation(error, scope.name, params)
-          }
-        }
         scope[name] = async function (params = {}, context = {}) {
           // MySQL's upserts act on every unique index, so one could update the record another field clashes with.
           if (name === 'postMany' && params?.onConflict !== undefined && databaseFamily(knex) === 'mysql' &&
@@ -351,16 +346,16 @@ export const RestApiAnyapiKnexPlugin = {
             })
           }
           // A caller transaction may hold uncommitted metadata; never publish from it.
-          if (schemaCheckInterval === undefined || params?.transaction) return call(this, params, context)
+          if (schemaCheckInterval === undefined || params?.transaction) return method.call(this, params, context)
           await ensureFresh(scope.name, schemaCheckInterval)
           try {
-            return await call(this, params, context)
+            return await method.call(this, params, context)
           } catch (error) {
             if (!isStaleSchemaRejection(error)) throw error
             let reloaded = false
             try { reloaded = await ensureFresh(scope.name, 0) } catch { throw error }
             if (!reloaded) throw error
-            return call(this, params, context)
+            return method.call(this, params, context)
           }
         }
       }

@@ -1,7 +1,7 @@
 import { after, before, beforeEach, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { RestApiTransactionRolledBackError, RestApiValidationError } from '../lib/rest-api-errors.js'
-import { createIdConformanceApi, createManagedTransactionApi, createQueryConformanceApi } from './fixtures/api-configs.js'
+import { createIdConformanceApi, createManagedTransactionApi, createQueryConformanceApi, createSchemaEnrichmentApi } from './fixtures/api-configs.js'
 import { createConformanceFixture } from './fixtures/conformance.js'
 import { assertWriteFailure, cleanTables } from './helpers/test-utils.js'
 import { storageMode } from './helpers/storage-mode.js'
@@ -523,4 +523,52 @@ describe(`Secondary write failures (${storageMode.mode})`, () => {
       }
     }
   }
+})
+
+describe(`Write failure log levels (${storageMode.mode})`, () => {
+  let fixture, failDriver
+  const entries = []
+  before(async () => {
+    const logger = Object.fromEntries(['trace', 'debug', 'info', 'warn', 'error'].map(level => [level, (...args) => { entries.push({ level, args }) }]))
+    fixture = await createConformanceFixture({
+      createApi: createSchemaEnrichmentApi,
+      tables: { items: 'schema_enrichment_items' },
+      apiOptions: {
+        fields: { code: { type: 'string', nullable: true, unique: true } },
+        logging: { logger },
+        hooks: {
+          beforeDataCall: {
+            functionName: 'fail-in-the-driver',
+            handler: async ({ context }) => { if (failDriver) await context.transaction.raw('SELECT * FROM write_failure_missing_table') }
+          }
+        }
+      }
+    })
+  })
+  beforeEach(async () => { failDriver = false; await fixture.reset(); entries.length = 0 })
+  after(async () => { await fixture?.close() })
+
+  const writeFailureLevels = method => entries.filter(({ args }) => args[0] === `Error in ${method} method`).map(({ level, args }) => [level, args[1].code])
+
+  it('logs a unique conflict at info', async () => {
+    await fixture.api.resources.items.post({ document: { data: { type: 'items', attributes: { code: 'A' } } } })
+    await assert.rejects(fixture.api.resources.items.post({ document: { data: { type: 'items', attributes: { code: 'A' } } } }),
+      error => error.code === 'REST_API_UNIQUE_VIOLATION')
+    assert.deepEqual(writeFailureLevels('POST'), [['info', 'REST_API_UNIQUE_VIOLATION']])
+  })
+
+  it('logs a missing record at info', async () => {
+    await assert.rejects(fixture.api.resources.items.patch({ id: '999', document: { data: { type: 'items', id: '999', attributes: { code: 'B' } } } }),
+      error => error.code === 'REST_API_RESOURCE' && error.subtype === 'not_found')
+    assert.deepEqual(writeFailureLevels('PATCH'), [['info', 'REST_API_RESOURCE']])
+  })
+
+  it('logs a driver failure at error', async () => {
+    failDriver = true
+    await assert.rejects(fixture.api.resources.items.post({ document: { data: { type: 'items', attributes: { code: 'C' } } } }))
+    const levels = writeFailureLevels('POST')
+    assert.equal(levels.length, 1)
+    assert.equal(levels[0][0], 'error')
+    assert.equal(await fixture.count('items'), 0)
+  })
 })

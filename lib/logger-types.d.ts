@@ -17,6 +17,6 @@ export interface DiagnosticOptions extends Omit<DiagnosticFormattingOptions, 'ma
 }
 export interface EnhancedDiagnosticLogger extends DiagnosticLogger {
   [property: string]: unknown
-  logError: (this: EnhancedDiagnosticLogger & { error: DiagnosticWriter }, message: string, error: unknown, additionalData?: Record<string, unknown>) => unknown
+  logError: (this: EnhancedDiagnosticLogger & { error: DiagnosticWriter }, message: string, error: unknown, additionalData?: Record<string, unknown>, level?: 'info' | 'error') => unknown
   logValidationError: (this: EnhancedDiagnosticLogger & { error: DiagnosticWriter }, message: string, error: unknown, additionalData?: Record<string, unknown>) => unknown
 }

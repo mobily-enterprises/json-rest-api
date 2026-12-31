@@ -122,6 +122,6 @@ export async function postRelationshipMethod ({ params, context: callerContext, 
 
     await commitOwnedTransaction(context)
   } catch (error) {
-    await handleWriteMethodError(atRelationshipRoute(error, params.relationshipName), context, 'POST_RELATIONSHIP', scopeName, log)
+    await handleWriteMethodError(atRelationshipRoute(error, params.relationshipName), context, 'POST_RELATIONSHIP', scopeName, log, { scope, params })
   }
 }

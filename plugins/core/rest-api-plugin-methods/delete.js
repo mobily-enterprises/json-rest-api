@@ -114,6 +114,6 @@ export async function deleteMethod ({
 
     await commitOwnedTransaction(context)
   } catch (error) {
-    await handleWriteMethodError(error, context, 'DELETE', scopeName, log)
+    await handleWriteMethodError(error, context, 'DELETE', scopeName, log, { scope, params })
   }
 }

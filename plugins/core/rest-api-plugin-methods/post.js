@@ -179,6 +179,6 @@ export async function postMethod ({
 
     return response
   } catch (error) {
-    await handleWriteMethodError(error, callerContext, 'POST', scopeName, log)
+    await handleWriteMethodError(error, callerContext, 'POST', scopeName, log, { scope, params })
   }
 }

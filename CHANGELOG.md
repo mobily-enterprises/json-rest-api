@@ -630,6 +630,7 @@ added, naming the option, resource or order.
   first; a forged `context.system` throws a `RestApiError` (`REST_API_SYSTEM_CONTEXT_FORGED`) naming
   `createSystemContext(reason)`; `api.addRoute` names the member it refuses and refuses a handler that is not a
   function.
+- Logging: **Level changed**: a write the library refuses (validation, not found, forbidden, a version or write conflict, a unique violation, a record still referenced, a failed precondition: a `RestApi…Error` answered with a 4xx) is logged at `info` instead of `error`, both as `Error in <METHOD> method` and as the connectors' `HTTP request error` / `Fastify request error` (reads included: a 404 GET is an `info` entry too). Unexpected failures (500, 503, database and other foreign errors, a framework's body refusal) stay at `error`, so applications watching error logs see fewer entries; a logger without `info` no longer records refusals. The write log now names the refusal's code (`REST_API_UNIQUE_VIOLATION`, not the driver's `SQLITE_CONSTRAINT_UNIQUE`), as the storage's wording of a duplicate or foreign key now happens before the log.
 
 ### Added
 

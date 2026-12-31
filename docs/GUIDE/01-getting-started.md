@@ -103,6 +103,9 @@ const api = new JsonRestApi({
 
 The logger can supply `trace`, `debug`, `info`, `warn`, `error` and `fatal` methods.
 Missing methods are silent. Your logger controls formatting and filtering.
+A write or request the library refuses (a 4xx: invalid input, not found, a
+unique clash) is logged at `info`; a failure of the server, at `error`. With the
+logger above, refusals are not logged.
 Resource and connector diagnostics use the library's bounded error formatting;
 see the [API reference](../API.md) for diagnostic and error contracts.
 The old `log` and `logging` constructor options are rejected.

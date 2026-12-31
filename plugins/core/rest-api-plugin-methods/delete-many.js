@@ -104,7 +104,7 @@ export async function deleteManyMethod (args) {
     const ids = params.ids.map(id => requireExistingResourceId(id, { scopeOptions, vars, scopeName }))
     return await runDeleteMany(args, { operation: 'deleteMany', ids })
   } catch (error) {
-    await handleWriteMethodError(error, context, 'DELETE_MANY', scopeName, log)
+    await handleWriteMethodError(error, context, 'DELETE_MANY', scopeName, log, { scope: args.scope, params })
   }
 }
 
@@ -136,6 +136,6 @@ export async function deleteWhereMethod (args) {
     }
     return await runDeleteMany(args, { operation: 'deleteWhere', ids, started: true, selection: { filters } })
   } catch (error) {
-    await handleWriteMethodError(error, context, 'DELETE_WHERE', scopeName, log)
+    await handleWriteMethodError(error, context, 'DELETE_WHERE', scopeName, log, { scope: args.scope, params })
   }
 }
