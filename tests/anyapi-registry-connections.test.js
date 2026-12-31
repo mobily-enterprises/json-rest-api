@@ -21,7 +21,8 @@ for (const operation of ['register', 'allocate']) {
   for (const afterExecution of [false, true]) {
     test(`${operation}: failed COMMIT isolates its metadata connection (${afterExecution})`, async () => {
       await emptyAnyApiTables(database.knex)
-      const fixture = { knex: database.knex, api: await createAnyApiFieldEvolutionApi(database.knex) }
+      // The file's database outlives each server, so releasing one leaves it open.
+      const fixture = { knex: database.knex, api: await createAnyApiFieldEvolutionApi(database.knex, { pluginOptions: { ownsKnex: false } }) }
       const registry = fixture.api.anyapi.registry
       const originalTransaction = fixture.knex.transaction.bind(fixture.knex)
       let completion, borrowing, borrowed, pendingAtCommit
@@ -64,7 +65,7 @@ for (const operation of ['register', 'allocate']) {
         if (!borrowed && borrowing) borrowed = await borrowing.catch(() => null)
         if (borrowed) await fixture.knex.client.releaseConnection(borrowed)
         registry.knex = fixture.knex
-        await completion?.close()
+        try { await completion?.close() } finally { await fixture.api.release() }
       }
     })
   }
