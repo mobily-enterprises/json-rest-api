@@ -244,6 +244,30 @@ describe('LocalStorage path containment', () => {
     assert.equal(await fs.readFile(target, 'utf8'), 'linked bytes')
   })
 
+  it('refuses a source swapped for a link after its check, keeping no link and leaving the link target alone', async t => {
+    const directory = path.join(tempRoot, 'uploads')
+    const storage = new LocalStorage({ directory, nameStrategy: 'original' })
+    const target = path.join(tempRoot, 'target')
+    await fs.writeFile(target, 'private bytes', { mode: 0o600 })
+    const rename = fs.rename
+    for (const swap of ['symlink', 'link']) {
+      const filepath = path.join(tempRoot, `swapped-${swap}`)
+      await fs.writeFile(filepath, 'uploaded bytes')
+      // Between the source's check and its rename, the source becomes a link to another file.
+      t.mock.method(fs, 'rename', async (from, to) => {
+        if (from === filepath) {
+          await fs.unlink(filepath)
+          await fs[swap](target, filepath)
+        }
+        return rename(from, to)
+      })
+      await assert.rejects(storage.upload({ filename: 'swapped.txt', filepath }), { message: 'The upload source changed while it was moved into place; nothing was stored' })
+      t.mock.restoreAll()
+      assert.deepEqual(await fs.readdir(directory), [], swap)
+      assert.deepEqual([(await fs.stat(target)).mode & 0o7777, await fs.readFile(target, 'utf8')], [0o600, 'private bytes'], swap)
+    }
+  })
+
   it('copies a source owned by another user or group, so the stored file is owned as every upload is', async t => {
     const directory = path.join(tempRoot, 'uploads')
     const storage = new LocalStorage({ directory, nameStrategy: 'original' })

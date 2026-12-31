@@ -75,6 +75,13 @@ async function moveSourceFile (source, destination, reservation) {
   const { mode, uid, gid } = await reservation.stat()
   if (stats.uid !== uid || stats.gid !== gid) return false
   try { await fs.rename(source, destination) } catch { return false }
+  // The source may have been swapped for a link between its check and the rename: only the checked file may
+  // stay, and the mode is set only on it, never through a link.
+  const moved = await fs.lstat(destination)
+  if (!moved.isFile() || moved.ino !== stats.ino || moved.dev !== stats.dev || moved.nlink !== 1) {
+    await fs.unlink(destination)
+    throw new Error('The upload source changed while it was moved into place; nothing was stored')
+  }
   await fs.chmod(destination, mode & 0o7777)
   return true
 }

@@ -683,6 +683,9 @@ added, naming the option, resource or order.
 - `generateKnexMigrationDiff` no longer warns "Skipping check constraint alteration" for an unchanged named check
   comparing a string, such as `note <> 'forbidden'`: PostgreSQL's stored `::text` casts and MySQL/MariaDB's `\'`
   escapes inside literals are undone before the clauses are compared.
+- `LocalStorage`: a `filepath` source swapped for a symbolic link or a hard link between its check and its rename
+  into place is refused ("The upload source changed while it was moved into place; nothing was stored") and the
+  moved link removed. Before, the link was stored, and the stored file's mode was set on the file it pointed to.
 - Express: a multipart write to a relationship or bulk route of a resource with file fields answers its 415 with
   "multipart/form-data is not accepted: this route takes no file uploads; upload through POST /api/<type> or
   PUT/PATCH /api/<type>/{id}, and send this route application/vnd.api+json or application/json" (the API's own mount
