@@ -349,6 +349,23 @@ syncCase('schema checks pick up changes without notifications', async (knex) => 
   })), refusesUnknownAttribute('other'), 'A caller transaction never reloads from metadata it may not have committed')
 })
 
+// A request that names no transaction runs outside the api.transaction whose callback makes it,
+// so its schema check reads and publishes committed metadata, whatever becomes of that transaction.
+syncCase('a request made in a transaction callback but outside the transaction checks the schema outside it', async (knex) => {
+  const first = await server(knex)
+  const eager = await server(knex, { pluginOptions: { schemaCheckInterval: 0 } })
+  await first.resources.items.addKnexFields({ fields: { note } })
+  const version = await versionOf(knex)
+  await assert.rejects(eager.transaction(async transaction => {
+    // PostgreSQL refuses every later statement of a transaction after a failed one.
+    await transaction.raw('select * from no_such_table').catch(() => {})
+    assert.equal((await post(eager, { name: 'Outside', note: 'checked' })).data.attributes.note, 'checked')
+    throw new Error('undone')
+  }), /undone/)
+  assert.equal(eager.resources.items.vars.schemaInfo.descriptor.schemaVersion, version, 'the rollback keeps the committed schema')
+  assert.ok(Object.hasOwn(eager.resources.items.vars.schemaInfo.schemaStructure, 'note'))
+}, { ownDatabase: { concurrent: true, maxConnections: 4 } })
+
 // Neither alias is a schema field or a filter, so the sort resolves it through the stored descriptor.
 syncCase('a listed sortable alias sorts by the slot of the field it names', async (knex) => {
   const api = await server(knex, {

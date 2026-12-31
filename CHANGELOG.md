@@ -744,7 +744,8 @@ added, naming the option, resource or order.
   in that transaction, on its connection. Before, each took a second pool connection, so on a pool of one (an
   on-device PostgreSQL) it waited for the acquire timeout and failed. What they publish now lasts only if the
   transaction commits: on a rollback a resource added or loaded in it is unpublished, and a reloaded one gets back
-  the schema it had; `onSchemaChanged` for a registration in it runs after the commit.
+  the schema it had; `onSchemaChanged` for a registration in it runs after the commit. A request made in the callback
+  without `transaction` still checks and reloads its schema outside the transaction, on committed metadata.
 - AnyAPI: a unique clash names its field from the published descriptor, which now carries the key mapping
   (`uniqueKeys`, read with the descriptor for a resource with unique fields), not from a read after the failure. In
   a PostgreSQL caller transaction the field was read on a second connection, and on a pool of one the error named no

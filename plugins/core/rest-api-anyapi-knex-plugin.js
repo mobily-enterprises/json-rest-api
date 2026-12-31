@@ -256,9 +256,10 @@ export const RestApiAnyapiKnexPlugin = {
       return batch.read.then(descriptors => descriptors.find(descriptor => descriptor.resource === scopeName) || null)
     }
 
-    // Reloads of one resource run in order, so an older read never wins.
-    const reload = (scopeName) => {
-      const transaction = callbackTransaction()
+    // Reloads of one resource run in order, so an older read never wins. A reload
+    // asked for in a caller transaction reads and publishes in it; one a request
+    // outside it asks for (schema checks, the schema-changed retry) reads committed metadata.
+    const reload = (scopeName, { transaction } = {}) => {
       const run = (reloads.get(scopeName) || Promise.resolve()).catch(() => {}).then(async () => {
         registry.invalidateDescriptor(tenantId, scopeName)
         const descriptor = await readStored(scopeName, transaction)
@@ -442,7 +443,7 @@ export const RestApiAnyapiKnexPlugin = {
     api.anyapi.handleSchemaChange = async ({ tenant, resource, version } = {}) => {
       if ((tenant !== undefined && tenant !== tenantId) || typeof resource !== 'string' || !Object.hasOwn(api.resources, resource)) return false
       if (version !== undefined && publishedVersion(resource) >= version) return false
-      await reload(resource)
+      await reload(resource, { transaction: callbackTransaction() })
       return true
     }
 
@@ -591,7 +592,7 @@ export const RestApiAnyapiKnexPlugin = {
       await publish(scopeName, descriptor, { transaction })
     })
 
-    addResourceMethod('reloadSchema', async ({ scopeName }) => reload(scopeName))
+    addResourceMethod('reloadSchema', async ({ scopeName }) => reload(scopeName, { transaction: callbackTransaction() }))
 
     // Compile the resource with the additions, so allocation stores enriched definitions.
     const prepareAdditions = async (scopeName, { fields, searchSchema = {}, canonicalFieldsMap }) => {
