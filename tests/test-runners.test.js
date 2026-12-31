@@ -1,6 +1,6 @@
 import { describe, it, before, after } from 'node:test'
 import assert from 'node:assert/strict'
-import { execFile } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -255,10 +255,47 @@ describe('Whole-run parts', () => {
     directory = await mkdtemp(path.join(tmpdir(), 'jra-run-parts-'))
     await writeFile(path.join(directory, 'package.json'), JSON.stringify({
       private: true,
-      scripts: { first: 'node -e "process.exit(3)"', second: 'node -e "process.exit(0)"', third: 'node -e "process.exit(4)"' }
+      scripts: {
+        first: 'node -e "process.exit(3)"',
+        second: 'node -e "process.exit(0)"',
+        third: 'node -e "process.exit(4)"',
+        // A part whose program the shell does not replace: it runs as npm's grandchild, writing its pid to the file named.
+        lingering: 'node -e "require(\'fs\').writeFileSync(process.env.PID_FILE, String(process.pid)); setInterval(() => {}, 1000)" && echo after'
+      }
     }))
   })
   after(async () => { await rm(directory, { recursive: true, force: true }) })
+
+  // Polls, every 50 ms and for at most 10 s, until the condition holds; returns whether it did.
+  const eventually = async condition => {
+    for (const deadline = Date.now() + 10000; Date.now() < deadline; await new Promise(resolve => setTimeout(resolve, 50))) {
+      if (await condition()) return true
+    }
+    return false
+  }
+  // A stopped program whose parent is gone may stay a zombie (state Z) until the host's init reaps it.
+  const alive = async pid => {
+    try { process.kill(pid, 0) } catch (error) { if (error.code === 'ESRCH') return false; throw error }
+    return !/^\d+ \(.*\) Z /.test(await readFile(`/proc/${pid}/stat`, 'utf8').catch(() => ''))
+  }
+
+  for (const parallel of [false, true]) {
+    it(`stops each part's whole process group when it is stopped${parallel ? ' (side by side)' : ''}`, async () => {
+      const pidFile = path.join(directory, `lingering-${parallel}.pid`)
+      const child = spawn(process.execPath, [path.resolve('scripts/run-parts.js'), ...(parallel ? ['--parallel'] : []), 'lingering'], { cwd: directory, env: { ...process.env, PID_FILE: pidFile }, stdio: 'ignore' })
+      let pid
+      try {
+        assert.ok(await eventually(async () => { pid = Number(await readFile(pidFile, 'utf8').catch(() => '')); return pid > 0 }), 'the part never started')
+        child.kill('SIGTERM')
+        // Side by side, a part's output is piped: a program left running holds the pipe and run-parts with it.
+        assert.ok(await eventually(() => child.exitCode !== null || child.signalCode !== null), 'run-parts did not exit')
+        assert.ok(await eventually(async () => !await alive(pid)), `the part's program ${pid} outlived run-parts`)
+      } finally {
+        if (pid && await alive(pid)) process.kill(pid, 'SIGKILL')
+        if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
+      }
+    })
+  }
 
   for (const parallel of [false, true]) {
     it(`runs every part after one fails and names each failed part${parallel ? ' (side by side)' : ''}`, async () => {

@@ -17,10 +17,17 @@ const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm'
 
 const children = new Set()
 let interrupted
+// Each part runs in a process group of its own, and a stop signals the whole group: npm does not pass
+// a signal on to every program its script starts.
+const ownGroup = process.platform !== 'win32'
+const stop = (child, signal) => {
+  if (!ownGroup) return child.kill(signal)
+  try { process.kill(-child.pid, signal) } catch (error) { if (error.code !== 'ESRCH') throw error }
+}
 for (const signal of ['SIGINT', 'SIGTERM']) {
   process.once(signal, () => {
     interrupted = signal
-    for (const child of children) child.kill(signal)
+    for (const child of children) stop(child, signal)
   })
 }
 
@@ -28,7 +35,7 @@ function runPart (part) {
   const started = Date.now()
   return new Promise(resolve => {
     // Side by side, each part's output is collected and printed whole when it ends.
-    const child = spawn(npm, ['run', part], { stdio: parallel ? ['ignore', 'pipe', 'pipe'] : 'inherit', shell: process.platform === 'win32' })
+    const child = spawn(npm, ['run', part], { stdio: parallel ? ['ignore', 'pipe', 'pipe'] : 'inherit', shell: process.platform === 'win32', detached: ownGroup })
     children.add(child)
     let output = ''
     child.stdout?.on('data', data => { output += data })
