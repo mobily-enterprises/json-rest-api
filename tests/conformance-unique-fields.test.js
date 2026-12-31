@@ -401,6 +401,7 @@ describe(`An indexes entry with nullsDistinct: false (${storageMode.mode})`, () 
       })
       const anyApiRefusal = /AnyAPI resource 'null_key_labels' declares a unique indexes entry \(owner, name\), which AnyAPI storage does not enforce/
       await assert.rejects(declare([{ ...nullKeyIndex, nullsDistinct: true }]), anyApiRefusal)
+      await assert.rejects(declare([{ ...nullKeyIndex, nullsDistinct: 'no' }]), /Index \(owner, name\) of 'null_key_labels' sets nullsDistinct to "no"; it takes true or false/)
       await assert.rejects(declare([{ columns: ['owner', 'name'], nullsDistinct: false }]), /Index \(owner, name\) of 'null_key_labels' sets nullsDistinct: false without unique: true; only a unique index compares NULLs/)
       return
     }
