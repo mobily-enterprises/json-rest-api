@@ -349,8 +349,10 @@ A second `Roadmap` in one workspace fails with `RestApiUniqueViolationError`
 
 Shared rows hold NULL in the ownership field. SQLite, PostgreSQL, MySQL and
 MariaDB treat NULLs in a unique index as distinct, so on table storage such an
-index constrains owned rows only: two shared rows may hold one name. On AnyAPI a
-NULL scope value is a scope of its own, so shared rows are unique among
+index constrains owned rows only: two shared rows may hold one name, unless,
+on PostgreSQL 15 and later, the index sets `nullsDistinct: false` (see
+[NULLs in a unique key](21-schema-and-migrations.md#nulls-in-a-unique-key)). On
+AnyAPI a NULL scope value is a scope of its own, so shared rows are unique among
 themselves.
 
 ## System Contexts
