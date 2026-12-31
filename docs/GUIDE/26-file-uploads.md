@@ -104,7 +104,7 @@ plain/JSON:API defaults.
 | --- | --- |
 | `type: 'file'` | Store the resulting URL in this attribute |
 | `storage` | Adapter implementing `upload(file)`; `delete(url)` enables rollback cleanup; `acceptsStream: true` hands it a stream (see [Storage Adapters](#storage-adapters)). An `upload` or `delete` that is not a function throws when the resource is added. A field with no storage, or storage without `upload`, holds URLs written as JSON and refuses an upload with 422 |
-| `accepts` | Match the MIME type the client claims for the part; exact types, `image/*`, or `['*']` |
+| `accepts` | Match the MIME type the client claims for the part; exact types, `image/*` (never SVG: list `image/svg+xml` to take it), or `['*']` |
 | `maxSize` | Inclusive maximum in bytes, or a string such as `'10mb'` or `'1.5gb'`; a value that does not parse throws when the resource is added |
 | `required` | Ordinary resource schema requirement for creation/replacement; PATCH may omit it |
 
@@ -149,10 +149,13 @@ same 422 at the same pointer.
 
 The MIME check is not a content check. It compares the type the client sent
 with the part, which the client chooses: a part claiming `image/png` can hold
-any bytes, HTML included. `image/*` also admits `image/svg+xml`, and an SVG
-file can carry script; list exact types (`['image/png', 'image/jpeg']`) when
-that matters, and check the bytes yourself where the content must be what it
-claims.
+any bytes, HTML included. An SVG file can carry script, so a wildcard such as
+`image/*` refuses `image/svg+xml` (rule `file_type`, "Expected image/*, got
+image/svg+xml: an SVG is accepted only by a field that lists image/svg+xml");
+a field that takes SVG lists it (`['image/*', 'image/svg+xml']`), or accepts
+everything with `['*']`. List exact types (`['image/png', 'image/jpeg']`) when
+the rest matters too, and check the bytes yourself where the content must be
+what it claims.
 
 Resource POST, PUT and PATCH support multipart. PUT takes its identity from the
 URL, just like a regular resource call. PATCH may update only text fields while

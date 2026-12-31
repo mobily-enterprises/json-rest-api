@@ -11,6 +11,7 @@ import { fileFieldByteLimits, fileFieldStreams, takesFileUploads } from './conne
 
 /** The value a file field holds from parsing until its upload in beforeDataCall. */
 const PENDING_FILE_PREFIX = 'pending-file:'
+const SVG_TYPE = 'image/svg+xml'
 // json-rest-schema applies these to string fields only.
 const REFUSED_FILE_OPTIONS = ['maxLength', 'minLength', 'pattern']
 
@@ -230,18 +231,21 @@ export const FileHandlingPlugin = {
           if (fieldConfig.accepts[0] !== '*') {
             // A detector may leave the type out; no pattern then matches.
             const mimetype = typeof file.mimetype === 'string' ? file.mimetype : ''
+            // An SVG can carry script, so a wildcard never admits it, whatever a detector's case or parameters; the field must list it.
+            const svg = mimetype.split(';')[0].trim().toLowerCase() === SVG_TYPE
             const acceptable = fieldConfig.accepts.some(pattern => {
               if (pattern.endsWith('/*')) {
                 // e.g., 'image/*'
                 const prefix = pattern.slice(0, -2)
-                return mimetype.startsWith(prefix + '/')
+                return !svg && mimetype.startsWith(prefix + '/')
               }
               return mimetype === pattern
             })
 
             if (!acceptable) {
+              const wildcard = svg && fieldConfig.accepts.some(pattern => pattern.endsWith('/*') && mimetype.toLowerCase().startsWith(pattern.slice(0, -1).toLowerCase()))
               throw fileRefusal(fieldConfig.field, 'file_type', `Invalid file type for field '${fieldConfig.field}'`,
-                `Expected ${fieldConfig.accepts.join(' or ')}, got ${mimetype || 'no type'}`)
+                `Expected ${fieldConfig.accepts.join(' or ')}, got ${mimetype || 'no type'}${wildcard ? `: an SVG is accepted only by a field that lists ${SVG_TYPE}` : ''}`)
             }
           }
 
