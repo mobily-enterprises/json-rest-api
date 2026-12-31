@@ -4858,3 +4858,39 @@ export async function createChainNodesApi (knex, { storage = storageMode.mode } 
   mapTable(knex, api, 'chain_nodes', 'chain_nodes')
   return api
 }
+
+/**
+ * `tags`, a resource that only another resource's many-to-many links to, for refused registrations: see
+ * addResourceRefusedAfterCompile.
+ */
+export async function createRefusalIndexApi (knex, { storage = storageMode.mode } = {}) {
+  const api = new JsonRestApi({ name: 'refusal-indexes' })
+  await api.use(RestApiPlugin, { format: 'jsonapi', returning: 'full' })
+  await useStoragePlugin(api, knex, { storage, tenantId: 'refusal_indexes' })
+  await api.addResource('tags', { schema: { id: { type: 'id' }, name: { type: 'string', required: true } }, tableName: 'refusal_tags' })
+  await api.resources.tags.createKnexTable()
+  mapTable(knex, api, 'refusal_tags', 'tags')
+  return api
+}
+
+/**
+ * Registers `articles`, a many-to-many owner of `tags`, which a `resource:added` hook that runs after the schema is
+ * compiled refuses, once `during()` (for example a read of the relationship indexes, as a concurrent request makes)
+ * has run.
+ */
+export async function addResourceRefusedAfterCompile (api, during) {
+  await api.customize({
+    hooks: {
+      'resource:added': async ({ context }) => {
+        if (context.scopeName !== 'articles') return
+        await during()
+        throw new Error('articles refused after compile')
+      }
+    }
+  })
+  await api.addResource('articles', {
+    schema: { id: { type: 'id' }, name: { type: 'string', required: true } },
+    relationships: { tags: { type: 'manyToMany', target: 'tags', through: 'article_tags', foreignKey: 'articleId', otherKey: 'tagId' } },
+    tableName: 'refusal_articles'
+  })
+}

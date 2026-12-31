@@ -747,6 +747,10 @@ added, naming the option, resource or order.
   other writes commit. Before, it failed the whole transaction with the driver's unique error (`23505` on
   `any_resources_configs_tenant_id_resource_unique`), so a host had to register on a second connection first. On
   SQLite a transaction that read before the other server wrote is still refused as a write conflict, to retry whole.
+- An `addResource` refused by a `resource:added` hook that runs after the schema is compiled could leave the
+  refused resource in the many-to-many and inverse-version indexes, when a request read them while it was being added:
+  a later delete of a linked resource then cleaned the refused resource's pivot too. The indexes now rebuild when a
+  resource they list is no longer registered.
 - A `hasOne` whose parent holds several children read the highest with `ROW_NUMBER()` on databases with window
   functions and with `MAX ... GROUP BY` without them; it now has one form, the GROUP BY, everywhere, with the same rows
   and statements.

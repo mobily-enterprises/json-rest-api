@@ -71,9 +71,14 @@ export function inverseVersionsChanged (api) {
  */
 export function manyToManyLinksOf (api, scopeName) {
   let index = manyToManyIndexes.get(api)
-  if (!index) manyToManyIndexes.set(api, (index = indexManyToMany(api)))
+  if (!index || !index.get(scopeName)?.links.every(link => linkCurrent(api, link))) manyToManyIndexes.set(api, (index = indexManyToMany(api)))
   return index.get(scopeName) || NO_LINKS
 }
+
+// A link is listed while its owner is registered with the schema it was found in: an addResource refused after its
+// schema was compiled removes the resource, and an index read in between would list it otherwise.
+const linkCurrent = (api, { ownerType, relName, relationship }) =>
+  Object.hasOwn(api.resources, ownerType) && api.resources[ownerType].vars.schemaInfo?.schemaRelationships?.[relName] === relationship
 
 const NO_LINKS = Object.freeze({ links: Object.freeze([]), versionedOwners: Object.freeze([]) })
 
@@ -109,9 +114,13 @@ function inverseVersionReferences (api, scopeName, scopeSchemaInfo) {
   let index = inverseReferenceIndexes.get(api)
   if (!index) inverseReferenceIndexes.set(api, (index = new Map()))
   const known = index.get(scopeName)
-  if (known?.schemaInfo === scopeSchemaInfo) return known.references
+  // As for linkCurrent: each parent a reference was found in is still registered with that schema.
+  if (known?.schemaInfo === scopeSchemaInfo && known.parents.every(([type, schemaInfo]) => api.resources[type]?.vars.schemaInfo === schemaInfo)) {
+    return known.references
+  }
   const references = findInverseVersionReferences(api, scopeName, scopeSchemaInfo)
-  index.set(scopeName, { schemaInfo: scopeSchemaInfo, references })
+  const parents = [...new Set(references.map(reference => reference.parentType))].map(type => [type, api.resources[type].vars.schemaInfo])
+  index.set(scopeName, { schemaInfo: scopeSchemaInfo, references, parents })
   return references
 }
 
