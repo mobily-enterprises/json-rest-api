@@ -4,8 +4,13 @@ import { spawn, execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { access, readdir, readFile } from 'node:fs/promises'
 import path from 'node:path'
+import { TEST_TIMEOUT } from '../scripts/test-config.js'
 
 const client = process.env.JSON_REST_API_RUNNER_DATABASE || 'better-sqlite3'
+// A child runner is stopped well inside the per-test limit, so a hung one fails its case with its output
+// rather than the limit's bare timeout: 10 s are left for it to stop its servers (5 s before SIGKILL)
+// and for the assertions. The slowest child measured took 10 s (PostgreSQL, 2026-12-31; 8 s on SQLite).
+const CHILD_TIMEOUT = TEST_TIMEOUT - 10000
 // A line of a stack trace: a refused run prints its message, never where in the runner it was thrown.
 const STACK_LINE = /^\s+at .+:\d+:\d+\)?$/m
 // What a missing server program reports, with the variable to set.
@@ -48,7 +53,8 @@ async function checkFailure ({ signal, missingBinary, missingTest = false, wrong
   }
   child.stdout.on('data', capture)
   child.stderr.on('data', capture)
-  const timer = setTimeout(() => child.kill('SIGTERM'), 90000)
+  let timedOut = false
+  const timer = setTimeout(() => { timedOut = true; child.kill('SIGTERM') }, CHILD_TIMEOUT)
   let result
   try {
     result = await new Promise((resolve, reject) => {
@@ -56,6 +62,7 @@ async function checkFailure ({ signal, missingBinary, missingTest = false, wrong
       child.once('close', (code, signal) => resolve({ code, signal }))
     })
   } finally { clearTimeout(timer) }
+  assert.equal(timedOut, false, `the runner exceeded ${CHILD_TIMEOUT} ms and was stopped:\n${output}`)
   assert.equal(result.code, 1, output)
   assert.equal(result.signal, null, output)
   if (signal) {
@@ -95,7 +102,7 @@ const run = promisify(execFile)
 it('database runner runs every storage mode after one fails and names the failed one', async () => {
   const error = await run(process.execPath, ['scripts/test-databases.js', 'better-sqlite3', 'tests/fixtures/database-runner-child.js'], {
     env: { ...process.env, JSON_REST_API_RUNNER_STORAGE: '', JSON_REST_API_RUNNER_CASE: 'knex-failure' },
-    timeout: 90000
+    timeout: CHILD_TIMEOUT
   }).then(() => null, error => error)
   assert.ok(error, 'the run must fail')
   const output = `${error.stdout}${error.stderr}`
@@ -106,7 +113,7 @@ it('database runner runs every storage mode after one fails and names the failed
 it('database runner gives tests a test-only environment, not the shell\'s other variables', async () => {
   const { stdout } = await run(process.execPath, ['scripts/test-databases.js', 'better-sqlite3', 'tests/fixtures/environment-probe-child.js'], {
     env: { ...process.env, JSON_REST_API_RUNNER_STORAGE: 'knex', JRA_PROBE_SECRET: 'planted' },
-    timeout: 90000
+    timeout: CHILD_TIMEOUT
   })
   assert.match(stdout, /ENVIRONMENT_PROBE=absent/)
   assert.doesNotMatch(stdout, /ENVIRONMENT_PROBE=planted/)
@@ -116,7 +123,7 @@ it('database runner repeats in its second storage mode only the files whose work
     'scripts/test-databases.js', 'better-sqlite3', 'tests/fixtures/environment-probe-child.js', 'tests/fixtures/database-runner-child.js'
   ], {
     env: { ...process.env, JSON_REST_API_RUNNER_STORAGE: '', JSON_REST_API_RUNNER_CASE: 'success' },
-    timeout: 90000
+    timeout: CHILD_TIMEOUT
   })
   assert.deepEqual([...stdout.matchAll(/Running better-sqlite3 \/ (knex|anyapi)/g)].map(match => match[1]), ['knex', 'anyapi'], stdout)
   assert.equal((stdout.match(/DATABASE_RUNNER_CHILD_READY/g) || []).length, 2, stdout)
@@ -128,7 +135,7 @@ for (const storage of ['knex', 'anyapi']) {
       'scripts/test-databases.js', 'better-sqlite3', 'tests/fixtures/database-runner-child.js'
     ], {
       env: runnerEnv({ JSON_REST_API_RUNNER_STORAGE: storage, JSON_REST_API_RUNNER_CASE: 'success' }),
-      timeout: 90000
+      timeout: CHILD_TIMEOUT
     })
     assert.deepEqual([...stdout.matchAll(/Running better-sqlite3 \/ (knex|anyapi)/g)].map(match => match[1]), [storage])
     assert.equal((stdout.match(/DATABASE_RUNNER_CHILD_READY/g) || []).length, 1)
@@ -191,7 +198,7 @@ it('database runner says which storage mode it skips and counts only the runs it
   // The probe does the same work in either mode, so the second mode has no file; pg's server is absent.
   const error = await run(process.execPath, ['scripts/test-databases.js', 'better-sqlite3,pg', 'tests/fixtures/environment-probe-child.js'], {
     env: runnerEnv({ JSON_REST_API_RUNNER_STORAGE: '', JSON_REST_API_POSTGRES_BIN: path.resolve('tests/fixtures/absent-postgres-bin') }, { servers: false }),
-    timeout: 90000
+    timeout: CHILD_TIMEOUT
   }).then(() => null, error => error)
   assert.ok(error, 'the run must fail')
   const output = `${error.stdout}${error.stderr}`
