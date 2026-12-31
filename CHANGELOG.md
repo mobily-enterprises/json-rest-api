@@ -6,6 +6,7 @@
 
 These change behaviour an application may rely on; each was a defect or an unenforced rule.
 
+- Deep imports: the modules under `plugins/core/rest-api-plugin-hooks/` and `plugins/core/rest-api-plugin-methods/` export named functions only (their 22 default exports are gone; `release.js` exports `releaseMethod`, `add-route.js` `addRouteMethod`). The package entry is unchanged; code that default-imported one of these files directly needs a named import.
 - `api.release()` resolves to `undefined`, as its type (`Promise<void>`) says; before, it resolved to `{}`. Its
   contract and `ownsKnex` are now in `docs/API.md`.
 - File handling: **Newly refused**: a file field's wildcard `accepts` (`image/*`) no longer admits `image/svg+xml`:
