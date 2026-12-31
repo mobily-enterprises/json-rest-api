@@ -148,6 +148,8 @@ describe(`Write read-back costs (${storageMode.mode})`, () => {
     assert.deepEqual(outcomes.plain.hiddenProject.error.slice(0, 2), ['REST_API_RESOURCE', 'not_found'], JSON.stringify(outcomes.plain))
     assert.equal(outcomes.plain.hiddenProject.error[2], `Cannot create relationship to non-existent policy_projects with id ${fixtures.plain.projects.b.id}`)
     assert.equal(outcomes.plain.allowedFull.attributes.title, 'Allowed')
-    assert.deepEqual(outcomes.plain, outcomes.observed)
+    // The same outcomes but the generated id a not-found message names: the observed fixture holds one more task.
+    const comparable = outcome => JSON.parse(JSON.stringify(outcome).replace(/policy_tasks '\d+' not found/g, "policy_tasks '<id>' not found"))
+    assert.deepEqual(comparable(outcomes.plain), comparable(outcomes.observed))
   })
 })
