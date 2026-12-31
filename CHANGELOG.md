@@ -22,13 +22,14 @@ These change behaviour an application may rely on; each was a defect or an unenf
   still loads (`loadResource`, `loadResources`), without them and with a warning naming them, enforcing none as before.
 - **Newly refused:** `api.use(Plugin, options)` with options that are not an object (`null`, a string, a number, an
   array) throws `RestApiValidationError` `<Plugin>: options must be an object (got null)` before the plugin installs.
-  Before, `RestApiPlugin` took `null` as no options and other plugins threw a raw `TypeError`.
+  Before, `RestApiPlugin` took `null` as no options and other plugins met each value their own way (`CorsPlugin` and
+  `RowPolicyPlugin` threw a raw `TypeError` on `null`).
 - **Status change:** over HTTP, `RestApiBulkInsertIdsError` (`REST_API_BULK_INSERT_IDS`, a MySQL many-row
   insert whose new ids could not be confirmed, rolled back) answers 503 `Service Unavailable` with `Retry-After: 1`;
   it answered 500, though the write can be retried.
 - **Newly refused.** An include path through a polymorphic relationship that reaches a belongs-to whose target was
-  never registered (`include=subject.writer` where one subject type's `writer` names an unregistered resource) logged
-  "Target scope not found" and left that linkage out; it now fails with the shared `RestApiConfigurationError`
+  never registered (`include=subject.writer` where one subject type's `writer` names an unregistered resource) left
+  that linkage out (table storage logged "[INCLUDE] Target scope not found", AnyAPI said nothing); it now fails with the shared `RestApiConfigurationError`
   (`related_type_not_found`, 500) naming the relationship, in both storage modes, as every other path does.
 - Default to-many linkage (reads without an include of the relationship) lists at most the relationship's include
   limit per parent: `include.limit`, else the target's `queryDefaultLimit` (20 by default) capped by `queryMaxLimit`
@@ -655,7 +656,7 @@ added, naming the option, resource or order.
   so a caller refused a row gets that refusal, not the selection's size; the selection reads at most `limit + 1` ids. Within
   the limit it deletes as before, and without `limit` nothing changes. A `limit` that is not a positive integer is
   refused (rule `many_row_input`) before any statement.
-- Table storage: an `indexes` entry with `unique: true` may set `nullsDistinct: false` on PostgreSQL 15 and later, counting NULLs in the key as one value (`NULLS NOT DISTINCT`): `createKnexTable`, `generateKnexMigration` and `generateKnexMigrationDiff` (online too) write it, and the PostgreSQL snapshot reads it back, so the diff stays clean. **Newly refused** at `addResource`: `nullsDistinct: false` on SQLite, MySQL, MariaDB, PostgreSQL before 15 and AnyAPI storage, or on a non-unique index, and a non-boolean `nullsDistinct`, each naming the index, the option and why. Before, the option was ignored and rows repeating a key with a NULL member were stored.
+- Table storage: an `indexes` entry with `unique: true` may set `nullsDistinct: false` on PostgreSQL 15 and later, counting NULLs in the key as one value (`NULLS NOT DISTINCT`): `createKnexTable`, `generateKnexMigration` and `generateKnexMigrationDiff` (online too) write it, and the PostgreSQL snapshot reads it back, so the diff stays clean. **Newly refused** at `addResource`: `nullsDistinct: false` on SQLite, MySQL, MariaDB, PostgreSQL before 15 (once the server has given its version; a provisional start checks when it settles) and AnyAPI storage, or on a non-unique index, and a non-boolean `nullsDistinct`, each naming the index, the option and why. Before, the option was ignored and rows repeating a key with a NULL member were stored.
 - AnyAPI: `moveAnyApiFieldSlot(knex, params, { online: true, batchSize, onProgress })` moves a field between plain and
   indexed slots while the resource's writes go on: writes fill both slots during a batched copy (fenced by the
   schema version, so a server that planned before is refused and repeats its write), a short switch under the
@@ -677,8 +678,9 @@ added, naming the option, resource or order.
 - Express, Fastify and CORS: the fixed refusals carry stable codes: `REST_API_NOT_ACCEPTABLE` (406),
   `REST_API_ROUTE_NOT_FOUND` (404 for an unknown route), `REST_API_UNSUPPORTED_MEDIA_TYPE` (415) and
   `REST_API_CORS_ORIGIN` (the CORS 403); the type `RestApiTransportErrorCode` names them.
-- Express and Fastify: the 503 for an unreachable or timed-out database (`REST_API_DATABASE_UNAVAILABLE`) carries
-  `Retry-After: 1`; no other refusal, the 409s included, carries the header.
+- Express and Fastify: every 503 carries `Retry-After: 1`: the one for an unreachable or timed-out database
+  (`REST_API_DATABASE_UNAVAILABLE`) and the bulk insert ids one (`REST_API_BULK_INSERT_IDS`); no other refusal, the
+  409s included, carries the header.
 - An autofiltered resource that declares a bare `unique: true` on a field other than its ownership fields logs a
   warning at `addResource`: the value is unique across every owner, and the warning names the owner-scoped forms
   (`indexes: [{ columns: [<owner>, <field>], unique: true }]`, AnyAPI `unique: { scope: [<owner>] }`). Nothing is refused.
@@ -761,7 +763,8 @@ added, naming the option, resource or order.
   and repeated against the new slot (see Changed).
 - `postMany` stores rows that carry different fields (one alone sets an optional field, say) in request order, in
   both storage modes and on every database, so generated ids follow the request; before, rows were inserted grouped
-  by their field set, the odd row after the others. A field a row leaves out still gets its column's default.
+  by their field set, the odd row after the others. A field a row leaves out still gets its column's default. Rows
+  that name their own id are still inserted apart from rows that do not.
 - `generateKnexMigrationDiff` no longer warns "Skipping check constraint alteration" for an unchanged named check
   comparing a string, such as `note <> 'forbidden'`: PostgreSQL's stored `::text` casts and MySQL/MariaDB's `\'`
   escapes inside literals are undone before the clauses are compared.
@@ -770,7 +773,8 @@ added, naming the option, resource or order.
   moved link removed. Before, the link was stored, and the stored file's mode was set on the file it pointed to.
   The moved file is checked and given its mode through one handle opened without following links, so a link put at
   the destination after the move is refused the same way instead of having its target's mode set.
-- Express: a multipart write to a relationship or bulk route of a resource with file fields answers its 415 with
+- Express: a multipart write to any route of a resource with file fields other than its upload routes (`POST /api/<type>`,
+  `PUT`/`PATCH /api/<type>/{id}`; so its relationship, bulk and DELETE routes) answers its 415 with
   "multipart/form-data is not accepted: this route takes no file uploads; upload through POST /api/<type> or
   PUT/PATCH /api/<type>/{id}, and send this route application/vnd.api+json or application/json" (the API's own mount
   path). Before, it read "Content-Type must be application/vnd.api+json or application/json". Status unchanged.
@@ -782,8 +786,8 @@ added, naming the option, resource or order.
 - Express and Fastify: a refusal answered before the body is read (a request hook's or permission refusal, such as a
   refused upload, a 406 or 415, a 413 for a declared length over the limit) or after a parser gave up on it (a body
   found over the limit while reading) reads at most 64 KiB more of the body, then closes the connection, with
-  `Connection: close` when the declared length is past 64 KiB. Express answers a JSON body whose declared length is
-  over `requestSizeLimit` with its 413 before reading any of it. Status and body unchanged; a smaller refused body
+  `Connection: close` when the declared length is past 64 KiB. Express answers a JSON body without a content encoding
+  whose declared length is over `requestSizeLimit` with its 413 before reading any of it. Status and body unchanged; a smaller refused body
   keeps the connection. Before, the server read the rest of a refused body (Node, Express's body-parser) before
   answering or after, however long it was, keeping the connection.
 - `email` fields: **Newly refused.** A domain with an empty label (`a@.b.c`, `a@b..c`, a trailing dot as in
@@ -806,11 +810,11 @@ added, naming the option, resource or order.
   the connector's `mountPath` or `publicBaseUrl` (`/books/1/relationships/author`); they are now built like every
   other link, under the API prefix.
 - AnyAPI: a reload of a resource whose stored definition is gone (`RestApiResourceError`, subtype `not_found`, "Resource
-  '<name>' is not registered in AnyAPI storage") names the resource in `details.resourceType` and has no
-  `details.resourceId`; before, it said `resourceType: 'scope'` with the name as `resourceId`. **Changed details.**
+  '<name>' is not registered in AnyAPI storage") names the resource in `details.resourceType` and leaves
+  `details.resourceId` undefined; before, it said `resourceType: 'scope'` with the name as `resourceId`. **Changed details.**
 - AnyAPI: resources reloaded at the same moment (schema notices, schema checks, `reloadSchema()`) read their stored
-  settings together, one statement per registry table, instead of three statements per resource (20 resources: 6
-  statements instead of 60). `registry.listDescriptors(tenant, { resources })` reads only the named resources.
+  settings together, one statement per registry table, instead of three statements per resource (20 resources: as
+  many statements as 2, instead of 60). `registry.listDescriptors(tenant, { resources })` reads only the named resources.
 - AnyAPI: a registration that changes nothing (every unchanged server start) reads the stored definition without a
   row lock and writes nothing, so it no longer queues behind, or deadlocks (`40P01`) with, the shared lock each record
   write takes on the resource's `any_resource_configs` row. A changing registration still locks the row, then plans
@@ -824,7 +828,7 @@ added, naming the option, resource or order.
   creating the same new resource at the same moment: the insert that meets the other's row is undone alone (a
   savepoint on PostgreSQL) and the registration goes on as an update of that row, so the caller's transaction and its
   other writes commit. Before, it failed the whole transaction with the driver's unique error (`23505` on
-  `any_resources_configs_tenant_id_resource_unique`), so a host had to register on a second connection first. On
+  `any_resource_configs_tenant_id_resource_unique`), so a host had to register on a second connection first. On
   SQLite a transaction that read before the other server wrote is still refused as a write conflict, to retry whole.
 - An `addResource` refused by a `resource:added` hook that runs after the schema is compiled could leave the
   refused resource in the many-to-many and inverse-version indexes, when a request read them while it was being added:
@@ -1071,7 +1075,7 @@ added, naming the option, resource or order.
   on a rerun; the one-transaction form stays the default.
 - `docs/contributing.md` has a Conventions section: code style, test patterns, commits and pull requests.
 - Contract notes: table-storage `unique: true` is enforced only by the unique index the table holds, which
-  registration does not check (guide 21, `ResourceFieldDefinition.unique`); stored files are never deleted on
+  registration does not check (guide 21, `ResourceFieldOptions.unique`); stored files are never deleted on
   PATCH/PUT replacement or DELETE, so reclaiming storage is the application's job (guide 26); AnyAPI's `tenantId`
   default `'default'` is for single-tenant use, and APIs that omit it share one tenant's records (API reference,
   guide 21, `RestApiAnyapiKnexPluginOptions.tenantId`).
@@ -1087,8 +1091,9 @@ added, naming the option, resource or order.
   hides (guide 17); relationship permission hooks may see an unknown `relationshipName` (guide 13); Socket.IO
   `maxTotal` is the server-wide bound on subscription memory (guide 28); the v2 guide's count-query sentence notes
   that both storage modes now clone the filtered query (guide 33).
-- API.md (HTTP validators) and guide 33 say what a conditional (`If-Match`) write costs: the GET it compares, one
-  locking statement and a SERIALIZABLE transaction on PostgreSQL and MySQL; a test compares its statements with a
+- API.md (HTTP validators) and guide 33 say what a conditional (`If-Match`) write costs: with a strong tag, the GET
+  it compares, one locking statement and a SERIALIZABLE transaction on PostgreSQL and MySQL (`If-Match: *` reads the
+  record alone and is not SERIALIZABLE); a test compares its statements with a
   plain write's on every database.
 - Guides: batch hooks register through `api.customize({ hooks })`; the README quick start runs without a Knex warning
   and is executed by `npm run test:quickstart`; the v3 migration guide covers 3.5.0's AnyAPI refusals; the guides name
