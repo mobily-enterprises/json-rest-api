@@ -98,6 +98,8 @@ export function assertTableUniqueOptions (schemaStructure, scopeName) {
 }
 
 const quoted = names => names.map(name => `'${name}'`).join(', ')
+// An indexes entry names one column as a string or several in an array, as table storage takes them.
+const indexColumns = index => [index.columns ?? []].flat().map(String)
 
 /**
  * Unique indexes, foreign keys and check constraints are table DDL; AnyAPI stores records in shared tables and would
@@ -111,7 +113,7 @@ export function assertAnyApiTableConstraints (scopeOptions, scopeName) {
   const indexes = Array.isArray(scopeOptions.indexes) ? scopeOptions.indexes : []
   const unique = indexes.find(index => index?.unique === true)
   if (unique) {
-    const columns = Array.isArray(unique.columns) ? unique.columns.map(String) : []
+    const columns = indexColumns(unique)
     const last = columns.at(-1)
     const instead = columns.length > 1
       ? `unique: { scope: [${quoted(columns.slice(0, -1))}] } on '${last}'`
@@ -137,7 +139,7 @@ export function withoutTableConstraints (scopeOptions) {
   const dropped = []
   if (Array.isArray(options.indexes) && options.indexes.some(index => index?.unique === true)) {
     for (const index of options.indexes) {
-      if (index?.unique === true) dropped.push(`indexes (${(Array.isArray(index.columns) ? index.columns : []).join(', ')})`)
+      if (index?.unique === true) dropped.push(`indexes (${indexColumns(index).join(', ')})`)
     }
     options.indexes = options.indexes.filter(index => index?.unique !== true)
   }

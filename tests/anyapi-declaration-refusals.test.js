@@ -37,6 +37,10 @@ describe(`AnyAPI refuses table-only constraint declarations (${databaseClient})`
     refuses({ indexes: [{ columns: ['code'] }, { columns: ['code'], unique: true, name: 'uq_code' }] }, 'indexes',
       /indexes entry \(code\).*unique: true on 'code'/))
 
+  // Table storage takes one column given as a string; the refusal names it all the same.
+  it('names the column of a unique indexes entry given as a string', () =>
+    refuses({ indexes: [{ columns: 'code', unique: true }] }, 'indexes', /indexes entry \(code\).*unique: true on 'code'/))
+
   it('refuses foreignKeys', () =>
     refuses({ foreignKeys: [{ columns: ['workspace_id'], referencedTableName: 'workspaces' }] }, 'foreignKeys', /foreignKeys.*belongsTo/))
 
