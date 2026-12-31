@@ -316,8 +316,11 @@ await api.addResource('categories', {
 
 A bare `unique: true` compares the rows of every owner. On table storage it is a
 one-column index, so a workspace creating a name another workspace holds is
-refused, and the refusal tells it that another record holds the value. For a
-value unique within each owner, put the ownership field in the key:
+refused, and the refusal tells it that another record holds the value. As this
+is rarely what an owned resource means, `addResource` logs a warning for each
+such field (never for the ownership field itself), naming both owner-scoped
+forms, and registers the resource as declared. For a value unique within each
+owner, put the ownership field in the key:
 
 ```js
 // Table storage: a unique index on the owner and the value.

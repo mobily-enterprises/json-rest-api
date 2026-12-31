@@ -4894,3 +4894,23 @@ export async function addResourceRefusedAfterCompile (api, during) {
     tableName: 'refusal_articles'
   })
 }
+
+let autofilteredDeclarationCount = 0
+// Registers `labels` with `schema` on a fresh API over `knex` whose AutoFilterPlugin has the preset `workspace`
+// (owner field `workspace_id`), creating no table; `logger` receives the API's log.
+export async function registerAutofilteredDeclaration (knex, { schema, indexes, logger, storage = storageMode.mode }) {
+  const api = new JsonRestApi({ name: `autofiltered-declarations-${autofilteredDeclarationCount++}`, logger })
+  await api.use(RestApiPlugin, { format: 'jsonapi' })
+  await useStoragePlugin(api, knex, { storage, tenantId: 'autofiltered_declarations' })
+  await api.use(AutoFilterPlugin, {
+    resolvers: { workspace: ({ context }) => context.scopeValues?.workspaceId },
+    presets: { workspace: { filters: [{ field: 'workspace_id', resolver: 'workspace' }] } }
+  })
+  await api.addResource('labels', {
+    schema: { id: { type: 'id' }, workspace_id: { type: 'string', required: true }, ...schema },
+    ...(indexes ? { indexes } : {}),
+    autofilter: 'workspace',
+    tableName: 'autofiltered_labels'
+  })
+  return api
+}

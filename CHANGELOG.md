@@ -636,6 +636,9 @@ added, naming the option, resource or order.
   `REST_API_CORS_ORIGIN` (the CORS 403); the type `RestApiTransportErrorCode` names them.
 - Express and Fastify: the 503 for an unreachable or timed-out database (`REST_API_DATABASE_UNAVAILABLE`) carries
   `Retry-After: 1`; no other refusal, the 409s included, carries the header.
+- An autofiltered resource that declares a bare `unique: true` on a field other than its ownership fields logs a
+  warning at `addResource`: the value is unique across every owner, and the warning names the owner-scoped forms
+  (`indexes: [{ columns: [<owner>, <field>], unique: true }]`, AnyAPI `unique: { scope: [<owner>] }`). Nothing is refused.
 - File uploads: a storage adapter that declares `acceptsStream: true` receives `file.stream` (a `Readable`, closed by
   the plugin once `upload()` settles) with `filename`, `mimetype` and `size`, and no `data`, `filepath` or `cleanup`.
   For such a field Busboy writes the part to a temporary file beneath its new `uploadDir` option (default: the OS

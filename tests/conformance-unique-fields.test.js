@@ -3,10 +3,10 @@ import assert from 'node:assert/strict'
 import express from 'express'
 import request from 'supertest'
 import { createConformanceFixture } from './fixtures/conformance.js'
-import { DECLARED_UNIQUE_TABLES, createDeclaredUniqueApi } from './fixtures/api-configs.js'
+import { DECLARED_UNIQUE_TABLES, createDeclaredUniqueApi, registerAutofilteredDeclaration } from './fixtures/api-configs.js'
 import { causesOf, createJsonApiDocument, createRelationship, resourceIdentifier } from './helpers/test-utils.js'
 import { storageMode } from './helpers/storage-mode.js'
-import { databaseClient } from './helpers/test-database.js'
+import { databaseClient, useRefusalDatabase } from './helpers/test-database.js'
 import { connectionId, waitForLockWait } from './helpers/lock-wait.js'
 import { RestApiUniqueViolationError } from '../index.js'
 
@@ -271,5 +271,32 @@ describe(`Declared unique fields (${storageMode.mode})`, () => {
       return true
     })
     assert.equal(await fixture.count('holder_cards'), 1)
+  })
+})
+
+describe(`A bare unique field on an autofiltered resource (${storageMode.mode})`, () => {
+  // Declarations only: one database for the describe.
+  const database = useRefusalDatabase()
+  const warningsOf = async declaration => {
+    const warnings = []
+    const logger = { warn: (...args) => { warnings.push(args.map(String).join(' ')) } }
+    await registerAutofilteredDeclaration(database.knex, { ...declaration, logger })
+    return warnings.filter(warning => warning.includes('unique'))
+  }
+
+  it('warns at registration that it compares every owner, naming the owner-scoped forms, and still registers', async () => {
+    const warnings = await warningsOf({ schema: { name: { type: 'string', required: true, unique: true } } })
+    assert.equal(warnings.length, 1, warnings.join('\n'))
+    assert.match(warnings[0], /'labels\.name' declares unique: true on a resource autofiltered by workspace_id/)
+    assert.match(warnings[0], /indexes: \[\{ columns: \['workspace_id', 'name'\], unique: true \}\]/)
+    assert.match(warnings[0], /unique: \{ scope: \['workspace_id'\] \}/)
+  })
+
+  it('does not warn for a key scoped by the owner, or for the owner field itself', async () => {
+    const scoped = storageMode.isAnyApi()
+      ? { schema: { name: { type: 'string', required: true, unique: { scope: ['workspace_id'] } } } }
+      : { schema: { name: { type: 'string', required: true } }, indexes: [{ columns: ['workspace_id', 'name'], unique: true }] }
+    assert.deepEqual(await warningsOf(scoped), [])
+    assert.deepEqual(await warningsOf({ schema: { workspace_id: { type: 'string', required: true, unique: true } } }), [])
   })
 })
