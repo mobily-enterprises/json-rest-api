@@ -359,8 +359,8 @@ export function mapRestApiErrorToHttp (error, { bodyLimit } = {}) {
     errors = errors.map(item => ({ ...item, meta: { ...item.meta, transactionOutcome: error.transactionOutcome } }))
   }
 
-  return {
-    status,
-    body: { errors }
-  }
+  // A 503 is a passing condition: tell the client when to try again.
+  return status === 503
+    ? { status, body: { errors }, headers: { 'retry-after': '1' } }
+    : { status, body: { errors } }
 }

@@ -344,15 +344,15 @@ export async function handleConnectorError ({
 }) {
   const write = isWriteMethod(transportData?.request?.method)
   if (write && !(isRestApiError(error) && error instanceof RestApiWriteError)) error = wrapWriteError(error, context)
-  const { status, body } = mapRestApiErrorToHttp(error, { bodyLimit })
+  const { status, body, headers: errorHeaders } = mapRestApiErrorToHttp(error, { bodyLimit })
   try {
     const headers = await applyTransportResponseLifecycle({ context, transportData, status, body, runHooks })
-    return { status, body: context && transportData ? transportData.response.body : body, headers }
+    return { status, body: context && transportData ? transportData.response.body : body, headers: mergeResponseHeaders(errorHeaders, headers) }
   } catch (responseError) {
     const failure = new AggregateError([error, responseError], 'Request and response hook failed', { cause: error })
-    const outcome = mapRestApiErrorToHttp(write ? wrapWriteError(failure, context) : failure)
+    const { headers: outcomeHeaders, ...outcome } = mapRestApiErrorToHttp(write ? wrapWriteError(failure, context) : failure)
     // The first attempt marked the lifecycle started, so this only updates metadata.
     const headers = await applyTransportResponseLifecycle({ context, transportData, ...outcome, runHooks })
-    return { ...outcome, headers }
+    return { ...outcome, headers: mergeResponseHeaders(outcomeHeaders, headers) }
   }
 }

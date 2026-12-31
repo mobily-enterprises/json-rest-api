@@ -59,6 +59,7 @@ for (const connector of ['express', 'fastify']) {
         failure = error
         const response = await send('POST', '/api/countries', country('Lost race'))
         assert.equal(response.status, 409, response.text)
+        assert.equal(response.headers['retry-after'], undefined)
         assert.ok(!response.text.includes('PRIVATE_ROW_TEXT'), response.text)
         const [answer] = response.body.errors
         assert.deepEqual([answer.code, answer.title, answer.detail, answer.meta], ['REST_API_WRITE_CONFLICT', 'Write Conflict', CONFLICT, { transactionOutcome: 'rolledBack' }])
@@ -74,6 +75,7 @@ for (const connector of ['express', 'fastify']) {
         for (const [method, body] of [['GET'], ['POST', country('Away')]]) {
           const response = await send(method, '/api/countries', body)
           assert.equal(response.status, 503, `${method}: ${response.text}`)
+          assert.equal(response.headers['retry-after'], '1', method)
           const [answer] = response.body.errors
           assert.deepEqual([answer.code, answer.title, answer.detail], ['REST_API_DATABASE_UNAVAILABLE', 'Service Unavailable', detail], method)
         }
@@ -128,6 +130,7 @@ describe(`A connection pool with none free (${storageMode.mode})`, () => {
       for (const [method, body] of [['GET'], ['POST', country('Waiting')]]) {
         const response = await connectorClient(app, 'express').send(method, '/api/countries', { body, headers })
         assert.equal(response.status, 503, `${method}: ${response.text}`)
+        assert.equal(response.headers['retry-after'], '1', method)
         const [answer] = response.body.errors
         assert.deepEqual([answer.code, answer.detail], ['REST_API_DATABASE_UNAVAILABLE', 'The database did not answer in time; retry shortly'], method)
       }

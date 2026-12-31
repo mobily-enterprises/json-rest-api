@@ -12,7 +12,7 @@ import { CorsPlugin } from '../plugins/core/rest-api-cors-plugin.js'
 import { FileHandlingPlugin } from '../plugins/core/file-handling-plugin.js'
 import { connectorClient, createConnectorApp } from './helpers/http.js'
 import {
-  RestApiConfigurationError, RestApiPayloadError, RestApiPreconditionFailedError, RestApiReferencedError, RestApiRecordsNotFoundError,
+  RestApiConfigurationError, RestApiDatabaseUnavailableError, RestApiPayloadError, RestApiPreconditionFailedError, RestApiReferencedError, RestApiRecordsNotFoundError,
   RestApiResourceError, RestApiUniqueViolationError, RestApiVersionConflictError
 } from '../lib/rest-api-errors.js'
 
@@ -84,6 +84,13 @@ for (const connector of ['express', 'fastify']) {
                   missing: () => new RestApiRecordsNotFoundError({ resourceType: 'countries', missing: 2 })
                 }[context.request?.headers?.['x-refuse-with']]
                 if (subclass) throw subclass()
+              }
+            },
+            // Stands for a database the read cannot reach.
+            beforeDataQuery: {
+              functionName: 'refuse-marked-reads',
+              handler: ({ context }) => {
+                if (context.request?.headers?.['x-refuse-with'] === 'unavailable') throw new RestApiDatabaseUnavailableError({ reason: 'unreachable' })
               }
             },
             beforeDataCall: {
@@ -296,6 +303,20 @@ for (const connector of ['express', 'fastify']) {
             [404, [{ code: 'REST_API_RESOURCE', rule: undefined, subtype: 'not_found' }]]
           ])
           assert.deepEqual((await api.resources.countries.query()).data, [])
+        })
+
+        it('tells a client to retry a 503 after one second, and no other refusal', async () => {
+          const answers = []
+          for (const [method, kind] of [['GET', 'unavailable'], ['POST', 'version'], ['POST', 'unique']]) {
+            const body = method === 'POST' ? createJsonApiDocument('countries', { name: 'Refused' }) : undefined
+            const response = await send(method, '/api/countries', body, { 'x-refuse-with': kind })
+            answers.push([method, response.status, response.body.errors[0].code, response.headers['retry-after']])
+          }
+          assert.deepEqual(answers, [
+            ['GET', 503, 'REST_API_DATABASE_UNAVAILABLE', '1'],
+            ['POST', 409, 'REST_API_VERSION_CONFLICT', undefined],
+            ['POST', 409, 'REST_API_UNIQUE_VIOLATION', undefined]
+          ])
         })
 
         it('answers a payload refusal with the 4xx status the library error names', async () => {

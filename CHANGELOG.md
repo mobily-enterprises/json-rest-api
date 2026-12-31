@@ -621,6 +621,8 @@ added, naming the option, resource or order.
 - PostgreSQL: `introspectKnexTableSnapshot` and `generateKnexMigrationDiff` read a schema-qualified `tableName`
   (`app.memberships`) in that schema (newly accepted input). Before, it was refused as "names a schema"; MySQL,
   MariaDB and SQLite still refuse it.
+- Express and Fastify: the 503 for an unreachable or timed-out database (`REST_API_DATABASE_UNAVAILABLE`) carries
+  `Retry-After: 1`; no other refusal, the 409s included, carries the header.
 - File uploads: a storage adapter that declares `acceptsStream: true` receives `file.stream` (a `Readable`, closed by
   the plugin once `upload()` settles) with `filename`, `mimetype` and `size`, and no `data`, `filepath` or `cleanup`.
   For such a field Busboy writes the part to a temporary file beneath its new `uploadDir` option (default: the OS
