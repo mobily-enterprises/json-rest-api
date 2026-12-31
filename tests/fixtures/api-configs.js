@@ -4754,10 +4754,10 @@ export async function emptyAnyApiTables (knex) {
 }
 
 // One AnyAPI `countries` resource whose fields take the first string slots.
-export async function createAnyApiCountriesApi (knex) {
+export async function createAnyApiCountriesApi (knex, { pluginOptions } = {}) {
   const api = new JsonRestApi({ name: 'anyapi-countries' })
   await api.use(RestApiPlugin, { format: 'jsonapi' })
-  await useStoragePlugin(api, knex, { storage: 'anyapi', tenantId: 'anyapi_countries' })
+  await useStoragePlugin(api, knex, { storage: 'anyapi', tenantId: 'anyapi_countries', pluginOptions })
   await api.addResource('countries', {
     schema: {
       id: { type: 'id' },

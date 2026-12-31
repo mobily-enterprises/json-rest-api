@@ -142,6 +142,7 @@ so installing either plugin after it throws, naming the resources already added.
 | `api.customize({ hooks, methods, vars, helpers })` | Adds global hooks, shared resource methods and API defaults; resolves to the API |
 | `api.runHooks(event, context?)` | Runs global handlers sequentially; resolves to `false` if one stops the list, otherwise `true`. A handler registered with `guard: true` runs even after an earlier one stopped the list. For security lists `false` never stops the list: `knexQueryFiltering` and `subscriptionFilters` run every handler, and permission and `transport:request` lists refuse with a forbidden `RestApiResourceError` ([return values](GUIDE/13-hooks-and-lifecycle.md#return-values)) |
 | `api.vars`, `api.helpers` | Defaults inherited by resource vars and helpers |
+| `api.release()` | Available after `RestApiPlugin`. Runs the `release` hook, in which the storage plugin destroys its Knex instance, and resolves to nothing. With `RestApiAnyapiKnexPlugin`'s `ownsKnex: false` (default `true`) the Knex instance is left open for the host to close |
 
 Resource options include schemas and plugin configuration, plus local `hooks`,
 `methods`, `vars` and `helpers`. Resource methods receive the runtime argument

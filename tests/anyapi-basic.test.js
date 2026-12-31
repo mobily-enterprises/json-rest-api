@@ -53,4 +53,11 @@ describe(`AnyAPI Knex Plugin - Basic Attributes (${databaseClient})`, () => {
     const names = result.data.map((entry) => entry.attributes.name).sort()
     assert.deepEqual(names, ['Brazil', 'Canada'])
   })
+
+  it('release resolves to nothing and, with ownsKnex: false, leaves the Knex open', async () => {
+    const borrower = await createAnyApiCountriesApi(knex, { pluginOptions: { ownsKnex: false } })
+    assert.equal(await borrower.release(), undefined)
+    await post({ name: 'Chile', code: 'CL' })
+    assert.equal((await api.resources.countries.query({ format: 'jsonapi' })).data.length, 1)
+  })
 })

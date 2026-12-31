@@ -6,6 +6,8 @@
 
 These change behaviour an application may rely on; each was a defect or an unenforced rule.
 
+- `api.release()` resolves to `undefined`, as its type (`Promise<void>`) says; before, it resolved to `{}`. Its
+  contract and `ownsKnex` are now in `docs/API.md`.
 - Default to-many linkage (reads without an include of the relationship) lists at most the relationship's include
   limit per parent: `include.limit`, else the target's `queryDefaultLimit` (20 by default) capped by `queryMaxLimit`
   and 1,000; `limit: null` or `false` keeps every child. The listed children are the first by id. A cut list carries

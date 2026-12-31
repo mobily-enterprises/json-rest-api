@@ -6,6 +6,4 @@
 /** @param {import('../../../types/runtime.js').RuntimeArguments} args */
 export default async ({ runHooks }) => {
   await runHooks('release')
-
-  return { }
 }
