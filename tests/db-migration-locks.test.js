@@ -299,6 +299,15 @@ describe(`Schema steps and the locks they hold at size (${databaseClient}, regul
     if (databaseClient === 'mysql2') return String((await queryable.raw('select @@session.lock_wait_timeout as value'))[0][0].value)
     return String((await queryable.raw('PRAGMA busy_timeout'))[0].timeout)
   }
+  // The setting of every connection the pool holds, so one a run left changed is found whichever it was.
+  const pooledLockWaitSettings = async () => {
+    const connections = await Promise.all(Array.from({ length: db.client.pool.max }, () => db.client.acquireConnection()))
+    try {
+      return await Promise.all(connections.map(connection => lockWaitSetting({ raw: (...args) => db.raw(...args).connection(connection) })))
+    } finally {
+      await Promise.all(connections.map(connection => db.client.releaseConnection(connection)))
+    }
+  }
 
   it('refuses a lockTimeout that is not a positive whole number of milliseconds, before any change', async () => {
     await create(initialSchema)
@@ -335,6 +344,7 @@ describe(`Schema steps and the locks they hold at size (${databaseClient}, regul
       const online = generateKnexMigrationDiff(tableName, await snapshot(), { ...desired, ...additions.index }, { idProperty: idColumn, dialect: 'pg', lockTimeout, online: true })
       runs['online migration'] = () => loadMigration(online.migration).up(db)
     }
+    const pooled = await pooledLockWaitSettings()
     const waited = {}
     for (const [name, run] of Object.entries(runs)) {
       // Another transaction reads the table, so the ALTER waits for it to finish; it gives up after 5 s.
@@ -349,6 +359,7 @@ describe(`Schema steps and the locks they hold at size (${databaseClient}, regul
         clearTimeout(release)
         if (!blocker.isCompleted()) await blocker.rollback()
       }
+      assert.deepEqual(await pooledLockWaitSettings(), pooled, `${name} left a pooled connection's setting changed`)
     }
     for (const [name, elapsed] of Object.entries(waited)) assert.ok(elapsed < 4000, `${name} gave up after ${elapsed} ms`)
     await db(tableName).insert({ role: 'Owner' })
@@ -364,10 +375,30 @@ describe(`Schema steps and the locks they hold at size (${databaseClient}, regul
       assert.match(error.message, /cannot run in a caller transaction/)
     })
     if (databaseClient !== 'pg') await alterKnexFields(db, tableName, fields, { idProperty: idColumn, lockTimeout })
+    assert.deepEqual(await pooledLockWaitSettings(), pooled)
     await db(tableName).insert({ role: 'Owner' })
     assert.equal((await db(tableName).orderBy(idColumn, 'desc').first()).note, 'Changed')
     const statements = await captureStatements(() => db.transaction(trx => loadMigration(change.migration).up(trx)))
     assert.ok(statements.some(({ sql }) => /lock_timeout|lock_wait_timeout/.test(sql)), statements.map(({ sql }) => sql).join('\n'))
+  })
+
+  it('puts the lock wait setting back when lockTimeout\'s migration or alteration refuses before changing anything', async () => {
+    await create(initialSchema)
+    await db(tableName).insert([{ role: 'Owner', note: 'Shared' }, { role: 'Member', note: 'Shared' }])
+    const unique = { ...initialSchema, indexes: [{ name: 'uq_lock_note', columns: ['note'], unique: true }] }
+    const { up } = loadMigration(generateKnexMigrationDiff(tableName, await snapshot(), unique, { idProperty: idColumn, dialect: databaseClient, lockTimeout: 1000 }).migration)
+    const refused = /break constraints this migration adds/
+    const pooled = await pooledLockWaitSettings()
+    // A caller's transaction that goes on after the refusal keeps its own setting.
+    await db.transaction(async trx => {
+      const before = await lockWaitSetting(trx)
+      await assert.rejects(up(trx), refused)
+      assert.equal(await lockWaitSetting(trx), before)
+    })
+    await assert.rejects(up(db), refused)
+    await assert.rejects(alterKnexFields(db, tableName, { structure: { missing: { type: 'string' } } }, { idProperty: idColumn, lockTimeout: 1000 }), /Cannot alter missing column 'missing'/)
+    assert.deepEqual(await pooledLockWaitSettings(), pooled)
+    assert.deepEqual(await db(tableName).orderBy(idColumn).pluck('note'), ['Shared', 'Shared'])
   })
 
   it('sets SQLite\'s busy_timeout for a migration given lockTimeout, then puts it back', { skip: databaseClient !== 'better-sqlite3' && 'SQLite only; PostgreSQL and MariaDB are covered by the lock wait case above' }, async () => {

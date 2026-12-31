@@ -1141,20 +1141,18 @@ const lockWaitLiteral = timeout => typeof timeout === 'number' ? String(timeout)
 
 // A migration's steps with each lock wait bounded by lockTimeout. Outside a transaction PostgreSQL and MySQL run it
 // in one, which holds PostgreSQL's local setting and keeps MySQL's session setting on one connection; SQLite has one.
-function boundLockWaits (steps, { code, timeout, transactional, oneConnection, lockTimeout }) {
-  // A PostgreSQL error aborts the transaction, whose rollback undoes the setting.
-  const body = transactional
-    ? steps
-    : `  try {
+// A failure puts the setting back too, for a caller's transaction that goes on after it; one a PostgreSQL error
+// aborted refuses that statement, and its rollback undoes the setting.
+function boundLockWaits (steps, { code, timeout, oneConnection, lockTimeout }) {
+  return `  // lockTimeout: a statement waiting more than ${lockTimeout} ms for a lock fails, instead of queueing writers behind it.
+${oneConnection ? '  if (!knex.isTransaction) return knex.transaction((trx) => exports.up(trx));\n' : ''}  const previousLockWait = ${code.read};
+  await ${code.write(lockWaitLiteral(timeout))};
+  try {
 ${steps.replace(/^(?=.)/gm, '  ')}  } catch (error) {
     await ${code.write('previousLockWait')}.catch(() => {});
     throw error;
   }
-`
-  return `  // lockTimeout: a statement waiting more than ${lockTimeout} ms for a lock fails, instead of queueing writers behind it.
-${oneConnection ? '  if (!knex.isTransaction) return knex.transaction((trx) => exports.up(trx));\n' : ''}  const previousLockWait = ${code.read};
-  await ${code.write(lockWaitLiteral(timeout))};
-${body}  await ${code.write('previousLockWait')};
+  await ${code.write('previousLockWait')};
 `
 }
 
@@ -1597,7 +1595,6 @@ function lockWaitSetting (dialect, lockTimeout) {
   if (['pg', 'postgresql'].includes(dialect)) {
     const write = "select set_config('lock_timeout', ?, true)"
     return {
-      transactional: true,
       oneConnection: true,
       timeout: `${lockTimeout}ms`,
       read: "select current_setting('lock_timeout') as value",
@@ -1607,7 +1604,6 @@ function lockWaitSetting (dialect, lockTimeout) {
   }
   if (isMysqlDialect(dialect)) {
     return {
-      transactional: false,
       oneConnection: true,
       timeout: Math.ceil(lockTimeout / 1000),
       read: 'select @@session.lock_wait_timeout as value',
@@ -1618,7 +1614,6 @@ function lockWaitSetting (dialect, lockTimeout) {
   if (isSqliteDialectName(dialect)) {
     // PRAGMA takes no bound values; both values are whole numbers.
     return {
-      transactional: false,
       oneConnection: false,
       timeout: lockTimeout,
       read: 'PRAGMA busy_timeout',
@@ -1639,8 +1634,8 @@ async function withLockTimeout (db, dialect, lockTimeout, run) {
   try {
     result = await run(db)
   } catch (error) {
-    // A PostgreSQL rollback undoes the setting; elsewhere the connection keeps it unless it is set back.
-    if (!setting.transactional) await db.raw(...setting.write(previous)).catch(() => {})
+    // As in boundLockWaits; a pooled MySQL or SQLite connection would keep it otherwise.
+    await db.raw(...setting.write(previous)).catch(() => {})
     throw error
   }
   await db.raw(...setting.write(previous))
