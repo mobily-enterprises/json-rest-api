@@ -99,17 +99,16 @@ describe(`AnyAPI unique fields with concurrent servers (${databaseClient})`, () 
     } finally {
       open.finish(transaction => post(writer, 'dup', transaction))
     }
-    // PostgreSQL refuses the old snapshot's lock (a serialization failure), which the caller gets as a write
-    // conflict to retry, the driver's 40001 as its cause; MySQL reads the new mapping and the key clashes.
-    await assert.rejects(open.done, databaseClient === 'pg'
-      ? error => {
-        const conflict = causesOf(error).find(cause => cause instanceof RestApiWriteConflictError)
-        assert.ok(conflict, `no RestApiWriteConflictError in ${causesOf(error).map(cause => `${cause?.name}: ${cause?.code}`).join(' <- ')}`)
-        assert.deepEqual([conflict.code, conflict.statusCode, conflict.details.reason], ['REST_API_WRITE_CONFLICT', 409, 'serialization'])
-        assert.equal(causesOf(conflict).at(-1).code, '40001')
-        return true
-      }
-      : { code: 'REST_API_UNIQUE_VIOLATION' })
+    // Both are write conflicts the caller retries. PostgreSQL refuses the old snapshot's lock (a serialization
+    // failure, the driver's 40001 as its cause); MySQL's locking read sees the version the change stored, newer
+    // than the one the writer planned against, and the trigger refuses the write as planned against an old schema.
+    await assert.rejects(open.done, error => {
+      const conflict = causesOf(error).find(cause => cause instanceof RestApiWriteConflictError)
+      assert.ok(conflict, `no RestApiWriteConflictError in ${causesOf(error).map(cause => `${cause?.name}: ${cause?.code}`).join(' <- ')}`)
+      assert.deepEqual([conflict.code, conflict.statusCode, conflict.details.reason], ['REST_API_WRITE_CONFLICT', 409, databaseClient === 'pg' ? 'serialization' : 'schema_changed'])
+      if (databaseClient === 'pg') assert.equal(causesOf(conflict).at(-1).code, '40001')
+      return true
+    })
     assert.deepEqual(await codes(), ['dup'])
   })
 })

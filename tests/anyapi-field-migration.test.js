@@ -1,13 +1,16 @@
 import { after, before, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { createTestDatabase, databaseClient } from './helpers/test-database.js'
-import { causesOf, createJsonApiDocument } from './helpers/test-utils.js'
+import { causesOf, createJsonApiDocument, refusalOf } from './helpers/test-utils.js'
+import { waitForLockedStatement } from './helpers/lock-wait.js'
 import { storageMode } from './helpers/storage-mode.js'
 import { createAnyApiFieldEvolutionApi, emptyAnyApiTables } from './fixtures/api-configs.js'
 import { ensureAnyApiSchema } from '../plugins/core/lib/anyapi/schema-utils.js'
+import { RestApiWriteConflictError, moveAnyApiFieldSlot } from '../index.js'
 
 const tenant = 'field_evolution'
 const phone = { type: 'string', nullable: true, search: true }
+const native = databaseClient !== 'better-sqlite3'
 
 // One database for the file, emptied before each case and shared by the servers it starts.
 let database
@@ -256,4 +259,124 @@ migrationCase('migration arguments are checked before anything is written', asyn
   await api.resources.items.retireKnexFields(['phone'])
   await assert.rejects(migrate({ from: 'phone', to: { name: 'code', type: 'string' } }), /already retired/)
   assert.equal(await api.anyapi.getSchemaVersion('items'), version + 1)
+})
+
+// Servers that never check the schema on their own: each keeps the descriptor it last loaded.
+const movePhone = (knex, options) => moveAnyApiFieldSlot(knex, { tenant, resource: 'items', field: 'phone', indexed: true }, options)
+const storedPhones = async (knex) => {
+  const fresh = await server(knex, { fields: { phone: { ...phone, indexed: true } } })
+  return (await fresh.resources.items.queryAll({ pageSize: 100 })).data.map(record => record.attributes.phone).sort()
+}
+const isSchemaChanged = error => refusalOf(error, RestApiWriteConflictError)?.details.reason === 'schema_changed' && error.statusCode === 409
+
+migrationCase('a write that waited on a schema change is retried against the new slot, never stored in the retired one', async (knex) => {
+  const mover = await server(knex)
+  const writer = await server(knex)
+  await post(writer, { name: 'Ann', phone: '555-1000' })
+  const oldSlot = (await fieldRows(knex)).phone
+  let written
+  if (native) {
+    // The write waits on the resource's config row, which the move holds to its commit.
+    await mover.transaction(async (transaction) => {
+      await movePhone(knex, { transaction })
+      written = post(writer, { name: 'Bob', phone: '555-2000' })
+      written.catch(() => {})
+      // MariaDB lists the trigger's statement that reads the config row.
+      await waitForLockedStatement(knex, 'any_resource_configs', 'the write never waited for the schema change', { like: '%from any_resource_configs where%NEW.resource%' })
+    })
+  } else {
+    // SQLite has one writer at a time: the writer's descriptor is stale all the same.
+    await movePhone(knex)
+    written = post(writer, { name: 'Bob', phone: '555-2000' })
+  }
+  const created = await written
+  assert.equal(created.data.attributes.phone, '555-2000')
+  assert.match((await fieldRows(knex)).phone, /^indexed_string_\d+$/)
+  assert.equal(await knex('any_records').where({ tenant_id: tenant, resource: 'items' }).whereNotNull(oldSlot).first('id'), undefined, 'nothing is stored in the retired slot')
+  assert.deepEqual(await storedPhones(knex), ['555-1000', '555-2000'])
+  // The writer reloaded: its next write goes to the new slot at once.
+  await post(writer, { name: 'Cy', phone: '555-3000' })
+  assert.deepEqual(await storedPhones(knex), ['555-1000', '555-2000', '555-3000'])
+})
+
+migrationCase('a write that meets a second schema change reaches the caller as a schema-changed write conflict', async (knex) => {
+  const changer = await server(knex)
+  const writer = await server(knex)
+  await post(writer, { name: 'Ann', phone: '1' })
+  const count = async () => Number((await knex('any_records').where({ tenant_id: tenant, resource: 'items' }).count('* as count'))[0].count)
+
+  // Inside a caller's transaction the library cannot repeat the write: the caller retries.
+  await changer.resources.items.addKnexFields({ fields: { note: { type: 'string', nullable: true } } })
+  await assert.rejects(writer.transaction(transaction => writer.resources.items.post({ transaction, document: createJsonApiDocument('items', { name: 'Bob' }) })), isSchemaChanged)
+  assert.equal(await count(), 1)
+
+  // Queued after the reload the refusal above started, so that one is done.
+  await writer.resources.items.reloadSchema()
+  // Another change lands after each reload, before the retry: the retry is refused too, and nothing is stored.
+  await changer.resources.items.addKnexFields({ fields: { other: { type: 'string', nullable: true } } })
+  const registry = writer.anyapi.registry
+  const listDescriptors = registry.listDescriptors
+  let reloads = 0
+  registry.listDescriptors = async function (...args) {
+    const descriptors = await listDescriptors.apply(this, args)
+    reloads++
+    await knex('any_resource_configs').where({ tenant_id: tenant, resource: 'items' }).increment('schema_version', 1)
+    return descriptors
+  }
+  try {
+    await assert.rejects(post(writer, { name: 'Cy' }), isSchemaChanged)
+  } finally { registry.listDescriptors = listDescriptors }
+  assert.equal(reloads, 1, 'the write is retried once')
+  assert.equal(await count(), 1)
+})
+
+ownDatabaseCase('records stored before the schema_version column are kept, and the column is added to the existing table', async (knex) => {
+  const api = await server(knex)
+  const ann = await post(api, { name: 'Ann', phone: '1' })
+  const records = () => knex('any_records').where({ tenant_id: tenant, resource: 'items' })
+  // any_records as earlier releases left it: no schema_version column, and no trigger that reads one.
+  if (!native) for (const event of ['insert', 'update']) await knex.raw(`drop trigger if exists any_records_schema_version_${event}`)
+  if (await knex.schema.hasColumn('any_records', 'schema_version')) await knex.raw('alter table any_records drop column schema_version')
+
+  await ensureAnyApiSchema(knex)
+  assert.equal(await knex.schema.hasColumn('any_records', 'schema_version'), true)
+  assert.deepEqual((await records().select('schema_version')).map(row => row.schema_version), [null])
+  const restarted = await server(knex)
+  assert.equal((await attributes(restarted, ann.data.id)).phone, '1')
+  await restarted.resources.items.patch({ id: ann.data.id, document: { data: { type: 'items', id: ann.data.id, attributes: { phone: '2' } } } })
+  await post(restarted, { name: 'Bob', phone: '3' })
+  // A server of an earlier release, still running during the upgrade, writes without naming the column.
+  const slot = (await fieldRows(knex)).phone
+  await records().where({ logical_id: ann.data.id }).update({ [slot]: '4' })
+  assert.deepEqual((await restarted.resources.items.queryAll({})).data.map(record => record.attributes.phone).sort(), ['3', '4'])
+})
+
+// The statements one post and one patch send, over a resource of `count` records.
+const measuredWrites = async (knex, count) => {
+  await emptyAnyApiTables(knex)
+  const api = await server(knex)
+  await api.resources.items.postMany({
+    document: { data: Array.from({ length: count }, (_, index) => ({ type: 'items', attributes: { name: `n${index}`, phone: String(index) } })) },
+    returning: 'none'
+  })
+  const [first] = (await api.resources.items.query({ queryParams: { page: { size: 1 } } })).data
+  const statements = []
+  const record = query => statements.push(query.sql)
+  knex.on('query', record)
+  try {
+    await api.resources.items.post({ document: createJsonApiDocument('items', { name: 'new', phone: '1' }), returning: 'none' })
+    await api.resources.items.patch({ id: first.id, document: { data: { type: 'items', id: first.id, attributes: { phone: '2' } } }, returning: 'none' })
+  } finally { knex.off('query', record) }
+  return statements
+}
+
+migrationCase('writes name the schema version they planned against and send no statement to check it, at 3 and 300 records', async (knex) => {
+  const small = await measuredWrites(knex, 3)
+  const large = await measuredWrites(knex, 300)
+  assert.deepEqual(large, small)
+  assert.deepEqual(small.filter(sql => /any_resource_configs/.test(sql)), [], 'no write reads the registry')
+  // The post's INSERT and the patch's UPDATE; the copy of a new row's id into its logical id writes no field.
+  const writes = small.filter(sql => /^(insert|update)\b/i.test(sql) && /string_\d+/.test(sql))
+  assert.equal(writes.length, 2, small.join('\n'))
+  assert.deepEqual(writes.filter(sql => !/schema_version/.test(sql)), [], 'every write of a field carries its schema version')
 })

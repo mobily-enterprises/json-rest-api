@@ -1,6 +1,6 @@
 import { listKnexTableColumns, listKnexTableIndexes, normalizeRows, readKnexMysqlCharacterColumns } from '../dbIntrospection.js'
 import { databaseFamily } from '../querying-writing/database-capabilities.js'
-import { UNIQUE_KEY_COLUMNS, UNIQUE_KEY_LENGTH, defineUniqueKeyTable, ensureUniqueKeyTriggers, uniqueKeyIndexName } from './unique-keys.js'
+import { SCHEMA_VERSION_COLUMN, UNIQUE_KEY_COLUMNS, UNIQUE_KEY_LENGTH, defineUniqueKeyTable, ensureUniqueKeyTriggers, uniqueKeyIndexName } from './unique-keys.js'
 
 // Default layout of any_records. The registry reads the actual columns, so a
 // migration that adds slots raises the limits for every server.
@@ -263,6 +263,7 @@ export const ensureAnyApiSchema = async (knex, { slots, indexedSlots } = {}) => 
     table.string('logical_id')
     table.string('tenant_id', nameLength).notNullable()
     table.string('resource', nameLength).notNullable()
+    table.integer(SCHEMA_VERSION_COLUMN)
 
     layoutColumns(counts, indexedCounts).forEach(column => addSlotColumn(table, column))
 
@@ -299,6 +300,10 @@ export const ensureAnyApiSchema = async (knex, { slots, indexedSlots } = {}) => 
 
   const addedLogicalId = await ensureColumn(knex, layout, 'any_records', 'logical_id', (table) => {
     table.string('logical_id')
+  })
+  // Nullable without a default, so every database adds it without rewriting the table.
+  await ensureColumn(knex, layout, 'any_records', SCHEMA_VERSION_COLUMN, (table) => {
+    table.integer(SCHEMA_VERSION_COLUMN)
   })
   const logicalIdIndex = 'any_records_tenant_resource_logical_id_unique'
   if (await lacksIndex(layout, 'any_records', logicalIdIndex)) {

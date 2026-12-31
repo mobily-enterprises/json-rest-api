@@ -631,6 +631,18 @@ added, naming the option, resource or order.
   `createSystemContext(reason)`; `api.addRoute` names the member it refuses and refuses a handler that is not a
   function.
 - Logging: **Level changed**: a write the library refuses (validation, not found, forbidden, a version or write conflict, a unique violation, a record still referenced, a failed precondition: a `RestApi…Error` answered with a 4xx) is logged at `info` instead of `error`, both as `Error in <METHOD> method` and as the connectors' `HTTP request error` / `Fastify request error` (reads included: a 404 GET is an `info` entry too). Unexpected failures (500, 503, database and other foreign errors, a framework's body refusal) stay at `error`, so applications watching error logs see fewer entries; a logger without `info` no longer records refusals. The write log now names the refusal's code (`REST_API_UNIQUE_VIOLATION`, not the driver's `SQLITE_CONSTRAINT_UNIQUE`), as the storage's wording of a duplicate or foreign key now happens before the log.
+- AnyAPI: **Newly refused:** a write planned against a resource schema another server changed since (a server that
+  has not reloaded yet, or a write that waited while `migrateField`, `retireKnexFields`, `addKnexFields`, a changed
+  registration or `moveAnyApiFieldSlot` held the resource) is refused by the `any_records` trigger before it writes,
+  on SQLite, PostgreSQL and MySQL/MariaDB. Outside a caller transaction the library reloads the resource and repeats
+  the call once; refused again, or inside a caller transaction, the call fails with `RestApiWriteConflictError`
+  (`REST_API_WRITE_CONFLICT`, 409, `details.reason` `schema_changed`) to retry. Before, it wrote the slots its old
+  descriptor named, so a value could land in a slot the change had moved or retired. On MySQL/MariaDB a
+  REPEATABLE READ writer that started before a field became unique now gets this conflict rather than
+  `RestApiUniqueViolationError`. `ensureAnyApiSchema` adds the nullable `any_records.schema_version` column (no
+  table rewrite; the plugin runs it at start unless `ensureSchema: false`, when a migration must run it before this
+  release writes) and replaces the triggers; rows stored before it, and writes of earlier releases, are not
+  checked. No write sends an extra statement.
 
 ### Added
 
@@ -729,6 +741,9 @@ added, naming the option, resource or order.
   a PostgreSQL caller transaction the field was read on a second connection, and on a pool of one the error named no
   field after the acquire timeout. **Changed:** there, a single-record write that did not name the field (bringing a
   record back) reports no stored value, since the aborted transaction takes no read.
+- AnyAPI: a write that waited on a schema change (`moveAnyApiFieldSlot`, `migrateField`, `retireKnexFields`) no
+  longer commits into the slot the change emptied or retired, where its value was lost or hidden: it is refused,
+  and repeated against the new slot (see Changed).
 - `postMany` stores rows that carry different fields (one alone sets an optional field, say) in request order, in
   both storage modes and on every database, so generated ids follow the request; before, rows were inserted grouped
   by their field set, the odd row after the others. A field a row leaves out still gets its column's default.

@@ -2975,7 +2975,7 @@ CORS does not allow). For example, `GET /api/articles/999` for a missing article
 | `REST_API_FIELDSET_INVALID`, `REST_API_INCLUDE_INVALID` | 400 |
 | `REST_API_VERSION_CONFLICT` | 409 |
 | `RestApiReferencedError` / `REST_API_REFERENCED` (subtype `conflict`): a delete of a record a foreign key still references, or a write that removes rows (a relationship's links) other rows still reference | 409, title `Still Referenced` |
-| `RestApiWriteConflictError` / `REST_API_WRITE_CONFLICT`: a serialization failure, deadlock, lock timeout or busy SQLite database | 409, title `Write Conflict` |
+| `RestApiWriteConflictError` / `REST_API_WRITE_CONFLICT`: a serialization failure, deadlock, lock timeout, busy SQLite database, or an AnyAPI write planned against a resource schema that changed (`details.reason` `schema_changed`) | 409, title `Write Conflict` |
 | `RestApiPositionMaintenanceError` / `REST_API_POSITION_MAINTENANCE`: a positioned write found a new key longer than the position field's `maxLength` (`details.reason` `key_too_long`) or a neighbour's stored key invalid (`invalid_key`); the detail tells the caller to try again later, and the plugin logs the offline repair at error level | 409, title `Positions Need Maintenance`, no `source` |
 | `RestApiDatabaseUnavailableError` / `REST_API_DATABASE_UNAVAILABLE`: the database refused or dropped the connection, or the pool or a statement timed out (a connection lost during COMMIT stays the driver's error, `transactionOutcome` `unknown`: the write may have been saved) | 503, with `Retry-After: 1` |
 | `RestApiTransactionRolledBackError` / `REST_API_TRANSACTION_ROLLED_BACK`: PostgreSQL answered COMMIT with ROLLBACK | 500 |

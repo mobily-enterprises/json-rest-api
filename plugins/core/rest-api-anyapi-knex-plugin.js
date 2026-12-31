@@ -12,7 +12,7 @@ import { validateReverseRelationshipKeys } from './lib/anyapi/reverse-relationsh
 import { describeStoredValue, readUniqueKeyMapping, violatedUniqueKey } from './lib/anyapi/unique-keys.js'
 import { asUniqueViolationError, givenUniqueValue, uniqueViolationOf } from './lib/storage/unique-violation.js'
 import { setWriteFailureRefusal } from './rest-api-plugin-methods/common.js'
-import { RestApiBulkWriteUnsupportedError, RestApiConfigurationError, RestApiResourceError, RestApiUniqueViolationError, RestApiValidationError } from '../../lib/rest-api-errors.js'
+import { RestApiBulkWriteUnsupportedError, RestApiConfigurationError, RestApiResourceError, RestApiUniqueViolationError, RestApiValidationError, RestApiWriteConflictError } from '../../lib/rest-api-errors.js'
 import { compileSchemas } from './lib/querying-writing/compile-schemas.js'
 import { snapshotResourceConfiguration } from './lib/querying-writing/schema-helpers.js'
 import { assertFieldNameMap, requireFieldMap } from './lib/querying-writing/field-utils.js'
@@ -23,7 +23,7 @@ import { polymorphicFiltersHook, crossTableFiltersHook, basicFiltersHook } from 
 import { validateSearchPaths } from './lib/querying/knex-cross-table-search.js'
 import { createStorageAdapterLookup } from './lib/storage/storage-adapter.js'
 import { isLogicalIdClash, translateCanonicalAttributesForStorage } from './lib/storage/canonical-storage-mapping.js'
-import { callbackTransaction, causeChain, onTransactionFinished } from '../../lib/error-context.js'
+import { callbackTransaction, causeChain, onTransactionFinished, outsideTransaction } from '../../lib/error-context.js'
 import { applyDatabaseReadOptions, normalizeStoredFieldValue } from './lib/querying-writing/database-value-normalizers.js'
 import { assertSupportedKnexClient, databaseFamily, observingCapabilities } from './lib/querying-writing/database-capabilities.js'
 import { inverseVersionsChanged } from './lib/writing/resource-version.js'
@@ -47,6 +47,8 @@ const optionsSignature = options => JSON.stringify([
 // A validation failure may come from a schema another server already changed.
 // Writes that may have committed are never repeated.
 const isStaleSchemaRejection = error => error?.type === 'rest_api_validation' && !['committed', 'unknown'].includes(error.transactionOutcome)
+// The any_records trigger refused a write planned against a schema version another server changed since: nothing was written.
+const isSchemaChanged = error => causeChain(error).some(current => current instanceof RestApiWriteConflictError && current.details?.reason === 'schema_changed')
 
 export const RestApiAnyapiKnexPlugin = {
   name: 'rest-api-anyapi-knex',
@@ -328,8 +330,11 @@ export const RestApiAnyapiKnexPlugin = {
       return asUniqueViolationError(error, violation)
     }
 
-    // Every write method reports a broken unique key as such; with
-    // schemaCheckInterval, requests also reread a schema another server changed.
+    // Every write method reports a broken unique key as such. A write the
+    // trigger refused because the resource's schema changed since it was
+    // planned is repeated once against the reloaded schema; refused again, it
+    // reaches the caller. With schemaCheckInterval, requests also reread a
+    // schema another server changed, and repeat a validation failure it caused.
     const wrapMethods = (scope) => {
       setWriteFailureRefusal(scope, (error, params) => asUniqueViolation(error, scope.name, params))
       for (const name of REQUEST_METHODS) {
@@ -346,12 +351,22 @@ export const RestApiAnyapiKnexPlugin = {
             })
           }
           // A caller transaction may hold uncommitted metadata; never publish from it.
-          if (schemaCheckInterval === undefined || params?.transaction) return method.call(this, params, context)
-          await ensureFresh(scope.name, schemaCheckInterval)
+          const inTransaction = Boolean(params?.transaction)
+          if (schemaCheckInterval !== undefined && !inTransaction) await ensureFresh(scope.name, schemaCheckInterval)
           try {
             return await method.call(this, params, context)
           } catch (error) {
-            if (!isStaleSchemaRejection(error)) throw error
+            if (isSchemaChanged(error)) {
+              // Only the caller can repeat its transaction. The reload reads committed
+              // metadata outside it, so its retry plans against the new schema.
+              if (inTransaction) {
+                outsideTransaction(() => reload(scope.name)).catch(() => {})
+                throw error
+              }
+              try { await reload(scope.name) } catch { throw error }
+              return method.call(this, params, context)
+            }
+            if (schemaCheckInterval === undefined || inTransaction || !isStaleSchemaRejection(error)) throw error
             let reloaded = false
             try { reloaded = await ensureFresh(scope.name, 0) } catch { throw error }
             if (!reloaded) throw error

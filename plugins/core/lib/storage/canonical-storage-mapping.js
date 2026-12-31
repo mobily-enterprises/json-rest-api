@@ -2,6 +2,7 @@
 import { serializeFieldValueForStorage } from './storage-mapping.js'
 import { getPolymorphicLinkage } from '../querying-writing/relationship-contracts.js'
 import { INDEXED_STRING_LENGTH } from '../anyapi/schema-utils.js'
+import { SCHEMA_VERSION_COLUMN } from '../anyapi/unique-keys.js'
 import { RestApiValidationError } from '../../../../lib/rest-api-errors.js'
 import { databaseFamily } from '../querying-writing/database-capabilities.js'
 import { handledQueryError } from '../../../../lib/error-context.js'
@@ -59,6 +60,8 @@ export const translateCanonicalAttributesForStorage = (attributes = {}, descript
     }
   }
 
+  // The trigger refuses the write if the resource's schema changed since this descriptor.
+  if (Object.keys(row).length && descriptor.schemaVersion != null) row[SCHEMA_VERSION_COLUMN] = descriptor.schemaVersion
   return row
 }
 

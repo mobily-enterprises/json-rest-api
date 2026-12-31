@@ -497,6 +497,27 @@ caller transaction skip both checks, because that transaction may hold
 uncommitted metadata. A rejected `onSchemaChanged` callback is logged; the
 committed change stands.
 
+Every AnyAPI write of a field also names, in `any_records.schema_version`, the
+schema version its server planned against, and the `any_records` trigger checks
+it against the resource's stored version, on SQLite, PostgreSQL and MySQL or
+MariaDB alike, within the write's own statement: no write sends a statement
+more for it. A write planned against an older version, by a server that has
+not reloaded yet or one that waited while another server's change held the
+resource, is refused before it writes anything, so no value lands in a slot
+the change moved or retired. The library then reloads the resource and repeats
+the call once; refused a second time, the call fails with
+`RestApiWriteConflictError` (`REST_API_WRITE_CONFLICT`, 409, `details.reason`
+`schema_changed`), which can be retried. A call given a caller transaction is
+not repeated: the refusal reaches the caller, the resource reloads beside it,
+and the caller's retry of its transaction plans against the new schema.
+`ensureAnyApiSchema` adds the column to an existing `any_records` (nullable,
+without a default, so no database rewrites the table), and the plugin runs it at
+start-up unless `ensureSchema: false`, in which case a migration must run it
+before servers of this release write. Rows stored before the column, and writes
+that do not name it, such as those of a server of an earlier release, are not
+checked. Reads are not checked: a server that has not reloaded reads the
+schema it has until it does.
+
 A server can serve resources it never declared. `await api.anyapi.loadResource('items')`
 loads a stored resource, with the resources it relates to, and resolves to it, or to
 `null` when none is stored. `api.anyapi.loadResources()` loads every stored resource
@@ -758,11 +779,15 @@ keys recomputed); writes to other resources are not held up. On a 2-CPU test
 machine a move over 100,000 records took about 30 s on PostgreSQL and on
 MariaDB, and a write to the resource waited for all of it.
 
-**Stop every server that writes the resource before the move.** A server whose
-cached definition predates it still writes, and reads, the old slot, which the
-move has emptied: whatever it writes there is lost. So: stop those servers, run
-the migration with the move, then start servers whose declaration has the new
-`indexed` setting.
+A server whose cached definition predates the move cannot write the old slot:
+its write names the old schema version, the trigger refuses it, and the library
+repeats it against the reloaded definition, in the new slot (see
+[AnyAPI across several servers](#anyapi-across-several-servers)). Until it
+reloads, though, it reads the old slot, which the move emptied. **Stop every
+server of an earlier release that writes the resource before the move**: its
+writes name no version and still go to the old slot, where they are lost. Then
+run the migration with the move, and start servers whose declaration has the
+new `indexed` setting.
 
 To copy a field into a new one instead, for example to change its type, use
 `migrateField`:

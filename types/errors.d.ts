@@ -228,12 +228,12 @@ export class RestApiRowLimitError extends RestApiError {
 }
 
 export class RestApiWriteConflictError extends RestApiError {
-  constructor(options?: { reason?: 'serialization' | 'deadlock' | 'lock_timeout' | 'busy'; cause?: unknown })
+  constructor(options?: { reason?: 'serialization' | 'deadlock' | 'lock_timeout' | 'busy' | 'schema_changed'; cause?: unknown })
   code: 'REST_API_WRITE_CONFLICT'
   type: 'rest_api_write_conflict'
   statusCode: 409
   cause?: unknown
-  details: { reason?: 'serialization' | 'deadlock' | 'lock_timeout' | 'busy' }
+  details: { reason?: 'serialization' | 'deadlock' | 'lock_timeout' | 'busy' | 'schema_changed' }
   toJSON(): SerializedError & Pick<RestApiWriteConflictError, 'code' | 'type' | 'statusCode' | 'details'>
 }
 
