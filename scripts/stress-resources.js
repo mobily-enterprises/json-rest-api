@@ -3,7 +3,7 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import { availableParallelism, totalmem } from 'node:os'
 import { performance } from 'node:perf_hooks'
 import { setImmediate } from 'node:timers/promises'
-import { createRowPolicyApi, seedQueryPolicyApi } from '../tests/fixtures/api-configs.js'
+import { analyzeSeededTables, createRowPolicyApi, seedQueryPolicyApi } from '../tests/fixtures/api-configs.js'
 import { createTestDatabase, databaseClient } from '../tests/helpers/test-database.js'
 import { storageMode } from '../tests/helpers/storage-mode.js'
 import { refuse } from './refuse.js'
@@ -110,8 +110,11 @@ try {
   if (databaseClient === 'pg') versionRow = versionResult.rows[0]
   else if (databaseClient === 'mysql2') versionRow = versionResult[0][0]
   const databaseVersion = versionRow.version
-  const api = await createRowPolicyApi(knex, { polymorphic: true })
+  // The application's indexes, and planner statistics for the seeded rows (PostgreSQL), so the reads below
+  // are planned as an application's would be.
+  const api = await createRowPolicyApi(knex, { polymorphic: true, appIndexes: true })
   const seeded = await seedQueryPolicyApi(api, config.rows)
+  await analyzeSeededTables(knex)
   const projects = api.resources.policy_projects
   const tasks = api.resources.policy_tasks
   const adapter = api.knex.helpers.getStorageAdapter('policy_tasks')

@@ -3819,6 +3819,9 @@ async function buildRowPolicyApi (knex, pluginOptions, tenantId) {
     },
     autofilter: 'workspace',
     rowPolicy: 'groupVisibility',
+    // appIndexes: what an application would declare for the reads it runs (a project's tasks in the caller's
+    // workspace and groups, by title); scripts/stress-resources.js sets it, so its numbers measure the library.
+    ...(pluginOptions.appIndexes ? { indexes: [{ columns: ['workspace_id', 'project_id', 'access_group', 'title'] }] } : {}),
     tableName: 'row_policy_tasks'
   })
   if (pluginOptions.createTables !== false) await api.resources.policy_tasks.createKnexTable()
@@ -3830,6 +3833,7 @@ async function buildRowPolicyApi (knex, pluginOptions, tenantId) {
       project_id: { type: 'number', required: true, belongsTo: 'policy_projects', as: 'project' },
       task_id: { type: 'number', required: true, belongsTo: 'policy_tasks', as: 'task' }
     },
+    ...(pluginOptions.appIndexes ? { indexes: [{ columns: ['project_id', 'task_id'] }, { columns: ['task_id'] }] } : {}),
     tableName: 'row_policy_project_tasks'
   })
   if (pluginOptions.createTables !== false) await api.resources.policy_project_tasks.createKnexTable()
