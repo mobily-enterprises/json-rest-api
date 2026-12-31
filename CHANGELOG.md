@@ -695,6 +695,9 @@ added, naming the option, resource or order.
   connection closes (`Connection: close` when the refusal's headers are still unsent). Formidable refuses a file over
   `maxFileSize` as soon as it passes the limit, with the same 413. Before, the rest of the body was read and thrown
   away, however long it was.
+- `email` fields: **Newly refused.** A domain with an empty label (`a@.b.c`, `a@b..c`, a trailing dot as in
+  `a.b@c.d.`) is 422 `TYPE_CAST_FAILED`, on writes and equality filters and in the published JSON Schema pattern;
+  before, it was stored. The check still runs in one pass.
 - `claim` on MySQL and MariaDB: with an index that reads the owner's matching rows in `sort` order, a claim is one
   `FOR UPDATE SKIP LOCKED` read forced onto it with `LIMIT`, whatever other transactions hold; before, it read
   candidates and paid a lock statement per window of held rows (13 statements past 40 held rows for a claim of 5,

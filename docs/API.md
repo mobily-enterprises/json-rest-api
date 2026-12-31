@@ -2765,7 +2765,8 @@ is not the resource declaration contract. See [virtual-field behavior](GUIDE/12-
 
 `type: 'email'` and `type: 'uuid'` store trimmed strings and reject values that
 are not an email address or a UUID. An email has at most 254 characters, RFC
-5321's limit, checked before its pattern. Filters with a text operator (`like`,
+5321's limit, checked before its pattern, and a domain of two or more labels,
+none empty: `a@.b.c`, `a@b..c` and `a@b.c.` are refused. Filters with a text operator (`like`,
 `contains`, `startsWith`, `endsWith`) accept fragments. Registration rejects any
 type json-rest-schema cannot cast, so a misspelt type fails at `addResource`
 rather than on the first write.

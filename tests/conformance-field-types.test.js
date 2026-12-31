@@ -97,9 +97,11 @@ describe(`Field types and retired fields (${storageMode.mode})`, () => {
     assert.equal(longest.length, 254)
     assert.equal((await post({ name: 'Ann', email: longest })).data.attributes.email, longest)
     await rejectsWith(post({ name: 'Ann', email: `a${longest}` }), null, /validation failed/i)
-    // Dots anywhere but first or last in the domain are accepted, as before.
-    for (const email of ['a@b.c', 'a@.b.c', 'a@b..c', 'a.b@c.d.']) assert.equal((await post({ name: 'Ann', email })).data.attributes.email, email)
-    for (const email of ['a@b.', 'a@.b', 'a@b', '@b.c', 'a@b@c.d', 'a b@c.d']) await rejectsWith(post({ name: 'Ann', email }), null, /validation failed/i)
+    // The domain is two or more labels, none empty: no dot first, last or beside another.
+    for (const email of ['a@b.c', 'a@b.c.d', 'a.b@c.d']) assert.equal((await post({ name: 'Ann', email })).data.attributes.email, email)
+    for (const email of ['a@b.', 'a@.b', 'a@b', '@b.c', 'a@b@c.d', 'a b@c.d', 'a@.b.c', 'a@b..c', 'a.b@c.d.']) {
+      await rejectsWith(post({ name: 'Ann', email }), null, /validation failed/i)
+    }
   })
 
   // The email pattern, as the transport schema exports it.
