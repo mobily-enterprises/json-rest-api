@@ -7,7 +7,8 @@ import { holdManagedTransaction } from './helpers/transaction-completion.js'
 import { connectionId, waitForLockWait } from './helpers/lock-wait.js'
 
 // any_links has no unique key on an edge: two attaches of one edge are kept to
-// one stored row only by the locks each takes on the parent and the target.
+// one stored row by the locks each takes on the parent and the target, and on
+// MariaDB also by the next-key locks of its locking read of the parent's links.
 // Those are row locks, so the case needs a database with concurrent writers.
 const native = databaseClient !== 'better-sqlite3'
 
