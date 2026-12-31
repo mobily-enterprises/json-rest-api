@@ -78,7 +78,9 @@ export interface RuntimeResourceOptions<Context extends object = Record<string, 
   lockVersionField?: string
   rowPolicy?: ResourceRowPolicy<Context>
   autofilter?: ResourceAutoFilter<Context>
-  indexes?: Array<{ name?: string; columns: string[]; unique?: boolean }>
+  // nullsDistinct: false (a unique index only) makes NULLs in the key one value: table storage on
+  // PostgreSQL 15 and later (NULLS NOT DISTINCT); refused at registration everywhere else.
+  indexes?: Array<{ name?: string; columns: string[]; unique?: boolean; nullsDistinct?: boolean }>
   foreignKeys?: Array<{
     name?: string
     columns: string[]

@@ -98,6 +98,33 @@ option and what to declare instead: `unique: { scope: [...] }` (or `unique: true
 on the key's field, a `belongsTo` field, or the field's own rules (`required`,
 `enum`, `min`, `max`, `minLength`, `maxLength`). Non-unique `indexes` entries are
 still taken; filters on AnyAPI read [indexed slots](#anyapi-indexed-fields).
+### NULLs in a unique key
+
+A unique index compares NULLs as distinct values, so rows `(owner: NULL, name:
+'gold')` can repeat however unique `(owner, name)` is. On PostgreSQL 15 and
+later, a unique `indexes` entry may count NULLs as one value instead:
+
+```js
+indexes: [{ columns: ['owner', 'name'], unique: true, nullsDistinct: false }]
+```
+
+`createKnexTable()` adds it as `alter table ... add constraint ... unique nulls
+not distinct (...)` after creating the table, once it has checked the server
+version; `generateKnexMigration()` writes the same statement as a `.raw(...)`
+chained after `createTable`, and `generateKnexMigrationDiff()` adds it the same
+way (with `online: true`, as `create unique index concurrently ... nulls not
+distinct` and then the constraint over it), after counting the existing rows
+that repeat a key, NULL members included. The PostgreSQL snapshot reads the
+setting back, so a table already holding the index diffs clean, and a changed
+`nullsDistinct` drops and recreates the index. A clash is the usual
+`RestApiUniqueViolationError` naming the key's fields.
+
+`nullsDistinct: true` is the default and is taken everywhere. `nullsDistinct:
+false` is refused when the resource is added, naming the index, the option and
+why, on SQLite, MySQL and MariaDB (each counts every NULL as distinct in a
+unique index), on PostgreSQL before 15, on AnyAPI storage (which builds no
+index from `indexes` entries), and on an index without `unique: true`;
+`generateKnexMigration()` refuses it for another dialect or with none given.
 
 ## Default Column Naming
 

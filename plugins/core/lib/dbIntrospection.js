@@ -302,6 +302,7 @@ function normalizeIndexes (rows = []) {
       name: indexName,
       unique: !nonUnique,
       indexType: normalizeText(row.indexType || row.index_type).toUpperCase(),
+      nullsNotDistinct: row.nullsNotDistinct === true,
       columns: []
     }
 
@@ -319,7 +320,8 @@ function normalizeIndexes (rows = []) {
       indexType: index.indexType,
       columns: index.columns
         .sort((left, right) => left.order - right.order)
-        .map((column) => column.name)
+        .map((column) => column.name),
+      ...(index.nullsNotDistinct ? { nullsDistinct: false } : {})
     }))
     .sort((left, right) => left.name.localeCompare(right.name))
 }
@@ -1237,8 +1239,9 @@ async function introspectPostgresTableSnapshot (knex, { tableName, schemaName: e
   const indexRows = normalizeRows(await knex.raw(`
     SELECT idx.relname AS "indexName", CASE WHEN i.indisunique THEN 0 ELSE 1 END AS "nonUnique",
       am.amname AS "indexType", a.attname AS "columnName", k.position AS "seqInIndex",
+      i.indnullsnotdistinct AS "nullsNotDistinct",
       i.indexprs IS NOT NULL OR i.indpred IS NOT NULL OR i.indnatts <> i.indnkeyatts
-        OR i.indnullsnotdistinct OR NOT i.indisvalid AS unsupported
+        OR NOT i.indisvalid AS unsupported
     FROM pg_catalog.pg_index i
     JOIN pg_catalog.pg_class t ON t.oid = i.indrelid
     JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace

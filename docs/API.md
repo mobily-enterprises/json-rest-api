@@ -2885,6 +2885,21 @@ bare `unique: true` spans every owner of an autofiltered resource; see
 [unique values within an owner](GUIDE/16-autofiltering.md#unique-values-within-an-owner). See
 [AnyAPI unique fields](GUIDE/21-schema-and-migrations.md#anyapi-unique-fields).
 
+A unique index lets any number of rows share a key with a NULL member, since
+each NULL counts as distinct. On table storage on PostgreSQL 15 and later, an
+`indexes` entry with `unique: true` may set `nullsDistinct: false` to count NULLs as
+one value (`NULLS NOT DISTINCT`), so a second label with `owner` NULL and the
+same name clashes like any duplicate:
+
+```javascript
+indexes: [{ columns: ['owner', 'name'], unique: true, nullsDistinct: false }]
+```
+
+`addResource` refuses `nullsDistinct: false` on SQLite, MySQL, MariaDB,
+PostgreSQL before 15 and AnyAPI storage, none of which can hold it, and on an
+index without `unique: true`, naming the index, the option and why; see
+[NULLs in a unique key](GUIDE/21-schema-and-migrations.md#nulls-in-a-unique-key).
+
 #### Field Transformations
 
 Getters and setters receive a value and an injected context. Computed fields

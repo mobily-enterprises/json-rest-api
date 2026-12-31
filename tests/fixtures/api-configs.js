@@ -1048,6 +1048,28 @@ export async function createDeclaredUniqueApi (knex, { storage = storageMode.mod
   return api
 }
 
+export const NULL_KEY_LABELS_TABLE = 'null_key_labels'
+
+// Labels whose (owner, name) key is unique with a null owner counting as one value: `indexes` declares it
+// with `nullsDistinct: false` (or the `indexes` given). The table is created when `createTable` is set.
+export async function createNullKeyLabelsApi (knex, { storage = storageMode.mode, indexes, createTable = true } = {}) {
+  const api = new JsonRestApi({ name: 'null-key-labels' })
+  await api.use(RestApiPlugin, { format: 'jsonapi', returning: 'full' })
+  await useStoragePlugin(api, knex, { storage, tenantId: 'null_key_labels' })
+  await api.addResource('null_key_labels', {
+    schema: {
+      id: { type: 'id' },
+      owner: { type: 'string', nullable: true },
+      name: { type: 'string', required: true }
+    },
+    indexes: indexes ?? [{ columns: ['owner', 'name'], unique: true, nullsDistinct: false }],
+    tableName: NULL_KEY_LABELS_TABLE
+  })
+  if (createTable) await api.resources.null_key_labels.createKnexTable()
+  mapTable(knex, api, NULL_KEY_LABELS_TABLE, 'null_key_labels')
+  return api
+}
+
 export async function createUniqueFieldsApi (knex, { tenantId = 'unique_fields', unique = true, includeExpress = false } = {}) {
   const api = new JsonRestApi({ name: `unique-fields-${tenantId}` })
   await api.use(RestApiPlugin, { format: 'jsonapi', returning: 'full' })

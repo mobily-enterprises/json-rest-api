@@ -638,6 +638,7 @@ added, naming the option, resource or order.
   deleted...") before any row is deleted, in both storage modes; the selection reads at most `limit + 1` ids. Within
   the limit it deletes as before, and without `limit` nothing changes. A `limit` that is not a positive integer is
   refused (rule `many_row_input`) before any statement.
+- Table storage: an `indexes` entry with `unique: true` may set `nullsDistinct: false` on PostgreSQL 15 and later, counting NULLs in the key as one value (`NULLS NOT DISTINCT`): `createKnexTable`, `generateKnexMigration` and `generateKnexMigrationDiff` (online too) write it, and the PostgreSQL snapshot reads it back, so the diff stays clean. **Newly refused** at `addResource`: `nullsDistinct: false` on SQLite, MySQL, MariaDB, PostgreSQL before 15 and AnyAPI storage, or on a non-unique index, and a non-boolean `nullsDistinct`, each naming the index, the option and why. Before, the option was ignored and rows repeating a key with a NULL member were stored.
 - Socket.IO: an `unsubscribe` sent without an acknowledgement emits `subscription.removed` with `{ subscriptionId }`
   when it succeeds, as `subscribe` emits `subscription.created`. Before, success sent nothing.
 - Migrations: `alterKnexFields` and `generateKnexMigrationDiff` take an opt-in `lockTimeout` (milliseconds, no

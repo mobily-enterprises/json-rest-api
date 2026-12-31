@@ -3,12 +3,13 @@ import assert from 'node:assert/strict'
 import express from 'express'
 import request from 'supertest'
 import { createConformanceFixture } from './fixtures/conformance.js'
-import { DECLARED_UNIQUE_TABLES, createDeclaredUniqueApi, registerAutofilteredDeclaration } from './fixtures/api-configs.js'
+import { DECLARED_UNIQUE_TABLES, NULL_KEY_LABELS_TABLE, createDeclaredUniqueApi, createNullKeyLabelsApi, registerAutofilteredDeclaration } from './fixtures/api-configs.js'
 import { causesOf, createJsonApiDocument, createRelationship, resourceIdentifier } from './helpers/test-utils.js'
 import { storageMode } from './helpers/storage-mode.js'
 import { databaseClient, useRefusalDatabase } from './helpers/test-database.js'
 import { connectionId, waitForLockWait } from './helpers/lock-wait.js'
 import { RestApiUniqueViolationError } from '../index.js'
+import { assertNullsDistinctSupport, generateKnexMigration } from '../plugins/core/lib/dbTablesOperations.js'
 
 // The refusal however many write errors wrap it; each copies its code and details.
 const violation = field => error => {
@@ -298,5 +299,110 @@ describe(`A bare unique field on an autofiltered resource (${storageMode.mode})`
       : { schema: { name: { type: 'string', required: true } }, indexes: [{ columns: ['workspace_id', 'name'], unique: true }] }
     assert.deepEqual(await warningsOf(scoped), [])
     assert.deepEqual(await warningsOf({ schema: { workspace_id: { type: 'string', required: true, unique: true } } }), [])
+  })
+})
+
+function loadMigration (source) {
+  const exports = {}
+  // eslint-disable-next-line no-new-func -- Execute the actual generated migration against the test database.
+  new Function('exports', source)(exports)
+  return exports
+}
+
+// PostgreSQL 15 added NULLS NOT DISTINCT; no other database, and no AnyAPI slot, keeps one NULL per key.
+const holdsNullsNotDistinct = databaseClient === 'pg' && !storageMode.isAnyApi()
+const nullKeyIndex = { columns: ['owner', 'name'], unique: true, nullsDistinct: false }
+
+describe(`An indexes entry with nullsDistinct: false (${storageMode.mode})`, () => {
+  // Declarations only, outside the PostgreSQL describe: one database for them.
+  const database = useRefusalDatabase()
+  describe('on table storage on PostgreSQL 15 and later', { skip: !holdsNullsNotDistinct && 'needs table storage on PostgreSQL' }, () => {
+    let fixture
+    const labels = () => fixture.api.resources.null_key_labels
+    const post = attributes => labels().post({ document: createJsonApiDocument('null_key_labels', attributes) })
+
+    before(async () => {
+      fixture = await createConformanceFixture({ createApi: createNullKeyLabelsApi, tables: { null_key_labels: NULL_KEY_LABELS_TABLE } })
+    })
+    beforeEach(async () => { await fixture.reset() })
+    after(async () => { await fixture?.close() })
+
+    it('refuses a second record whose key repeats a null member, as it refuses a repeated value', async () => {
+      await post({ owner: null, name: 'gold' })
+      await assert.rejects(post({ owner: null, name: 'gold' }), keyViolation('null_key_labels', ['owner', 'name']))
+      await assert.rejects(labels().postMany({ data: [{ owner: null, name: 'silver' }, { owner: null, name: 'silver' }] }), keyViolation('null_key_labels', ['owner', 'name']))
+      await post({ owner: null, name: 'silver' })
+      await post({ owner: 'ann', name: 'gold' })
+      await assert.rejects(post({ owner: 'ann', name: 'gold' }), keyViolation('null_key_labels', ['owner', 'name']))
+      // The store refuses it whoever writes it.
+      await assert.rejects(fixture.knex(NULL_KEY_LABELS_TABLE).insert({ owner: null, name: 'gold' }), error => {
+        assert.equal(error.code, '23505', `${error.name}: ${error.message}`)
+        return true
+      })
+      const stored = await labels().query({ queryParams: { sort: ['name', 'owner'] } })
+      assert.deepEqual(stored.data.map(record => [record.attributes.owner, record.attributes.name]), [['ann', 'gold'], [null, 'gold'], [null, 'silver']])
+    })
+
+    it('writes NULLS NOT DISTINCT into generated migrations and reads it back, so a diff of the table is clean', async () => {
+      const created = await labels().generateKnexMigration()
+      assert.match(created, /add constraint \?\? unique nulls not distinct \(\?\?, \?\?\)/)
+      const snapshot = await labels().introspectKnexTableSnapshot()
+      const index = snapshot.indexes.find(entry => entry.name === `uq_${NULL_KEY_LABELS_TABLE}_owner_name`)
+      assert.deepEqual(index, { name: `uq_${NULL_KEY_LABELS_TABLE}_owner_name`, unique: true, indexType: 'BTREE', columns: ['owner', 'name'], nullsDistinct: false })
+      const { plan, warnings } = await labels().generateKnexMigrationDiff()
+      assert.deepEqual([plan.addIndexes, plan.dropIndexes, warnings], [[], [], []])
+    })
+
+    it('adds the index through a migration diff, online or not, after counting the rows a null member repeats in', async () => {
+      const name = `uq_${NULL_KEY_LABELS_TABLE}_owner_name`
+      for (const online of [false, true]) {
+        await fixture.knex.schema.alterTable(NULL_KEY_LABELS_TABLE, table => table.dropUnique(['owner', 'name'], name))
+        const { migration } = await labels().generateKnexMigrationDiff({ options: { online } })
+        assert.match(migration, online ? /create unique index concurrently \?\? on \?\? \(\?\?, \?\?\) nulls not distinct/ : /add constraint \?\? unique nulls not distinct/)
+        // A repeated key with a null member breaks the index, so the migration stops before changing anything.
+        await post({ owner: null, name: 'gold' })
+        await post({ owner: null, name: 'gold' })
+        await assert.rejects(loadMigration(migration).up(fixture.knex), new RegExp(`unique index '${name}': 1 value of \\(owner, name\\) held by more than one row`))
+        await fixture.reset()
+        await loadMigration(migration).up(fixture.knex)
+        await post({ owner: null, name: 'gold' })
+        await assert.rejects(post({ owner: null, name: 'gold' }), keyViolation('null_key_labels', ['owner', 'name']))
+        const { plan } = await labels().generateKnexMigrationDiff()
+        assert.deepEqual([plan.addIndexes, plan.dropIndexes], [[], []])
+        await fixture.reset()
+      }
+    })
+  })
+
+  it('refuses nullsDistinct: false where the database cannot hold it, naming the option and why', async () => {
+    const declare = indexes => createNullKeyLabelsApi(database.knex, { indexes, createTable: false })
+    const refusal = /^Index \(owner, name\) of 'null_key_labels' sets nullsDistinct: false, which only table storage on PostgreSQL 15 and later holds \(NULLS NOT DISTINCT\)/
+    if (holdsNullsNotDistinct) {
+      await declare([nullKeyIndex])
+    } else {
+      const why = storageMode.isAnyApi()
+        ? /AnyAPI storage builds no index from indexes entries/
+        : databaseClient === 'better-sqlite3' ? /SQLite counts every NULL as distinct in a unique index/ : /MySQL and MariaDB count every NULL as distinct in a unique index/
+      await assert.rejects(declare([nullKeyIndex]), error => {
+        assert.match(error.message, refusal)
+        assert.match(error.message, why)
+        return true
+      })
+    }
+    // The default, nullsDistinct: true, is taken everywhere; other values and a non-unique index are refused.
+    await declare([{ ...nullKeyIndex, nullsDistinct: true }])
+    await assert.rejects(declare([{ ...nullKeyIndex, nullsDistinct: 'no' }]), /Index \(owner, name\) of 'null_key_labels' sets nullsDistinct to "no"; it takes true or false/)
+    await assert.rejects(declare([{ columns: ['owner', 'name'], nullsDistinct: false }]), /Index \(owner, name\) of 'null_key_labels' sets nullsDistinct: false without unique: true; only a unique index compares NULLs/)
+  })
+
+  it('refuses it before PostgreSQL 15, and in a migration generated for another database or none', () => {
+    const target = "of 'null_key_labels'"
+    assert.throws(() => assertNullsDistinctSupport([nullKeyIndex], target, { dialect: 'pg', version: 'PostgreSQL 14.12 on x86_64-pc-linux-gnu' }),
+      /^Error: Index \(owner, name\) of 'null_key_labels' sets nullsDistinct: false, which only table storage on PostgreSQL 15 and later holds \(NULLS NOT DISTINCT\); this server is PostgreSQL 14\.$/)
+    assertNullsDistinctSupport([nullKeyIndex], target, { dialect: 'pg', version: 'PostgreSQL 15.0 on x86_64-pc-linux-gnu' })
+    const schema = { structure: { id: { type: 'id' }, owner: { type: 'string', nullable: true }, name: { type: 'string', required: true } }, indexes: [nullKeyIndex] }
+    assert.throws(() => generateKnexMigration(NULL_KEY_LABELS_TABLE, schema, { dialect: 'mysql2' }), /sets nullsDistinct: false, which only table storage on PostgreSQL 15 and later holds \(NULLS NOT DISTINCT\); MySQL and MariaDB count every NULL as distinct/)
+    assert.throws(() => generateKnexMigration(NULL_KEY_LABELS_TABLE, schema), /sets nullsDistinct: false, .*; generate the migration with dialect: 'pg'/)
+    assert.match(generateKnexMigration(NULL_KEY_LABELS_TABLE, schema, { dialect: 'pg' }), /\.raw\('alter table \?\? add constraint \?\? unique nulls not distinct \(\?\?, \?\?\)', \['null_key_labels', 'uq_null_key_labels_owner_name', 'owner', 'name'\]\)/)
   })
 })

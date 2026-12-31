@@ -172,6 +172,44 @@ function getColumnNameForDefinition (tableContext, fieldName) {
   return resolveFieldOrColumnName(tableContext, fieldName)
 }
 
+const NULLS_NOT_DISTINCT_SQL = columns => `alter table ?? add constraint ?? unique nulls not distinct (${columns.map(() => '??').join(', ')})`
+
+function nullsNotDistinctRefusal ({ anyapi, dialect, version }) {
+  if (anyapi) return 'AnyAPI storage builds no index from indexes entries'
+  if (!dialect) return "a migration generated without a dialect cannot tell its database; generate the migration with dialect: 'pg'"
+  if (isSqliteDialectName(dialect)) return 'SQLite counts every NULL as distinct in a unique index'
+  if (isMysqlDialect(dialect)) return 'MySQL and MariaDB count every NULL as distinct in a unique index'
+  if (!['pg', 'postgresql'].includes(dialect)) return `'${dialect}' has no such index`
+  const major = Number(/PostgreSQL (\d+)/.exec(String(version ?? ''))?.[1])
+  return major < 15 ? `this server is PostgreSQL ${major}` : null
+}
+
+/**
+ * Refuses an `indexes` entry's `nullsDistinct` where it cannot hold: a value
+ * other than a boolean, `false` on a non-unique index, and `false` anywhere but
+ * table storage on PostgreSQL 15 and later. An unknown PostgreSQL version (the
+ * server has not answered yet) is not refused.
+ * @param {unknown} indexes
+ * @param {string} location
+ * @param {{ anyapi?: boolean, dialect?: string, version?: string }} target
+ */
+export function assertNullsDistinctSupport (indexes, location, target) {
+  for (const entry of Array.isArray(indexes) ? indexes : []) {
+    if (entry?.nullsDistinct === undefined) continue
+    const columns = Array.isArray(entry.columns) ? entry.columns : [entry.columns]
+    const label = `Index ${entry.name ? `'${entry.name}'` : `(${columns.join(', ')})`} ${location}`
+    if (typeof entry.nullsDistinct !== 'boolean') {
+      throw new Error(`${label} sets nullsDistinct to ${JSON.stringify(entry.nullsDistinct)}; it takes true or false.`)
+    }
+    if (entry.nullsDistinct) continue
+    if (entry.unique !== true) {
+      throw new Error(`${label} sets nullsDistinct: false without unique: true; only a unique index compares NULLs.`)
+    }
+    const refusal = nullsNotDistinctRefusal({ ...target, dialect: normalizeText(target.dialect).toLowerCase() })
+    if (refusal) throw new Error(`${label} sets nullsDistinct: false, which only table storage on PostgreSQL 15 and later holds (NULLS NOT DISTINCT); ${refusal}.`)
+  }
+}
+
 function normalizeTopLevelIndexes (schemaLike, tableName, tableContext) {
   const indexes = Array.isArray(schemaLike?.indexes) ? schemaLike.indexes : []
 
@@ -198,7 +236,8 @@ function normalizeTopLevelIndexes (schemaLike, tableName, tableContext) {
       name,
       unique,
       columns,
-      indexType
+      indexType,
+      ...(indexDef.nullsDistinct === false ? { nullsDistinct: false } : {})
     }
   })
 }
@@ -610,13 +649,14 @@ function resolveTableSchemaContext (schemaLike, options = {}) {
   }
 
   const implicitIndexes = normalizeFieldIndexes(schemaStructure, options.tableName || 'table', tableContext)
+  assertNullsDistinctSupport(schemaLike.indexes, `of table '${options.tableName || 'table'}'`, { dialect })
   const explicitIndexes = normalizeTopLevelIndexes(schemaLike, options.tableName || 'table', tableContext)
   const implicitForeignKeys = normalizeFieldForeignKeys(schemaStructure, options.tableName || 'table', tableContext)
   const explicitForeignKeys = normalizeTopLevelForeignKeys(schemaLike, options.tableName || 'table', tableContext)
   const checkConstraints = normalizeCheckConstraints(schemaLike, options.tableName || 'table')
   const declaredIndexes = dedupeBySignature(
     [...implicitIndexes, ...explicitIndexes],
-    (entry) => `${entry.name}|${entry.unique ? 'unique' : 'index'}|${entry.columns.join(',')}`,
+    (entry) => `${entry.name}|${entry.unique ? 'unique' : 'index'}|${entry.columns.join(',')}|${entry.nullsDistinct ?? true}`,
     compareByName
   )
   const foreignKeys = dedupeBySignature(
@@ -755,6 +795,8 @@ function applyColumnConstraints (column, definition, knex, dialect) {
 
 function applyTableMetadata (table, tableSchemaContext, knex) {
   for (const index of tableSchemaContext.indexes) {
+    // Knex has no NULLS NOT DISTINCT: the table's creation adds it after (nullsNotDistinctStatements).
+    if (index.nullsDistinct === false) continue
     if (index.unique) {
       table.unique(index.columns, index.name)
       continue
@@ -917,6 +959,15 @@ function buildColumnBuilderCode (columnName, definition, options = {}) {
   return line
 }
 
+function nullsNotDistinctStatement (tableName, index) {
+  return [NULLS_NOT_DISTINCT_SQL(index.columns), [tableName, index.name, ...index.columns]]
+}
+
+function buildNullsNotDistinctCall (tableName, index) {
+  const [sql, bindings] = nullsNotDistinctStatement(tableName, index)
+  return `raw(${quoteJsString(sql)}, ${formatCodeLiteral(bindings)})`
+}
+
 function buildIndexLine (index) {
   if (index.unique) {
     return `table.unique(${formatCodeLiteral(index.columns)}, ${quoteJsString(index.name)})`
@@ -1063,7 +1114,8 @@ function buildBreakingRowCount (plan, tableName, checkedFirst) {
   for (const index of plan.addIndexes) {
     if (!index.unique || !checkedFirst.has(index.name)) continue
     const columns = formatArrayLiteral(index.columns)
-    const present = index.columns.map(column => `.whereNotNull(${quoteJsString(column)})`).join('')
+    // A key with a null part repeats only when its NULLs count as one value.
+    const present = index.nullsDistinct === false ? '' : index.columns.map(column => `.whereNotNull(${quoteJsString(column)})`).join('')
     lines.push(`  found = await count(knex.count({ n: '*' }).from(knex(${quoteJsString(tableName)}).select(${columns})${present}.groupBy(${columns}).havingRaw('count(*) > 1').as('duplicates')));`)
     lines.push(`  if (found) breaking.push(${quoteJsString(`unique index '${index.name}': `)} + found + (found === 1 ? ' value' : ' values') + ${quoteJsString(` of (${index.columns.join(', ')}) held by more than one row`)});`)
   }
@@ -1157,7 +1209,7 @@ function buildPostgresOnlineMigration (plan, tableName, { addColumnLines, alterC
 
   for (const index of plan.addIndexes) {
     const using = index.indexType ? ` using ${index.indexType.toLowerCase()}` : ''
-    const create = `create ${index.unique ? 'unique ' : ''}index concurrently ?? on ??${using} (${placeholders(index.columns)})`
+    const create = `create ${index.unique ? 'unique ' : ''}index concurrently ?? on ??${using} (${placeholders(index.columns)})${index.nullsDistinct === false ? ' nulls not distinct' : ''}`
     lines.push(`  {
     const state = await pgIndex(knex, ${quoteJsString(index.name)});
     if (state && !state.valid) await knex.raw('drop index concurrently ??', [${qualified(index.name)}]);
@@ -1431,8 +1483,13 @@ export async function createKnexTable (knex, schemaInfo, tableSchemaInstance, op
     dialect
   })
   assertNativeSetSupport(tableSchemaContext, dialect)
+  const nullsNotDistinct = tableSchemaContext.indexes.filter(index => index.nullsDistinct === false)
+  if (nullsNotDistinct.length > 0) {
+    const version = normalizeRows(await knex.raw('select version() as version'))[0]?.version
+    assertNullsDistinctSupport(nullsNotDistinct, `of table '${tableName}'`, { dialect, version })
+  }
 
-  return knex.schema.createTable(tableName, (table) => {
+  const creation = knex.schema.createTable(tableName, (table) => {
     if (!tableSchemaContext.hasPrimaryIdField && autoIncrement) {
       table.increments(tableSchemaContext.idColumn).primary()
     }
@@ -1453,6 +1510,8 @@ export async function createKnexTable (knex, schemaInfo, tableSchemaInstance, op
       table.timestamps(true, true)
     }
   })
+  for (const index of nullsNotDistinct) creation.raw(...nullsNotDistinctStatement(tableName, index))
+  return creation
 }
 
 export async function addKnexFields (knex, tableName, schema, options = {}) {
@@ -1731,7 +1790,7 @@ export function generateKnexMigration (tableName, schema, options = {}) {
   }
 
   for (const index of tableSchemaContext.indexes) {
-    lines.push(buildIndexLine(index))
+    if (index.nullsDistinct !== false) lines.push(buildIndexLine(index))
   }
 
   for (const foreignKey of tableSchemaContext.foreignKeys) {
@@ -1749,7 +1808,7 @@ export function generateKnexMigration (tableName, schema, options = {}) {
   return `exports.up = function(knex) {
   return knex.schema.createTable(${quoteJsString(tableName)}, (table) => {
 ${lines.map((line) => `    ${line};`).join('\n')}
-  });
+  })${tableSchemaContext.indexes.filter(index => index.nullsDistinct === false).map(index => `.${buildNullsNotDistinctCall(tableName, index)}`).join('')};
 };
 
 exports.down = function(knex) {
@@ -1901,6 +1960,7 @@ export function generateKnexMigrationDiff (tableName, currentSnapshot, schema, o
     const indexChanged = Boolean(currentIndex) && (
       !valuesEqual(currentIndex.columns, desiredIndex.columns) ||
       Boolean(currentIndex.unique) !== Boolean(desiredIndex.unique) ||
+      (currentIndex.nullsDistinct ?? true) !== (desiredIndex.nullsDistinct ?? true) ||
       !sameIndexType
     )
 
@@ -2147,8 +2207,12 @@ ${addOrAlterColumnLines.map((line) => `    ${line};`).join('\n')}
     blocks.push(`  await knex.raw(${quoteJsString(sql)}, [${[tableName, index.name, index.name, ...index.columns].map(quoteJsString).join(', ')}]);`)
   }
 
+  for (const index of addedIndexes.filter(entry => entry.nullsDistinct === false)) {
+    blocks.push(`  await knex.${buildNullsNotDistinctCall(tableName, index)};`)
+  }
+
   const addConstraintLines = [
-    ...addedIndexes.map((index) => buildIndexLine(index)),
+    ...addedIndexes.filter(index => index.nullsDistinct !== false).map((index) => buildIndexLine(index)),
     ...plan.addForeignKeys.map((foreignKey) => buildForeignKeyLine(foreignKey)),
     ...plan.addCheckConstraints.map((constraint) => buildCheckConstraintLine(constraint))
   ]
