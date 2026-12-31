@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { createAnyApiFieldEvolutionApi, emptyAnyApiTables } from './fixtures/api-configs.js'
 import { createTestDatabase } from './helpers/test-database.js'
 import { storageMode } from './helpers/storage-mode.js'
+import { createJsonApiDocument } from './helpers/test-utils.js'
 import { interceptTransactionCompletion } from './helpers/transaction-completion.js'
 import { ensureAnyApiSchema } from '../plugins/core/lib/anyapi/schema-utils.js'
 
@@ -68,3 +69,33 @@ for (const operation of ['register', 'allocate']) {
     })
   }
 }
+
+// The pool's one connection is the caller's transaction: registry work in it that took another would wait for ever.
+test('registry reads and writes in a caller transaction use its connection', async () => {
+  await emptyAnyApiTables(database.knex)
+  const tenant = 'field_evolution'
+  const api = await createAnyApiFieldEvolutionApi(database.knex, { pluginOptions: { ownsKnex: false } })
+  const pool = database.knex.client.pool
+  let acquired = 0
+  const counting = () => { acquired++ }
+  pool.on('acquireRequest', counting)
+  try {
+    const registry = api.anyapi.registry
+    await api.transaction(async transaction => {
+      await registry.register({ tenant, resource: 'new_items', schema: { id: { type: 'id' }, name: { type: 'string' } } }, { transaction })
+      await registry.allocateField({ tenant, resource: 'new_items', fieldName: 'nickname', definition: { type: 'string' } }, { transaction })
+      assert.equal(await registry.getSchemaVersion(tenant, 'new_items', { transaction }), 2)
+      assert.equal(await api.anyapi.getSchemaVersion('new_items', { transaction }), 2)
+      assert.equal((await registry.getDescriptor(tenant, 'new_items', { transaction })).schema.nickname.type, 'string')
+      const listed = await registry.listDescriptors(tenant, { transaction })
+      assert.deepEqual(listed.map(descriptor => descriptor.resource).sort(), ['groups', 'items', 'new_items'])
+      await api.resources.items.post({ document: createJsonApiDocument('items', { name: 'In the transaction' }), transaction })
+    })
+    assert.equal(acquired, 1, 'only the transaction took a connection')
+    // What the transaction read is not remembered for other requests.
+    assert.equal(registry.cache.has(JSON.stringify([tenant, 'new_items'])), false)
+  } finally {
+    pool.removeListener('acquireRequest', counting)
+    await api.release()
+  }
+})

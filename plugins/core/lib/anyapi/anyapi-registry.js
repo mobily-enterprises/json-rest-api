@@ -1057,17 +1057,18 @@ export class AnyapiRegistry {
   /**
    * The descriptors of every resource a tenant stored, read with one statement
    * per registry table however many resources there are, and remembered in the
-   * cache.
+   * cache unless read in `transaction`.
    * @returns {Promise<Array<Record<string, any>>>}
    */
-  async listDescriptors (tenant) {
+  async listDescriptors (tenant, { transaction } = {}) {
+    const db = transaction || this.knex
     try {
-      const resourceRows = await this.knex('any_resource_configs').where({ tenant_id: tenant }).orderBy('id').select()
+      const resourceRows = await db('any_resource_configs').where({ tenant_id: tenant }).orderBy('id').select()
       if (!resourceRows.length) return []
-      const configIds = () => this.knex('any_resource_configs').where({ tenant_id: tenant }).select('id')
+      const configIds = () => db('any_resource_configs').where({ tenant_id: tenant }).select('id')
       const byConfig = rows => Map.groupBy(rows, row => String(row.resource_config_id))
-      const fieldRows = byConfig(await this.knex('any_field_configs').whereIn('resource_config_id', configIds()).select())
-      const relationshipRows = byConfig(await this.knex('any_relationship_configs').whereIn('resource_config_id', configIds()).select())
+      const fieldRows = byConfig(await db('any_field_configs').whereIn('resource_config_id', configIds()).select())
+      const relationshipRows = byConfig(await db('any_relationship_configs').whereIn('resource_config_id', configIds()).select())
       return resourceRows.map(resourceRow => {
         const { descriptor } = this.#stateOf({
           tenant,
@@ -1076,7 +1077,7 @@ export class AnyapiRegistry {
           fieldRows: fieldRows.get(String(resourceRow.id)) || [],
           relationshipRows: relationshipRows.get(String(resourceRow.id)) || []
         })
-        this.#rememberDescriptor(descriptor)
+        if (!transaction) this.#rememberDescriptor(descriptor)
         return clone(descriptor)
       })
     } catch (error) {

@@ -722,6 +722,10 @@ added, naming the option, resource or order.
 - In table storage, the `links` of a relationship read through `include` (`GET /api/books/1?include=author`) left out
   the connector's `mountPath` or `publicBaseUrl` (`/books/1/relationships/author`); they are now built like every
   other link, under the API prefix.
+- AnyAPI: `api.anyapi.getSchemaVersion(resource, { transaction })` and `registry.listDescriptors(tenant, { transaction })`
+  read in the given transaction (and `listDescriptors` then caches nothing). Before, both ignored it and took a second
+  connection from the pool, which waits for ever when the transaction holds the only one (a single-session database
+  such as PGlite). `listDescriptors` is now declared in `types/anyapi.d.ts`.
 - AnyAPI: `register()` / `registerResource()` given `{ transaction }` (an `api.transaction`) survive another server
   creating the same new resource at the same moment: the insert that meets the other's row is undone alone (a
   savepoint on PostgreSQL) and the registration goes on as an update of that row, so the caller's transaction and its

@@ -361,7 +361,7 @@ export const RestApiAnyapiKnexPlugin = {
       } finally { preloaded.clear() }
       return api.resources
     }
-    api.anyapi.getSchemaVersion = resource => registry.getSchemaVersion(tenantId, resource)
+    api.anyapi.getSchemaVersion = (resource, { transaction } = {}) => registry.getSchemaVersion(tenantId, resource, { transaction })
     api.anyapi.handleSchemaChange = async ({ tenant, resource, version } = {}) => {
       if ((tenant !== undefined && tenant !== tenantId) || typeof resource !== 'string' || !Object.hasOwn(api.resources, resource)) return false
       if (version !== undefined && publishedVersion(resource) >= version) return false

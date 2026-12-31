@@ -69,6 +69,8 @@ export class AnyapiRegistry {
   allocateFields(params: { tenant: string; resource: string; fields: Record<string, AnyapiFieldAllocation>; searchSchema?: Record<string, unknown>; canonicalFieldLabel?: string }, options?: AnyapiTransactionOptions): Promise<AnyapiDescriptor>
   getDescriptor(tenant: string, resource: string, options?: AnyapiTransactionOptions & { bypassCache?: boolean }): Promise<AnyapiDescriptor | null>
   listResources(tenant?: string): Promise<Array<{ tenant: string; resource: string }>>
+  // Every stored descriptor of the tenant, one statement per registry table; cached unless read in `transaction`.
+  listDescriptors(tenant: string, options?: AnyapiTransactionOptions): Promise<AnyapiDescriptor[]>
   getSchemaVersion(tenant: string, resource: string, options?: AnyapiTransactionOptions): Promise<number | null>
   // Retired fields keep their slots and values and reject new writes.
   retireFields(params: { tenant: string; resource: string; fields: string[] }, options?: AnyapiTransactionOptions): Promise<Record<string, unknown>>

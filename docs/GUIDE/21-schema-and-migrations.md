@@ -447,7 +447,8 @@ await api.anyapi.handleSchemaChange(change)
 
 `handleSchemaChange({ tenant, resource, version })` reloads the resource only when
 the version is newer than the published one, and returns whether it did.
-`api.anyapi.getSchemaVersion('items')` reads the stored version with one query.
+`api.anyapi.getSchemaVersion('items')` reads the stored version with one query;
+given `{ transaction }` (an `api.transaction`), it reads it there, uncommitted changes included.
 `api.resources.items.reloadSchema()` reloads unconditionally and resolves to the
 published version. Reloads are read-only: they combine the stored definition
 with this server's declaration and never re-register it.
