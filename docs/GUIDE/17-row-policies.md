@@ -405,6 +405,8 @@ An existing row outside the policy behaves as not found for `get`, `patch`, and 
 
 The policy does not stamp or validate new `POST` attributes. Use schema validation, write hooks, and `AutoFilterPlugin` for write ownership. A row policy also does not replace action permissions: being able to see a record does not necessarily mean the caller may edit or delete it.
 
+A caller may therefore create a record the policy then hides from them (a viewer of `group-a` creating a task with `access_group: 'group-b'`). With `returning: 'minimal'` the record is stored and the answer carries only its type and id; with `returning: 'none'` it is stored and nothing is returned. With `returning: 'full'` the write reads the record back through the policy, finds nothing and fails with a `not_found` `RestApiResourceError` (404 over HTTP), and the record is not stored. A write is stored exactly when it answers without an error.
+
 ### Includes and relationship data
 
 The target resource's policy is used when the framework loads:

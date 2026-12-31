@@ -2480,9 +2480,12 @@ path as well.
 When a hook needs a separate builder, clone the supplied query and apply further
 conditions to that clone. Keep its tenant/resource constraints, relationship
 membership and existing visibility predicates. The selected builder governs the
-page. Ordinary storage also runs filtering hooks for its separate count query;
-canonical storage clones the filtered collection query for that count. Apply the
-complete predicate on every filtering call, including count calls. Surrounding
+page. In 2.0 ordinary storage also ran filtering hooks for its separate count
+query, and canonical storage cloned the filtered collection query for that count.
+Since the Unreleased change after 3.7.1, both storage modes clone the filtered
+collection query for the count, so a counted page calls the listed resource's
+filtering hooks once, with `queryPurpose: 'collection'`, and no call has `queryPurpose: 'count'`. Apply the
+complete predicate on every filtering call. Surrounding
 `context.knexQuery` metadata is restored after filtering succeeds or fails.
 Row-policy functions retain their existing
 `true`/`false` return contract. This correction adds no public option and requires

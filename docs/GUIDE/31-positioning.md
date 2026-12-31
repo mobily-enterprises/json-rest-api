@@ -169,7 +169,12 @@ during those builds; a PostgreSQL pool with a single connection builds without
 `CONCURRENTLY` and SQLite builds under its write lock, so there writes wait for
 the whole build. Every build reads the whole table and registration
 waits for it, so on a large table build the index from a reviewed
-[schema migration](21-schema-and-migrations.md) before the deploy. An index
+[schema migration](21-schema-and-migrations.md) before the deploy. On
+PostgreSQL one server builds a table's indexes at a time: a server that finds
+another one building them goes on without the index, which the other server is
+still building. On MySQL and MariaDB a table whose engine cannot add an index
+in place without a lock, such as MyISAM, refuses the build; registration logs a
+warning and goes on without the index. An index
 already named `idx_<table>_positioning` with other columns, for example after
 `filters` changed, is reported in a warning and left in place; replace it through
 a migration. Build failures are logged rather than aborting setup, so do not

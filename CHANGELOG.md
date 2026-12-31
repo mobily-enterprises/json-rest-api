@@ -931,6 +931,13 @@ added, naming the option, resource or order.
 - The version backfill example (`examples/migrations/resource-versions.js`, guide 22) has a per-page form,
   `backfillResourceVersionsByPage(knex, plan)`, that commits each page of 100 rows in its own transaction and resumes
   on a rerun; the one-transaction form stays the default.
+- Guides corrected: the operations of one `api.transaction` are to run one at a time (guide 19); a PostgreSQL server
+  that finds another building a table's positioning index goes on without it, and a MySQL/MariaDB engine that cannot
+  build in place (MyISAM) only logs a warning (guide 31); a later note in the v3 guide on link checks kept across
+  savepoints and other AnyAPI resources' writes (guide 35); what a viewer gets back after creating a row its policy
+  hides (guide 17); relationship permission hooks may see an unknown `relationshipName` (guide 13); Socket.IO
+  `maxTotal` is the server-wide bound on subscription memory (guide 28); the v2 guide's count-query sentence notes
+  that both storage modes now clone the filtered query (guide 33).
 - Guides: batch hooks register through `api.customize({ hooks })`; the README quick start runs without a Knex warning
   and is executed by `npm run test:quickstart`; the v3 migration guide covers 3.5.0's AnyAPI refusals; the guides name
   the databases actually proven (SQLite, PostgreSQL, MariaDB); API reference examples corrected; guide 30 states that

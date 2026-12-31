@@ -194,6 +194,12 @@ adapter each server limits its own sockets, so a user connected to three
 servers may hold up to three times `maxPerUser`. Unsubscribing, and
 disconnecting, give the subscriptions back at once.
 
+Each active subscription is held in the server's memory, and nothing limits the
+number of connected sockets. Without `maxTotal`, a server's subscriptions are
+bounded only by its sockets times `maxPerSocket`, so `maxTotal` is the option
+that bounds the memory one server spends on subscriptions: set it on a server
+open to many connections.
+
 Concurrent async admission hooks cannot exceed the configured limits. At a
 limit, a subscribe, and each restored entry past it, answers `SUBSCRIPTION_LIMIT`
 (`Subscription limit reached for this connection`, `... for this user` or

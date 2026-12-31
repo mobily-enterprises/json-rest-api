@@ -37,6 +37,14 @@ pending; only the outer helper waits for commit and completion hooks. Both
 synchronous callback values and awaited promises are supported, including
 undefined. The helper does not clone or serialize the callback result.
 
+Run the operations of one transaction one at a time: await each before starting
+the next, and never pass one transaction to operations started together (for
+example in `Promise.all`). They share the transaction's one connection, so their
+statements interleave. On PostgreSQL, AnyAPI storage sends each try of a
+generated-id write in a savepoint of the transaction; a statement another
+operation sends while that savepoint is open is undone with it when the try is
+refused, so that operation can report success for a row that is not stored.
+
 The helper owns completion. The callback must not invoke commit/rollback,
 transaction-control SQL or DDL that implicitly completes its transaction. A
 handle completed outside the helper is rejected with an unknown outcome unless
@@ -133,7 +141,7 @@ the primary error with outcome committed. Unconfirmed completion runs neither
 set of outcome-dependent hooks.
 
 Enlistment happens when the library accepts an operation into the transaction.
-Overlapping operations can finish their writes in another order; that does not
+Overlapping operations (which one transaction should not run; see above) can finish their writes in another order; that does not
 change completion-hook order. Internal finalizers run after those chains in registration order even when a chain or
 an earlier finalizer fails. They also collect diagnostics after unknown
 completion; they must not infer commit or run outcome-dependent side effects.
