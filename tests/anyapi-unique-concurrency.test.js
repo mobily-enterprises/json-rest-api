@@ -103,6 +103,8 @@ describe(`AnyAPI unique fields with concurrent servers (${databaseClient})`, () 
     // failure, the driver's 40001 as its cause); MySQL's locking read sees the version the change stored, newer
     // than the one the writer planned against, and the trigger refuses the write as planned against an old schema.
     await assert.rejects(open.done, error => {
+      // What the caller reads, however many write errors wrap the conflict.
+      assert.deepEqual([error.code, error.statusCode, error.details?.reason], ['REST_API_WRITE_CONFLICT', 409, databaseClient === 'pg' ? 'serialization' : 'schema_changed'])
       const conflict = causesOf(error).find(cause => cause instanceof RestApiWriteConflictError)
       assert.ok(conflict, `no RestApiWriteConflictError in ${causesOf(error).map(cause => `${cause?.name}: ${cause?.code}`).join(' <- ')}`)
       assert.deepEqual([conflict.code, conflict.statusCode, conflict.details.reason], ['REST_API_WRITE_CONFLICT', 409, databaseClient === 'pg' ? 'serialization' : 'schema_changed'])
