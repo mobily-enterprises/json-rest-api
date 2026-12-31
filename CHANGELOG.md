@@ -942,6 +942,8 @@ added, naming the option, resource or order.
 - AnyAPI `migrateField` copies records without a logical ID (rows from before that column, until the next start fills
   it in) after the others, paged by row id. A page that ended on such a record was read again forever, and on
   PostgreSQL, where they sort last, they were skipped.
+- AnyAPI on PostgreSQL: a `post` without an id reads its row number from the sequence and writes it as the id in its
+  INSERT, 2 statements instead of an INSERT plus a savepoint, an UPDATE and its release (4). The ids are the same.
 
 ### Documentation, tests and CI
 

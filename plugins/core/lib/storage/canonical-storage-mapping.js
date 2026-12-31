@@ -192,9 +192,10 @@ const textOf = (db, column) => db.raw(databaseFamily(db) === 'mysql' ? 'CAST(?? 
 /**
  * Gives new canonical rows their row ids as logical ids in one UPDATE, but
  * not a row id a client already chose as an id: those rows get ids past the
- * resource's largest integer id. A single create (dataPost) and a many-row
- * insert both come here, so a generated id costs one statement after the
- * insert, with no read first. PostgreSQL and SQLite leave such rows out of
+ * resource's largest integer id. A many-row insert and a single create
+ * (dataPost) come here, so a generated id costs one statement after the
+ * insert, with no read first; on PostgreSQL a single create comes only when a
+ * client already chose its row number as an id. PostgreSQL and SQLite leave such rows out of
  * the UPDATE. MySQL and MariaDB cannot read the table an UPDATE writes, so
  * there it meets the duplicate, which undoes that statement only, and every
  * row takes the second way. Returns, by row id, the ids given that are not

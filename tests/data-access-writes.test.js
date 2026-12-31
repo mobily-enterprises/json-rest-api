@@ -900,6 +900,34 @@ describe(`One-record write statements (${storageMode.mode})`, () => {
     assert.deepEqual(many.sql.filter(readsColumns), [], many.sql.join(' | '))
   })
 
+  it('creates a row whose INSERT writes its generated id, at 3 and 300 rows per account', async () => {
+    const accounts = fixture.api.resources.da_accounts
+    // AnyAPI gives a row its row number as its id. On SQLite, MySQL and MariaDB an UPDATE copies it after the
+    // insert; PostgreSQL draws it from the sequence first, so the INSERT writes it.
+    const write = !storageMode.isAnyApi()
+      ? ['begin', 'insert', 'commit']
+      : databaseClient === 'pg' ? ['begin', 'select', 'insert', 'commit'] : ['begin', 'insert', 'update', 'commit']
+    const create = name => fixture.measure(() => accounts.post({ data: { name, access_group: 'g1' }, returning: 'minimal' }, workspaceA()))
+    for (const size of [3, 300]) {
+      await seedLedger(fixture, { entriesPerAccount: size })
+      const first = await create(`first at ${size}`)
+      const second = await create(`second at ${size}`)
+      for (const created of [first, second]) assert.deepEqual(kinds(created.sql), write, created.sql.join(' | '))
+      const ids = [first, second].map(created => String(created.result.id))
+      assert.equal(new Set(ids).size, 2)
+      const names = await stored(fixture, 'da_accounts').values('name')
+      assert.deepEqual(ids.map(id => names[id]), [`first at ${size}`, `second at ${size}`])
+    }
+    // On AnyAPI, an id a client chose that the next row number would give: the create takes another id instead.
+    if (!storageMode.isAnyApi()) return
+    const taken = String(Number(String((await create('probe')).result.id)) + 1)
+    await accounts.post({ data: { id: taken, name: 'chosen', access_group: 'g1' }, returning: 'none' }, workspaceA())
+    const after = await create('after the chosen id')
+    assert.notEqual(String(after.result.id), taken)
+    const names = await stored(fixture, 'da_accounts').values('name')
+    assert.deepEqual([names[taken], names[String(after.result.id)]], ['chosen', 'after the chosen id'])
+  })
+
   // Registers a hook, so it runs last.
   it('gives a permission hook the minimal record from the same one read', async () => {
     await seedLedger(fixture)
