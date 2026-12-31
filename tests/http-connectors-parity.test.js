@@ -1140,6 +1140,21 @@ for (const connector of ['express', 'fastify']) {
         assert.deepEqual((await api.resources.countries.query()).data, [])
       })
 
+      it('names in its 413 the limit body-parser applies, however the limit is spelled', async () => {
+        // body-parser reads a size it cannot match with its unit as the leading digits in bytes: '2kb ' is 2 bytes.
+        for (const [requestSizeLimit, limit] of [['2kb', 2048], ['2 kb', 2048], ['2kb ', 2], [' 2kb', 2]]) {
+          const { send } = await build({ requestSizeLimit })
+          const details = []
+          for (const size of [limit + 1, 4096]) {
+            const body = '"' + 'x'.repeat(size) + '"'
+            const response = await send('POST', '/api/countries', body)
+            details.push([size, response.status, response.body.errors[0].detail])
+          }
+          const refusal = `The request body is larger than this API accepts (${limit} bytes); send a smaller body`
+          assert.deepEqual(details, [[limit + 1, 413, refusal], [4096, 413, refusal]], `requestSizeLimit '${requestSizeLimit}'`)
+        }
+      })
+
       it('does not turn an unparsed multipart body into an empty write when uploads are off', async () => {
         const { api, app, seed } = await build({ strictContentType: false, enableFileUploads: false })
         const country = await seed('Original')
