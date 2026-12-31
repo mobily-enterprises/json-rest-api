@@ -113,7 +113,8 @@ An acknowledgement is either `{ success: true, data }` or `{ error: { code,
 message } }`. Successful data contains `subscriptionId`, `resource`, normalized
 `filters` and `status: 'active'`. Without an acknowledgement callback, subscribe
 emits `subscription.created` or `subscription.error` instead; unsubscribe emits
-`unsubscribe.error` for a refusal (and nothing on success), and
+`subscription.removed` with `{ subscriptionId }` on success or `unsubscribe.error`
+for a refusal, and
 `restore-subscriptions` emits `subscriptions.restored` with `{ restored, failed }`,
 or `restore-subscriptions.error` when the whole message is refused.
 
