@@ -233,6 +233,14 @@ describe('Storage-mode detection', () => {
     const { stdout } = await detect(await module('direct.js', `${computed}void process.env.JSON_REST_API_STORAGE\n`))
     assert.match(stdout, /DEPENDENT=true/)
   })
+
+  it('refuses a bare specifier it cannot resolve, and does not follow Node modules or installed packages', async () => {
+    const error = await failure(detect(await module('unresolved.js', "import 'jra-no-such-package'\n")))
+    assert.equal(error.code, 1, error.stdout + error.stderr)
+    assert.match(error.stderr, /^Storage-mode detection cannot follow 'jra-no-such-package' in .*unresolved\.js: /m)
+    const { stdout } = await detect(await module('installed.js', "import knex from 'knex'\nimport path from 'path'\nimport 'node:fs'\nvoid knex, path\n"))
+    assert.match(stdout, /DEPENDENT=false/)
+  })
 })
 
 describe('Runs that run nothing', () => {
