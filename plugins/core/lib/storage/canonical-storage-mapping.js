@@ -41,8 +41,10 @@ export const translateCanonicalAttributesForStorage = (attributes = {}, descript
       })
       row[slot.slot] = definition?.type === 'id' && serialized != null ? String(serialized) : serialized
       const stored = row[slot.slot]
+      // An online slot move copies the field: its writes fill the slot it moves to as well.
+      if (slot.copySlot) row[slot.copySlot] = stored
       // Databases count code points; one surrogate pair is one character.
-      if (slot.indexed && typeof stored === 'string' && stored.length > INDEXED_STRING_LENGTH && [...stored].length > INDEXED_STRING_LENGTH) {
+      if ((slot.indexed || slot.copySlot?.startsWith('indexed_')) && typeof stored === 'string' && stored.length > INDEXED_STRING_LENGTH && [...stored].length > INDEXED_STRING_LENGTH) {
         const field = `data.attributes.${fieldName}`
         throw new RestApiValidationError(`Field '${fieldName}' holds at most ${INDEXED_STRING_LENGTH} characters in its indexed slot.`, {
           fields: [field],

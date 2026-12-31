@@ -84,6 +84,8 @@ export interface CanonicalFieldSlot {
   // The slot has a (tenant_id, resource, slot) index; belongsTo slots always do.
   indexed?: boolean
   alias?: string
+  /** While an online slot move copies the field, the slot its writes also fill. */
+  copySlot?: string
 }
 
 export interface CanonicalDescriptor {

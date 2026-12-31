@@ -789,6 +789,34 @@ writes name no version and still go to the old slot, where they are lost. Then
 run the migration with the move, and start servers whose declaration has the
 new `indexed` setting.
 
+To move a field on a big resource without holding its writes, pass
+`{ online: true }`:
+
+```js
+await moveAnyApiFieldSlot(knex, { tenant: 'default', resource: 'contacts', field: 'phone', indexed: true }, {
+  online: true,
+  batchSize: 1000, // records per statement, the default
+  onProgress: ({ phase, records }) => console.log(phase, records)
+})
+```
+
+A short transaction first records the move in the resource's stored
+definition, which reserves the target slot, and bumps the schema version: from
+then on every write of the field, a refused and repeated one included, fills
+both slots. The values are then copied `batchSize` records a statement, each
+committed alone, so writes go on between them (`onProgress` phase `copy`, with
+the records copied so far). A second short transaction points the field at the
+new slot and bumps the version again; under the resource's lock it first copies
+again any record whose two slots differ (phase `verify`, normally 0), a read of
+every record of the resource that the resource's writes wait for. The old slot
+is then cleared in batches (phase `clear`) and the reservation released. A move
+that stops (a crash, or `onProgress` throwing) leaves the reservation and keeps
+both slots in step; running the same call again finishes it, and until then any
+other move of the resource is refused (`slot_move`, naming the field), as is the
+same move without `online`. Servers of an earlier release still must be stopped:
+their writes name no schema version and fill only the old slot. The online form
+takes no `transaction`.
+
 To copy a field into a new one instead, for example to change its type, use
 `migrateField`:
 

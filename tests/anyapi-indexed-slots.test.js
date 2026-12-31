@@ -4,7 +4,7 @@ import { createTestDatabase, databaseClient } from './helpers/test-database.js'
 import { createJsonApiDocument, createRelationship, createToManyRelationship, resourceIdentifier, writeConflict } from './helpers/test-utils.js'
 import { storageMode } from './helpers/storage-mode.js'
 import { createAnyApiFieldEvolutionApi, emptyAnyApiTables, seedCanonicalLinkRows, seedStorageAdapterRecords } from './fixtures/api-configs.js'
-import { AnyapiRegistry } from '../plugins/core/lib/anyapi/anyapi-registry.js'
+import { AnyapiRegistry, moveAnyApiFieldSlot } from '../plugins/core/lib/anyapi/anyapi-registry.js'
 import { ensureAnyApiSchema } from '../plugins/core/lib/anyapi/schema-utils.js'
 import { listKnexTableIndexes } from '../plugins/core/lib/dbIntrospection.js'
 
@@ -455,3 +455,88 @@ layoutCase('concurrent servers never share an indexed slot', async (knex) => {
   assert.equal(new Set(keys).size, keys.length)
   assert.ok(keys.every(slot => slot.startsWith('indexed_string_')), JSON.stringify(keys))
 }, { concurrent: true, maxConnections: 4 })
+
+// Online slot moves: `code` starts plain; servers built before a move keep their descriptor until a write is refused.
+const plainCode = { code: { type: 'string', nullable: true, search: true } }
+const indexedCode = { code: { ...plainCode.code, indexed: true } }
+const moveCode = (knex, options) => moveAnyApiFieldSlot(knex, { tenant, resource: 'items', field: 'code', indexed: true }, { online: true, batchSize: 20, ...options })
+const seedCodes = async (api, count) => {
+  await api.resources.items.postMany({ document: { data: Array.from({ length: count }, (_, index) => ({ type: 'items', attributes: { name: `n${index}`, code: `c-${index}` } })) }, returning: 'none' })
+  // In seeding order, whatever order ids sort in.
+  const byName = new Map((await api.resources.items.queryAll({ pageSize: 200 })).data.map(record => [record.attributes.name, record.id]))
+  return Array.from({ length: count }, (_, index) => byName.get(`n${index}`))
+}
+const patchCode = (api, id, code) => api.resources.items.patch({ id, document: { data: { type: 'items', id, attributes: { code } } } })
+const codesOf = async knex => Object.fromEntries((await (await server(knex, { fields: indexedCode })).resources.items.queryAll({ pageSize: 200 })).data.map(record => [record.id, record.attributes.code]))
+const recordsOf = knex => knex('any_records').where({ tenant_id: tenant, resource: 'items' })
+
+sharedCase('an online slot move copies in batches while servers keep writing, and switches without losing a write', async (knex) => {
+  const api = await server(knex, { fields: plainCode })
+  const ids = await seedCodes(api, 50)
+  const stale = await server(knex, { fields: plainCode })
+  const oldSlot = (await slotsOf(knex)).code
+  const progress = []
+  const expected = Object.fromEntries(ids.map((id, index) => [id, `c-${index}`]))
+  await moveCode(knex, {
+    onProgress: async (step) => {
+      progress.push({ ...step })
+      if (step.phase !== 'copy' || step.records !== 20) return
+      // Between batches nothing holds the resource: a server that planned before the move writes, a
+      // record already copied and one not yet copied, and creates one. Each is refused once and repeated.
+      const early = ids[0]
+      const late = ids.at(-1)
+      await patchCode(stale, early, 'early-changed')
+      await patchCode(stale, late, 'late-changed')
+      const created = await post(stale, { name: 'new', code: 'created' })
+      Object.assign(expected, { [early]: 'early-changed', [late]: 'late-changed', [created.data.id]: 'created' })
+    }
+  })
+  assert.deepEqual(progress.filter(step => step.phase === 'copy').map(step => step.records), [20, 40, 51])
+  // Every write during the copy filled both slots: the switch finds no record to copy again.
+  assert.deepEqual(progress.filter(step => step.phase === 'verify'), [{ phase: 'verify', records: 0 }])
+  assert.ok(progress.some(step => step.phase === 'clear'), JSON.stringify(progress))
+  assert.match((await slotsOf(knex)).code, /^indexed_string_\d+$/)
+  assert.equal(await recordsOf(knex).whereNotNull(oldSlot).first('id'), undefined, 'the old slot is cleared')
+  assert.deepEqual(await codesOf(knex), expected)
+  // The server that planned before the move writes into the new slot.
+  await patchCode(stale, ids[1], 'after')
+  assert.equal((await codesOf(knex))[ids[1]], 'after')
+  assert.equal(await recordsOf(knex).whereNotNull(oldSlot).first('id'), undefined)
+  // Run again, it finds the field moved and changes nothing.
+  const version = Number((await knex('any_resource_configs').where({ tenant_id: tenant, resource: 'items' }).first()).schema_version)
+  await moveCode(knex)
+  assert.equal(Number((await knex('any_resource_configs').where({ tenant_id: tenant, resource: 'items' }).first()).schema_version), version)
+})
+
+sharedCase('an interrupted online slot move keeps its reservation and both slots in step, and the next run finishes it', async (knex) => {
+  const api = await server(knex, { fields: { ...plainCode, other: { type: 'string', nullable: true } } })
+  const ids = await seedCodes(api, 50)
+  const oldSlot = (await slotsOf(knex)).code
+  const steps = []
+  const stop = phase => step => {
+    steps.push(step)
+    if (step.phase === phase) throw new Error(`stopped in ${phase}`)
+  }
+  await assert.rejects(moveCode(knex, { onProgress: stop('copy') }), /stopped in copy/)
+  assert.equal((await slotsOf(knex)).code, oldSlot, 'the field still reads its old slot')
+
+  // Writes go on meanwhile, into both slots; the move's target is taken by no new field.
+  await patchCode(api, ids.at(-1), 'while stopped')
+  await api.resources.items.addKnexFields({ fields: Object.fromEntries(Array.from({ length: 3 }, (_, index) => [`extra${index}`, { type: 'string', nullable: true, indexed: true }])) })
+  await assert.rejects(moveAnyApiFieldSlot(knex, { tenant, resource: 'items', field: 'code', indexed: true }), error => /online move of 'code' is in progress/.test(error.message))
+  await assert.rejects(moveAnyApiFieldSlot(knex, { tenant, resource: 'items', field: 'other', indexed: true }, { online: true }), error => /online move of 'code' is in progress/.test(error.message))
+
+  await assert.rejects(moveCode(knex, { onProgress: stop('clear') }), /stopped in clear/)
+  // The write made while it was stopped filled both slots too.
+  assert.deepEqual(steps.filter(step => step.phase === 'verify'), [{ phase: 'verify', records: 0 }])
+  const target = (await slotsOf(knex)).code
+  assert.match(target, /^indexed_string_\d+$/)
+  assert.equal(Object.values(await slotsOf(knex)).filter(slot => slot === target).length, 1, 'no other field took the target')
+  await moveCode(knex)
+  assert.equal(await recordsOf(knex).whereNotNull(oldSlot).first('id'), undefined, 'the old slot is cleared')
+  const codes = await codesOf(knex)
+  assert.deepEqual(ids.map(id => codes[id]), ids.map((id, index) => id === ids.at(-1) ? 'while stopped' : `c-${index}`))
+  // Released: new fields take every free plain slot, the old one among them (name and other hold two of the ten).
+  await api.resources.items.addKnexFields({ fields: Object.fromEntries(Array.from({ length: 8 }, (_, index) => [`plain${index}`, { type: 'string', nullable: true }])) })
+  assert.ok(Object.values(await slotsOf(knex)).includes(oldSlot))
+})
