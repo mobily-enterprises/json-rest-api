@@ -1118,6 +1118,28 @@ for (const connector of ['express', 'fastify']) {
         assert.deepEqual(calls, ['GET /api/countries'])
       })
 
+      it('keeps a JSON body a host parser already read, whatever its declared length', async () => {
+        // The host's own parser, before the connector's, takes bodies up to 5mb; the connector's limit is 1024 bytes.
+        const hostParser = express.json({ limit: '5mb', type: [jsonapi, 'application/json'] })
+        const { api, send } = await build({ middleware: { beforeAll: [hostParser] } })
+        const padded = JSON.stringify(createJsonApiDocument('countries', { name: 'Hosted' })) + ' '.repeat(4096)
+        const response = await send('POST', '/api/countries', padded)
+        assert.equal(response.status, 201, JSON.stringify(response.body))
+        assert.deepEqual((await api.resources.countries.query({ format: 'jsonapi' })).data.map(record => record.attributes.name), ['Hosted'])
+      })
+
+      it('answers a JSON body of a charset it does not read with 415, at any declared length', async () => {
+        const { api, send } = await build()
+        const answers = []
+        for (const size of [16, 4096]) {
+          const body = JSON.stringify(createJsonApiDocument('countries', { name: 'Latin' })) + ' '.repeat(size)
+          const response = await send('POST', '/api/countries', body, { 'content-type': 'application/json; charset=latin1' })
+          answers.push([size, response.status, response.body.errors[0].detail])
+        }
+        assert.deepEqual(answers, [[16, 415, 'unsupported charset "LATIN1"'], [4096, 415, 'unsupported charset "LATIN1"']])
+        assert.deepEqual((await api.resources.countries.query()).data, [])
+      })
+
       it('does not turn an unparsed multipart body into an empty write when uploads are off', async () => {
         const { api, app, seed } = await build({ strictContentType: false, enableFileUploads: false })
         const country = await seed('Original')

@@ -1,5 +1,6 @@
 import { throwMissingPackage } from '../../../lib/missing-package.js'
 import onHeaders from 'on-headers'
+import { parse as parseContentType } from 'content-type'
 import { getOperationDiagnosticContext } from '../../../lib/error-context.js'
 import { createContext } from './lib/request-helpers.js'
 import { createEnhancedLogger } from '../../../lib/enhanced-logger.js'
@@ -218,8 +219,16 @@ export const ExpressPlugin = {
     const tooLarge = length => Object.assign(new Error('request entity too large'), {
       status: 413, statusCode: 413, expose: true, type: 'entity.too.large', expected: length, length, limit: sizeLimit
     })
+    // What body-parser answers before it reads (RFC 7159: a JSON body is UTF-8, UTF-16 or UTF-32).
+    const readsCharset = req => {
+      let charset
+      try { charset = parseContentType(req).parameters.charset } catch {}
+      return (charset || 'utf-8').toLowerCase().startsWith('utf-')
+    }
     router.use((req, res, next) => {
-      if (req._body || !req.is(jsonTypes)) return parseJson(req, res, next)
+      // A body already read (by a host's own parser: body-parser 1 marks it, 2 checks the stream), of another type,
+      // or of a charset body-parser refuses unread is left to body-parser, which answers it as before.
+      if (req._body || (req.complete && !req.readable) || !req.is(jsonTypes) || !readsCharset(req)) return parseJson(req, res, next)
       const identity = (req.headers['content-encoding'] || 'identity').toLowerCase() === 'identity'
       const declared = req.headers['content-length'] === undefined ? undefined : Number(req.headers['content-length'])
       if (identity && declared > sizeLimit) return next(tooLarge(declared))
