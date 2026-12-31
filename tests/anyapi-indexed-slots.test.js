@@ -158,7 +158,8 @@ layoutCase('logical IDs are filled in one statement, once, when the column is ad
   assert.match(await explain(knex, lookup), /any_records_tenant_resource_logical_id_unique/)
 })
 
-sharedCase('a start fills the logical IDs an interrupted upgrade left empty', async (knex) => {
+// Its start fills every tenant's empty logical IDs, so the case owns its database.
+layoutCase('a start fills the logical IDs an interrupted upgrade left empty', async (knex) => {
   await ensureAnyApiSchema(knex)
   // An upgrade that added the column and stopped before filling it (MySQL commits DDL on its own).
   await knex('any_resource_configs').insert({ tenant_id: tenant, resource: 'legacy', schema_json: '{}', relationships_json: '{}' })
