@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { createConformanceFixture } from './fixtures/conformance.js'
 import { createSchemaEnrichmentApi, createAnyApiFieldEvolutionApi, createAnyApiTemporalMigrationApi } from './fixtures/api-configs.js'
 import { storageMode } from './helpers/storage-mode.js'
-import { backfillResourceVersions } from '../examples/migrations/resource-versions.js'
+import { backfillResourceVersions, backfillResourceVersionsByPage } from '../examples/migrations/resource-versions.js'
 
 const fields = { revision: { type: 'string', nullable: true } }
 const planFor = fixture => ({
@@ -73,6 +73,27 @@ describe(`Version backfill example (${storageMode.mode})`, () => {
     // The refusal names the table, column and row to fix, and what to set it to.
     await assert.rejects(migrate(), { message: `Existing version in ${plan.tableName}.${plan.versionColumn} for ${plan.idColumn} ${invalid} is empty; a version is a non-empty string of at most 128 characters: set it to NULL (the backfill then generates one) or to a valid token, and run the backfill again` })
     assert.deepEqual(await rows(), initial)
+  })
+
+  it('commits each page in its own transaction in the per-page form, so a rerun resumes after a refusal', async () => {
+    await fixture.api.resources.items.postMany({ data: Array.from({ length: 250 }, (_, index) => ({ name: `Row ${index}`, revision: index === 230 ? '' : null })) })
+    const initial = await rows()
+    assert.equal(initial[230][plan.versionColumn], '')
+    const invalid = initial[230][plan.idColumn]
+    await assert.rejects(backfillResourceVersionsByPage(fixture.knex, plan), { message: new RegExp(`^Existing version in ${plan.tableName}\\.${plan.versionColumn} for ${plan.idColumn} ${invalid} is empty;`) })
+    const afterRefusal = (await rows()).map(row => row[plan.versionColumn])
+    // The two pages before the refusal stay committed; the refused page wrote nothing.
+    assert.equal(afterRefusal.slice(0, 200).filter(token => /^[0-9a-f-]{36}$/.test(token)).length, 200)
+    assert.deepEqual(afterRefusal.slice(200), initial.slice(200).map(row => row[plan.versionColumn]))
+    await fixture.knex(plan.tableName).where(plan.scope).where(plan.idColumn, invalid).update({ [plan.versionColumn]: null })
+    assert.deepEqual(await backfillResourceVersionsByPage(fixture.knex, plan), { scanned: 250, initialized: 50 })
+    const tokens = (await rows()).map(row => row[plan.versionColumn])
+    assert.deepEqual(tokens.slice(0, 200), afterRefusal.slice(0, 200))
+    assert.equal(new Set(tokens).size, 250)
+    assert.equal(patchCalls, 0)
+    await fixture.knex.transaction(async transaction => {
+      await assert.rejects(backfillResourceVersionsByPage(transaction, plan), { message: /^The per-page form commits its own transactions: pass a Knex instance, not a transaction$/ })
+    })
   })
 
   it('leaves commit and rollback with the migration caller', async () => {

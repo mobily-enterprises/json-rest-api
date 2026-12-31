@@ -887,6 +887,9 @@ added, naming the option, resource or order.
 
 ### Documentation, tests and CI
 
+- The version backfill example (`examples/migrations/resource-versions.js`, guide 22) has a per-page form,
+  `backfillResourceVersionsByPage(knex, plan)`, that commits each page of 100 rows in its own transaction and resumes
+  on a rerun; the one-transaction form stays the default.
 - Guides: batch hooks register through `api.customize({ hooks })`; the README quick start runs without a Knex warning
   and is executed by `npm run test:quickstart`; the v3 migration guide covers 3.5.0's AnyAPI refusals; the guides name
   the databases actually proven (SQLite, PostgreSQL, MariaDB); API reference examples corrected; guide 30 states that

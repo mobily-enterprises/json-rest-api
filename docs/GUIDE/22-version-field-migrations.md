@@ -136,6 +136,26 @@ The returned `scanned` and `initialized` counts let the migration record exactly
 what it inspected and initialized. A successful retry preserves all tokens and
 returns `initialized: 0`.
 
+On a table large enough that holding every written row locked until one commit
+is too long, use the example's per-page form instead:
+`backfillResourceVersionsByPage(knex, plan)` takes the Knex instance (it refuses
+a transaction) and the same plan, and commits each page of 100 rows in its own
+transaction, so a page's rows stay locked only while that page is written. It is
+no longer all or nothing: a refusal leaves the earlier pages committed, and once
+the named row is fixed a rerun keeps their tokens and fills the rest. Writers
+must still be stopped. The one-transaction form above remains the default.
+
+```javascript
+import { backfillResourceVersionsByPage } from './resource-versions.js'
+
+await backfillResourceVersionsByPage(knex, {
+  tableName: 'books',
+  idColumn: 'id',
+  versionColumn: 'revision',
+  scope: {}
+})
+```
+
 ## Deploy and check readiness
 
 Persist the field declaration in application source, including canonical field
