@@ -1292,8 +1292,44 @@ function isSqliteDialectName (dialect = '') {
   return String(dialect || '').toLowerCase().includes('sqlite')
 }
 
-function normalizeConstraintClause (clause = '') {
-  const tokens = normalizeText(clause).match(/'(?:''|[^'])*'|`(?:``|[^`])*`|"(?:""|[^"])*"|[\w.]+|<>|!=|>=|<=|[^\s]/g) || []
+const STRING_CAST_WORDS = new Set(['text', 'varchar', 'bpchar', 'char', 'character', 'varying'])
+const MYSQL_STRING_ESCAPES = { 0: '\0', b: '\b', n: '\n', r: '\r', t: '\t', Z: '\x1a' }
+
+// Drops what the database adds when it stores a check: PostgreSQL's string casts on operands
+// (`(note)::text <> 'x'::text`) and MySQL/MariaDB's backslash escapes inside literals (`'it\'s'`).
+function stripStoredClauseRewrites (tokens, dialect) {
+  const mysql = isMysqlDialect(dialect)
+  const stripped = []
+  for (let index = 0; index < tokens.length; index++) {
+    const token = tokens[index]
+    if (token === ':' && tokens[index + 1] === ':' && STRING_CAST_WORDS.has(tokens[index + 2]?.toLowerCase())) {
+      index += 2
+      while (STRING_CAST_WORDS.has(tokens[index + 1]?.toLowerCase())) index++
+      if (tokens[index + 1] === '(' && /^\d+$/.test(tokens[index + 2]) && tokens[index + 3] === ')') index += 3
+      continue
+    }
+    stripped.push(mysql && token.startsWith("'")
+      ? `'${token.slice(1, -1).replace(/''|\\(.)/gs, (_match, escaped) => escaped === undefined ? "'" : MYSQL_STRING_ESCAPES[escaped] ?? escaped).replace(/'/g, "''")}'`
+      : token)
+  }
+  // A lone operand the cast left parenthesised, but never a function's argument list.
+  const unwrapped = []
+  for (let index = 0; index < stripped.length; index++) {
+    const previous = unwrapped.at(-1)
+    if (stripped[index] === '(' && stripped[index + 2] === ')' && stripped[index + 1] !== '(' && !(previous && /^[\w.]+$/.test(previous))) {
+      unwrapped.push(stripped[index + 1])
+      index += 2
+      continue
+    }
+    unwrapped.push(stripped[index])
+  }
+  return unwrapped
+}
+
+function normalizeConstraintClause (clause = '', dialect = '') {
+  const literal = isMysqlDialect(dialect) ? "'(?:''|\\\\.|[^'\\\\])*'" : "'(?:''|[^'])*'"
+  const pattern = new RegExp(`${literal}|\`(?:\`\`|[^\`])*\`|"(?:""|[^"])*"|[\\w.]+|<>|!=|>=|<=|[^\\s]`, 'g')
+  const tokens = stripStoredClauseRewrites(normalizeText(clause).match(pattern) || [], dialect)
   while (tokens[0] === '(' && tokens.at(-1) === ')') {
     let depth = 0
     if (tokens.some((token, index) => {
@@ -1873,7 +1909,7 @@ export function generateKnexMigrationDiff (tableName, currentSnapshot, schema, o
 
   for (const desiredCheck of desiredChecks.values()) {
     const currentCheck = currentChecks.get(desiredCheck.name)
-    if (currentCheck && normalizeConstraintClause(currentCheck.clause) === normalizeConstraintClause(desiredCheck.clause)) {
+    if (currentCheck && normalizeConstraintClause(currentCheck.clause, resolvedDialect) === normalizeConstraintClause(desiredCheck.clause, resolvedDialect)) {
       continue
     }
 
@@ -1901,7 +1937,7 @@ export function generateKnexMigrationDiff (tableName, currentSnapshot, schema, o
       continue
     }
 
-    if (normalizeConstraintClause(desiredChecks.get(currentCheck.name)?.clause) !== normalizeConstraintClause(currentCheck.clause)) {
+    if (normalizeConstraintClause(desiredChecks.get(currentCheck.name)?.clause, resolvedDialect) !== normalizeConstraintClause(currentCheck.clause, resolvedDialect)) {
       plan.warnings.push(CHECK_CONSTRAINT_WARNINGS.alteration(currentCheck.name))
     }
   }

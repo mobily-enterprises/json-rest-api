@@ -670,6 +670,9 @@ added, naming the option, resource or order.
 
 ### Fixed
 
+- `generateKnexMigrationDiff` no longer warns "Skipping check constraint alteration" for an unchanged named check
+  comparing a string, such as `note <> 'forbidden'`: PostgreSQL's stored `::text` casts and MySQL/MariaDB's `\'`
+  escapes inside literals are undone before the clauses are compared.
 - On PostgreSQL table storage, a cross-table filter through a polymorphic belongs-to whose id field is text and whose
   targets have integer ids failed with `operator does not exist: character varying = integer`; the join now compares
   the ids as the other polymorphic comparisons do.

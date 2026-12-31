@@ -142,7 +142,6 @@ describe(`Schema steps and the locks they hold at size (${databaseClient}, regul
     index: { indexes: [{ name: 'idx_lock_note', columns: ['note'] }] },
     unique: { indexes: [{ name: 'uq_lock_parent_note', columns: ['parentId', 'note'], unique: true }] },
     foreignKey: { foreignKeys: [{ name: 'fk_lock_parent', columns: ['parentId'], referencedTableName: parents, referencedColumns: ['id'] }] },
-    // PostgreSQL stores a string literal in a check with a cast, which the diff's clause comparison reads as a change.
     check: { checkConstraints: [{ name: 'ck_lock_parent', clause: 'parent_id > 0' }] }
   }
   const createConstrained = async size => {

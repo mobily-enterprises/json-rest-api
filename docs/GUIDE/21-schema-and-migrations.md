@@ -1040,6 +1040,11 @@ The generated migration is intentionally additive-first:
 - add missing foreign keys, or drop and recreate a changed named foreign key
 - add supported check constraints
 
+A named check whose declared clause is unchanged produces no warning, even
+though the database stores it rewritten (PostgreSQL adds `::text` casts,
+MySQL and MariaDB escape a quote inside a literal as `\'`); a check whose clause
+did change is warned about and left for a reviewed migration.
+
 Columns, indexes and foreign keys omitted from the resource schema are preserved
 by default, with warnings. A resource may describe only part of an application's
 database contract. To remove omitted metadata deliberately, pass explicit booleans:

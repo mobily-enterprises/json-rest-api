@@ -678,6 +678,21 @@ describe(`Real table schema and migration contracts (${databaseClient}, regular 
     await assert.rejects(db(tableName).insert({ role: 'Owner' }), violates('value'))
   })
 
+  it('diffs an unchanged check comparing a string literal clean, whatever casts the database adds', async () => {
+    const schema = {
+      structure: { note: { type: 'string' }, body: { type: 'text' } },
+      checkConstraints: [
+        { name: 'ck_schema_note', clause: "note <> 'forbidden'" },
+        { name: 'ck_schema_body', clause: "body <> 'it''s forbidden'" }
+      ]
+    }
+    await create(schema)
+    const current = await snapshot()
+    assertEmptyPlan(diff(current, schema))
+    const changed = diff(current, { ...schema, checkConstraints: [schema.checkConstraints[0], { name: 'ck_schema_body', clause: "body <> 'its forbidden'" }] })
+    assert.deepEqual(changed.warnings, ["Skipping check constraint alteration of 'ck_schema_body': the diff never alters a named check; drop and add it in a reviewed migration."])
+  })
+
   it('executes enum changes on native databases and reports SQLite rebuild requirements', async () => {
     const initial = { structure: { role: { type: 'string', enum: ['Owner', 'Member'], defaultTo: 'Member' } } }
     await create(initial)
