@@ -2943,7 +2943,7 @@ the library's (a database driver's, a framework's, a plain `Error`) carry no
 | `RestApiBulkWriteUnsupportedError` / `REST_API_BULK_WRITE_UNSUPPORTED` | 422 |
 | `RestApiConfigurationError` / `REST_API_CONFIGURATION` (a `RestApiResourceError` whose declaration the library cannot follow: a relationship naming a resource that is not registered, a pivot never registered on table storage, a window include on a database without window functions, a search path no request can follow) | 500, title `Server Configuration Error`, `code` and the message naming the declaration |
 | `RestApiLockOutsideTransactionError` (a validation error) | 422 |
-| `RestApiBulkInsertIdsError` / `REST_API_BULK_INSERT_IDS` | 500 |
+| `RestApiBulkInsertIdsError` / `REST_API_BULK_INSERT_IDS`: MySQL could not confirm a many-row insert's new ids; the write was rolled back | 503, with `Retry-After: 1` |
 | `RestApiScopedQueryReadOnlyError` / `REST_API_SCOPED_QUERY_READ_ONLY` | programmatic only |
 | `RestApiRowLimitError` / `REST_API_ROW_LIMIT` | 500 |
 | `REST_API_SYSTEM_CONTEXT_FORGED` | 500 |

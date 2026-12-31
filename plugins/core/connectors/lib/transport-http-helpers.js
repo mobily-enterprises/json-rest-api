@@ -313,7 +313,8 @@ export function mapRestApiErrorToHttp (error, { bodyLimit } = {}) {
   } else if (error.code === 'REST_API_POSITION_MAINTENANCE') {
     status = 409
     errors = [{ status: '409', code: error.code, title: 'Positions Need Maintenance', detail: error.message }]
-  } else if (error.code === 'REST_API_DATABASE_UNAVAILABLE') {
+  } else if (error.code === 'REST_API_DATABASE_UNAVAILABLE' || error.code === 'REST_API_BULK_INSERT_IDS') {
+    // Both passed with the write rolled back: the same request can succeed when retried.
     status = 503
     errors = [{ status: '503', code: error.code, title: 'Service Unavailable', detail: error.message }]
   } else if (error.code === 'REST_API_CONFIGURATION') {

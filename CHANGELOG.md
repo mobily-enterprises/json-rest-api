@@ -12,6 +12,9 @@ These change behaviour an application may rely on; each was a defect or an unenf
   an SVG upload answers 422 (rule `file_type`, "Expected image/*, got image/svg+xml: an SVG is accepted only by a
   field that lists image/svg+xml"), since an SVG can carry script. A field that should take SVG lists
   `image/svg+xml` in `accepts` (or uses `['*']`). Before, `image/*` stored it.
+- **Status change:** over HTTP, `RestApiBulkInsertIdsError` (`REST_API_BULK_INSERT_IDS`, a MySQL many-row
+  insert whose new ids could not be confirmed, rolled back) answers 503 `Service Unavailable` with `Retry-After: 1`;
+  it answered 500, though the write can be retried.
 - Default to-many linkage (reads without an include of the relationship) lists at most the relationship's include
   limit per parent: `include.limit`, else the target's `queryDefaultLimit` (20 by default) capped by `queryMaxLimit`
   and 1,000; `limit: null` or `false` keeps every child. The listed children are the first by id. A cut list carries
