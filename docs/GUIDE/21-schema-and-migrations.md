@@ -100,6 +100,7 @@ on the key's field, a `belongsTo` field, or the field's own rules (`required`,
 still taken; filters on AnyAPI read [indexed slots](#anyapi-indexed-fields). A
 definition an earlier release stored with them still loads from storage, without
 them and with a warning naming them.
+
 ### NULLs in a unique key
 
 A unique index compares NULLs as distinct values, so rows `(owner: NULL, name:
@@ -121,7 +122,8 @@ setting back, so a table already holding the index diffs clean, and a changed
 `nullsDistinct` drops and recreates the index. A clash is the usual
 `RestApiUniqueViolationError` naming the key's fields.
 
-`nullsDistinct: true` is the default and is taken everywhere. `nullsDistinct:
+`nullsDistinct: true` is the default and is taken wherever the index is (AnyAPI
+refuses a unique `indexes` entry whatever it sets, as above). `nullsDistinct:
 false` is refused when the resource is added, naming the index, the option and
 why, on SQLite, MySQL and MariaDB (each counts every NULL as distinct in a
 unique index), on PostgreSQL before 15, on AnyAPI storage (which builds no
