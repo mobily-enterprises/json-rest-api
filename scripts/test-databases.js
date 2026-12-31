@@ -233,19 +233,21 @@ async function startDatabase (client, directory) {
     server = launch(path.join(bin, 'postgres'), ['-D', data, '-k', directory, '-c', 'listen_addresses=', '-c', 'unix_socket_permissions=0700', ...NO_FLUSH.pg], { log, server: client })
     connection = { host: directory, user: 'jra_test', database: 'postgres', connectionTimeoutMillis: 1000 }
   } else if (client === 'mariadb') {
+    // Each server keeps its temporary tables in its own directory: servers started side by side, by
+    // parallel runs whose processes can share pids, would otherwise name the same files in the system's.
     const base = await mariadbBase()
     // A release keeps the installer in scripts/, a packaged server in bin/.
     const scripts = path.join(base, 'scripts', 'mariadb-install-db')
     const installer = await access(scripts, constants.X_OK).then(() => scripts, () => path.join(base, 'bin', 'mariadb-install-db'))
     await run(installer, ['--no-defaults', `--basedir=${base}`, `--datadir=${data}`, '--auth-root-authentication-method=normal', '--skip-test-db'], { log, server: client })
     const socketPath = path.join(directory, 'mysql.sock')
-    server = launch(path.join(base, 'bin', 'mariadbd'), ['--no-defaults', `--basedir=${base}`, `--datadir=${data}`, `--socket=${socketPath}`, `--pid-file=${path.join(directory, 'mysql.pid')}`, '--skip-networking', '--default-time-zone=+00:00', ...NO_FLUSH.mysql], { log, server: client })
+    server = launch(path.join(base, 'bin', 'mariadbd'), ['--no-defaults', `--basedir=${base}`, `--datadir=${data}`, `--socket=${socketPath}`, `--pid-file=${path.join(directory, 'mysql.pid')}`, `--tmpdir=${directory}`, '--skip-networking', '--default-time-zone=+00:00', ...NO_FLUSH.mysql], { log, server: client })
     connection = { socketPath, user: 'root', connectTimeout: 1000, timezone: 'Z' }
   } else {
     const binary = process.env.JSON_REST_API_MYSQL_BIN || 'mysqld'
     await run(binary, ['--no-defaults', '--initialize-insecure', `--datadir=${data}`], { log, server: client })
     const socketPath = path.join(directory, 'mysql.sock')
-    server = launch(binary, ['--no-defaults', `--datadir=${data}`, `--socket=${socketPath}`, `--pid-file=${path.join(directory, 'mysql.pid')}`, '--secure-file-priv=NULL', '--skip-networking', '--mysqlx=OFF', '--default-time-zone=+00:00', ...NO_FLUSH.mysql], { log, server: client })
+    server = launch(binary, ['--no-defaults', `--datadir=${data}`, `--socket=${socketPath}`, `--pid-file=${path.join(directory, 'mysql.pid')}`, `--tmpdir=${directory}`, '--secure-file-priv=NULL', '--skip-networking', '--mysqlx=OFF', '--default-time-zone=+00:00', ...NO_FLUSH.mysql], { log, server: client })
     connection = { socketPath, user: 'root', connectTimeout: 1000, timezone: 'Z' }
   }
 
