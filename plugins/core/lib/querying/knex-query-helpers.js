@@ -25,8 +25,9 @@ const storedKind = (scopes, adapterUtils, scopeName, field) => {
 }
 
 // The bigint a column of text holds when it is a bigint's own decimal text (no sign but '-', no leading zero),
-// else NULL: CASE tests the text before it casts, so no stored text is refused.
-const BIGINT_OF_TEXT = "case when ?? ~ '^(0|-{0,1}[1-9][0-9]{0,18})$' and cast(?? as numeric) between -9223372036854775808 and 9223372036854775807 then cast(?? as bigint) end"
+// else NULL. Each cast sits in its own nested CASE branch: PostgreSQL evaluates CASE branches in order but
+// promises no order for an AND's operands, so no stored text ever reaches a cast that would refuse it.
+const BIGINT_OF_TEXT = "case when ?? ~ '^(0|-{0,1}[1-9][0-9]{0,18})$' then case when cast(?? as numeric) between -9223372036854775808 and 9223372036854775807 then cast(?? as bigint) end end"
 
 /**
  * An id comparison of two columns, `{ sql, bindings }` for a raw condition. PostgreSQL compares no text with a
