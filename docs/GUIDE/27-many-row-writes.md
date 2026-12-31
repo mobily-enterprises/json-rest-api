@@ -228,7 +228,9 @@ in its own transaction, giving up the single outcome.
 `deleteWhere` takes a `limit` that bounds what one call may hold. A selection
 of more rows than `limit` is refused with `RestApiValidationError` (rule
 `row_limit`, naming the limit) before any row is deleted, and to know it the
-selection reads at most `limit + 1` ids, whatever the filters match. Within the
+selection reads at most `limit + 1` ids, whatever the filters match. The
+permission checks of the rows it read come first, so a caller refused one of
+them gets that refusal, never the size of the selection. Within the
 limit the call deletes as it would without one. A job that deletes on a schedule
 can pass the largest batch it is willing to hold locked, and on a refusal
 narrow its filters (an older cut-off, say) and try again:

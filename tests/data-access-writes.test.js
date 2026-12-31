@@ -2064,6 +2064,42 @@ describe(`Server reads and the caller's query parameters (${storageMode.mode})`,
   })
 })
 
+// A fixture of its own: a registered checkPermissions hook makes every many-row write read its rows first.
+describe(`A deleteWhere limit under a record-stage permission refusal (${storageMode.mode})`, () => {
+  const denied = 'This caller may not delete entries'
+  let fixture
+  before(async () => {
+    fixture = await createDataAccessFixture()
+    await fixture.api.customize({
+      hooks: {
+        checkPermissions: {
+          functionName: 'data-access-refuse-record-deletes',
+          handler: ({ context: { originalContext, stage } }) => {
+            if (!originalContext?.refuseDeletes || stage !== 'record' || originalContext.method !== 'delete') return
+            throw new RestApiResourceError(denied, { subtype: 'forbidden', resourceType: 'da_entries' })
+          }
+        }
+      }
+    })
+  })
+  after(async () => { await fixture?.close() })
+
+  it('answers the refusal it gives without a limit, not the size of the selection', async () => {
+    await seedLedger(fixture)
+    const entries = fixture.api.resources.da_entries
+    const caller = { ...workspaceA(), refuseDeletes: true }
+    const answer = params => entries.deleteWhere({ filters: { status: 'open' }, ...params }, caller).then(() => 'deleted', error => {
+      const refusal = refusalOf(error, RestApiResourceError) ?? refusalOf(error, RestApiValidationError)
+      return refusal ? [refusal.name, refusal.subtype, refusal.message] : `${error?.name}: ${error?.message}`
+    })
+    const unlimited = await answer({})
+    assert.deepEqual(unlimited, ['RestApiResourceError', 'forbidden', denied])
+    // Six open entries in workspace A: a limit of one is passed, and the answer must not say so.
+    assert.deepEqual(await answer({ limit: 1 }), unlimited)
+    assert.equal((await fixture.rows('da_entries')).length, 9)
+  })
+})
+
 // A fixture of its own: its entries' id normalizer refuses every id without naming a field.
 describe(`A patchWhere under an id normalizer that refuses every id (${storageMode.mode})`, () => {
   const closed = 'Entry ids are closed for renumbering'

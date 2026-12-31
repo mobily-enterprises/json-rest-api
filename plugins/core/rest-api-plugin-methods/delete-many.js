@@ -42,9 +42,9 @@ async function setup ({ params, context, helpers, scope, scopes, scopeName }, me
 
 /**
  * @param {any} args
- * @param {{ operation: string, ids: unknown[], started?: boolean, selection?: { filters?: Record<string, unknown> } }} batch
+ * @param {{ operation: string, ids: unknown[], started?: boolean, selection?: { filters?: Record<string, unknown> }, limit?: number }} batch
  */
-async function runDeleteMany (args, { operation, ids, started = false, selection }) {
+async function runDeleteMany (args, { operation, ids, started = false, selection, limit }) {
   const { params, context, helpers, scope, runHooks, hasHooks, perRecordHooks, scopeName, api } = args
   const storageAdapter = helpers.getStorageAdapter(scopeName)
   const chunkSize = resolveChunkSize(params.chunkSize)
@@ -73,6 +73,11 @@ async function runDeleteMany (args, { operation, ids, started = false, selection
       const bulkIndex = positions.get(key)
       await scope.checkPermissions({ method: 'delete', originalContext: { ...context, method: 'delete', id, minimalRecord, originalMinimalRecord: minimalRecord, bulkIndex }, [calledMethod]: operation })
     }
+  }
+  // After the record checks: a caller refused a row meets that refusal, never the selection's size.
+  if (limit !== undefined && kept.length > limit) {
+    const message = `deleteWhere selects more than ${limit} rows (its limit); nothing was deleted. Narrow the filters or delete in smaller batches`
+    throw new RestApiValidationError(message, { fields: ['limit'], violations: [{ field: 'limit', rule: 'row_limit', message }] })
   }
 
   context.ids = kept.map(String)
@@ -126,15 +131,11 @@ export async function deleteWhereMethod (args) {
     context.db = context.transaction
     // One id past the limit is enough to know the selection is larger.
     const ids = await visibleIdsByFilters(args, filters, 'update', { atMost: limit === undefined ? Infinity : limit + 1 })
-    if (limit !== undefined && ids.length > limit) {
-      const message = `deleteWhere selects more than ${limit} rows (its limit); nothing was deleted. Narrow the filters or delete in smaller batches`
-      throw new RestApiValidationError(message, { fields: ['limit'], violations: [{ field: 'limit', rule: 'row_limit', message }] })
-    }
     if (!ids.length) {
       await commitOwnedTransaction(context)
       return deleteResponse(context, scopeName, [])
     }
-    return await runDeleteMany(args, { operation: 'deleteWhere', ids, started: true, selection: { filters } })
+    return await runDeleteMany(args, { operation: 'deleteWhere', ids, started: true, selection: { filters }, limit })
   } catch (error) {
     await handleWriteMethodError(error, context, 'DELETE_WHERE', scopeName, log, { scope: args.scope, params })
   }
