@@ -525,7 +525,8 @@ checked. A server of an earlier release that starts during the upgrade puts its
 own trigger back on PostgreSQL and MySQL, and while it is there no write is
 checked; the next start of a server of this release (or `ensureAnyApiSchema`)
 replaces it again and clears the versions written meanwhile, so they refuse no
-later write. Reads are not checked: a server that has not reloaded reads the
+later write. So stop every server of an earlier release before a server of this
+release first writes. Reads are not checked: a server that has not reloaded reads the
 schema it has until it does.
 
 A server can serve resources it never declared. `await api.anyapi.loadResource('items')`
