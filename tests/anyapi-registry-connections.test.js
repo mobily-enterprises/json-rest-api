@@ -183,3 +183,40 @@ test('a resource published in a caller transaction that rolls back is forgotten 
     await api.release()
   }
 })
+
+// The other ways a callback loads or reloads resources need no second connection either, and other
+// servers hear of a registration made in it only once it commits.
+test('loadResources, handleSchemaChange and createKnexTable in a caller transaction use its connection', async () => {
+  await emptyAnyApiTables(database.knex)
+  const tenant = 'field_evolution'
+  const changes = []
+  const api = await createAnyApiFieldEvolutionApi(database.knex, {
+    pluginOptions: { ownsKnex: false, onSchemaChanged: change => { changes.push(change.resource) } }
+  })
+  const pool = database.knex.client.pool
+  let acquired = 0
+  const counting = () => { acquired++ }
+  pool.on('acquireRequest', counting)
+  try {
+    const registry = api.anyapi.registry
+    const version = api.resources.items.vars.schemaInfo.descriptor.schemaVersion
+    changes.length = 0
+    await api.transaction(async transaction => {
+      await registry.register({ tenant, resource: 'stored_notes', schema: { id: { type: 'id' }, title: { type: 'string' } } }, { transaction })
+      await api.anyapi.loadResources()
+      assert.ok(Object.hasOwn(api.resources, 'stored_notes'))
+      await registry.allocateField({ tenant, resource: 'items', fieldName: 'nickname', definition: { type: 'string' } }, { transaction })
+      assert.equal(await api.anyapi.handleSchemaChange({ tenant, resource: 'items', version: version + 1 }), true)
+      assert.equal(api.resources.items.vars.schemaInfo.schemaStructure.nickname.type, 'string')
+      // The reload read items in the transaction, so nothing cached answers for it.
+      await api.resources.items.createKnexTable()
+      await addAnyApiUniqueBadges(api)
+      assert.deepEqual(changes, [], 'nothing is announced before the commit')
+    })
+    assert.equal(acquired, 1, 'only the transaction took a connection')
+    assert.deepEqual(changes, ['badges'])
+  } finally {
+    pool.removeListener('acquireRequest', counting)
+    await api.release()
+  }
+})
