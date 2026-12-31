@@ -1061,7 +1061,7 @@ const diff = await api.resources.memberships.generateKnexMigrationDiff({
 
 The method takes only `options`, which takes `allowDropColumns`,
 `allowDropIndexes`, `allowDropForeignKeys`, `widenFloatColumns`, `online`,
-`autoIncrement` and `timestamps`: a flag passed beside `options`, or a
+`lockTimeout`, `autoIncrement` and `timestamps`: a flag passed beside `options`, or a
 misspelled one, is refused with a `TypeError` naming it, rather than left at
 its default.
 
@@ -1138,6 +1138,37 @@ finishes what that run began.
 `online: true` cannot replace an index or foreign key under the same name, and
 refuses such a plan: declare the new definition under a new name and drop the old
 one later. On other dialects it changes nothing and says so.
+
+#### Bounding the wait for a lock
+
+A schema change that waits for a lock another transaction holds makes every
+writer that comes after it wait too. `lockTimeout` (milliseconds, a positive
+whole number; there is none by default) makes such a statement fail instead,
+with the driver's lock timeout error (`55P03` on PostgreSQL,
+`ER_LOCK_WAIT_TIMEOUT` on MySQL and MariaDB), so the migration can be run again
+at a quieter moment:
+
+```js
+await api.resources.memberships.alterKnexFields({
+  fields: { role: { type: 'string', defaultTo: 'member' } },
+  options: { lockTimeout: 2000 }
+})
+const diff = await api.resources.memberships.generateKnexMigrationDiff({
+  options: { lockTimeout: 2000 }
+})
+```
+
+`alterKnexFields` and the migration the diff writes set the session's own
+setting for their statements and put it back afterwards, a caller's transaction
+included: PostgreSQL's `lock_timeout` (local to the transaction), MySQL's and
+MariaDB's `lock_wait_timeout` (whole seconds, rounded up) and SQLite's
+`busy_timeout`. Run outside a transaction, the PostgreSQL and MySQL migration
+runs itself in one, which keeps its statements on one connection. With
+`online: true` the short transaction and each foreign key added `NOT VALID` or
+unique constraint attached to its index are bounded, each in a transaction of its
+own; concurrent builds and validations never make writers wait and are not. The
+lower-level `generateKnexMigrationDiff` needs the target dialect (`dialect`, or a
+snapshot naming it) for `lockTimeout`.
 
 Tables made by versions before number fields became doubles keep a
 single-precision column: `float(8,2)` on MySQL and MariaDB, `real` on PostgreSQL.

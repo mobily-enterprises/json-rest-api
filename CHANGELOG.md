@@ -608,6 +608,12 @@ added, naming the option, resource or order.
 
 - Socket.IO: an `unsubscribe` sent without an acknowledgement emits `subscription.removed` with `{ subscriptionId }`
   when it succeeds, as `subscribe` emits `subscription.created`. Before, success sent nothing.
+- Migrations: `alterKnexFields` and `generateKnexMigrationDiff` take an opt-in `lockTimeout` (milliseconds, no
+  default) under `options`: a statement that waits longer for a lock fails with the driver's lock timeout error
+  instead of making later writers queue behind it (PostgreSQL `lock_timeout`, MySQL and MariaDB `lock_wait_timeout`
+  in whole seconds, SQLite `busy_timeout`), and the session's setting is put back afterwards. A value that is not a
+  positive whole number is refused with a `TypeError`. `MIGRATION_DIFF_OPTIONS` and the unknown-option messages
+  list it.
 - PostgreSQL: `introspectKnexTableSnapshot` and `generateKnexMigrationDiff` read a schema-qualified `tableName`
   (`app.memberships`) in that schema (newly accepted input). Before, it was refused as "names a schema"; MySQL,
   MariaDB and SQLite still refuse it.

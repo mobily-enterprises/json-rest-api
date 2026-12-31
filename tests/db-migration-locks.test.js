@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { createTestDatabase, databaseClient } from './helpers/test-database.js'
 import { introspectKnexTableSnapshot } from '../plugins/core/lib/dbIntrospection.js'
 import { alterKnexFields, createKnexTable, generateKnexMigrationDiff } from '../plugins/core/lib/dbTablesOperations.js'
+import { causesOf } from './helpers/test-utils.js'
 
 const tableName = 'lock_records'
 const idColumn = 'record_key'
@@ -290,6 +291,101 @@ describe(`Schema steps and the locks they hold at size (${databaseClient}, regul
     assert.deepEqual([...new Set(attempts)], ['ER_DUP_ENTRY'])
     const index = (await snapshot()).indexes.find(entry => entry.name === 'uq_lock_role_note')
     assert.deepEqual([index.columns, index.unique], [['note'], true])
+  })
+
+  // The session's own lock wait setting, as each database names it.
+  const lockWaitSetting = async queryable => {
+    if (databaseClient === 'pg') return (await queryable.raw("select current_setting('lock_timeout') as value")).rows[0].value
+    if (databaseClient === 'mysql2') return String((await queryable.raw('select @@session.lock_wait_timeout as value'))[0][0].value)
+    return String((await queryable.raw('PRAGMA busy_timeout'))[0].timeout)
+  }
+
+  it('refuses a lockTimeout that is not a positive whole number of milliseconds, before any change', async () => {
+    await create(initialSchema)
+    const fields = { structure: { note: { type: 'string', required: true, defaultTo: 'Changed' } } }
+    for (const lockTimeout of [0, -1, 1.5, '5000', null]) {
+      const message = 'lockTimeout must be a positive whole number of milliseconds.'
+      await assert.rejects(alterKnexFields(db, tableName, fields, { idProperty: idColumn, lockTimeout }), { name: 'TypeError', message })
+      assert.throws(() => generateKnexMigrationDiff(tableName, {}, initialSchema, { idProperty: idColumn, dialect: databaseClient, lockTimeout }), { name: 'TypeError', message })
+    }
+    assert.throws(() => generateKnexMigrationDiff(tableName, {}, initialSchema, { idProperty: idColumn, lockTimeout: 100 }), {
+      name: 'TypeError', message: 'lockTimeout needs the target dialect: pass dialect, or diff a snapshot that names it.'
+    })
+    await db(tableName).insert({ role: 'Owner' })
+    assert.equal((await db(tableName).first()).note, '')
+    // With no lockTimeout the migration sets nothing.
+    const plain = generateKnexMigrationDiff(tableName, await snapshot(), { structure: { ...initialSchema.structure, ...fields.structure } }, { idProperty: idColumn, dialect: databaseClient })
+    assert.doesNotMatch(plain.migration, /lock_timeout|lock_wait_timeout|busy_timeout|isTransaction/)
+  })
+
+  it('makes a migration that waits longer than lockTimeout for a lock fail, and puts the session setting back', { skip: databaseClient === 'better-sqlite3' && 'SQLite has one connection here, so nothing else can hold its lock: PostgreSQL and MariaDB only, npm run test:databases:proven runs it' }, async () => {
+    await create(initialSchema)
+    const fields = { structure: { note: { type: 'string', required: true, defaultTo: 'Changed' } } }
+    // MariaDB counts lock_wait_timeout in whole seconds.
+    const lockTimeout = databaseClient === 'pg' ? 200 : 1000
+    const desired = { structure: { ...initialSchema.structure, ...fields.structure } }
+    const change = generateKnexMigrationDiff(tableName, await snapshot(), desired, { idProperty: idColumn, dialect: databaseClient, lockTimeout })
+    const lockTimedOut = error => causesOf(error).some(cause => ['55P03', 'ER_LOCK_WAIT_TIMEOUT'].includes(cause?.code))
+    const runs = {
+      alterKnexFields: () => alterKnexFields(db, tableName, fields, { idProperty: idColumn, lockTimeout }),
+      migration: () => loadMigration(change.migration).up(db),
+      'migration in a transaction': () => db.transaction(trx => loadMigration(change.migration).up(trx))
+    }
+    if (databaseClient === 'pg') {
+      const online = generateKnexMigrationDiff(tableName, await snapshot(), { ...desired, ...additions.index }, { idProperty: idColumn, dialect: 'pg', lockTimeout, online: true })
+      runs['online migration'] = () => loadMigration(online.migration).up(db)
+    }
+    const waited = {}
+    for (const [name, run] of Object.entries(runs)) {
+      // Another transaction reads the table, so the ALTER waits for it to finish; it gives up after 5 s.
+      const blocker = await db.transaction()
+      await blocker(tableName).first()
+      const release = setTimeout(() => blocker.rollback().catch(() => {}), 5000)
+      const started = Date.now()
+      try {
+        await assert.rejects(run(), lockTimedOut, name)
+        waited[name] = Date.now() - started
+      } finally {
+        clearTimeout(release)
+        if (!blocker.isCompleted()) await blocker.rollback()
+      }
+    }
+    for (const [name, elapsed] of Object.entries(waited)) assert.ok(elapsed < 4000, `${name} gave up after ${elapsed} ms`)
+    await db(tableName).insert({ role: 'Owner' })
+    assert.equal((await db(tableName).first()).note, '')
+
+    // Unblocked, both change the table, and a caller's transaction keeps its own setting.
+    await db.transaction(async trx => {
+      const before = await lockWaitSetting(trx)
+      await alterKnexFields(trx, tableName, fields, { idProperty: idColumn, lockTimeout })
+      assert.equal(await lockWaitSetting(trx), before)
+    }).catch(error => {
+      if (databaseClient === 'pg') throw error
+      assert.match(error.message, /cannot run in a caller transaction/)
+    })
+    if (databaseClient !== 'pg') await alterKnexFields(db, tableName, fields, { idProperty: idColumn, lockTimeout })
+    await db(tableName).insert({ role: 'Owner' })
+    assert.equal((await db(tableName).orderBy(idColumn, 'desc').first()).note, 'Changed')
+    const statements = await captureStatements(() => db.transaction(trx => loadMigration(change.migration).up(trx)))
+    assert.ok(statements.some(({ sql }) => /lock_timeout|lock_wait_timeout/.test(sql)), statements.map(({ sql }) => sql).join('\n'))
+  })
+
+  it('sets SQLite\'s busy_timeout for a migration given lockTimeout, then puts it back', { skip: databaseClient !== 'better-sqlite3' && 'SQLite only; PostgreSQL and MariaDB are covered by the lock wait case above' }, async () => {
+    await create(initialSchema)
+    const before = await lockWaitSetting(db)
+    const fields = { structure: { note: { type: 'string', required: true, defaultTo: 'Changed' } } }
+    const desired = { structure: { ...initialSchema.structure, ...fields.structure } }
+    const change = generateKnexMigrationDiff(tableName, await snapshot(), desired, { idProperty: idColumn, dialect: databaseClient, lockTimeout: 250 })
+    for (const run of [
+      () => alterKnexFields(db, tableName, fields, { idProperty: idColumn, lockTimeout: 250 }),
+      () => loadMigration(change.migration).up(db)
+    ]) {
+      const statements = await captureStatements(run)
+      assert.ok(statements.some(({ sql }) => /^PRAGMA busy_timeout = 250$/i.test(sql)), statements.map(({ sql }) => sql).join('\n'))
+      assert.equal(await lockWaitSetting(db), before)
+    }
+    await db(tableName).insert({ role: 'Owner' })
+    assert.equal((await db(tableName).first()).note, 'Changed')
   })
 
   it('changes only the default of a required enum column without reading the rows under a blocking lock', { skip: unsupported }, async () => {

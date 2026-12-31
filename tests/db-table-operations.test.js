@@ -558,7 +558,7 @@ describe('dbTablesOperations.generateKnexMigrationDiff', () => {
   freshDatabasePerTest()
 
   it('refuses an option it does not know, naming the ones it takes', () => {
-    const known = 'autoIncrement, timestamps, allowDropColumns, allowDropIndexes, allowDropForeignKeys, widenFloatColumns, online, dialect, idProperty, storage'
+    const known = 'autoIncrement, timestamps, allowDropColumns, allowDropIndexes, allowDropForeignKeys, widenFloatColumns, online, lockTimeout, dialect, idProperty, storage'
     assert.throws(() => generateKnexMigrationDiff('items', { columns: [] }, { structure: {} }, { allowDropColumn: true }), {
       name: 'TypeError',
       message: `Unknown generateKnexMigrationDiff option 'allowDropColumn'; use one of ${known}.`
@@ -963,7 +963,7 @@ describe('RestApiKnexPlugin migration scope methods', () => {
     })
     await assert.rejects(memberships.generateKnexMigrationDiff({ drop: true }), {
       name: 'TypeError',
-      message: "Unknown generateKnexMigrationDiff parameter 'drop'; the method takes only options: { autoIncrement, timestamps, allowDropColumns, allowDropIndexes, allowDropForeignKeys, widenFloatColumns, online }."
+      message: "Unknown generateKnexMigrationDiff parameter 'drop'; the method takes only options: { autoIncrement, timestamps, allowDropColumns, allowDropIndexes, allowDropForeignKeys, widenFloatColumns, online, lockTimeout }."
     })
     await assert.rejects(memberships.generateKnexMigrationDiff({ options: { allowDropColumn: true } }), {
       name: 'TypeError',

@@ -3163,7 +3163,12 @@ Each step that checks the existing rows or makes writers wait is named in
 `warnings`. Before changing anything, the migration counts the existing rows that
 break a new unique index or foreign key, and refuses if there are any.
 `online: true` writes PostgreSQL's online forms: indexes built concurrently, and
-foreign keys and checks added `NOT VALID` and then validated. Single-precision
+foreign keys and checks added `NOT VALID` and then validated. `lockTimeout`
+(milliseconds, no default), under `options` of both `alterKnexFields()` and
+`generateKnexMigrationDiff()`, makes a statement that waits longer for a lock
+fail instead of making later writers queue behind it (PostgreSQL `lock_timeout`,
+MySQL and MariaDB `lock_wait_timeout` in whole seconds, SQLite `busy_timeout`);
+the session's setting is put back afterwards. Single-precision
 float columns behind number fields are reported, and widened to double precision
 only with `widenFloatColumns: true` (on MySQL and MariaDB also when another change
 to the column restates it). Changing an
