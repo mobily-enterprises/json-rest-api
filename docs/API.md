@@ -2850,7 +2850,9 @@ On table storage `unique: true` gives the column a one-column unique index; use
 storage `unique: true` refuses a value another live record of the tenant's
 resource holds, and the object form `unique: { scope, ignoreCase, liveWhenNull }`
 narrows it to records sharing up to 3 `scope` fields, compares text case-folded,
-or frees the value while the `liveWhenNull` field is set. Empty strings and nulls
+or frees the value while the `liveWhenNull` field is set. AnyAPI refuses a `unique: true`
+`indexes` entry (and `foreignKeys` and `checkConstraints`), which it would not
+enforce, naming the field form to declare. Empty strings and nulls
 never count; a resource has at most 5 unique fields. In both storage modes a
 clash on a declared unique field fails with `RestApiUniqueViolationError` (409,
 code `REST_API_UNIQUE_VIOLATION`, `details.field` naming the field). On table

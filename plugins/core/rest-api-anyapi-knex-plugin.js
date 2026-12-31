@@ -7,7 +7,7 @@ import { createEnhancedLogger } from '../../lib/enhanced-logger.js'
 import { AnyapiRegistry } from './lib/anyapi/anyapi-registry.js'
 import { assertAnyApiNameLength } from './lib/anyapi/schema-utils.js'
 import { composeResourceOptions, relatedResources } from './lib/anyapi/stored-definition.js'
-import { validateUniqueDeclarations } from './lib/anyapi/unique-declaration.js'
+import { assertAnyApiTableConstraints, validateUniqueDeclarations } from './lib/anyapi/unique-declaration.js'
 import { validateReverseRelationshipKeys } from './lib/anyapi/reverse-relationship-keys.js'
 import { describeStoredValue, readUniqueKeyMapping, violatedUniqueKey } from './lib/anyapi/unique-keys.js'
 import { asUniqueViolationError, givenUniqueValue, uniqueViolationOf } from './lib/storage/unique-violation.js'
@@ -473,6 +473,7 @@ export const RestApiAnyapiKnexPlugin = {
       if (scopeOptions.lockVersionField !== undefined) {
         throw new Error(`lockVersionField in '${scopeName}' needs table storage; AnyAPI resources do not support it`)
       }
+      assertAnyApiTableConstraints(scopeOptions, scopeName)
       validateReverseRelationshipKeys(api.resources, scopeName)
       const scope = api.resources[scopeName]
       const declaration = snapshotResourceConfiguration(scopeOptions)

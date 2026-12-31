@@ -926,12 +926,12 @@ export async function createAnyApiFieldEvolutionApi (knex, {
   return api
 }
 
-// One `items` resource whose fields declare `unique`, on either storage.
-export async function createUniqueDeclarationApi (knex, { storage, fields = {} }) {
+// One `items` resource whose fields declare `unique`, on either storage; `options` adds resource options.
+export async function createUniqueDeclarationApi (knex, { storage, fields = {}, options = {} }) {
   const api = new JsonRestApi({ name: 'unique-declaration' })
   await api.use(RestApiPlugin, { format: 'jsonapi', returning: 'full' })
   await useStoragePlugin(api, knex, { storage, tenantId: 'unique_declaration' })
-  await api.addResource('items', { schema: { id: { type: 'id' }, name: { type: 'string' }, ...fields } })
+  await api.addResource('items', { schema: { id: { type: 'id' }, name: { type: 'string' }, ...fields }, ...options })
   return api
 }
 
@@ -991,6 +991,7 @@ export async function createDeclaredUniqueApi (knex, { storage = storageMode.mod
     const { BulkOperationsPlugin } = await import('../../plugins/core/bulk-operations-plugin.js')
     await api.use(BulkOperationsPlugin)
   }
+  const anyapi = storage === 'anyapi'
   await api.addResource('badges', {
     schema: {
       id: { type: 'id' },
@@ -1015,12 +1016,12 @@ export async function createDeclaredUniqueApi (knex, { storage = storageMode.mod
       holder_id: { type: 'id', required: true, belongsTo: 'holders', as: 'holder' },
       badge_id: { type: 'id', required: true, belongsTo: 'badges', as: 'badge' }
     },
-    indexes: [{ columns: ['holder_id', 'badge_id'], unique: true }],
+    // The pair is unique on table storage only: AnyAPI refuses unique indexes.
+    ...(anyapi ? {} : { indexes: [{ columns: ['holder_id', 'badge_id'], unique: true }] }),
     tableName: DECLARED_UNIQUE_TABLES.badgeHolders
   })
   await api.resources.badge_holders.createKnexTable()
   mapTable(knex, api, DECLARED_UNIQUE_TABLES.badgeHolders, 'badge_holders')
-  const anyapi = storage === 'anyapi'
   await api.addResource('projects', {
     schema: {
       id: { type: 'id' },

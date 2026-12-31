@@ -90,6 +90,15 @@ table created another way, or whose index was dropped, duplicates are stored.
 Create the index in a migration. (AnyAPI storage enforces `unique` itself; see
 [AnyAPI unique fields](#anyapi-unique-fields).)
 
+`indexes`, `foreignKeys` and `checkConstraints` are table DDL. AnyAPI storage
+keeps every resource in shared tables and would enforce none of them, so on AnyAPI
+`addResource` refuses a `unique: true` `indexes` entry, a non-empty `foreignKeys`
+and a non-empty `checkConstraints` with `RestApiConfigurationError`, naming the
+option and what to declare instead: `unique: { scope: [...] }` (or `unique: true`)
+on the key's field, a `belongsTo` field, or the field's own rules (`required`,
+`enum`, `min`, `max`, `minLength`, `maxLength`). Non-unique `indexes` entries are
+still taken; filters on AnyAPI read [indexed slots](#anyapi-indexed-fields).
+
 ## Default Column Naming
 
 Table-backed resources keep logical field names in the resource schema and map them to physical columns for Knex operations.

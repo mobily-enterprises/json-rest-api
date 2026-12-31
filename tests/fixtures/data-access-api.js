@@ -87,7 +87,8 @@ export async function createDataAccessApi (knex, { storage = storageMode.mode, e
     autofilter: 'workspace',
     rowPolicy: 'groupVisibility',
     ...(storage === 'anyapi' ? {} : { lockVersionField: 'lock_version' }),
-    indexes: [{ columns: ['workspace_id', 'code'], unique: true }],
+    // AnyAPI refuses unique indexes; these suites test no AnyAPI unique key, so it declares none.
+    ...(storage === 'anyapi' ? {} : { indexes: [{ columns: ['workspace_id', 'code'], unique: true }] }),
     tableName: 'da_entries',
     ...entryOptions
   })
@@ -100,7 +101,7 @@ export async function createDataAccessApi (knex, { storage = storageMode.mode, e
       workspace_id: { type: 'string', nullable: true }
     },
     autofilter: 'workspace_or_shared',
-    indexes: [{ columns: ['workspace_id', 'name'], unique: true }, { columns: ['slug'], unique: true }],
+    ...(storage === 'anyapi' ? {} : { indexes: [{ columns: ['workspace_id', 'name'], unique: true }, { columns: ['slug'], unique: true }] }),
     tableName: 'da_labels'
   })
   await api.addResource('da_entry_labels', {
@@ -290,7 +291,7 @@ export async function addTasksResource (fixture) {
     },
     relationships: { owner: { belongsToPolymorphic: { types: ['da_accounts', 'da_labels'], typeField: 'owner_type', idField: 'owner_id' } } },
     autofilter: 'workspace',
-    indexes: [{ columns: ['workspace_id', 'code'], unique: true }],
+    ...(storageMode.isAnyApi() ? {} : { indexes: [{ columns: ['workspace_id', 'code'], unique: true }] }),
     tableName: 'da_tasks'
   })
   if (storageMode.isAnyApi()) storageMode.registerTable(fixture.knex, 'da_tasks', 'da_tasks', fixture.api.anyapi.tenantId)

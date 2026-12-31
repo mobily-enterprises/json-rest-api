@@ -1,4 +1,4 @@
-import { RestApiValidationError } from '../../../../lib/rest-api-errors.js'
+import { RestApiConfigurationError, RestApiValidationError } from '../../../../lib/rest-api-errors.js'
 import { TYPE_TO_POOL } from './schema-utils.js'
 import { UNIQUE_KEY_COUNT, UNIQUE_SCOPE_SLOTS } from './unique-keys.js'
 
@@ -94,5 +94,34 @@ export function assertTableUniqueOptions (schemaStructure, scopeName) {
     const unique = definition?.unique
     if (unique === undefined || typeof unique === 'boolean') continue
     throw refuse(scopeName, fieldName, `declares unique as ${JSON.stringify(unique)}, which only AnyAPI storage takes; on table storage declare indexes: [{ columns: [...], unique: true }] in the resource options instead`)
+  }
+}
+
+const quoted = names => names.map(name => `'${name}'`).join(', ')
+
+/**
+ * Unique indexes, foreign keys and check constraints are table DDL; AnyAPI stores records in shared tables and would
+ * keep them as unenforced metadata, so addResource refuses them. Non-unique indexes stay hints AnyAPI may ignore.
+ * @param {Record<string, unknown>} scopeOptions @param {string} scopeName
+ */
+export function assertAnyApiTableConstraints (scopeOptions, scopeName) {
+  const refuse = (option, reason) => {
+    throw new RestApiConfigurationError(`AnyAPI resource '${scopeName}' declares ${reason}`, { resourceType: scopeName, option })
+  }
+  const indexes = Array.isArray(scopeOptions.indexes) ? scopeOptions.indexes : []
+  const unique = indexes.find(index => index?.unique === true)
+  if (unique) {
+    const columns = Array.isArray(unique.columns) ? unique.columns.map(String) : []
+    const last = columns.at(-1)
+    const instead = columns.length > 1
+      ? `unique: { scope: [${quoted(columns.slice(0, -1))}] } on '${last}'`
+      : `unique: true on '${last}'`
+    refuse('indexes', `a unique indexes entry (${columns.join(', ')}), which AnyAPI storage does not enforce: declare ${instead} in its schema instead`)
+  }
+  if (Array.isArray(scopeOptions.foreignKeys) && scopeOptions.foreignKeys.length) {
+    refuse('foreignKeys', 'foreignKeys, which AnyAPI storage does not enforce: declare the link as a belongsTo field instead (table storage creates the foreign key)')
+  }
+  if (Array.isArray(scopeOptions.checkConstraints) && scopeOptions.checkConstraints.length) {
+    refuse('checkConstraints', 'checkConstraints, which AnyAPI storage does not enforce: declare the rule on the field instead (required, enum, min, max, minLength, maxLength)')
   }
 }

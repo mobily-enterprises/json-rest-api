@@ -13,6 +13,13 @@ These change behaviour an application may rely on; each was a defect or an unenf
   an SVG upload answers 422 (rule `file_type`, "Expected image/*, got image/svg+xml: an SVG is accepted only by a
   field that lists image/svg+xml"), since an SVG can carry script. A field that should take SVG lists
   `image/svg+xml` in `accepts` (or uses `['*']`). Before, `image/*` stored it.
+- AnyAPI storage: **Newly refused.** `addResource` on AnyAPI storage refuses a `unique: true` entry of `indexes`,
+  a non-empty `foreignKeys` and a non-empty `checkConstraints` with `RestApiConfigurationError` (`details.option`
+  naming the option), "AnyAPI storage does not enforce" it, and names what to declare instead: `unique: { scope:
+  [...] }` (or `unique: true`) on the key's field, a `belongsTo` field, or the field's own rules (`required`, `enum`,
+  `min`, `max`, `minLength`, `maxLength`). A stored definition loaded with `loadResource` is refused the same way.
+  Before, AnyAPI kept them and enforced none, so a declared unique pair stored duplicates. Non-unique `indexes`
+  entries are still taken.
 - **Newly refused:** `api.use(Plugin, options)` with options that are not an object (`null`, a string, a number, an
   array) throws `RestApiValidationError` `<Plugin>: options must be an object (got null)` before the plugin installs.
   Before, `RestApiPlugin` took `null` as no options and other plugins threw a raw `TypeError`.

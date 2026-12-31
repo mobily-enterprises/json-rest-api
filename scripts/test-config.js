@@ -56,6 +56,7 @@ const anyapiFactory = 'every API comes from a factory that installs AnyAPI stora
 export const FIXED_STORAGE = new Map([
   ['tests/database-runner.test.js', 'its children are runner invocations, which set JSON_REST_API_STORAGE themselves'],
   ['tests/test-runners.test.js', 'its children are listings, or runs given their storage'],
+  ['tests/anyapi-declaration-refusals.test.js', 'each API passes its storage'],
   ['tests/anyapi-descriptor-failures.test.js', "both fixtures pass storage: 'anyapi'"],
   ['tests/anyapi-descriptor-transactions.test.js', "its fixture passes storage: 'anyapi'"],
   ['tests/anyapi-field-evolution.test.js', anyapiFactory],
