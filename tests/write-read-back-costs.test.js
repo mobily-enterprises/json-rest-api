@@ -121,7 +121,10 @@ describe(`Write read-back costs (${storageMode.mode})`, () => {
           const result = await fixture.api.resources.policy_tasks.post({ format: 'jsonapi', returning, document }, viewer)
           return { ok: result === undefined ? 'none' : result.data.type, attributes: result?.data?.attributes }
         } catch (error) {
-          return { error: [error.code, error.subtype, error.message] }
+          // A not-found names the record's id, and a new task takes another id in each fixture (the observed one also
+          // holds the earlier test's 'Observed' task): the write's own id is compared as that, not as its number.
+          const ownId = error.details?.resourceType === 'policy_tasks' ? error.details.resourceId : undefined
+          return { error: [error.code, error.subtype, ownId == null ? error.message : error.message.replace(`'${ownId}'`, "'<the new task>'")] }
         }
       }
       outcomes[name] = {
