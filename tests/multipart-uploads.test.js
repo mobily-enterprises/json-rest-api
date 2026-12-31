@@ -124,11 +124,14 @@ for (const parser of ['busboy', 'formidable']) {
       const id = created.body.data.id
       const kept = await readdir(stored)
       const upload = t.mock.method(storage, 'upload')
+      // The parsed detector: a refused caller's body is never parsed at all.
+      const parse = t.mock.method(api.rest.fileDetectors[0], 'parse')
       refuse = true
       for (const [label, part] of [['valid', file()], ['outside accepts', file(bytes, 'attachment', 'text/plain')], ['over maxSize', file(Buffer.alloc(16))], ['unknown field', file(bytes, 'unknown')]]) {
         for (const [method, url] of [['post', '/api/documents'], ['put', `/api/documents/${id}`], ['patch', `/api/documents/${id}`]]) {
           const response = await send([{ name: 'title', data: 'Changed' }, part], { method, url })
           const where = `${method} ${label}: ${JSON.stringify(response.body)}`
+          assert.equal(parse.mock.callCount(), 0, where)
           assert.equal(response.status, 403, where)
           assert.deepEqual(response.body.errors.map(error => [error.status, error.detail]), [['403', 'Write refused']], where)
           assert.doesNotMatch(JSON.stringify(response.body), /image\/png|text\/plain|Maximum size|Unknown file field/, where)
