@@ -152,7 +152,6 @@ export const loadHasMany = async (scope, deps) => {
         const meta = metaFor(recordId)
         const relationshipObject = meta ? { data: relData, meta } : { data: relData }
 
-        // Add links if urlPrefix is configured
         if (scopeName) {
           relationshipObject.links = buildRelationshipLinks(requestContext, scopes, scopeName, record, includeName)
         }
@@ -253,7 +252,6 @@ export const loadHasMany = async (scope, deps) => {
         const meta = metaFor(recordId)
         const relationshipObject = meta ? { data: relData, meta } : { data: relData }
 
-        // Add links if urlPrefix is configured
         if (scopeName) {
           relationshipObject.links = buildRelationshipLinks(requestContext, scopes, scopeName, record, includeName)
         }
@@ -405,7 +403,6 @@ export const loadReversePolymorphic = async (scope, deps) => {
       const meta = metaFor(recordId)
       const relationshipObject = meta ? { data: relData, meta } : { data: relData }
 
-      // Add links if urlPrefix is configured
       if (scopeName) {
         relationshipObject.links = buildRelationshipLinks(requestContext, scopes, scopeName, record, includeName)
       }

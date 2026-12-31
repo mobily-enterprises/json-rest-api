@@ -78,7 +78,6 @@ export const loadBelongsTo = async (scope, deps) => {
         if (!record[RELATIONSHIPS_KEY]) record[RELATIONSHIPS_KEY] = {}
         const relationshipObject = { data: null }
 
-        // Add links if urlPrefix is configured
         if (scopeName) {
           relationshipObject.links = buildRelationshipLinks(requestContext, scopes, scopeName, record, includeName)
         }
@@ -156,7 +155,6 @@ export const loadBelongsTo = async (scope, deps) => {
       if (targetRecord) {
         const relationshipObject = { data: { type: targetScope, id: String(targetId) } }
 
-        // Add links if urlPrefix is configured
         if (scopeName) {
           relationshipObject.links = buildRelationshipLinks(requestContext, scopes, scopeName, record, includeName)
         }
@@ -192,7 +190,6 @@ export const loadBelongsTo = async (scope, deps) => {
       } else {
         const relationshipObject = { data: null }
 
-        // Add links if urlPrefix is configured
         if (scopeName) {
           relationshipObject.links = buildRelationshipLinks(requestContext, scopes, scopeName, record, includeName)
         }
@@ -529,7 +526,6 @@ export const loadPolymorphicBelongsTo = async (scope, deps) => {
               data: { type: targetType, id: String(targetId) }
             }
 
-            // Add links if urlPrefix is configured
             if (scopeName) {
               relationshipObject.links = buildRelationshipLinks(requestContext, scopes, scopeName, record, relName)
             }
@@ -538,7 +534,6 @@ export const loadPolymorphicBelongsTo = async (scope, deps) => {
           } else {
             const relationshipObject = { data: null }
 
-            // Add links if urlPrefix is configured
             if (scopeName) {
               relationshipObject.links = buildRelationshipLinks(requestContext, scopes, scopeName, record, relName)
             }
@@ -564,7 +559,6 @@ export const loadPolymorphicBelongsTo = async (scope, deps) => {
       if (!Object.hasOwn(record[RELATIONSHIPS_KEY], relName)) {
         const relationshipObject = { data: null }
 
-        // Add links if urlPrefix is configured
         if (scopeName) {
           relationshipObject.links = buildRelationshipLinks(requestContext, scopes, scopeName, record, relName)
         }
