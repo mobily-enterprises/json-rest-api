@@ -1973,7 +1973,9 @@ export async function seedRelationshipIncludeStorageAdapterApi (knex) {
 // resource and a polymorphic path with an unknown segment. (Registration refuses an ambiguous or unindexed
 // path and a polymorphic filter naming no relationship.)
 // searchPaths adds working filters of each kind: a plain one, a belongsTo path and a polymorphic path.
-export async function createCrossTableFilterApi (knex, { storage = storageMode.mode, misconfigured = false, searchPaths = false } = {}) {
+// `codeKeyedSubject` (table storage): remarks' subject may also be a topic, keyed by a string `code` primary key
+// that the schema does not declare.
+export async function createCrossTableFilterApi (knex, { storage = storageMode.mode, misconfigured = false, searchPaths = false, codeKeyedSubject = false } = {}) {
   const api = new JsonRestApi({ name: 'cross-table-filters' })
   await api.use(RestApiPlugin, { format: 'jsonapi', returning: 'full' })
   await useStoragePlugin(api, knex, { storage, tenantId: 'cross_table_filters' })
@@ -2019,6 +2021,15 @@ export async function createCrossTableFilterApi (knex, { storage = storageMode.m
     definitions.remarks.searchSchema = {
       lostPath: { type: 'string', polymorphicField: 'subject', targetFields: { people: 'missing.name', notes: 'name' } }
     }
+  }
+  if (codeKeyedSubject) {
+    if (storage !== 'knex') throw new Error('codeKeyedSubject is a table storage fixture')
+    await knex.schema.createTable('cross_table_topics', table => {
+      table.string('code', 32).primary()
+      table.string('name').notNullable()
+    })
+    await api.addResource('topics', { idProperty: 'code', schema: { name: { type: 'string', required: true } }, tableName: 'cross_table_topics' })
+    definitions.remarks.relationships.subject.belongsToPolymorphic.types.push('topics')
   }
   if (searchPaths) {
     definitions.notes.searchSchema.personName = { type: 'string', actualField: 'people.name' }

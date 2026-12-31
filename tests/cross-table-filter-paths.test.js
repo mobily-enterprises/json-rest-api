@@ -137,6 +137,30 @@ describe('Polymorphic text ids naming integer ids on PostgreSQL', postgresTables
   })
 })
 
+// A string primary key under its own idProperty, with no declared id field: its stored kind is not known, so the
+// comparison is the text one on every database, and PostgreSQL is sent no bigint cast of a text id.
+describe(`Polymorphic text ids naming a string primary key no field declares (${storageMode.mode})`, storageMode.only('knex', 'AnyAPI keeps every id as text'), () => {
+  let fixture
+  before(async () => {
+    fixture = await createConformanceFixture({
+      storage: 'knex', createApi: createCrossTableFilterApi, tables: { ...tables, topics: 'cross_table_topics' }, apiOptions: { codeKeyedSubject: true }
+    })
+  })
+  beforeEach(async () => { await fixture.reset() })
+  after(async () => { await fixture?.close() })
+
+  it('filters by a polymorphic id naming a topic by its code', async () => {
+    const topic = (await fixture.api.resources.topics.post({ document: { data: { type: 'topics', id: 'ada-topic', attributes: { name: 'Topic' } } } })).data
+    assert.equal(topic.id, 'ada-topic')
+    const ada = await fixture.seed('people', { name: 'Ada' })
+    await fixture.seed('remarks', { name: 'on-topic' }, { subject: { data: { type: 'topics', id: topic.id } } })
+    await fixture.seed('remarks', { name: 'on-ada' }, { subject: { data: { type: 'people', id: ada.id } } })
+    const names = async filters => (await fixture.api.resources.remarks.query({ queryParams: { filters } })).data.map(record => record.attributes.name)
+    assert.deepEqual(await names({ subjectId: 'ada-topic' }), ['on-topic'])
+    assert.deepEqual(await names({ subjectId: ada.id }), ['on-ada'])
+  })
+})
+
 describe(`Cross-table filter configuration found wrong at query time (${storageMode.mode})`, () => {
   let fixture
   before(async () => { fixture = await createConformanceFixture({ createApi: createCrossTableFilterApi, tables, apiOptions: { misconfigured: true } }) })

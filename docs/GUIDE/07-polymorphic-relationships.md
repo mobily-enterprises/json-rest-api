@@ -163,7 +163,10 @@ and reads either side through its index. A `string` id field naming integer ids
 also works. PostgreSQL then compares the text with the integer's decimal text
 and also as a number. Only text that is an integer's own decimal form matches
 (`'7'`, never `'07'` or `' 7'`), and either index can still be read. SQLite and
-MySQL convert the text by their own rules, so `'07'` matches `7` there.
+MySQL convert the text by their own rules, so `'07'` matches `7` there. A target
+whose id no field declares (an `idProperty` column the schema leaves out, which
+may hold text) is compared as text only: declare its id with its type to keep
+the number comparison.
 
 ## Move a review to a different target type
 

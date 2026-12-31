@@ -766,7 +766,9 @@ added, naming the option, resource or order.
 - On PostgreSQL table storage, a polymorphic id kept as text that names integer ids was compared as
   `cast(id as text) = text_id` alone, so a read from the polymorphic side could not seek the target's primary key (a
   filter on the id read every target row). The comparison now also matches the text, when it is an integer's own decimal
-  text, as a bigint, with the same matches; guide 07 says to declare the id field with the target ids' type.
+  text, as a bigint, with the same matches; guide 07 says to declare the id field with the target ids' type. A target
+  whose id no field declares (a custom `idProperty` such as a string `code` primary key the schema leaves out) keeps
+  the text comparison alone, since its column may hold text.
 - A cross-table filter through a `hasMany`, a reverse polymorphic `hasMany` or a many-to-many read the parents with
   `SELECT DISTINCT` over every column of the row, joined to the children; it now keeps the row as it is and reads the
   matching parents' ids in one subquery (`id IN (SELECT ...)`), with the same rows, page and count, and the statements

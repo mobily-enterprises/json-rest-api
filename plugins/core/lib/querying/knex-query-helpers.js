@@ -12,16 +12,23 @@ import { atParameter } from '../../../../lib/error-context.js'
 
 /**
  * What a field's column holds: `'text'` (on AnyAPI the id, belongsTo, id and string slots; in a table, a string
- * field), `'integer'` (a table's id, `id` or `integer` field) or `'other'`.
+ * field), `'integer'` (a table's `id` or `integer` field) or `'other'`, which a table's id no field declares is:
+ * its column may hold anything.
  * @param {Record<string, any>} scopes @param {any} adapterUtils @param {string} scopeName @param {string} field
  */
 const storedKind = (scopes, adapterUtils, scopeName, field) => {
-  const definition = scopes[scopeName]?.vars?.schemaInfo?.schemaStructure?.[field]
+  const schemaInfo = scopes[scopeName]?.vars?.schemaInfo
+  const idProperty = schemaInfo?.idProperty || 'id'
+  const isId = field === 'id' || field === idProperty
+  // The id is declared as `id` (stored in the idProperty column) or under the idProperty itself.
+  const definition = isId
+    ? schemaInfo?.schemaStructure?.id ?? schemaInfo?.schemaStructure?.[idProperty]
+    : schemaInfo?.schemaStructure?.[field]
   if (adapterUtils.fetchStorageAdapter(scopeName)?.isCanonical()) {
-    return field === 'id' || Boolean(definition?.belongsTo) || ['id', 'string'].includes(definition?.type) ? 'text' : 'other'
+    return isId || Boolean(definition?.belongsTo) || ['id', 'string'].includes(definition?.type) ? 'text' : 'other'
   }
   if (definition?.type === 'string') return 'text'
-  return (field === 'id' && !definition) || ['id', 'integer'].includes(definition?.type) ? 'integer' : 'other'
+  return ['id', 'integer'].includes(definition?.type) ? 'integer' : 'other'
 }
 
 // The bigint a column of text holds when it is a bigint's own decimal text (no sign but '-', no leading zero),
