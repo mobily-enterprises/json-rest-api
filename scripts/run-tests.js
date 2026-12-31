@@ -51,10 +51,10 @@ if (missing.length) {
 // After the first storage mode, a run repeats only the files whose work depends on the mode.
 const plan = modes.map((mode, index) => ({ mode, files: index === 0 ? selected(mode) : selected(mode).filter(storageDependent) }))
 
+// The listing is written whole before the exit, which would otherwise cut a pipe's unread output.
 if (options.list) {
   const files = [...new Set(plan.flatMap(run => run.files))]
-  for (const file of files) console.log(file)
-  console.log(`Total: ${files.length} file(s)`)
+  await new Promise(resolve => process.stdout.write(`${[...files, `Total: ${files.length} file(s)`].join('\n')}\n`, resolve))
   process.exit(0)
 }
 const concurrency = testConcurrency()

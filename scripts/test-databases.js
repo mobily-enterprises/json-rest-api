@@ -56,10 +56,9 @@ const files = requestedFiles.length
     ? ['tests/integration/socketio-lifecycle.test.js', 'tests/integration/socketio-redis.test.js']
     : ['scripts/measure-query-baseline.js', 'tests/integration/database-environment.test.js', ...await databaseTests()]
 // --list prints the files a run would take, their count and how many run side by side, and starts no database.
+// The listing is written whole before the exit, which would otherwise cut a pipe's unread output.
 if (listing) {
-  for (const file of files) console.log(file)
-  console.log(`Side by side: ${concurrency}`)
-  console.log(`Total: ${files.length} file(s)`)
+  await new Promise(resolve => process.stdout.write(`${[...files, `Side by side: ${concurrency}`, `Total: ${files.length} file(s)`].join('\n')}\n`, resolve))
   process.exit(0)
 }
 // After the first storage mode, a run repeats only the files whose work depends on the mode; a mode left
