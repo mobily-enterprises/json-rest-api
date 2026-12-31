@@ -4,6 +4,9 @@ import { storageMode } from '../helpers/storage-mode.js'
 import { createTestDatabase, movePastExplicitIds } from '../helpers/test-database.js'
 import { measureStatements } from '../helpers/measure-statements.js'
 
+// A statement that may change rows: everything but reads, transaction control and locks.
+const WRITE = /^\s*(?:insert|update|delete|replace|merge|truncate|create|drop|alter)\b|^\s*with\b[\s\S]*\b(?:insert|update|delete)\b/i
+
 export async function createConformanceFixture ({
   storage = storageMode.mode,
   knexConfig,
@@ -21,6 +24,10 @@ export async function createConformanceFixture ({
     const nextIds = new Map()
     const seedings = new Set()
     const changed = () => { for (const seeding of seedings) if (!seeding.running) seeding.current = false }
+    // Any statement that may write, from the driver's query events (a transaction's too), marks every
+    // seeding not being made changed, whatever sent it: the API, a raw statement or the fixture itself.
+    const markWrites = query => { if (WRITE.test(query.sql)) changed() }
+    knex.on('query', markWrites)
     const fixture = {
       api,
       knex,
@@ -28,12 +35,10 @@ export async function createConformanceFixture ({
       storage: actualStorage,
       idOrder: actualStorage === 'anyapi' ? 'lexical' : 'numeric',
       async reset () {
-        changed()
         await cleanTables(knex, Object.values(tables), { storage })
         nextIds.clear()
       },
       async seed (type, attributes, relationships, { generatedId = false, context } = {}) {
-        changed()
         const id = (nextIds.get(type) || 0) + 1
         const inputRecord = createJsonApiDocument(type, attributes, relationships)
         if (!generatedId) inputRecord.data.id = String(id)
@@ -48,13 +53,11 @@ export async function createConformanceFixture ({
         }
         return created
       },
-      // A read-only test calls ensure() first: it resets and seeds only when a test changed the data. The
-      // fixture's seed() and reset() mark the seed changed; call changed() after a write made another way.
+      // A read-only test calls ensure() first: it resets and seeds only when a write has run since.
       seedOnce (seedFn) {
         const seeding = { current: false, running: false }
         seedings.add(seeding)
         return {
-          changed () { seeding.current = false },
           async ensure () {
             if (seeding.current) return
             seeding.running = true
@@ -70,11 +73,13 @@ export async function createConformanceFixture ({
       // Statements the work runs, from the driver's query events.
       measure: work => measureStatements(knex, work),
       async close () {
+        knex.removeListener('query', markWrites)
         try { await database.close() } finally { storageMode.clearRegistry(knex) }
       }
     }
     return fixture
   } catch (error) {
+    knex.removeAllListeners('query')
     try { await database.close() } finally { storageMode.clearRegistry(knex) }
     throw error
   }

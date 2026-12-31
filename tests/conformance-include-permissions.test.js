@@ -69,10 +69,9 @@ describe(`Included resource query permissions (${storageMode.mode})`, () => {
     fixture = await createConformanceFixture({ createApi: createIdConformanceApi, tables })
     await installPermissions(fixture.api)
   })
-  // Most tests only read, so they share one seeding (fixture.seedOnce); a test that writes other than
-  // through the fixture calls changesSeed() first.
+  // Most tests only read, so they share one seeding (fixture.seedOnce), which any write marks for
+  // reseeding.
   let seeding
-  const changesSeed = () => seeding?.changed()
   beforeEach(async () => {
     seeding ??= fixture.seedOnce(async () => {
       await seed(fixture)
@@ -144,7 +143,6 @@ describe(`Included resource query permissions (${storageMode.mode})`, () => {
 
   for (const returning of ['full', 'minimal', 'none']) {
     it(`enforces permissions for the selected ${returning} write response`, async () => {
-      changesSeed()
       const operation = fixture.api.resources.items.patch({
         id: '0', returning, document: { data: { type: 'items', attributes: { name: 'Changed' } } }
       }, { denyQueryScope: 'groups' })

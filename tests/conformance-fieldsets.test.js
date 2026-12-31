@@ -60,10 +60,9 @@ describe(`Sparse resource fields (${storageMode.mode})`, () => {
       }
     })
   })
-  // Most tests only read, so they share one seeding (fixture.seedOnce); a test that writes other than
-  // through the fixture calls changesSeed() first.
+  // Most tests only read, so they share one seeding (fixture.seedOnce), which any write marks for
+  // reseeding.
   let seeding
-  const changesSeed = () => seeding?.changed()
   beforeEach(async () => {
     seeding ??= fixture.seedOnce(async () => {
       group = await fixture.seed('groups', { name: 'Group' })
@@ -150,7 +149,6 @@ describe(`Sparse resource fields (${storageMode.mode})`, () => {
       for (const phase of ['finish', 'specific', 'afterCommit']) {
         for (const fields of ['', 'name,group']) {
           it(`${method} preserves '${fields}' on primary and included fields through ${phase} hooks (${format})`, async () => {
-            changesSeed()
             const id = method === 'post' ? '99' : item.id
             const inputRecord = format === 'plain'
               ? { id, name: 'Changed', group: group.id }
@@ -174,7 +172,6 @@ describe(`Sparse resource fields (${storageMode.mode})`, () => {
         }
       }
       it(`${method} applies the fieldset to its full response without losing stored input (${format})`, async () => {
-        changesSeed()
         const attributes = { name: 'Changed', transient: 'Input only' }
         const inputRecord = format === 'plain'
           ? { ...attributes, group: group.id }

@@ -176,8 +176,7 @@ for (const include of configurations) {
           }
         })
       })
-      // The tests share one seed; ensure() reseeds after a test that changed it, and a
-      // write the fixture does not see calls seeding.changed().
+      // The tests share one seed; ensure() reseeds after any write since it was made.
       let seeding
       before(() => {
         seeding = fixture.seedOnce(async () => {
@@ -237,7 +236,6 @@ for (const include of configurations) {
         assert.equal((await fixture.api.resources.items.get({ id: '103' })).data.attributes.name, 'Visible A')
       })
       it('deduplicates physical links before applying the include limit', async () => {
-        seeding.changed()
         if (fixture.storage === 'anyapi') {
           const row = { ...await fixture.knex('any_links').where({ left_id: '100', right_id: '102' }).first() }
           delete row.id

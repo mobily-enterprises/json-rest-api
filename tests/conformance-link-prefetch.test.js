@@ -78,10 +78,9 @@ for (const direction of ['unpaired', 'forward', 'inverse']) {
       }
       return row
     }
-    // Most tests only read, so they share one seeding (fixture.seedOnce); a test that writes other than
-    // through the fixture calls changesSeed() first.
+    // Most tests only read, so they share one seeding (fixture.seedOnce), which any write marks for
+    // reseeding.
     let seeding
-    const changesSeed = () => seeding?.changed()
     beforeEach(async () => {
       writePageFailure = undefined
       seeding ??= fixture.seedOnce(async () => {
@@ -101,7 +100,6 @@ for (const direction of ['unpaired', 'forward', 'inverse']) {
     // Links from `parent` to `count` new targets after the seeded ones, for a test that needs more pages;
     // every hundredth target is hidden, as in the seed.
     const addLinks = async (count, parent = '100000') => {
-      changesSeed()
       const ids = Array.from({ length: count }, (_, i) => String(size + 1 + i))
       await seed(targetType, ids.map(id => ({ id, name: `${Number(id) % 100 ? 'Target' : 'Hidden'} ${id}` })))
       await seedCanonicalLinkRows(fixture.knex, ids.map(id => linkRow(id, parent)))
@@ -189,7 +187,6 @@ for (const direction of ['unpaired', 'forward', 'inverse']) {
     })
 
     it('filters missing targets while preserving each caller\'s duplicate-edge behavior', async () => {
-      changesSeed()
       await seedCanonicalLinkRows(fixture.knex, [linkRow('1'), linkRow('206')])
       const { value, reads } = await measureVisible(() => get({ queryParams: { fields: { [ownerType]: relationship } } }))
       const identifiers = value.data.relationships[relationship].data
@@ -205,7 +202,6 @@ for (const direction of ['unpaired', 'forward', 'inverse']) {
     })
 
     it('keeps visibility scoped to every parent across parent batches', async () => {
-      changesSeed()
       const ids = Array.from({ length: size }, (_, i) => String(200000 + i))
       await seed(ownerType, ids.map(id => ({ id, name: 'Batch parent' })))
       await seedCanonicalLinkRows(fixture.knex, ids.map(id => linkRow('1', id)))
@@ -266,7 +262,6 @@ for (const direction of ['unpaired', 'forward', 'inverse']) {
     })
 
     it('finishes an exact full page and orders mixed orientations by physical link ID', async () => {
-      changesSeed()
       await seed(ownerType, [{ id: '100002', name: 'Boundary parent' }])
       await addLinks(PAGE_ROWS - size)
       await seedCanonicalLinkRows(fixture.knex, Array.from({ length: PAGE_ROWS }, (_, i) => linkRow(String(i + 1), '100002')))
@@ -276,7 +271,6 @@ for (const direction of ['unpaired', 'forward', 'inverse']) {
     })
 
     it('preserves duplicate stored edges across page boundaries', async () => {
-      changesSeed()
       // Duplicates of target 1 past the first page, then one more target.
       const duplicates = PAGE_ROWS
       await seed(targetType, [{ id: '206', name: 'Last target' }])
@@ -322,7 +316,6 @@ for (const direction of ['unpaired', 'forward', 'inverse']) {
     }
 
     it('keeps other tenants, relationships and target resource types out of the prefetch', async () => {
-      changesSeed()
       const targetResource = targetColumn === 'left_id' ? 'left_resource' : 'right_resource'
       await seedCanonicalLinkRows(fixture.knex, [
         { ...template, tenant_id: 'other' },
@@ -347,9 +340,7 @@ for (const direction of ['unpaired', 'forward', 'inverse']) {
 
     it('reads a parent\'s visible links in as many statements, rows and bindings past 1,000 hidden links as past 10', async () => {
       const readsPast = async hidden => {
-        changesSeed()
         await seeding.ensure()
-        changesSeed()
         const ids = Array.from({ length: hidden }, (_, i) => String(300000 + i))
         await seed(targetType, ids.map(id => ({ id, name: `Hidden ${id}` })))
         await seedCanonicalLinkRows(fixture.knex, ids.map(id => linkRow(id, '100001')))
