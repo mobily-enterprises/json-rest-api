@@ -931,6 +931,11 @@ added, naming the option, resource or order.
 - The version backfill example (`examples/migrations/resource-versions.js`, guide 22) has a per-page form,
   `backfillResourceVersionsByPage(knex, plan)`, that commits each page of 100 rows in its own transaction and resumes
   on a rerun; the one-transaction form stays the default.
+- Cost notes: one `patchWhere`/`deleteWhere` holds every selected row's lock and undo until commit (guide 27); MySQL
+  and MariaDB ID lists are bounded only by `max_allowed_packet` (guide 17); a counted numbered page counts every
+  matching row, so turn counts off or use cursors on large collections (API reference, guides 01 and 09); a to-many
+  `getRelationship` reads 1,000 identifiers a statement and returns them all in one body (guides 06 and 11);
+  `returning: 'full'` adds a GET after the write (API reference).
 - Guides corrected: the operations of one `api.transaction` are to run one at a time (guide 19); a PostgreSQL server
   that finds another building a table's positioning index goes on without it, and a MySQL/MariaDB engine that cannot
   build in place (MyISAM) only logs a warning (guide 31); a later note in the v3 guide on link checks kept across

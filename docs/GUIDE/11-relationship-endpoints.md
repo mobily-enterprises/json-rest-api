@@ -85,6 +85,11 @@ POST adds members and DELETE removes specified members; both apply only to
 supported to-many relationships. PATCH replaces a to-many set or a to-one target.
 All three relationship write methods return undefined.
 
+A to-many `getRelationship` is not paged: it reads the identifiers 1,000 per
+statement and returns every one in a single response, so its statements, memory
+and body grow with the relationship's size. `getRelated` takes `page` options;
+use it for relationships with many members.
+
 ## Replace and remove members
 
 ```javascript

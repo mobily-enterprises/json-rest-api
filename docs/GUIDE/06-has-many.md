@@ -142,6 +142,9 @@ Without them one limit covers every parent's included children together, and
 once it cut the set every parent's list is marked (see
 [window includes](34-scoped-reads-and-locks.md#window-includes)). `getRelationship` (the relationship
 endpoint) always returns every identifier, and `getRelated` pages the children.
+So a to-many `getRelationship` costs one statement per 1,000 identifiers and
+puts the whole list in one response body: for a relationship that can hold
+many thousands of members, page it with `getRelated` instead.
 
 ## Page related records and select fields
 

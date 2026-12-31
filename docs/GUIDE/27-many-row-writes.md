@@ -213,6 +213,15 @@ longer matches in the meantime is left out. The result lists the rows actually
 written, and the methods never throw `RestApiRecordsNotFoundError`; they take no
 `missing` option.
 
+One call is one transaction over its whole selection, which is its
+all-or-nothing contract: it holds the row lock of every row it writes (on MySQL
+and MariaDB also of every row its selection examines) and the undo of every
+change until commit, and it keeps every selected id in memory. A call over a
+large selection, such as `all: true` on a large table, therefore blocks other
+writers of those rows for its whole run. No option splits it; to bound one,
+page the ids yourself and write each page with `patchWhereIds` or `deleteMany`
+in its own transaction, giving up the single outcome.
+
 On MySQL and MariaDB the selection itself is a locking read, in the write's
 lock mode, as `UPDATE … WHERE` is there: a plain read would come from the
 transaction's snapshot, which REPEATABLE READ fixes at the transaction's first

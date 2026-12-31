@@ -353,7 +353,11 @@ not run target response GET hooks. See the [migration steps](33-migrating-to-v2.
 A long ID list in a collection, include or linkage read is bound in one
 statement rather than split: PostgreSQL uses an array predicate and SQLite a
 JSON1 ID subquery; their policies and projections still run before the original
-sort and limit. The batched reads above are the exception. A to-many
+sort and limit. MySQL and MariaDB send the list as a plain `IN (...)` written
+into the statement text, so the only bound on its length is the server's
+`max_allowed_packet` (64 MiB by default on MySQL 8, 16 MiB on MariaDB): a
+statement over it fails. Where requests can carry very long ID lists (the
+linkage of a write body, for one), bound them in the application. The batched reads above are the exception. A to-many
 `getRelationship` lists the whole membership in one response, without paging,
 however many statements read it.
 Apply predicates using the supplied query/context rather than assuming the

@@ -21,7 +21,11 @@ belongs inside the `data` argument and does not select JSON:API input.
 
 `format: 'plain' | 'jsonapi'` selects only the output representation.
 Programmatic calls default to `plain`. POST/PUT/PATCH use
-`returning: 'none' | 'minimal' | 'full'`, defaulting to `full`. Per-call options
+`returning: 'none' | 'minimal' | 'full'`, defaulting to `full`. `full` adds a
+GET of the written record after the write, inside its transaction, with that
+GET's hooks, permission checks and statements (see
+[the hook order](#complete-hook-execution-order)); `minimal` and `none` skip
+that GET, so choose one of them where the caller does not read the answer. Per-call options
 override configured resource/plugin defaults. The built-in HTTP connectors
 select JSON:API with full write responses independently of these defaults;
 resource deletion and relationship mutations return no content.
@@ -2363,7 +2367,12 @@ const firstPage = await api.resources.articles.query({
 ```
 
 Cursor pages use an extra row for `hasMore`; they never issue an offset count
-query. See [pagination and ordering](GUIDE/09-pagination-and-sorting.md)
+query. A numbered page (`page[number]`) with `enablePaginationCounts` (the
+default) also sends a count of every row the filters and policies
+match, with each page request: its cost grows with the matching rows, not the
+page size, so a page of 20 over a million matching rows counts the million. On
+large or often-paged collections set `enablePaginationCounts: false` (the page
+then reads one extra row for `hasMore`) or use cursor pages. See [pagination and ordering](GUIDE/09-pagination-and-sorting.md)
 for cursor metadata, link traversal and ordering guarantees.
 
 #### Pagination Configuration
