@@ -55,9 +55,23 @@ export async function createRouteProbeApi () {
   return { api, routes }
 }
 
-// Declares one more resource on a probe API, as given, for registration refusals.
-export function addProbeResource (api, name, declaration) {
-  return api.addResource(name, declaration)
+// The resources the registration cases add to a probe API, by probe name: each gives a fresh
+// [resource name, declaration].
+const PROBE_RESOURCES = {
+  // Only custom methods, which a probe without storage accepts.
+  catalog: () => ['catalog', { schema: { sku: { type: 'string' } }, methods: { ping: () => 'pong' } }],
+  // The removed scopeMethods option, which registration refuses.
+  removedScopeMethods: () => ['third', { scopeMethods: {} }],
+  // createRuntimeProbeApi's 'first' declared again.
+  duplicateFirst: () => ['first', {}],
+  // A resource with routes, for a resource:added hook to refuse.
+  broken: () => ['broken', { schema: { id: { type: 'id' }, name: { type: 'string' } } }]
+}
+
+// Declares one named probe resource on a probe API.
+export function addProbeResource (api, probe) {
+  if (!Object.hasOwn(PROBE_RESOURCES, probe)) throw new Error(`Unknown probe resource '${probe}': use one of ${Object.keys(PROBE_RESOURCES).join(', ')}`)
+  return api.addResource(...PROBE_RESOURCES[probe]())
 }
 
 // A resource declared before RestApiPlugin (storage: false) or before a storage plugin on knex, then that plugin installed.

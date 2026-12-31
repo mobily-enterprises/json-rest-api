@@ -185,7 +185,7 @@ describe('Resource methods without a storage plugin', () => {
   let api
   before(async () => {
     ({ api } = await createRouteProbeApi())
-    await addProbeResource(api, 'catalog', { schema: { sku: { type: 'string' } }, methods: { ping: () => 'pong' } })
+    await addProbeResource(api, 'catalog')
   })
 
   it('refuses each read with a setup error naming the storage plugins, not a caller error', async () => {
@@ -388,8 +388,8 @@ describe('Sequential named hooks', () => {
     await assert.rejects(install(({ addResourceMethod }) => addResourceMethod('notFunction', 'x')), { name: 'TypeError', message: 'Method needs a function' })
     await assert.rejects(install(({ addApiMethod }) => addApiMethod('invoke', () => {})), { message: "API member 'invoke' already exists" })
     await assert.rejects(install(({ addApiMethod }) => addApiMethod('notFunctionApi', 'x')), { name: 'TypeError', message: 'Method needs a function' })
-    await assert.rejects(addProbeResource(api, 'third', { scopeMethods: {} }), { name: 'TypeError', message: 'Use methods instead of scopeMethods' })
-    await assert.rejects(addProbeResource(api, 'first', {}), { message: "Resource 'first' already exists" })
+    await assert.rejects(addProbeResource(api, 'removedScopeMethods'), { name: 'TypeError', message: 'Use methods instead of scopeMethods' })
+    await assert.rejects(addProbeResource(api, 'duplicateFirst'), { message: "Resource 'first' already exists" })
     assert.deepEqual(Object.keys(api.resources), ['first', 'second'])
     assert.equal(typeof api.resources.first.helpers, 'object')
   })
@@ -408,7 +408,7 @@ describe('Routes of a resource whose registration failed', () => {
     const { api, routes } = await createRouteProbeApi()
     // A resource:added hook after the routes refuses the resource, which is then removed; its routes stay.
     await api.customize({ hooks: { 'resource:added': ({ context }) => { if (context.scopeName === 'broken') throw new Error('Broken declaration') } } })
-    await assert.rejects(addProbeResource(api, 'broken', { schema: { id: { type: 'id' }, name: { type: 'string' } } }), /Broken declaration/)
+    await assert.rejects(addProbeResource(api, 'broken'), /Broken declaration/)
     assert.equal(Object.hasOwn(api.resources, 'broken'), false)
     const scopeRoutes = routes.filter(route => route.path === '/broken' || route.path === '/broken/:id')
     assert.ok(scopeRoutes.length > 0, JSON.stringify(routes.map(route => `${route.method} ${route.path}`)))
