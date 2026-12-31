@@ -1968,6 +1968,28 @@ describe(`Server reads and the caller's query parameters (${storageMode.mode})`,
   })
 })
 
+// A fixture of its own: its entries' id normalizer refuses every id without naming a field.
+describe(`A patchWhere under an id normalizer that refuses every id (${storageMode.mode})`, () => {
+  const closed = 'Entry ids are closed for renumbering'
+  let fixture
+  before(async () => {
+    fixture = await createDataAccessFixture({ entryOptions: { normalizeId: () => { throw new RestApiValidationError(closed) } } })
+  })
+  after(async () => { await fixture?.close() })
+
+  it('refuses a selection that matches no rows as it refuses one that matches', async () => {
+    await seedLedger(fixture)
+    const entries = fixture.api.resources.da_entries
+    const refusal = work => work().then(() => 'accepted', error => {
+      const failure = refusalOf(error, RestApiValidationError)
+      return failure ? [failure.details.fields, failure.message] : `${error?.name}: ${error?.message}`
+    })
+    const matching = await refusal(() => entries.patchWhere({ filters: { status: 'open' }, data: { amount: 1 } }, workspaceA()))
+    assert.deepEqual(matching, [[], closed])
+    assert.deepEqual(await refusal(() => entries.patchWhere({ filters: { status: 'nobody' }, data: { amount: 1 } }, workspaceA())), matching)
+  })
+})
+
 // Each refusal is asserted by the field and rule it names, so a later check
 // that throws the same class cannot stand in for a removed one.
 describe(`Many-row refusals name the rule that refused (${storageMode.mode})`, () => {

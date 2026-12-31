@@ -379,7 +379,9 @@ async function refuseSharedRecord (args, shared) {
     checkRowRequest(args, { rowContext, entry, index: 0 })
   } catch (error) {
     // A resource's id normalizer may refuse the placeholder; no row id is the caller's here.
-    if (!(error instanceof RestApiValidationError) || !error.details.fields.every(field => field === 'data.0.id')) throw error
+    // A refusal that names no field is not known to be about the id.
+    const fields = error instanceof RestApiValidationError ? error.details.fields : []
+    if (!fields.length || !fields.every(field => field === 'data.0.id')) throw error
     rowContext.inputRecord = entry.document
   }
   delete rowContext.inputRecord.data.id
