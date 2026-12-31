@@ -23,6 +23,19 @@ import { multipartBody, waitForPartialUpload } from './helpers/multipart.js'
 // The refusal a caller reads; the write's transaction outcome is checked by the rollback tests.
 const errorsOf = response => response.body.errors?.map(({ meta, ...error }) => error)
 
+// Writes `body` in 64 KiB chunks as fast as the server reads it, stopping once the request is destroyed, then ends it.
+// Each wait removes its own listeners, so a long body never piles them up.
+async function writeAsServerReads (req, body) {
+  for (let offset = 0; !req.destroyed && offset < body.length; offset += 64 * 1024) {
+    if (req.write(body.subarray(offset, offset + 64 * 1024))) continue
+    await new Promise(resolve => {
+      const go = () => { req.off('drain', go); req.off('close', go); resolve() }
+      req.on('drain', go).on('close', go)
+    })
+  }
+  if (!req.destroyed) req.end()
+}
+
 // Sends `body` to a route that refuses it unread, on a keep-alive connection, as fast as the server reads it
 // (`chunked` declares no length), then asks GET /api/documents on the same agent. Returns the refusal's status
 // and Connection header, how many bytes the refused request's connection read, and the connections both took.
@@ -40,14 +53,7 @@ async function sendToRefusal (server, { path: url = '/api/documents', contentTyp
     const req = ask('POST', url, { 'content-type': contentType, ...(chunked ? {} : { 'content-length': body.length }) })
     const answered = answer(req)
     const closed = new Promise(resolve => req.on('close', resolve))
-    for (let offset = 0; !req.destroyed && offset < body.length; offset += 64 * 1024) {
-      if (req.write(body.subarray(offset, offset + 64 * 1024))) continue
-      await new Promise(resolve => {
-        const go = () => { req.off('drain', go); req.off('close', go); resolve() }
-        req.on('drain', go).on('close', go)
-      })
-    }
-    if (!req.destroyed) req.end()
+    await writeAsServerReads(req, body)
     const { status, connection } = await answered
     await closed
     const next = ask('GET', '/api/documents')
@@ -281,17 +287,7 @@ for (const parser of ['busboy', 'formidable']) {
       req.on('error', () => {})
       try {
         const [socket] = await connected
-        for (let offset = 0; !req.destroyed && offset < raw.body.length; offset += 64 * 1024) {
-          if (!req.write(raw.body.subarray(offset, offset + 64 * 1024))) {
-            // Each wait removes its own listeners, so a long body never piles them up.
-            await new Promise(resolve => {
-              const done = () => { req.off('drain', done); req.off('close', done); resolve() }
-              req.once('drain', done)
-              req.once('close', done)
-            })
-          }
-        }
-        if (!req.destroyed) req.end()
+        await writeAsServerReads(req, raw.body)
         assert.deepEqual(await answered, { status: 413, errors: [{ status: '413', code: 'REST_API_PAYLOAD', title: 'Content Too Large', detail: "File 'attachment' is larger than the 64-byte upload limit", source: { pointer: '/data/attributes/attachment' } }] })
         await closed
         // The refused part's first 64 bytes, at most 64 KiB more, and what the socket had read ahead before pausing.
