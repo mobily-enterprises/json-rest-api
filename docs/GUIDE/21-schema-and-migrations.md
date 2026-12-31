@@ -521,7 +521,11 @@ without a default, so no database rewrites the table), and the plugin runs it at
 start-up unless `ensureSchema: false`, in which case a migration must run it
 before servers of this release write. Rows stored before the column, and writes
 that do not name it, such as those of a server of an earlier release, are not
-checked. Reads are not checked: a server that has not reloaded reads the
+checked. A server of an earlier release that starts during the upgrade puts its
+own trigger back on PostgreSQL and MySQL, and while it is there no write is
+checked; the next start of a server of this release (or `ensureAnyApiSchema`)
+replaces it again and clears the versions written meanwhile, so they refuse no
+later write. Reads are not checked: a server that has not reloaded reads the
 schema it has until it does.
 
 A server can serve resources it never declared. `await api.anyapi.loadResource('items')`

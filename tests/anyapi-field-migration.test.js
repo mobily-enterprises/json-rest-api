@@ -396,6 +396,37 @@ ownDatabaseCase('records stored before the schema_version column are kept, and t
   assert.deepEqual((await restarted.resources.items.queryAll({})).data.map(record => record.attributes.phone).sort(), ['3', '4'])
 })
 
+// A stand-in for an earlier release's trigger, which a server of that release puts back when it starts during the
+// upgrade: it neither checks nor clears schema_version. SQLite's earlier triggers never touched the version triggers.
+const installEarlierTrigger = async (knex) => {
+  if (databaseClient === 'pg') {
+    await knex.raw('create or replace function any_records_unique_keys() returns trigger language plpgsql as $jra$BEGIN RETURN NEW; END$jra$')
+  } else if (native) {
+    for (const event of ['insert', 'update']) {
+      await knex.raw(`drop trigger if exists any_records_unique_keys_${event}`)
+      await knex.raw(`create trigger any_records_unique_keys_${event} before ${event} on any_records for each row set NEW.tenant_id = NEW.tenant_id`)
+    }
+  }
+}
+
+ownDatabaseCase('versions written while an earlier release\'s trigger was back do not refuse later writes that name none', async (knex) => {
+  const writer = await server(knex)
+  const records = () => knex('any_records').where({ tenant_id: tenant, resource: 'items' })
+  await installEarlierTrigger(knex)
+  await post(writer, { name: 'Ann', phone: '1' })
+  // A server of this release starts again and puts its trigger back; then the schema changes.
+  await ensureAnyApiSchema(knex)
+  await writer.resources.items.addKnexFields({ fields: { note: { type: 'string', nullable: true } } })
+
+  // A server of the earlier release writes without naming the column, and a slot move rewrites the records.
+  const slot = (await fieldRows(knex)).phone
+  await records().update({ [slot]: '2' })
+  await movePhone(knex)
+  assert.deepEqual(await storedPhones(knex), ['2'])
+  // PostgreSQL and MySQL clear the column once checked; SQLite checks only a statement that names it.
+  if (native) assert.deepEqual((await records().select('schema_version')).map(row => row.schema_version), [null])
+})
+
 // The statements one post and one patch send, over a resource of `count` records.
 const measuredWrites = async (knex, count) => {
   await emptyAnyApiTables(knex)

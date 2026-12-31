@@ -643,7 +643,9 @@ added, naming the option, resource or order.
   `RestApiUniqueViolationError`. `ensureAnyApiSchema` adds the nullable `any_records.schema_version` column (no
   table rewrite; the plugin runs it at start unless `ensureSchema: false`, when a migration must run it before this
   release writes) and replaces the triggers; rows stored before it, and writes of earlier releases, are not
-  checked. No write sends an extra statement.
+  checked. A server of an earlier release that starts meanwhile puts its unchecking trigger back on PostgreSQL and
+  MySQL/MariaDB; the next start of this release replaces it and clears the versions written in between. No write
+  sends an extra statement.
 
 ### Added
 

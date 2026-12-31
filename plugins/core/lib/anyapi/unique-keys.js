@@ -11,7 +11,9 @@
 // writing slots the change moved or retired. PostgreSQL's and MySQL's clear the
 // column once checked, so an UPDATE that does not name it is never checked
 // against a version an earlier write left; SQLite's check only a statement that
-// names it (UPDATE OF), and the column keeps the value.
+// names it (UPDATE OF), and the column keeps the value. An earlier release's
+// trigger, put back by a server of that release that starts during an upgrade,
+// clears nothing, so replacing one also clears the versions stored meanwhile.
 
 import { normalizeRows } from '../dbIntrospection.js'
 import { databaseFamily } from '../querying-writing/database-capabilities.js'
@@ -190,6 +192,10 @@ BEGIN
   SELECT RAISE(ABORT, '${ANYAPI_SCHEMA_CHANGED_MESSAGE}');
 END`
 
+// What an earlier release's trigger left in the column: under this release's, an
+// UPDATE that names no version would be checked against it, and refused.
+const clearStoredVersions = db => db('any_records').whereNotNull(SCHEMA_VERSION_COLUMN).update({ [SCHEMA_VERSION_COLUMN]: null })
+
 const PG_INSTALLED_BODY = "(select p.prosrc from pg_proc p where p.proname = 'any_records_unique_keys' and pg_function_is_visible(p.oid) limit 1)"
 /** @param {string | null | undefined} body */
 const pgCollationOf = body => PG_FOLD_COLLATIONS.find(collation => body?.includes(pgFold(collation, 'v'))) ?? null
@@ -220,7 +226,7 @@ const refoldKeys = async (trx) => {
   }
 }
 
-const ensurePgTrigger = async (knex) => {
+const ensurePgTrigger = async (knex, { storedVersions }) => {
   const [installed] = normalizeRows(await knex.raw(`select ${PG_INSTALLED_BODY} as body,
       exists (select 1 from pg_trigger t join pg_class c on c.oid = t.tgrelid
         where c.relname = 'any_records' and t.tgname = 'any_records_unique_keys' and not t.tgisinternal) as attached,
@@ -236,17 +242,19 @@ const ensurePgTrigger = async (knex) => {
     const [{ body: previous }] = normalizeRows(await trx.raw(`select ${PG_INSTALLED_BODY} as body`))
     await trx.raw(`create or replace function any_records_unique_keys() returns trigger language plpgsql as $jra$${body}$jra$`)
     await trx.raw('create or replace trigger any_records_unique_keys before insert or update on any_records for each row execute function any_records_unique_keys()')
+    if (storedVersions && previous && !previous.includes(SCHEMA_VERSION_COLUMN)) await clearStoredVersions(trx)
     if (previous && pgCollationOf(previous) !== pgCollationOf(body)) await refoldKeys(trx)
   })
 }
 
-const ensureMysqlTriggers = async (knex, columns) => {
+const ensureMysqlTriggers = async (knex, columns, { storedVersions }) => {
   const body = mysqlTriggerBody(columns)
   const installed = normalizeRows(await knex.raw(`select trigger_name as name, action_statement as body from information_schema.triggers
     where event_object_schema = database() and event_object_table = 'any_records' and trigger_name like 'any_records_unique_keys_%'`))
   const current = name => installed.find(row => (row.name ?? row.NAME) === name)?.body
   const pending = ['insert', 'update'].filter(event => current(`any_records_unique_keys_${event}`) !== body)
   if (!pending.length) return
+  const replacesEarlier = storedVersions && pending.some(event => current(`any_records_unique_keys_${event}`)?.includes(SCHEMA_VERSION_COLUMN) === false)
   // A write between DROP and CREATE would skip its keys, so the table is locked meanwhile.
   const connection = await knex.client.acquireConnection()
   const run = sql => knex.raw(sql).connection(connection)
@@ -263,6 +271,7 @@ const ensureMysqlTriggers = async (knex, columns) => {
   } finally {
     await knex.client.releaseConnection(connection)
   }
+  if (replacesEarlier) await clearStoredVersions(knex)
 }
 
 const ensureSqliteTriggers = async (knex, columns) => {
@@ -289,12 +298,14 @@ const ensureSqliteTriggers = async (knex, columns) => {
  * collations the server has, and then recomputes the case-insensitive keys.
  * @param {import('knex').Knex} knex
  * @param {Iterable<string>} columns The columns of any_records.
+ * @param {{ storedVersions?: boolean }} [options] false when any_records cannot hold a stored
+ *   schema version yet (its column was added just now), so no earlier trigger left one.
  */
-export const ensureUniqueKeyTriggers = async (knex, columns) => {
+export const ensureUniqueKeyTriggers = async (knex, columns, { storedVersions = true } = {}) => {
   columns = [...columns]
   const kind = databaseFamily(knex)
-  if (kind === 'pg') return ensurePgTrigger(knex)
-  if (kind === 'mysql') return ensureMysqlTriggers(knex, columns)
+  if (kind === 'pg') return ensurePgTrigger(knex, { storedVersions })
+  if (kind === 'mysql') return ensureMysqlTriggers(knex, columns, { storedVersions })
   return ensureSqliteTriggers(knex, columns)
 }
 
