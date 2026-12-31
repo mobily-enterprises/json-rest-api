@@ -29,7 +29,7 @@ describe(`Version backfill example (${storageMode.mode})`, () => {
   const migrate = () => fixture.knex.transaction(transaction => backfillResourceVersions(transaction, plan))
 
   it('fills multiple pages with distinct tokens and preserves existing tokens on retry', async () => {
-    for (let index = 0; index < 103; index++) await fixture.seed('items', { name: 'Selected', ...(index === 102 ? { revision: 'existing-token' } : {}) })
+    await fixture.api.resources.items.postMany({ data: Array.from({ length: 103 }, (_, index) => ({ name: 'Selected', revision: index === 102 ? 'existing-token' : null })) })
     assert.deepEqual(await migrate(), { scanned: 103, initialized: 102 })
     const stored = await rows()
     const tokens = stored.map(row => row[plan.versionColumn])
