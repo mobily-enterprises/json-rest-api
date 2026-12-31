@@ -46,7 +46,8 @@ export interface ResourceFieldOptions {
   // Table helpers: true adds the field's own index; false keeps the index they would add for
   // `indexed`, `belongsTo` or `references` off the column.
   index?: boolean
-  // The object form is AnyAPI-only; table storage takes `unique: true` or `indexes`.
+  // The object form is AnyAPI-only; table storage takes `unique: true` or `indexes`, enforced
+  // there only by the unique index the table holds (createKnexTable and migrations create it).
   unique?: boolean | { scope?: readonly string[]; ignoreCase?: boolean; liveWhenNull?: string }
   primary?: boolean
   comment?: string

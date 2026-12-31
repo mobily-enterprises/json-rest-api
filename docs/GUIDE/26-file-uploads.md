@@ -439,7 +439,9 @@ PATCH/PUT replacement and DELETE do not delete previously committed files,
 even after the last reference in that resource disappears. For example, if two
 documents use `/uploads/shared.png`, replacing one document's attachment keeps
 that file available to the other. Rolling back the replacement deletes only the
-new upload and restores the old field value.
+new upload and restores the old field value. Stored objects therefore
+accumulate with every replacement and deletion until the application reclaims
+them; reclaiming storage is the application's job.
 
 Applications that need garbage collection must track ownership and references
 across their own consumers, then call the storage adapter's `delete(url)` after

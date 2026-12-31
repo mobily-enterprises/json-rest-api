@@ -171,7 +171,10 @@ known option with a wrong type or range is refused naming the option and what
 it takes. The storage plugins check the `knex` instance (and on AnyAPI
 `tenantId`, `registry`, `onSchemaChanged` and `schemaCheckInterval`), and
 `AutoFilterPlugin` and `RowPolicyPlugin` that their resolvers and policies are
-functions; these four do not refuse other names. In TypeScript, `api.use` takes
+functions; these four do not refuse other names. AnyAPI's `tenantId` defaults to
+`'default'` (an empty one too), which is for a single-tenant application: every
+API on the same canonical tables that leaves it out shares that tenant's
+resources and records, so give each tenant's API its own `tenantId`. In TypeScript, `api.use` takes
 the options type of the eight plugins above and of the two storage plugins by
 the plugin's name, so a misspelt or wrongly typed option of theirs is a compile
 error. A missing dependency names the plugin to install first, for example

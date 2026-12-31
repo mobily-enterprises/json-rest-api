@@ -57,6 +57,7 @@ export interface RestApiKnexPluginOptions {
   knex: Knex
 }
 export interface RestApiAnyapiKnexPluginOptions extends RestApiKnexPluginOptions {
+  // Default 'default' (also for ''), for single-tenant use: APIs that omit it share one tenant's records.
   tenantId?: string
   // Share one registry across tenant APIs on the same Knex instance.
   registry?: AnyapiRegistry

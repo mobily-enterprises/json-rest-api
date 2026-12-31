@@ -633,7 +633,8 @@ export const validateRelationshipTargets = async (context, targets, helpers, api
   }
   // A database collation can equate IDs with different spellings: a target
   // found under no record as written is another spelling of a found record, or
-  // missing. The database matches them in one statement per type.
+  // missing. The database matches them per type, one statement per 200 IDs
+  // (storedSpellings).
   const respelled = new Map()
   for (const [type, items] of byType) {
     const { found } = lookups.get(type)

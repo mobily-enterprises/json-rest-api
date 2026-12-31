@@ -81,6 +81,15 @@ one of `CASCADE`, `RESTRICT`, `SET NULL`, `SET DEFAULT` or `NO ACTION`; a field'
 are arrays, refused in any other shape when the resource is added. Other values
 are refused before any code or DDL is produced.
 
+On table storage, a field's `unique: true` and a unique `indexes` entry are
+enforced only by the unique index the database holds: `createKnexTable()` and
+generated migrations create it, and the library then reports a duplicate as a
+`RestApiUniqueViolationError`. The library does not check its own writes
+against them, and registration does not check that the index exists, so on a
+table created another way, or whose index was dropped, duplicates are stored.
+Create the index in a migration. (AnyAPI storage enforces `unique` itself; see
+[AnyAPI unique fields](#anyapi-unique-fields).)
+
 ## Default Column Naming
 
 Table-backed resources keep logical field names in the resource schema and map them to physical columns for Knex operations.
@@ -540,7 +549,11 @@ deep form of retirement.
 
 ### AnyAPI tenant instances
 
-One API instance per tenant stays cheap when the instances share their start-up work:
+One API instance per tenant stays cheap when the instances share their start-up work.
+Pass every instance its tenant's `tenantId`: an instance without one (or with an
+empty one) uses the tenant `'default'`, meant for a single-tenant application,
+so two instances that both leave it out read and write the same resources and
+records.
 
 ```js
 // In a migration:

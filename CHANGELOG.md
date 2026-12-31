@@ -931,6 +931,11 @@ added, naming the option, resource or order.
 - The version backfill example (`examples/migrations/resource-versions.js`, guide 22) has a per-page form,
   `backfillResourceVersionsByPage(knex, plan)`, that commits each page of 100 rows in its own transaction and resumes
   on a rerun; the one-transaction form stays the default.
+- Contract notes: table-storage `unique: true` is enforced only by the unique index the table holds, which
+  registration does not check (guide 21, `ResourceFieldDefinition.unique`); stored files are never deleted on
+  PATCH/PUT replacement or DELETE, so reclaiming storage is the application's job (guide 26); AnyAPI's `tenantId`
+  default `'default'` is for single-tenant use, and APIs that omit it share one tenant's records (API reference,
+  guide 21, `RestApiAnyapiKnexPluginOptions.tenantId`).
 - Cost notes: one `patchWhere`/`deleteWhere` holds every selected row's lock and undo until commit (guide 27); MySQL
   and MariaDB ID lists are bounded only by `max_allowed_packet` (guide 17); a counted numbered page counts every
   matching row, so turn counts off or use cursors on large collections (API reference, guides 01 and 09); a to-many
