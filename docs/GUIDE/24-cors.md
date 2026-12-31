@@ -164,7 +164,7 @@ Allowed OPTIONS requests return the configured status, origin, methods, headers
 and cache age. Disallowed origins receive 403 with a JSON:API error document:
 
 ```json
-{"errors":[{"status":"403","title":"Forbidden","detail":"CORS origin not allowed"}]}
+{"errors":[{"status":"403","code":"REST_API_CORS_ORIGIN","title":"Forbidden","detail":"CORS origin not allowed"}]}
 ```
 
 The plugin advertises the configured methods and headers; the browser checks

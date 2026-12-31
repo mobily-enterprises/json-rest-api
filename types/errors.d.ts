@@ -3,6 +3,12 @@ export class RestApiError extends Error {
   code: unknown
 }
 
+/**
+ * The `code` of the refusals the HTTP connectors and CORS answer before any resource method runs, so no JS error
+ * carries it: 406 (Accept), 404 (no route), 415 (Content-Type) and the CORS 403 (origin not allowed).
+ */
+export type RestApiTransportErrorCode = 'REST_API_NOT_ACCEPTABLE' | 'REST_API_ROUTE_NOT_FOUND' | 'REST_API_UNSUPPORTED_MEDIA_TYPE' | 'REST_API_CORS_ORIGIN'
+
 export type TransactionOutcome = 'none' | 'pending' | 'committed' | 'rolledBack' | 'unknown'
 export interface ResourceErrorOptions {
   resourceType?: string

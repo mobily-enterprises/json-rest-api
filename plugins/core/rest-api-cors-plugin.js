@@ -88,7 +88,7 @@ export const CorsPlugin = {
         if (!await allowRequestOrigin(context)) {
           return {
             statusCode: 403,
-            body: { errors: [{ status: '403', title: 'Forbidden', detail: 'CORS origin not allowed' }] }
+            body: { errors: [{ status: '403', code: 'REST_API_CORS_ORIGIN', title: 'Forbidden', detail: 'CORS origin not allowed' }] }
           }
         }
         return {

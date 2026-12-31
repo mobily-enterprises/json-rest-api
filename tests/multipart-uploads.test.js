@@ -373,7 +373,7 @@ for (const parser of ['busboy', 'formidable']) {
     it('refuses a multipart write to a resource without file fields, and to a relationship, as Fastify does, writing nothing', async () => {
       const note = await api.resources.notes.post({ document: { data: { type: 'notes', attributes: { text: 'Kept' } } }, format: 'jsonapi' })
       const { body, contentType } = multipartBody([{ name: 'text', data: 'Changed' }])
-      const refused = detail => [{ status: '415', title: 'Unsupported Media Type', detail }]
+      const refused = detail => [{ status: '415', code: 'REST_API_UNSUPPORTED_MEDIA_TYPE', title: 'Unsupported Media Type', detail }]
       const noFileFields = "multipart/form-data is not accepted: 'notes' has no file fields; send application/vnd.api+json or application/json"
       // documents has file fields: they are uploaded through its own writes, not its relationship routes.
       const elsewhere = 'multipart/form-data is not accepted: this route takes no file uploads; upload through POST /api/documents or PUT/PATCH /api/documents/{id}, and send this route application/vnd.api+json or application/json'
@@ -402,7 +402,7 @@ for (const parser of ['busboy', 'formidable']) {
       ]) {
         for (const method of ['post', 'patch', 'delete']) {
           const response = await request(app)[method](`/api/${scope}/bulk`).set('Accept', 'application/vnd.api+json').set('Content-Type', contentType).send(body)
-          assert.deepEqual([response.status, errorsOf(response)], [415, [{ status: '415', title: 'Unsupported Media Type', detail }]], `${method} ${scope}: ${JSON.stringify(response.body)}`)
+          assert.deepEqual([response.status, errorsOf(response)], [415, [{ status: '415', code: 'REST_API_UNSUPPORTED_MEDIA_TYPE', title: 'Unsupported Media Type', detail }]], `${method} ${scope}: ${JSON.stringify(response.body)}`)
         }
       }
       assert.deepEqual((await api.resources.notes.query()).data, [])

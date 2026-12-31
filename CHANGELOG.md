@@ -624,6 +624,9 @@ added, naming the option, resource or order.
 - PostgreSQL: `introspectKnexTableSnapshot` and `generateKnexMigrationDiff` read a schema-qualified `tableName`
   (`app.memberships`) in that schema (newly accepted input). Before, it was refused as "names a schema"; MySQL,
   MariaDB and SQLite still refuse it.
+- Express, Fastify and CORS: the fixed refusals carry stable codes: `REST_API_NOT_ACCEPTABLE` (406),
+  `REST_API_ROUTE_NOT_FOUND` (404 for an unknown route), `REST_API_UNSUPPORTED_MEDIA_TYPE` (415) and
+  `REST_API_CORS_ORIGIN` (the CORS 403); the type `RestApiTransportErrorCode` names them.
 - Express and Fastify: the 503 for an unreachable or timed-out database (`REST_API_DATABASE_UNAVAILABLE`) carries
   `Retry-After: 1`; no other refusal, the 409s included, carries the header.
 - File uploads: a storage adapter that declares `acceptsStream: true` receives `file.stream` (a `Readable`, closed by

@@ -2911,7 +2911,13 @@ violation also carries its rule as `meta.rule` (`REQUIRED`, `MAX_LENGTH`,
 violation `conflict`, a precondition failure `precondition_failed`, a
 configuration error `related_type_not_found`, for example). Errors that are not
 the library's (a database driver's, a framework's, a plain `Error`) carry no
-`code`. For example, `GET /api/articles/999` for a missing article answers:
+`code`. The refusals the connectors and CORS answer before any resource method
+runs carry codes of their own (the type `RestApiTransportErrorCode`):
+`REST_API_NOT_ACCEPTABLE` (406, an `Accept` without the JSON:API media type),
+`REST_API_ROUTE_NOT_FOUND` (404, no route at that method and path under
+`mountPath`), `REST_API_UNSUPPORTED_MEDIA_TYPE` (415, a `Content-Type` the
+route does not take) and `REST_API_CORS_ORIGIN` (403, a preflight from an origin
+CORS does not allow). For example, `GET /api/articles/999` for a missing article answers:
 
 ```javascript
 {

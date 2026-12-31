@@ -114,11 +114,11 @@ export function acceptsJsonApi (accept) {
 }
 
 export function getNotAcceptableErrorBody () {
-  return { errors: [{ status: '406', title: 'Not Acceptable', detail: 'Accept must allow application/vnd.api+json without unsupported parameters or extensions' }] }
+  return { errors: [{ status: '406', code: 'REST_API_NOT_ACCEPTABLE', title: 'Not Acceptable', detail: 'Accept must allow application/vnd.api+json without unsupported parameters or extensions' }] }
 }
 
 export function getNotFoundErrorBody (method, url) {
-  return { errors: [{ status: '404', title: 'Not Found', detail: `The requested endpoint ${method} ${url} does not exist` }] }
+  return { errors: [{ status: '404', code: 'REST_API_ROUTE_NOT_FOUND', title: 'Not Found', detail: `The requested endpoint ${method} ${url} does not exist` }] }
 }
 
 /**
@@ -150,6 +150,7 @@ export function getUnsupportedMediaTypeErrorBody ({ allowMultipart = false, cont
   return {
     errors: [{
       status: '415',
+      code: 'REST_API_UNSUPPORTED_MEDIA_TYPE',
       title: 'Unsupported Media Type',
       detail: unsupportedMediaTypeDetail(contentType, allowMultipart, resourceType, uploadPath)
     }]

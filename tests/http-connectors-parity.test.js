@@ -464,6 +464,7 @@ for (const connector of ['express', 'fastify']) {
         it('rejects unsupported write content types without writing', async () => {
           const response = await send('POST', '/api/countries', 'unsupported', { 'content-type': 'text/plain' })
           assert.equal(response.status, 415)
+          assert.equal(response.body.errors[0].code, 'REST_API_UNSUPPORTED_MEDIA_TYPE')
           assert.match(response.body.errors[0].detail, /Content-Type must be/)
           assert.deepEqual((await api.resources.countries.query()).data, [])
         })
@@ -475,7 +476,7 @@ for (const connector of ['express', 'fastify']) {
           ]) {
             const response = await send('POST', '/api/countries', JSON.stringify(createJsonApiDocument('countries', { name: 'Rejected' })), { 'content-type': contentType })
             assert.equal(response.status, 415, `${contentType}: ${JSON.stringify(response.body)}`)
-            assert.equal(response.body.errors[0].status, '415')
+            assert.deepEqual([response.body.errors[0].status, response.body.errors[0].code], ['415', 'REST_API_UNSUPPORTED_MEDIA_TYPE'])
             assert.equal((await send('POST', '/api/countries', '{', { 'content-type': contentType })).status, 415)
           }
           const parameterRefusals = []
@@ -498,6 +499,7 @@ for (const connector of ['express', 'fastify']) {
             { 'content-type': `multipart/form-data; boundary=${boundary}` })
           assert.equal(response.status, 415, JSON.stringify(response.body))
           assert.equal(response.body.errors[0].detail, `multipart/form-data is not accepted: this API takes no file uploads; send ${jsonapi} or application/json`)
+          assert.equal(response.body.errors[0].code, 'REST_API_UNSUPPORTED_MEDIA_TYPE')
           assert.deepEqual((await api.resources.countries.query()).data, [])
         })
 
@@ -508,7 +510,7 @@ for (const connector of ['express', 'fastify']) {
           ]) {
             const response = await send('POST', '/api/countries', createJsonApiDocument('countries', { name: 'Rejected' }), { accept })
             assert.equal(response.status, 406, `${accept}: ${JSON.stringify(response.body)}`)
-            assert.equal(response.body.errors[0].status, '406')
+            assert.deepEqual([response.body.errors[0].status, response.body.errors[0].code], ['406', 'REST_API_NOT_ACCEPTABLE'])
           }
           assert.deepEqual((await api.resources.countries.query()).data, [])
           for (const accept of ['*/*', 'application/*', `${jsonapi}; profile="https://unknown.example/profile"`, `${jsonapi}; ext="https://unsupported.example/extension", ${jsonapi};q=0.5`]) {
@@ -698,7 +700,9 @@ for (const connector of ['express', 'fastify']) {
           const response = await send('GET', '/api/unknown/deep')
           assert.equal(response.status, 404)
           assert.equal(response.headers['content-type'], jsonapi)
-          assert.equal(response.body.errors[0].status, '404')
+          assert.deepEqual(response.body.errors, [{
+            status: '404', code: 'REST_API_ROUTE_NOT_FOUND', title: 'Not Found', detail: 'The requested endpoint GET /api/unknown/deep does not exist'
+          }])
           assert.equal(response.headers['x-connector-test'], 'enabled')
         })
 
