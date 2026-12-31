@@ -123,15 +123,19 @@ export function getNotFoundErrorBody (method, url) {
 
 /**
  * Why `contentType` is refused: a JSON:API type with a refused parameter, multipart without uploads
- * (by the API, or by `resourceType`, which has no file fields), or another type.
+ * (by the API, by `resourceType`, which has no file fields, or by a route of a resource whose uploads go to
+ * `uploadPath`), or another type.
  */
-function unsupportedMediaTypeDetail (contentType, allowMultipart, resourceType) {
+function unsupportedMediaTypeDetail (contentType, allowMultipart, resourceType, uploadPath) {
   const acceptedTypes = getAllowedWriteContentTypes({ allowMultipart }).join(' or ')
   let media
   try { media = parseContentType(contentType) } catch { return `Content-Type must be ${acceptedTypes}` }
   if (media.type === JSON_API_WRITE_CONTENT_TYPES[0]) {
     const refused = Object.keys(media.parameters).filter(key => key !== 'profile')
     return `Content-Type ${media.type} takes no media type parameter other than profile (got ${refused.join(', ')}); remove it, or send application/json`
+  }
+  if (media.type === 'multipart/form-data' && uploadPath !== undefined) {
+    return `multipart/form-data is not accepted: this route takes no file uploads; upload through POST ${uploadPath} or PUT/PATCH ${uploadPath}/{id}, and send this route ${JSON_API_WRITE_CONTENT_TYPES.join(' or ')}`
   }
   if (media.type === 'multipart/form-data' && resourceType !== undefined) {
     return `multipart/form-data is not accepted: '${resourceType}' has no file fields; send ${JSON_API_WRITE_CONTENT_TYPES.join(' or ')}`
@@ -142,12 +146,12 @@ function unsupportedMediaTypeDetail (contentType, allowMultipart, resourceType) 
   return `Content-Type must be ${acceptedTypes}`
 }
 
-export function getUnsupportedMediaTypeErrorBody ({ allowMultipart = false, contentType, resourceType } = {}) {
+export function getUnsupportedMediaTypeErrorBody ({ allowMultipart = false, contentType, resourceType, uploadPath } = {}) {
   return {
     errors: [{
       status: '415',
       title: 'Unsupported Media Type',
-      detail: unsupportedMediaTypeDetail(contentType, allowMultipart, resourceType)
+      detail: unsupportedMediaTypeDetail(contentType, allowMultipart, resourceType, uploadPath)
     }]
   }
 }

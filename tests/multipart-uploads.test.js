@@ -373,7 +373,7 @@ for (const parser of ['busboy', 'formidable']) {
       const refused = detail => [{ status: '415', title: 'Unsupported Media Type', detail }]
       const noFileFields = "multipart/form-data is not accepted: 'notes' has no file fields; send application/vnd.api+json or application/json"
       // documents has file fields: they are uploaded through its own writes, not its relationship routes.
-      const elsewhere = 'Content-Type must be application/vnd.api+json or application/json'
+      const elsewhere = 'multipart/form-data is not accepted: this route takes no file uploads; upload through POST /api/documents or PUT/PATCH /api/documents/{id}, and send this route application/vnd.api+json or application/json'
       for (const [method, url, detail] of [
         ['post', '/api/notes', noFileFields], ['patch', `/api/notes/${note.data.id}`, noFileFields], ['put', `/api/notes/${note.data.id}`, noFileFields],
         ['patch', '/api/documents/1/relationships/notes', elsewhere]
@@ -395,7 +395,7 @@ for (const parser of ['busboy', 'formidable']) {
       for (const [scope, detail] of [
         ['notes', "multipart/form-data is not accepted: 'notes' has no file fields; send application/vnd.api+json or application/json"],
         // documents has file fields, uploaded one record at a time through its own writes.
-        ['documents', 'Content-Type must be application/vnd.api+json or application/json']
+        ['documents', 'multipart/form-data is not accepted: this route takes no file uploads; upload through POST /api/documents or PUT/PATCH /api/documents/{id}, and send this route application/vnd.api+json or application/json']
       ]) {
         for (const method of ['post', 'patch', 'delete']) {
           const response = await request(app)[method](`/api/${scope}/bulk`).set('Accept', 'application/vnd.api+json').set('Content-Type', contentType).send(body)

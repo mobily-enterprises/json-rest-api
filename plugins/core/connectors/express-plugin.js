@@ -305,9 +305,10 @@ export const ExpressPlugin = {
             // drop the form unread, so it refuses multipart as Fastify does. A custom route may read the body itself.
             if (multipart && !uploadRoute && strictContentType && routeMeta && isWriteMethod(req.method)) {
               // The refusal names a resource without file fields; one with them takes uploads on its own writes only.
-              await sendResponse(req, res, 415, getUnsupportedMediaTypeErrorBody(hasFileFields
-                ? {}
-                : { contentType: req.get('Content-Type'), resourceType: routeMeta.scopeName }))
+              await sendResponse(req, res, 415, getUnsupportedMediaTypeErrorBody({
+                contentType: req.get('Content-Type'),
+                ...(hasFileFields ? { uploadPath: `${mountPath}/${routeMeta.scopeName}` } : { resourceType: routeMeta.scopeName })
+              }))
               return
             }
 

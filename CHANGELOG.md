@@ -679,6 +679,10 @@ added, naming the option, resource or order.
 - `generateKnexMigrationDiff` no longer warns "Skipping check constraint alteration" for an unchanged named check
   comparing a string, such as `note <> 'forbidden'`: PostgreSQL's stored `::text` casts and MySQL/MariaDB's `\'`
   escapes inside literals are undone before the clauses are compared.
+- Express: a multipart write to a relationship or bulk route of a resource with file fields answers its 415 with
+  "multipart/form-data is not accepted: this route takes no file uploads; upload through POST /api/<type> or
+  PUT/PATCH /api/<type>/{id}, and send this route application/vnd.api+json or application/json" (the API's own mount
+  path). Before, it read "Content-Type must be application/vnd.api+json or application/json". Status unchanged.
 - Express multipart (Busboy and Formidable): after a refused part (a parser limit, a malformed body, a repeated file)
   the parser reads at most 64 KiB more of the body; a client that keeps sending gets the 413 or 400 and then the
   connection closes (`Connection: close` when the refusal's headers are still unsent). Formidable refuses a file over

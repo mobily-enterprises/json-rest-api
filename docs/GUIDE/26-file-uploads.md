@@ -11,7 +11,10 @@ Express connector supports real Busboy 1.x and Formidable 3.x multipart parsers.
 It takes a multipart body only on a POST, PUT or PATCH of a resource that declares
 file fields; any other write of the API (a resource without file fields, a
 relationship, a bulk route) answers multipart with 415, as Fastify does everywhere: Fastify
-currently accepts JSON resource documents and rejects multipart with 415.
+currently accepts JSON resource documents and rejects multipart with 415. On a
+route of a resource that has file fields the 415 says where its files go: `this
+route takes no file uploads; upload through POST /api/documents or PUT/PATCH
+/api/documents/{id}`.
 
 File attributes contain the storage adapter's URL or handle as a string.
 Ordinary file columns currently use binary SQL storage; their UTF-8 bytes are
