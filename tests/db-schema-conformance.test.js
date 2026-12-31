@@ -791,10 +791,14 @@ describe(`Real table schema and migration contracts (${databaseClient}, regular 
     try {
       // A same-named table in the current schema, which the snapshot must not read.
       await create({ structure: { unrelated: { type: 'string' } } })
+      // A parent in the same schema, which a same-named table in the current schema must not stand for.
+      const parents = `${appSchema}.${tableName}_parents`
+      await db.schema.createTable(parents, table => table.increments('id'))
       const resource = async extra => (await createRegularSchemaApi(db, {
         tableName: qualified,
-        schema: { id: { type: 'id', storage: { column: idColumn } }, label: { type: 'string', maxLength: 40 }, ...extra },
+        schema: { id: { type: 'id', storage: { column: idColumn } }, label: { type: 'string', maxLength: 40 }, parentId: { type: 'integer' }, ...extra },
         indexes: [{ name: 'idx_schema_app_label', columns: ['label'] }],
+        foreignKeys: [{ name: 'fk_schema_app_parent', columns: ['parentId'], referencedTableName: parents, referencedColumns: ['id'] }],
         checkConstraints: [{ name: 'ck_schema_app_id', clause: `${idColumn} > 0` }]
       })).resources.items
       const items = await resource()
@@ -802,8 +806,9 @@ describe(`Real table schema and migration contracts (${databaseClient}, regular 
       await db(qualified).insert({ label: 'Existing' })
       const current = await items.introspectKnexTableSnapshot()
       assert.equal(current.schemaName, appSchema)
-      assert.deepEqual(current.columns.map(column => column.name), [idColumn, 'label'])
-      assert.deepEqual(current.indexes.map(index => index.name), ['idx_schema_app_label'])
+      assert.deepEqual(current.columns.map(column => column.name), [idColumn, 'label', 'parent_id'])
+      assert.deepEqual(current.indexes.map(index => index.name).sort(), ['idx_schema_app_label', 'idx_schema_records_parent_id'])
+      assert.deepEqual(current.foreignKeys.map(key => [key.name, key.referencedTableName]), [['fk_schema_app_parent', parents]])
       assert.deepEqual(current.checkConstraints.map(check => check.name), ['ck_schema_app_id'])
       assertEmptyPlan(await items.generateKnexMigrationDiff())
 
@@ -811,7 +816,7 @@ describe(`Real table schema and migration contracts (${databaseClient}, regular 
       const change = await wider.generateKnexMigrationDiff()
       assert.deepEqual(change.plan.addColumns.map(column => column.name), ['count'])
       await loadMigration(change.migration).up(db)
-      assert.deepEqual(await db(qualified).first(), { [idColumn]: 1, label: 'Existing', count: 0 })
+      assert.deepEqual(await db(qualified).first(), { [idColumn]: 1, label: 'Existing', parent_id: null, count: 0 })
       assert.deepEqual(Object.keys(await db(tableName).columnInfo()), [idColumn, 'unrelated'])
       assertEmptyPlan(await wider.generateKnexMigrationDiff())
     } finally {

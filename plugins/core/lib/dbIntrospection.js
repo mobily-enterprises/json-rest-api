@@ -1261,10 +1261,11 @@ async function introspectPostgresTableSnapshot (knex, { tableName, schemaName: e
   const resolvedIdColumn = requireIdColumn(columns, idColumn, tableName)
   requirePrimaryKeyContainsId(primaryKeyColumns, resolvedIdColumn)
   const actions = { a: 'NO ACTION', r: 'RESTRICT', c: 'CASCADE', n: 'SET NULL', d: 'SET DEFAULT' }
+  // A table named in its schema names its parents in that schema too, as its declaration does.
   const foreignKeyRows = constraints.filter(row => row.contype === 'f').flatMap(row => row.columns.map((column, index) => ({
     constraintName: row.conname,
     columnName: column,
-    referencedTableName: row.referenced_table,
+    referencedTableName: explicitSchema ? `${schemaName}.${row.referenced_table}` : row.referenced_table,
     referencedColumnName: row.referenced_columns[index],
     ordinalPosition: index + 1,
     updateRule: actions[row.confupdtype],

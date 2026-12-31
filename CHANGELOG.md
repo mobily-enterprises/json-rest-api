@@ -667,7 +667,8 @@ added, naming the option, resource or order.
   positive whole number is refused with a `TypeError`. `MIGRATION_DIFF_OPTIONS` and the unknown-option messages
   list it.
 - PostgreSQL: `introspectKnexTableSnapshot` and `generateKnexMigrationDiff` read a schema-qualified `tableName`
-  (`app.memberships`) in that schema (newly accepted input). Before, it was refused as "names a schema"; MySQL,
+  (`app.memberships`) in that schema (newly accepted input), naming each foreign key's parent table in that schema
+  too (`app.members`), as the declaration does. Before, it was refused as "names a schema"; MySQL,
   MariaDB and SQLite still refuse it.
 - Express, Fastify and CORS: the fixed refusals carry stable codes: `REST_API_NOT_ACCEPTABLE` (406),
   `REST_API_ROUTE_NOT_FOUND` (404 for an unknown route), `REST_API_UNSUPPORTED_MEDIA_TYPE` (415) and
