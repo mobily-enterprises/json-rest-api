@@ -5,6 +5,7 @@ import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
+import { pathToFileURL } from 'node:url'
 import timings from '../scripts/test-timings-reporter.js'
 import { filesWithoutTests, patternsWithoutTests } from '../scripts/test-report.js'
 import { existsSync } from 'node:fs'
@@ -197,6 +198,40 @@ describe('Express 4 selection', () => {
     const error = await failure(run(process.execPath, ['scripts/run-tests.js', '--selection=express4', '--storage=knex', 'tests/fixtures/runner-unselected-child.js']))
     assert.equal(error.code, 1, error.stdout + error.stderr)
     assert.match(error.stderr, /knex storage: tests\/fixtures\/runner-unselected-child\.js ran no test matching the selection's name patterns/)
+  })
+})
+
+describe('Storage-mode detection', () => {
+  let directory
+  const module = async (name, source) => {
+    const file = path.join(directory, name)
+    await writeFile(file, source)
+    return file
+  }
+  const detect = file => run(process.execPath, ['--input-type=module', '-e', "const { storageDependent } = await import('./scripts/test-config.js'); console.log('DEPENDENT=' + storageDependent(process.argv[1]))", file], { timeout: 20000 })
+  before(async () => {
+    directory = await mkdtemp(path.join(tmpdir(), 'jra-storage-detection-'))
+    await module('reader.js', 'export const mode = process.env.JSON_REST_API_STORAGE\n')
+  })
+  after(async () => { await rm(directory, { recursive: true, force: true }) })
+
+  it('follows absolute paths and file URLs to a module that reads the mode', async () => {
+    const reader = path.join(directory, 'reader.js')
+    for (const [name, specifier] of [['absolute.js', reader], ['url.js', pathToFileURL(reader).href]]) {
+      const { stdout } = await detect(await module(name, `import { mode } from '${specifier}'\nvoid mode\n`))
+      assert.match(stdout, /DEPENDENT=true/, name)
+    }
+  })
+
+  it('refuses, naming the file and specifier, a file it cannot follow, unless the file reads the mode itself', async () => {
+    // A computed dynamic import: import(`./${name}.js`).
+    const computed = "const name = 'reader'\nawait import(`./" + '$' + '{name}.js`)\n'
+    const error = await failure(detect(await module('computed.js', computed)))
+    assert.equal(error.code, 1, error.stdout + error.stderr)
+    assert.match(error.stderr, /^Storage-mode detection cannot follow import\(`\.\/\$\{name\}\.js`\) in .*computed\.js: /m)
+    assert.doesNotMatch(error.stderr, STACK_LINE)
+    const { stdout } = await detect(await module('direct.js', `${computed}void process.env.JSON_REST_API_STORAGE\n`))
+    assert.match(stdout, /DEPENDENT=true/)
   })
 })
 

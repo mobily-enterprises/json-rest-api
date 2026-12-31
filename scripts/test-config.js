@@ -2,8 +2,10 @@
 // scripts/run-tests.js and scripts/test-databases.js. Package scripts name no test files.
 import { globSync, readFileSync } from 'node:fs'
 import { readdir } from 'node:fs/promises'
+import { isBuiltin } from 'node:module'
 import { availableParallelism } from 'node:os'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { refuse } from './refuse.js'
 
 // Each test's limit, about three times the slowest ordinary test measured: 10.2 s on a loaded
@@ -81,10 +83,26 @@ export const FIXED_STORAGE = new Map([
   ['tests/virtual-fields.test.js', "its factory passes storage: 'knex', and it reads the stored rows"]
 ])
 
-const IMPORT = /(?:import|export)\s[^'"]*?from\s*['"](\.{1,2}\/[^'"]+)['"]|import\s*\(\s*['"](\.{1,2}\/[^'"]+)['"]\s*\)|import\s+['"](\.{1,2}\/[^'"]+)['"]/g
+// Every literal specifier of a static import, an export ... from, a bare import or a dynamic import (a
+// template literal with no substitution counts as literal); COMPUTED finds a dynamic import of anything else.
+const IMPORT = /(?:import|export)\s[^'"`]*?from\s*(['"])([^'"]+)\1|import\s*\(\s*(['"`])([^'"`$]+)\3\s*\)|import\s+(['"])([^'"]+)\5/g
+const COMPUTED = /import\s*\(\s*(?!(['"`])[^'"`$]+\1\s*\))([^)\n]*\)?)/g
 const SPAWNS = /\bnode:child_process\b|['"]child_process['"]/
 const imports = new Map()
 const directReaders = new Set()
+const unfollowed = new Map()
+
+// The file a specifier names, or null for Node's own modules and installed packages, which read no
+// project setting. Bare and #-specifiers resolve as from this package, the one every test file is in.
+function target (specifier, from) {
+  if (/^\.{0,2}\//.test(specifier)) return path.resolve(path.dirname(from), specifier)
+  if (specifier.startsWith('file:')) return fileURLToPath(specifier)
+  if (specifier.startsWith('node:') || isBuiltin(specifier)) return null
+  const resolved = import.meta.resolve(specifier)
+  if (!resolved.startsWith('file:')) return null
+  const file = fileURLToPath(resolved)
+  return file.includes(`${path.sep}node_modules${path.sep}`) ? null : file
+}
 
 function load (absolute) {
   if (imports.has(absolute)) return
@@ -93,16 +111,21 @@ function load (absolute) {
   const targets = []
   imports.set(absolute, targets)
   if (source.includes('JSON_REST_API_STORAGE') || SPAWNS.test(source)) directReaders.add(absolute)
+  const cannot = [...source.matchAll(COMPUTED)].map(match => `import(${match[2].replace(/\)$/, '')})`)
   for (const match of source.matchAll(IMPORT)) {
-    const target = path.resolve(path.dirname(absolute), match[1] || match[2] || match[3])
-    if (target.includes(`${path.sep}node_modules${path.sep}`)) continue
-    targets.push(target)
-    load(target)
+    const specifier = match[2] || match[4] || match[6]
+    let file
+    try { file = target(specifier, absolute) } catch { cannot.push(`'${specifier}'`); continue }
+    if (!file) continue
+    targets.push(file)
+    load(file)
   }
+  if (cannot.length) unfollowed.set(absolute, cannot)
 }
 
 // Whether a module reads the storage mode: it names JSON_REST_API_STORAGE, starts a child process
-// (which inherits it), or imports, directly or through others, a module that does.
+// (which inherits it), or imports, directly or through others, a module that does. When none does and a
+// module on the way imports something detection cannot follow, the run is refused rather than guessed.
 function readsStorageMode (file) {
   const absolute = path.resolve(file)
   load(absolute)
@@ -117,6 +140,10 @@ function readsStorageMode (file) {
         pending.push(target)
       }
     }
+  }
+  const blind = [...seen].find(module => unfollowed.has(module))
+  if (blind) {
+    refuse(`Storage-mode detection cannot follow ${unfollowed.get(blind).join(', ')} in ${path.relative(process.cwd(), blind)}: import a literal path, or list ${file} in FIXED_STORAGE (scripts/test-config.js) with the reason its work does not depend on the storage mode`)
   }
   return false
 }

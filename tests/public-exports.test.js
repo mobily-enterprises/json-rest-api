@@ -17,14 +17,14 @@ describe('Public exports', () => {
     assert.deepEqual(runtimePlugins, declarations.map(([, exportName]) => exportName).sort())
   })
 
-  for (const [file, exportName, pluginName] of [
-    ['plugins/core/bulk-operations-plugin', 'BulkOperationsPlugin', 'bulk-operations'],
-    ['plugins/core/rest-api-positioning-plugin', 'PositioningPlugin', 'positioning']
+  for (const [file, exportName, pluginName, load] of [
+    ['plugins/core/bulk-operations-plugin', 'BulkOperationsPlugin', 'bulk-operations', () => import('../plugins/core/bulk-operations-plugin.js')],
+    ['plugins/core/rest-api-positioning-plugin', 'PositioningPlugin', 'positioning', () => import('../plugins/core/rest-api-positioning-plugin.js')]
   ]) {
     it(`declares the path-imported ${exportName} with its runtime name`, async () => {
       const declaration = await readFile(new URL(`../${file}.d.ts`, import.meta.url), 'utf8')
       assert.deepEqual([...declaration.matchAll(declaredPlugin)].map(([, name, plugin]) => [name, plugin]), [[exportName, pluginName]])
-      const runtime = await import(`../${file}.js`)
+      const runtime = await load()
       assert.equal(runtime[exportName].name, pluginName)
     })
   }
