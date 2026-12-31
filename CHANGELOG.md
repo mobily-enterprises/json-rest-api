@@ -931,6 +931,7 @@ added, naming the option, resource or order.
 - The version backfill example (`examples/migrations/resource-versions.js`, guide 22) has a per-page form,
   `backfillResourceVersionsByPage(knex, plan)`, that commits each page of 100 rows in its own transaction and resumes
   on a rerun; the one-transaction form stays the default.
+- `docs/contributing.md` has a Conventions section: code style, test patterns, commits and pull requests.
 - Contract notes: table-storage `unique: true` is enforced only by the unique index the table holds, which
   registration does not check (guide 21, `ResourceFieldDefinition.unique`); stored files are never deleted on
   PATCH/PUT replacement or DELETE, so reclaiming storage is the application's job (guide 26); AnyAPI's `tenantId`

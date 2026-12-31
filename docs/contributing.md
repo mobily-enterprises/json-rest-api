@@ -40,6 +40,41 @@ the script installs missing gems into `docs/vendor/bundle` before building.
 [Architecture](architecture.md) explains the main execution boundaries.
 `tests/README.md` in a source checkout contains fixture conventions and the command matrix.
 
+## Conventions
+
+Code:
+
+- ESM only (`"type": "module"`). Export named symbols; add no `default` export.
+- Two-space indentation. Keep the existing spacing of JSON fixtures and migration files.
+- Runtime files are named in lower-kebab case (`rest-api-knex-plugin.js`), and tests
+  mirror them (`bulk-operations.test.js`).
+- Reuse or extend the helpers and error types in `lib/` before adding a utility
+  elsewhere; a new public plugin or helper is exported from `index.js`.
+- Comments are brief and kept for decisions the code does not make obvious.
+
+Tests:
+
+- Create the API once per suite with `createConformanceFixture` from
+  `tests/fixtures/conformance.js`, and reset state in `beforeEach` (its `reset()` calls
+  `cleanTables()`).
+- Declare resources through the factory modules in `tests/fixtures/` (mostly
+  `api-configs.js`), never with `api.addResource` in test code; the compile-only type
+  contracts in `tests/types/` are exempt. Seed data through the public API or the
+  fixture's `seed()`.
+- Use `format: 'jsonapi'` unless the test is about `format: 'plain'`, and `returning`
+  to choose a write's response. Removed options appear only in rejection and migration
+  tests.
+- Check responses with the shared helpers in `tests/helpers/test-utils.js`.
+
+Commits and pull requests:
+
+- Subjects are short and capitalised, naming the affected area first (`Access rules
+  tightened`); related changes are grouped per commit.
+- A pull request gives a short summary, the linked issue, the plugins or resources it
+  affects, and the `npm test` output or why it was skipped. Externally visible changes
+  come with sample payloads, and configuration changes are documented in `docs/`.
+- Secrets stay in local `.env` files, which git ignores.
+
 ## Verification
 
 Run focused suites for changed behavior. Reserve the comprehensive gate for
