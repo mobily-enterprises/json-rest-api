@@ -16,6 +16,13 @@ const EXPRESS_HINTS = { app: 'mount the routes on the app with api.http.express.
 // What body-parser's limit reads (bytes.parse): a byte count, or digits and a unit; anything else it reads as no limit or as bytes.
 const SIZE = /^\d+(\.\d+)?\s*(b|kb|mb|gb|tb|pb)?$/i
 const isSize = value => isPositiveSafeInteger(value) || (typeof value === 'string' && SIZE.test(value.trim()) && parseFloat(value) > 0)
+const UNITS = { b: 1, kb: 2 ** 10, mb: 2 ** 20, gb: 2 ** 30, tb: 2 ** 40, pb: 2 ** 50 }
+/** A checked `requestSizeLimit` in bytes, as body-parser reads it. */
+export function sizeInBytes (value) {
+  if (typeof value === 'number') return value
+  const unit = value.trim().match(SIZE)[2]
+  return unit ? Math.floor(UNITS[unit.toLowerCase()] * parseFloat(value)) : parseInt(value, 10)
+}
 const isMiddleware = value => value !== null && typeof value === 'object' && !Array.isArray(value) &&
   Object.keys(value).every(name => name === 'beforeAll') && (value.beforeAll === undefined || (Array.isArray(value.beforeAll) && value.beforeAll.every(isFunction)))
 

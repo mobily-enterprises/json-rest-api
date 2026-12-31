@@ -734,6 +734,13 @@ added, naming the option, resource or order.
   connection closes (`Connection: close` when the refusal's headers are still unsent). Formidable refuses a file over
   `maxFileSize` as soon as it passes the limit, with the same 413. Before, the rest of the body was read and thrown
   away, however long it was.
+- Express and Fastify: a refusal answered before the body is read (a request hook's or permission refusal, such as a
+  refused upload, a 406 or 415, a 413 for a declared length over the limit) or after a parser gave up on it (a body
+  found over the limit while reading) reads at most 64 KiB more of the body, then closes the connection, with
+  `Connection: close` when the declared length is past 64 KiB. Express answers a JSON body whose declared length is
+  over `requestSizeLimit` with its 413 before reading any of it. Status and body unchanged; a smaller refused body
+  keeps the connection. Before, the server read the rest of a refused body (Node, Express's body-parser) before
+  answering or after, however long it was, keeping the connection.
 - `email` fields: **Newly refused.** A domain with an empty label (`a@.b.c`, `a@b..c`, a trailing dot as in
   `a.b@c.d.`) is 422 `TYPE_CAST_FAILED`, on writes and equality filters and in the published JSON Schema pattern;
   before, it was stored. The check still runs in one pass.

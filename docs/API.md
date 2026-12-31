@@ -2995,6 +2995,12 @@ message. The library's own errors and the HTTP framework's refusals of a
 request body (Express body-parser's, Fastify's `FST_ERR_…`) keep their message,
 except a body over the size limit: both connectors answer it 413 with
 `The request body is larger than this API accepts (<limit> bytes); send a smaller body`.
+A refusal sent before the body was read (a request hook's or permission
+refusal, a 415, a 413 for a declared length over the limit), or after a parser
+gave up on it, reads at most 64 KiB more of the body. A declared
+`Content-Length` past 64 KiB gets `Connection: close` on the refusal; a body
+that passes 64 KiB as it streams in closes the connection once the refusal is
+sent. A smaller body is read to its end and the connection stays open.
 A 415 says why the media type was refused: a JSON:API media type with a
 parameter other than `profile` (`charset`, `ext`) names the parameter, and a
 `multipart/form-data` body sent where no file uploads are accepted (the Fastify

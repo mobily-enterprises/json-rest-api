@@ -209,7 +209,10 @@ field points at its field. After a refusal the parser reads at most 64 KiB more
 of the body, so a client that sends a little more still reads the refusal; a
 client that keeps sending gets the refusal with `Connection: close` (when it is
 still unsent) and the connection closes once it is sent. A file over the
-parser's per-file limit is refused as soon as it passes it, by Formidable too. Both also tell a file from a text field alike, as
+parser's per-file limit is refused as soon as it passes it, by Formidable too.
+A write refused before its body is parsed (a caller without write permission,
+a 415) reads at most 64 KiB of the body in the same way, with `Connection:
+close` at once when the declared length is larger. Both also tell a file from a text field alike, as
 Busboy does: a part with a file name, or of type `application/octet-stream`, is a
 file; its type is the lower-case media type without parameters, `text/plain`
 when the part names none (RFC 7578), and a file part without a file name has
