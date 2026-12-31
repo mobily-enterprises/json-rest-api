@@ -2,7 +2,7 @@ import { after, before, beforeEach, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { createConformanceFixture } from './fixtures/conformance.js'
 import { createCrossTableFilterApi, registerResourceDeclarations, registerSchemaDeclaration } from './fixtures/api-configs.js'
-import { useRefusalDatabase } from './helpers/test-database.js'
+import { databaseClient, useRefusalDatabase } from './helpers/test-database.js'
 import { storageMode } from './helpers/storage-mode.js'
 import { refusalOf } from './helpers/test-utils.js'
 import { measureStatements } from './helpers/measure-statements.js'
@@ -83,6 +83,57 @@ describe(`Cross-table filter paths (${storageMode.mode})`, () => {
       assert.equal(either.meta.pagination.total, 3)
     }
     assert.equal(counts[0], counts[1], 'the statements sent do not grow with the children')
+  })
+})
+
+// The plan nodes of a statement, read with sequential scans off: a node that seeks a table's index says so in `Index Cond`.
+async function planNodes (knex, { sql, bindings }) {
+  return knex.transaction(async trx => {
+    await trx.raw('set local enable_seqscan = off')
+    const [{ 'QUERY PLAN': [plan] }] = (await trx.raw(`explain (format json) ${sql.replace(/\$\d+/g, '?')}`, bindings)).rows
+    const nodes = []
+    const walk = node => { nodes.push(node); for (const child of node.Plans || []) walk(child) }
+    walk(plan.Plan)
+    return nodes
+  })
+}
+
+// SQLite and MySQL compare text with a number by their own coercion; PostgreSQL is the database the cast is sent to.
+const postgresTables = databaseClient === 'pg' ? storageMode.only('knex', 'AnyAPI keeps every id as text') : { skip: 'only PostgreSQL casts an id comparison' }
+describe('Polymorphic text ids naming integer ids on PostgreSQL', postgresTables, () => {
+  let fixture
+  before(async () => { fixture = await createConformanceFixture({ storage: 'knex', createApi: createCrossTableFilterApi, tables, apiOptions: { searchPaths: true } }) })
+  beforeEach(async () => { await fixture.reset() })
+  after(async () => { await fixture?.close() })
+
+  it('matches only the decimal text of the id, as a text comparison does, and refuses no stored text', async () => {
+    const ada = await fixture.seed('people', { name: 'Ada' })
+    await fixture.seed('remarks', { name: 'canonical' }, { subject: { data: { type: 'people', id: ada.id } } })
+    // Text the API never writes for an id, stored as another program could: none of it names Ada.
+    await fixture.knex('cross_table_remarks').insert([['padded', `0${ada.id}`], ['spaced', ` ${ada.id}`], ['signed', `+${ada.id}`],
+      ['decimal', `${ada.id}.0`], ['negative zero', '-0'], ['past bigint', '99999999999999999999'], ['word', 'ada']]
+      .map(([name, subjectId]) => ({ name, subject_type: 'people', subject_id: subjectId })))
+    const names = async filters => (await fixture.api.resources.remarks.query({ queryParams: { filters } })).data.map(record => record.attributes.name)
+    assert.deepEqual(await names({ subjectPersonName: 'Ada' }), ['canonical'])
+    assert.deepEqual(await names({ subjectId: ada.id }), ['canonical'])
+    assert.deepEqual((await fixture.api.resources.people.query({ queryParams: { filters: { remarkName: 'padded' } } })).data, [])
+  })
+
+  it('seeks the primary key of the target from a text polymorphic id', async () => {
+    const ada = await fixture.seed('people', { name: 'Ada' })
+    await fixture.seed('remarks', { name: 'on-ada' }, { subject: { data: { type: 'people', id: ada.id } } })
+    const reads = []
+    const record = query => { if (/^select/i.test(query.sql) && query.sql.includes('cross_table_remarks')) reads.push(query) }
+    fixture.knex.on('query', record)
+    try {
+      const result = await fixture.api.resources.remarks.query({ queryParams: { filters: { subjectId: ada.id } } })
+      assert.deepEqual(result.data.map(row => row.attributes.name), ['on-ada'])
+    } finally { fixture.knex.removeListener('query', record) }
+    const [read] = reads.filter(entry => entry.sql.includes('cross_table_people'))
+    assert.ok(read, reads.map(entry => entry.sql).join('\n'))
+    const nodes = await planNodes(fixture.knex, read)
+    const seeksPeople = node => node['Index Cond'] && (node['Relation Name'] === 'cross_table_people' || node['Index Name']?.startsWith('cross_table_people'))
+    assert.ok(nodes.some(seeksPeople), `${read.sql}\n${JSON.stringify(nodes, null, 1)}`)
   })
 })
 

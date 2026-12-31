@@ -11,25 +11,36 @@ import { belongsToFieldsByAlias } from '../querying-writing/schema-link-facts.js
 import { atParameter } from '../../../../lib/error-context.js'
 
 /**
- * Whether a field's column holds text: on AnyAPI the id, belongsTo, id and string slots; in a table, a string field.
+ * What a field's column holds: `'text'` (on AnyAPI the id, belongsTo, id and string slots; in a table, a string
+ * field), `'integer'` (a table's id, `id` or `integer` field) or `'other'`.
  * @param {Record<string, any>} scopes @param {any} adapterUtils @param {string} scopeName @param {string} field
  */
-const storedAsText = (scopes, adapterUtils, scopeName, field) => {
+const storedKind = (scopes, adapterUtils, scopeName, field) => {
   const definition = scopes[scopeName]?.vars?.schemaInfo?.schemaStructure?.[field]
   if (adapterUtils.fetchStorageAdapter(scopeName)?.isCanonical()) {
-    return field === 'id' || Boolean(definition?.belongsTo) || ['id', 'string'].includes(definition?.type)
+    return field === 'id' || Boolean(definition?.belongsTo) || ['id', 'string'].includes(definition?.type) ? 'text' : 'other'
   }
-  return definition?.type === 'string'
+  if (definition?.type === 'string') return 'text'
+  return (field === 'id' && !definition) || ['id', 'integer'].includes(definition?.type) ? 'integer' : 'other'
 }
 
+// The bigint a column of text holds when it is a bigint's own decimal text (no sign but '-', no leading zero),
+// else NULL: CASE tests the text before it casts, so no stored text is refused.
+const BIGINT_OF_TEXT = "case when ?? ~ '^(0|-{0,1}[1-9][0-9]{0,18})$' and cast(?? as numeric) between -9223372036854775808 and 9223372036854775807 then cast(?? as bigint) end"
+
 /**
- * The two sides of an id comparison, `??` each. PostgreSQL compares no text with a number,
- * so there a numeric side met by a text one is compared by its text.
- * @param {any} db @param {boolean} leftText @param {boolean} rightText
+ * An id comparison of two columns, `{ sql, bindings }` for a raw condition. PostgreSQL compares no text with a
+ * number: there a text side met by a numeric one is compared with the number's text, and, when the number is an
+ * integer, also as a number, so the planner can seek either column's index; the two agree on every value.
+ * @param {any} db @param {{ column: string, kind: string }} left @param {{ column: string, kind: string }} right
  */
-const idComparison = (db, leftText, rightText) => {
-  const cast = databaseFamily(db) === 'pg' && leftText !== rightText
-  return [cast && !leftText ? 'cast(?? as text)' : '??', cast && !rightText ? 'cast(?? as text)' : '??']
+const idComparison = (db, left, right) => {
+  const leftText = left.kind === 'text'
+  if (databaseFamily(db) !== 'pg' || leftText === (right.kind === 'text')) return { sql: '?? = ??', bindings: [left.column, right.column] }
+  const [text, number] = leftText ? [left, right] : [right, left]
+  const asText = { sql: '?? = cast(?? as text)', bindings: [text.column, number.column] }
+  if (number.kind !== 'integer') return asText
+  return { sql: `${asText.sql} and ?? = ${BIGINT_OF_TEXT}`, bindings: [...asText.bindings, number.column, text.column, text.column, text.column] }
 }
 
 const referenceVisibility = Symbol('referenceVisibility')
@@ -149,9 +160,10 @@ async function resolveSearchColumns (references, { scopes, context, adapterUtils
       const state = await buildSearchJoinQuery({ scopeName: target, scopes, context, adapterUtils, db })
       const targetId = adapterUtils.translateColumn(target, 'id', targetAlias)
       const referenceId = adapterUtils.translateColumn(scopeName, idField, alias)
-      const [targetSide, referenceSide] = idComparison(db, storedAsText(scopes, adapterUtils, target, 'id'), storedAsText(scopes, adapterUtils, scopeName, idField))
+      const match = idComparison(db, { column: targetId, kind: storedKind(scopes, adapterUtils, target, 'id') },
+        { column: referenceId, kind: storedKind(scopes, adapterUtils, scopeName, idField) })
       const selection = db.queryBuilder().from(state.query.as(targetAlias)).select(db.raw('1'))
-        .whereRaw(`${targetSide} = ${referenceSide}`, [targetId, referenceId])
+        .whereRaw(match.sql, match.bindings)
       if (typeField) selection.where(adapterUtils.translateColumn(scopeName, typeField, alias), adapterUtils.translateFilterValue(scopeName, typeField, target))
       selections.push(selection)
     }
@@ -422,11 +434,11 @@ export const polymorphicFiltersHook = async (hookParams, dependencies) => {
           const idColumn = adapterUtils.translateColumn(scopeName, idField, tableAlias)
           const targetIdColumn = adapterUtils.translateColumn(targetType, targetIdField, baseAlias)
           // A polymorphic id may be text where the id it names is a number, or the reverse.
-          const [idSide, targetIdSide] = idComparison(db, storedAsText(scopes, adapterUtils, scopeName, idField),
-            storedAsText(scopes, adapterUtils, targetType, 'id'))
+          const match = idComparison(db, { column: idColumn, kind: storedKind(scopes, adapterUtils, scopeName, idField) },
+            { column: targetIdColumn, kind: storedKind(scopes, adapterUtils, targetType, 'id') })
 
           this.on(typeColumn, db.raw('?', [adapterUtils.translateFilterValue(scopeName, typeField, targetType)]))
-            .andOn(db.raw(idSide, [idColumn]), db.raw(targetIdSide, [targetIdColumn]))
+            .andOn(db.raw(match.sql, match.bindings))
         })
 
         polymorphicJoins.set(baseAlias, {
@@ -674,11 +686,11 @@ export const crossTableFiltersHook = async (hookParams, dependencies) => {
 
   const resolveFieldColumn = field => columns.get(field)
 
-  /** Whether an `alias.field` token's column holds text. @param {string} token */
-  const tokenStoredAsText = token => {
+  /** What an `alias.field` token's column holds (see storedKind). @param {string} token */
+  const tokenStoredKind = token => {
     const [alias, ...fieldParts] = token.trim().split('.')
     const scope = fieldParts.length ? aliasScopeMap.get(alias) || scopeName : scopeName
-    return storedAsText(scopes, adapterUtils, scope, fieldParts.length ? fieldParts.join('.') : alias)
+    return storedKind(scopes, adapterUtils, scope, fieldParts.length ? fieldParts.join('.') : alias)
   }
 
   const normalizeFieldValue = (field, value) => {
@@ -724,8 +736,8 @@ export const crossTableFiltersHook = async (hookParams, dependencies) => {
         const leftColumn = translateQualifiedColumn(leftToken)
         const rightColumn = translateQualifiedColumn(rightToken)
         // A polymorphic id may be text where the id it names is a number, or the reverse.
-        const [leftSide, rightSide] = idComparison(db, tokenStoredAsText(leftToken), tokenStoredAsText(rightToken))
-        this.andOn(db.raw(leftSide, [leftColumn]), db.raw(rightSide, [rightColumn]))
+        const match = idComparison(db, { column: leftColumn, kind: tokenStoredKind(leftToken) }, { column: rightColumn, kind: tokenStoredKind(rightToken) })
+        this.andOn(db.raw(match.sql, match.bindings))
       }
     })
   }
