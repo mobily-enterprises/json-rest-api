@@ -44,11 +44,14 @@ const optionsSignature = options => JSON.stringify([
   Object.entries(options.schema || {}).filter(([, definition]) => definition?.retired === true).map(([name]) => name).sort()
 ])
 
+// Writes that may have committed are never repeated: a refusal can reach a
+// committed write from its afterCommit hooks.
+const mayHaveCommitted = error => ['committed', 'unknown'].includes(error?.transactionOutcome)
 // A validation failure may come from a schema another server already changed.
-// Writes that may have committed are never repeated.
-const isStaleSchemaRejection = error => error?.type === 'rest_api_validation' && !['committed', 'unknown'].includes(error.transactionOutcome)
+const isStaleSchemaRejection = error => error?.type === 'rest_api_validation' && !mayHaveCommitted(error)
 // The any_records trigger refused a write planned against a schema version another server changed since: nothing was written.
-const isSchemaChanged = error => causeChain(error).some(current => current instanceof RestApiWriteConflictError && current.details?.reason === 'schema_changed')
+const isSchemaChanged = error => !mayHaveCommitted(error) &&
+  causeChain(error).some(current => current instanceof RestApiWriteConflictError && current.details?.reason === 'schema_changed')
 
 export const RestApiAnyapiKnexPlugin = {
   name: 'rest-api-anyapi-knex',

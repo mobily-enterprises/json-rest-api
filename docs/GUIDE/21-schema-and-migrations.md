@@ -509,7 +509,8 @@ more for it. A write planned against an older version, by a server that has
 not reloaded yet or one that waited while another server's change held the
 resource, is refused before it writes anything, so no value lands in a slot
 the change moved or retired. The library then reloads the resource and repeats
-the call once; refused a second time, the call fails with
+the call once (never a call whose write already committed, when the refusal
+comes from its `afterCommit` hooks); refused a second time, the call fails with
 `RestApiWriteConflictError` (`REST_API_WRITE_CONFLICT`, 409, `details.reason`
 `schema_changed`), which can be retried. A call given a caller transaction is
 not repeated: once that `api.transaction` has rolled back, and before it

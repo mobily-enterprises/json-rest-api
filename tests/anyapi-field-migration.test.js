@@ -349,6 +349,32 @@ migrationCase('a write that meets a second schema change reaches the caller as a
   assert.equal(await count(), 1)
 })
 
+migrationCase('a write that committed is not repeated when a schema-changed refusal reaches it afterwards', async (knex) => {
+  const writer = await server(knex)
+  await post(writer, { name: 'Ann', phone: '1' })
+  let audits = 0
+  await writer.customize({
+    hooks: {
+      // After a group commits, an audit item is written in a transaction of its own, by a server that has not reloaded.
+      afterCommit: async ({ context, scopeName }) => {
+        if (scopeName !== 'groups' || context.method !== 'post') return
+        audits++
+        await writer.transaction(transaction => writer.resources.items.post({ transaction, document: createJsonApiDocument('items', { name: 'audit', phone: '9' }) }))
+      }
+    }
+  })
+  await movePhone(knex)
+  const groups = async () => Number((await knex('any_records').where({ tenant_id: tenant, resource: 'groups' }).count('* as count'))[0].count)
+
+  await assert.rejects(writer.resources.groups.post({ document: createJsonApiDocument('groups', { name: 'G' }) }), error => {
+    assert.ok(isSchemaChanged(error), String(error))
+    assert.equal(error.transactionOutcome, 'committed')
+    return true
+  })
+  assert.equal(await groups(), 1, 'the committed group is stored once')
+  assert.equal(audits, 1, 'the committed write and its hooks are not repeated')
+})
+
 ownDatabaseCase('records stored before the schema_version column are kept, and the column is added to the existing table', async (knex) => {
   const api = await server(knex)
   const ann = await post(api, { name: 'Ann', phone: '1' })

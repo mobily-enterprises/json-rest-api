@@ -635,7 +635,8 @@ added, naming the option, resource or order.
   has not reloaded yet, or a write that waited while `migrateField`, `retireKnexFields`, `addKnexFields`, a changed
   registration or `moveAnyApiFieldSlot` held the resource) is refused by the `any_records` trigger before it writes,
   on SQLite, PostgreSQL and MySQL/MariaDB. Outside a caller transaction the library reloads the resource and repeats
-  the call once; refused again, or inside a caller transaction, the call fails with `RestApiWriteConflictError`
+  the call once (never a call whose write committed, refused from its `afterCommit` hooks); refused again, or inside
+  a caller transaction, the call fails with `RestApiWriteConflictError`
   (`REST_API_WRITE_CONFLICT`, 409, `details.reason` `schema_changed`) to retry. Before, it wrote the slots its old
   descriptor named, so a value could land in a slot the change had moved or retired. On MySQL/MariaDB a
   REPEATABLE READ writer that started before a field became unique now gets this conflict rather than
