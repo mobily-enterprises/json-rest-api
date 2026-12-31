@@ -28,7 +28,7 @@ import { filterVisibleIdentifiers, resolveScopeStorageAdapter } from '../lib/que
 import { databaseFamily } from '../lib/querying-writing/database-capabilities.js'
 import { isSystemContext } from '../../../lib/system-context.js'
 import { findRelationshipDefinition } from '../lib/querying-writing/relationship-contracts.js'
-import { belongsToFields, polymorphicLinkFields } from '../lib/querying-writing/schema-link-facts.js'
+import { belongsToFieldsByAlias, polymorphicLinkFields } from '../lib/querying-writing/schema-link-facts.js'
 import { getResourceFieldset, parseFieldset } from '../lib/querying-writing/field-utils.js'
 import { lockRelationshipTargets, sharedTargetChecks, storedTargetIds, targetKey } from '../lib/writing/relationship-processor.js'
 import { queryConstraint } from '../lib/querying/query-constraint.js'
@@ -994,9 +994,9 @@ function linkNeedsNoRead ({ context, scopes, hookNames, sourceType, relationship
   const targetAdapter = resolveScopeStorageAdapter(scopes, targetType, context.db)
   if (!sourceAdapter || !targetAdapter || sourceAdapter.isCanonical() || targetAdapter.isCanonical()) return false
   const schemaInfo = scopes[sourceType]?.vars.schemaInfo
-  if (!schemaInfo) return false
-  const field = belongsToFields(schemaInfo.schemaStructure)
-    .find(([, definition]) => definition.as === relationshipName && definition.belongsTo === targetType)?.[0]
+  if (!schemaInfo?.schemaStructure) return false
+  const link = belongsToFieldsByAlias(schemaInfo.schemaStructure).get(relationshipName)
+  const field = link?.belongsTo === targetType ? link.fieldName : undefined
   return field !== undefined && foreignKeyProtects(schemaInfo, field, sourceAdapter.translateColumn(field), { tableName: targetAdapter.getTableName() }, targetAdapter.getIdColumn())
 }
 
