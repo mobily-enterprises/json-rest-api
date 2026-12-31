@@ -286,6 +286,38 @@ describe(`Lock reads decide visibility from current rows (${storageMode.mode}, $
     }
   })
 
+  // Each run of lockWhere's locking read runs the filter hooks; this one first
+  // commits, on another connection, a project u1 may lock, so every recheck finds a new row.
+  it('PostgreSQL lockWhere stops reading again at its limit while a writer keeps adding matching rows', { skip: !isPostgres && 'PostgreSQL only' }, async () => {
+    let added = 0
+    await fixture.api.customize({
+      hooks: {
+        knexQueryFiltering: {
+          functionName: 'lock-policy-keeps-inserting',
+          handler: async ({ context }) => {
+            if (!context.keepInserting || context.knexQuery?.tableName !== 'lp_projects') return
+            const id = 100 + added++
+            await fixture.knex('lp_projects').insert({ id, name: `P${id}`, workspace_id: 'ws-a' })
+            await fixture.knex('lp_grants').insert({ id, user_id: 'u1', project_id: id })
+          }
+        }
+      }
+    })
+    const limit = 6
+    for (const shape of POLICY_SHAPES) {
+      await fixture.reset()
+      added = 0
+      const { result, sql } = await fixture.measure(() => fixture.api.transaction(transaction =>
+        fixture.projects.lockWhere({ limit, transaction }, { ...asUser('u1', shape), keepInserting: true })))
+      // The first read finds project 1 and the first added one; each recheck one more, until the limit.
+      assert.deepEqual(ids(result), ['1', ...Array.from({ length: limit - 1 }, (_, index) => String(100 + index))], shape)
+      assert.equal(added, limit - 1, `${shape}: locking reads run`)
+      // Each recheck that found a row reads the ids, then the records again.
+      const locking = sql.filter(statement => statement.includes('lp_projects') && ANY_LOCK.test(statement) && !/^insert/i.test(statement))
+      assert.equal(locking.length, 1 + 2 * (limit - 2), `${shape}: ${locking.join(' | ')}`)
+    }
+  })
+
   it('PostgreSQL at REPEATABLE READ: a deciding row changed since the snapshot fails the lock as a serialization failure instead of answering from the snapshot', { skip: !isPostgres && 'PostgreSQL only' }, async () => {
     for (const [method, lock] of Object.entries(lockers)) {
       for (const change of ['membership revoked', 'grant revoked', 'grant moved']) {
@@ -311,9 +343,9 @@ describe(`Lock reads decide visibility from current rows (${storageMode.mode}, $
           await fixture.reset()
           for (const [method, lock] of Object.entries(lockers)) {
             const { sql } = await fixture.measure(() => fixture.api.transaction(transaction => lock(transaction, asUser('u1', shape), lockMode)))
-            // PostgreSQL's lockWhere reads again until no new row appears.
+            // PostgreSQL's lockWhere reads again until no new row appears: with no writer, once.
             const locking = sql.filter(statement => statement.includes('lp_projects') && ANY_LOCK.test(statement))
-            assert.ok(locking.length >= 1, `${method}: ${sql.join(' | ')}`)
+            assert.equal(locking.length, method === 'lockWhere' && isPostgres ? 2 : 1, `${method}: ${sql.join(' | ')}`)
             for (const statement of locking) {
               assert.equal(sharedLocks(statement), DECIDING_SELECTS[shape] + (lockMode === 'share' ? 1 : 0), `${method}: ${statement}`)
               assert.match(statement, OUTER[databaseClient][lockMode], `${method}: ${statement}`)
