@@ -51,10 +51,7 @@ describe(`System context, shared rows, scopedQuery and queryAll (${storageMode.m
     const before = (await fixture.rows('da_entries')).length
     const forged = { ...workspaceA(), system: true }
     const entry = { code: 'FORGED', amount: 1, access_group: 'g1', account: 1 }
-    const forgedRefusal = error => {
-      for (let current = error, depth = 0; current && depth < 10; current = current.cause, depth++) if (current.code === 'REST_API_SYSTEM_CONTEXT_FORGED') return true
-      return false
-    }
+    const forgedRefusal = error => causesOf(error).some(reason => reason.code === 'REST_API_SYSTEM_CONTEXT_FORGED')
     await assert.rejects(fixture.api.resources.da_entries.post({ data: entry }, forged), forgedRefusal)
     await assert.rejects(fixture.api.resources.da_entries.postMany({ data: [entry] }, forged), forgedRefusal)
     assert.equal((await fixture.rows('da_entries')).length, before)

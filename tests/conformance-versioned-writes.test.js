@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { createConformanceFixture } from './fixtures/conformance.js'
 import { createSchemaEnrichmentApi } from './fixtures/api-configs.js'
 import { storageMode } from './helpers/storage-mode.js'
-import { writeConflict } from './helpers/test-utils.js'
+import { causesOf, writeConflict } from './helpers/test-utils.js'
 
 for (const format of ['jsonapi', 'plain']) {
   describe(`Versioned resource writes ${format} (${storageMode.mode})`, () => {
@@ -121,7 +121,7 @@ for (const format of ['jsonapi', 'plain']) {
         assert.equal(attributes(stored).revision, attributes(second).revision)
         assert.equal(attributes(stored).name, 'Second')
         throw failure
-      }), error => error === failure || error.cause === failure)
+      }), error => causesOf(error).includes(failure))
       const restored = await items.get({ id: recordId, format })
       assert.equal(attributes(restored).revision, current)
       assert.equal(attributes(restored).name, 'Original')
@@ -155,7 +155,7 @@ describe(`expectedVersion refusals (${storageMode.mode})`, () => {
 
   // Each mistake is named on its own, with its own rule.
   const refusedAs = (rule, message) => error => {
-    const failure = error?.cause ?? error
+    const failure = causesOf(error).find(reason => reason.code === 'REST_API_VALIDATION')
     assert.equal(failure.code, 'REST_API_VALIDATION', failure.stack)
     assert.deepEqual([failure.message, failure.details.fields, failure.details.violations], [message, ['expectedVersion'], [{ field: 'expectedVersion', rule, message }]])
     return true
@@ -175,7 +175,7 @@ describe(`expectedVersion refusals (${storageMode.mode})`, () => {
       await assert.rejects(items.patch({ id: created.data.id, document: document('Changed'), expectedVersion }), badToken, JSON.stringify(expectedVersion))
     }
     // A 128-character token is a well-formed token that does not match.
-    await assert.rejects(items.patch({ id: created.data.id, document: document('Changed'), expectedVersion: 'x'.repeat(128) }), error => (error?.cause ?? error).subtype === 'conflict')
+    await assert.rejects(items.patch({ id: created.data.id, document: document('Changed'), expectedVersion: 'x'.repeat(128) }), error => causesOf(error).some(reason => reason.subtype === 'conflict'))
     const stored = await items.get({ id: created.data.id })
     assert.deepEqual([stored.data.attributes.name, stored.data.attributes.revision], ['Kept', revision])
 
@@ -188,11 +188,11 @@ describe(`expectedVersion refusals (${storageMode.mode})`, () => {
   it('answers not found when a PUT with expectedVersion would create the record', async () => {
     const items = versioned.api.resources.items
     await assert.rejects(items.put({ id: '404', document: { data: { type: 'items', id: '404', attributes: { name: 'Created?' } } }, expectedVersion: 'token' }), error => {
-      const failure = error?.cause ?? error
+      const failure = causesOf(error).find(reason => reason.subtype === 'not_found')
       assert.equal(failure.subtype, 'not_found', failure.stack)
       assert.deepEqual([failure.message, failure.details.resourceType, failure.details.resourceId], ["items '404' not found", 'items', '404'])
       return true
     })
-    await assert.rejects(items.get({ id: '404' }), error => (error?.cause ?? error).subtype === 'not_found')
+    await assert.rejects(items.get({ id: '404' }), error => causesOf(error).some(reason => reason.subtype === 'not_found'))
   })
 })

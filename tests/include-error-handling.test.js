@@ -8,6 +8,7 @@ import { buildJsonApiResponse, toJsonApiRecord } from '../plugins/core/lib/query
 import { includeLimitFor } from '../plugins/core/lib/querying/knex-window-queries.js'
 import { buildFieldSelection } from '../plugins/core/lib/querying-writing/knex-field-helpers.js'
 import { processIncludes as processIncludeTree } from '../plugins/core/lib/querying/knex-relationship-includes.js'
+import { rootCauseOf } from './helpers/test-utils.js'
 
 const resource = (tableName, structure = {}, schemaRelationships = {}) => ({
   vars: { schemaInfo: { tableName, idProperty: 'id', schemaStructure: { id: { type: 'integer' }, ...structure }, schemaRelationships } }
@@ -27,7 +28,7 @@ describe('Relationship metadata error boundaries', () => {
           if (boundary === 'selection') return buildFieldSelection(scope, { context: { scopeName: 'items', queryParams: {} } })
           return toJsonApiRecord(scope, { id: 1 }, 'items')
         }, error => {
-          assert.equal(originalCause(error), original)
+          assert.equal(rootCauseOf(error), original)
           if (original instanceof RestApiValidationError) assert.equal(error, original)
           else assert.deepEqual(error.context, { scopeName: 'items', phase: 'relationshipMetadata' })
           return true
@@ -57,10 +58,6 @@ describe('Relationship metadata error boundaries', () => {
     }
   }
 })
-const originalCause = error => {
-  while (error && typeof error === 'object' && Object.hasOwn(error, 'cause')) error = error.cause
-  return error
-}
 
 for (const scenario of ['missing target', 'unknown relationship']) {
   for (const writer of ['none', 'throw', 'reject']) {
@@ -139,7 +136,7 @@ describe('Include failures and secondary logging', () => {
             for (let current = error; current && current !== primary; current = current.cause) {
               if (current.context) assert.equal(current.context.phase, 'include')
             }
-            assert.equal(originalCause(error), primary)
+            assert.equal(rootCauseOf(error), primary)
             if (primary instanceof RestApiValidationError) assert.equal(error, primary)
             return true
           })

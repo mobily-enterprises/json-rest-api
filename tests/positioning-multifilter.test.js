@@ -2,7 +2,7 @@ import { describe, it, before, after, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { createTestDatabase } from './helpers/test-database.js'
 import { storageMode } from './helpers/storage-mode.js'
-import { cleanTables } from './helpers/test-utils.js'
+import { cleanTables, refusalOf } from './helpers/test-utils.js'
 import { createPositioningApi } from './fixtures/api-configs.js'
 import { PositioningPlugin } from '../plugins/core/rest-api-positioning-plugin.js'
 import { RestApiBulkWriteUnsupportedError } from '../lib/rest-api-errors.js'
@@ -480,8 +480,8 @@ describe('Multi-Filter Positioning Tests', { timeout: 30000 }, () => {
       const project2 = await api.resources.projects.post({ format: 'plain', data: { name: 'Project 2' } })
       const item = await api.resources.items.post({ format: 'plain', data: { name: 'Mover', project: project1.id, status: 'active' } })
       const refused = error => {
-        const refusal = error?.cause ?? error
-        return refusal instanceof RestApiBulkWriteUnsupportedError && /positioned/.test(refusal.details.reason)
+        const refusal = refusalOf(error, RestApiBulkWriteUnsupportedError)
+        return Boolean(refusal) && /positioned/.test(refusal.details.reason)
       }
       const moves = {
         'a relationship group in plain input': () => api.resources.items.patchMany({ format: 'plain', data: [{ id: item.id, project: project2.id }] }),
@@ -508,8 +508,8 @@ describe('Multi-Filter Positioning Tests', { timeout: 30000 }, () => {
         [{ id: item.id, project: project.id, status: 'active', name: 'Renamed' }, "patchMany on 'items' is not supported: it is positioned and sets status and project, which place rows in their position list; a many-row write may not set them, even to the current value: omit them and move rows with single writes"]
       ]) {
         await assert.rejects(api.resources.items.patchMany({ format: 'plain', data: [data] }), error => {
-          const refusal = error?.cause ?? error
-          assert.ok(refusal instanceof RestApiBulkWriteUnsupportedError, String(error))
+          const refusal = refusalOf(error, RestApiBulkWriteUnsupportedError)
+          assert.ok(refusal, String(error))
           assert.equal(refusal.message, message)
           return true
         })

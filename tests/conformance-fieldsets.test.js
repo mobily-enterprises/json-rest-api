@@ -2,7 +2,7 @@ import { after, before, beforeEach, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { createConformanceFixture } from './fixtures/conformance.js'
 import { createQueryConformanceApi, createReverseRelationshipApi } from './fixtures/api-configs.js'
-import { createJsonApiDocument } from './helpers/test-utils.js'
+import { causesOf, createJsonApiDocument } from './helpers/test-utils.js'
 import { storageMode } from './helpers/storage-mode.js'
 
 describe(`Sparse resource fields (${storageMode.mode})`, () => {
@@ -203,7 +203,7 @@ describe(`Sparse resource fields (${storageMode.mode})`, () => {
   it('refuses a fieldset that is not a comma-separated string', async () => {
     for (const value of [5, ['name'], { name: true }, null]) {
       await assert.rejects(fixture.api.resources.items.query({ queryParams: { fields: { items: value } } }), error => {
-        const failure = error?.cause ?? error
+        const failure = causesOf(error).find(reason => reason.code === 'REST_API_VALIDATION')
         assert.equal(failure.code, 'REST_API_VALIDATION', failure.stack)
         assert.deepEqual(failure.details.violations.map(violation => [violation.field, violation.rule, violation.message]),
           [['queryParams.fields.items', 'INVALID_MAP_VALUE', 'fields[items] must be a comma-separated string of field names.']])

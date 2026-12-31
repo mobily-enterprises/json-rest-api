@@ -2,7 +2,7 @@ import { after, before, beforeEach, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { createTestDatabase, databaseClient } from './helpers/test-database.js'
 import { waitForLockedStatement } from './helpers/lock-wait.js'
-import { createJsonApiDocument } from './helpers/test-utils.js'
+import { createJsonApiDocument, refusalOf } from './helpers/test-utils.js'
 import { storageMode } from './helpers/storage-mode.js'
 import { createAnyApiFieldEvolutionApi } from './fixtures/api-configs.js'
 import { RestApiValidationError, moveAnyApiFieldSlot } from '../index.js'
@@ -12,9 +12,10 @@ const tenant = 'field_evolution'
 const native = databaseClient !== 'better-sqlite3'
 const plain = { link: { type: 'string', nullable: true, search: true } }
 const indexed = { link: { ...plain.link, indexed: true } }
-const cause = error => error?.cause ?? error
-const refused = pattern => error => cause(error) instanceof RestApiValidationError &&
-  cause(error).details.violations.some(violation => violation.rule === 'slot_move') && pattern.test(cause(error).message)
+const refused = pattern => error => {
+  const refusal = refusalOf(error, RestApiValidationError)
+  return Boolean(refusal) && refusal.details.violations.some(violation => violation.rule === 'slot_move') && pattern.test(refusal.message)
+}
 
 describe(`AnyAPI field slot moves (${databaseClient})`, () => {
   let database, knex

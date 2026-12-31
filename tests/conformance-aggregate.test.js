@@ -7,6 +7,7 @@ import { RestApiResourceError, RestApiValidationError } from '../lib/rest-api-er
 import { databaseClient } from './helpers/test-database.js'
 import { createSystemContext } from '../lib/system-context.js'
 import { checkNamedZones } from '../plugins/core/lib/querying/aggregate-query.js'
+import { refusalOf } from './helpers/test-utils.js'
 
 const tables = { customers: 'aggregate_customers', sales: 'aggregate_sales' }
 const customers = [
@@ -33,6 +34,7 @@ const group = (rows, keys) => {
   }
   return [...groups.values()]
 }
+// Describes a refusal for the whole-table comparison below.
 const cause = error => error?.cause ?? error
 const sum = values => values.reduce((total, value) => total + value, 0)
 // Monday of a 'YYYY-MM-DD' date's week.
@@ -241,7 +243,7 @@ describe(`Resource aggregates (${storageMode.mode})`, () => {
       assert.deepEqual(distinct.data, [{ owners: 2 }])
 
       // A scoped caller, and one whose optional owner filter does not resolve, may not.
-      const refused = error => cause(error) instanceof RestApiValidationError && /'workspace' is not an attribute of 'customers' that can be aggregated/.test(cause(error).message)
+      const refused = error => /'workspace' is not an attribute of 'customers' that can be aggregated/.test(refusalOf(error, RestApiValidationError)?.message ?? '')
       for (const context of [{ workspace: 'w1' }, {}]) {
         await assert.rejects(customerAggregate({ groupBy: ['workspace'], measures: { rows: { count: '*' } } }, context), refused)
         await assert.rejects(customerAggregate({ measures: { owners: { countDistinct: 'workspace' } } }, context), refused)
@@ -249,7 +251,7 @@ describe(`Resource aggregates (${storageMode.mode})`, () => {
       // Other uses of the field, and other hidden fields, stay refused in a system context.
       await assert.rejects(customerAggregate({ measures: { first: { min: 'workspace' } } }, createSystemContext('min')), refused)
       await assert.rejects(aggregate({ groupBy: ['secret'], measures: { rows: { count: '*' } } }, createSystemContext('secret')),
-        error => cause(error) instanceof RestApiValidationError && /'secret' is not an attribute/.test(cause(error).message))
+        error => /'secret' is not an attribute/.test(refusalOf(error, RestApiValidationError)?.message ?? ''))
     })
 
     it('checks permissions as a query read', async () => {
@@ -442,13 +444,13 @@ describe(`Resource aggregates (${storageMode.mode})`, () => {
       // A zone name with standard time nine hours west in winter.
       const named = { field: 'closedAt', bucket: 'day', timezone: 'America/Anchorage', as: 'day' }
       if (databaseClient === 'better-sqlite3') {
-        await assert.rejects(buckets(named), error => cause(error) instanceof RestApiValidationError && /SQLite has no time zone data/.test(cause(error).message))
+        await assert.rejects(buckets(named), error => /SQLite has no time zone data/.test(refusalOf(error, RestApiValidationError)?.message ?? ''))
       } else if (databaseClient === 'pg') {
         assert.deepEqual(pairs(await buckets(named), 'day'), west)
       } else {
         const [rows] = await fixture.knex.raw("select convert_tz('2000-01-01 00:00:00', '+00:00', 'America/Anchorage') as converted")
         if (rows[0].converted == null) {
-          await assert.rejects(buckets(named), error => cause(error) instanceof RestApiValidationError && /no time zone data/.test(cause(error).message))
+          await assert.rejects(buckets(named), error => /no time zone data/.test(refusalOf(error, RestApiValidationError)?.message ?? ''))
         } else {
           assert.deepEqual(pairs(await buckets(named), 'day'), west)
           // The server's zone data is checked once per name and connection configuration, not on every call.
@@ -472,7 +474,7 @@ describe(`Resource aggregates (${storageMode.mode})`, () => {
       assert.deepEqual(bounds.data, [{ first: '2026-01-01T10:00:00.000Z', last: '2026-02-02T23:59:59.000Z' }])
       if (storageMode.isAnyApi()) {
         await assert.rejects(aggregate({ groupBy: [{ field: 'loggedAt', bucket: 'day' }], measures: { rows: { count: '*' } } }),
-          error => cause(error) instanceof RestApiValidationError && /table storage/.test(cause(error).message))
+          error => /table storage/.test(refusalOf(error, RestApiValidationError)?.message ?? ''))
         return
       }
       const days = await aggregate({ groupBy: [{ field: 'loggedAt', bucket: 'day', timezone: '+00:30' }], measures: { rows: { count: '*' } }, queryParams: { page: { size: 4 } } })

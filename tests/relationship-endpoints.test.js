@@ -2,15 +2,7 @@ import { describe, it, before, after, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
 import express from 'express'
 import request from 'supertest'
-import {
-  validateJsonApiStructure,
-  cleanTables,
-  createJsonApiDocument,
-  createRelationship,
-  resourceIdentifier,
-  countRecords,
-  causesOf
-} from './helpers/test-utils.js'
+import { causesOf, cleanTables, countRecords, createJsonApiDocument, createRelationship, refusalOf, resourceIdentifier, validateJsonApiStructure } from './helpers/test-utils.js'
 import { createBasicApi } from './fixtures/api-configs.js'
 import { holdManagedTransaction } from './helpers/transaction-completion.js'
 import { RestApiResourceError, RestApiValidationError } from '../lib/rest-api-errors.js'
@@ -353,8 +345,7 @@ describe(`Relationship Endpoints Plugin (${databaseClient})`, () => {
             relationshipName: 'nonexistent',
             ...(writes ? { relationshipData } : {})
           }), error => {
-            // Write methods wrap the refusal in a RestApiWriteError whose cause it is.
-            const refusal = writes ? error.cause : error
+            const refusal = refusalOf(error, RestApiResourceError)
             assert.ok(refusal instanceof RestApiResourceError, `${method}: ${error.name}: ${error.message}`)
             assert.equal(refusal.subtype, 'relationship_not_found', method)
             assert.equal(refusal.message, "Relationship 'nonexistent' not found on resource 'books'")
@@ -376,7 +367,7 @@ describe(`Relationship Endpoints Plugin (${databaseClient})`, () => {
           ]
         }),
         error => {
-          const refusal = error.cause ?? error
+          const refusal = causesOf(error).find(reason => reason.code === 'REST_API_VALIDATION')
           assert.deepEqual([refusal.code, refusal.message, refusal.details.fields], ['REST_API_VALIDATION', "Cannot POST to to-one relationship 'country'. Use PATCH instead.", ['data']])
           return true
         }
@@ -391,7 +382,7 @@ describe(`Relationship Endpoints Plugin (${databaseClient})`, () => {
           relationshipData: resourceIdentifier('countries', countryId)
         }),
         error => {
-          const refusal = error.cause ?? error
+          const refusal = refusalOf(error, RestApiValidationError)
           assert.ok(refusal instanceof RestApiValidationError, `${error.name}: ${error.message}`)
           assert.equal(refusal.message, "Cannot DELETE from to-one relationship 'country'. PATCH it with data: null to clear it.")
           assert.deepEqual(refusal.details.fields, ['data'])

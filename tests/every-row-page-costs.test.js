@@ -7,6 +7,7 @@ import { createIdConformanceApi, createRowPolicyApi, seedRowPolicySharedProjects
 import { storageMode } from './helpers/storage-mode.js'
 import { RestApiValidationError } from '../lib/rest-api-errors.js'
 import { LINKAGE_READ_PAGE_SIZE, RELATIONSHIP_READ_BATCH_SIZE } from '../plugins/core/lib/querying-writing/knex-constants.js'
+import { refusalOf } from './helpers/test-utils.js'
 
 const tables = { pivots: 'row_policy_project_tasks', tasks: 'row_policy_tasks', projects: 'row_policy_projects', broken: 'row_policy_broken' }
 const viewer = { visibility: { groups: ['group-a'] }, scopeValues: { workspaceId: 'workspace-a' } }
@@ -150,7 +151,7 @@ describe(`Every-row page costs (${storageMode.mode})`, () => {
       await assert.rejects(
         fixture.api.resources.policy_tasks.query({ pageSizeLimit, queryParams: { page: { size: 10 } } }, { ...viewer }),
         error => {
-          const validation = error instanceof RestApiValidationError ? error : error.cause
+          const validation = refusalOf(error, RestApiValidationError)
           return validation instanceof RestApiValidationError && validation.details.fields.includes('pageSizeLimit')
         },
         `pageSizeLimit ${JSON.stringify(pageSizeLimit)}`

@@ -4,6 +4,7 @@ import { createConformanceFixture } from './fixtures/conformance.js'
 import { createFieldTypesApi } from './fixtures/api-configs.js'
 import { storageMode } from './helpers/storage-mode.js'
 import { RestApiValidationError } from '../lib/rest-api-errors.js'
+import { refusalOf } from './helpers/test-utils.js'
 
 const tables = { contacts: 'field_type_contacts' }
 const fields = {
@@ -17,7 +18,7 @@ const fields = {
 const injected = { photo: '', workspace_id: 'ws-b', role: 'admin' }
 const original = { photo: 'ann.png', workspace_id: 'ws-a', role: 'member' }
 
-const validationCause = error => error instanceof RestApiValidationError ? error : error?.cause
+const validationCause = error => refusalOf(error, RestApiValidationError)
 
 // AnyAPI storage has no 'none' or 'blob' fields; its field types refuse objects in validation.
 describe(`Object values in scalar fields (${storageMode.mode})`, storageMode.only('knex', "AnyAPI storage has no 'none' or 'blob' fields"), () => {

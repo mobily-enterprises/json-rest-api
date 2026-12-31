@@ -4,14 +4,13 @@ import { createServer } from 'node:http'
 import { once } from 'node:events'
 import express from 'express'
 import { createTestDatabase, databaseClient } from './helpers/test-database.js'
-import { causesOf, createJsonApiDocument } from './helpers/test-utils.js'
+import { causesOf, createJsonApiDocument, refusalOf } from './helpers/test-utils.js'
 import { storageMode } from './helpers/storage-mode.js'
 import { createUniqueFieldsApi } from './fixtures/api-configs.js'
 import { RestApiBulkWriteUnsupportedError, RestApiUniqueViolationError } from '../index.js'
 import { violatedUniqueKey } from '../plugins/core/lib/anyapi/unique-keys.js'
 import { holdManagedTransaction } from './helpers/transaction-completion.js'
 
-const cause = error => error?.cause ?? error
 // The refusal however many write errors wrap it; each copies its code and details.
 const violation = (field, value) => error => {
   const refusal = causesOf(error).at(-1)
@@ -174,7 +173,7 @@ describe(`AnyAPI unique violations (${databaseClient})`, () => {
     })
     await post({ email: 'ann@example.com' })
     if (databaseClient === 'mysql2') {
-      assert.equal(await writes(() => assert.rejects(upsert(), error => cause(error) instanceof RestApiBulkWriteUnsupportedError)), 0)
+      assert.equal(await writes(() => assert.rejects(upsert(), error => refusalOf(error, RestApiBulkWriteUnsupportedError) !== undefined)), 0)
     } else {
       await assert.rejects(upsert(), violation('email', 'ann@example.com'))
     }

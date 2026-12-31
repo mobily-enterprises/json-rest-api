@@ -1,7 +1,7 @@
 import { after, before, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { createTestDatabase, databaseClient } from './helpers/test-database.js'
-import { createJsonApiDocument } from './helpers/test-utils.js'
+import { causesOf, createJsonApiDocument } from './helpers/test-utils.js'
 import { storageMode } from './helpers/storage-mode.js'
 import { createAnyApiFieldEvolutionApi, emptyAnyApiTables } from './fixtures/api-configs.js'
 import { ensureAnyApiSchema } from '../plugins/core/lib/anyapi/schema-utils.js'
@@ -234,7 +234,7 @@ migrationCase('a value the new field rejects rolls the whole migration back', as
 
   await assert.rejects(
     api.resources.items.migrateField({ from: 'phone', to: { name: 'dialCode', type: 'number', nullable: true } }),
-    error => /cannot migrate 'phone' to 'dialCode'/.test(error.message) || /cannot migrate 'phone' to 'dialCode'/.test(error.cause?.message)
+    error => causesOf(error).some(reason => /cannot migrate 'phone' to 'dialCode'/.test(reason.message))
   )
   assert.equal(await api.anyapi.getSchemaVersion('items'), version)
   assert.deepEqual(await fieldRows(knex), slots)

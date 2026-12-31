@@ -25,6 +25,21 @@ export function causesOf (error) {
   return chain
 }
 
+/**
+ * `error` and each value its own `cause` property holds in turn, down to a thrown non-error (`undefined`,
+ * a string) included, stopping before a repeat: for tests whose original failure need not be an Error.
+ */
+export function causeChainOf (error) {
+  const chain = [error]
+  for (let current = error; current && typeof current === 'object' && Object.hasOwn(current, 'cause') && !chain.includes(current.cause); current = current.cause) chain.push(current.cause)
+  return chain
+}
+
+/** The last value of `error`'s cause chain (see causeChainOf): what was first thrown. */
+export function rootCauseOf (error) {
+  return causeChainOf(error).at(-1)
+}
+
 /** The first error of `type` in `error`'s causes, or undefined: the shared form of `error?.cause ?? error`. */
 export function refusalOf (error, type) {
   return causesOf(error).find(reason => reason instanceof type)

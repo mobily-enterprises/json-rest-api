@@ -8,6 +8,7 @@ import { createSchemaEnrichmentApi } from './fixtures/api-configs.js'
 import { createStrongEntityTag } from '../plugins/core/connectors/lib/http-validators.js'
 import { storageMode } from './helpers/storage-mode.js'
 import { RestApiResourceError } from '../lib/rest-api-errors.js'
+import { rootCauseOf } from './helpers/test-utils.js'
 
 for (const connector of ['express', 'fastify']) {
   describe(`HTTP serialized validators ${connector} (${storageMode.mode})`, () => {
@@ -400,9 +401,7 @@ for (const connector of ['express', 'fastify']) {
           assert.equal(JSON.parse(result.text).errors[0].meta.transactionOutcome, 'rolledBack')
           assert.equal(failedPutContexts.length, 1)
           assert.equal(failedPutContexts[0].transactionOutcome, 'rolledBack')
-          let cause = failedPutContexts[0].error
-          while (cause && typeof cause === 'object' && Object.hasOwn(cause, 'cause')) cause = cause.cause
-          assert.equal(cause, value)
+          assert.equal(rootCauseOf(failedPutContexts[0].error), value)
           assert.equal((await fixture.api.resources.items.get({ id: parent.id })).data.attributes.name, 'Parent')
           assert.equal((await fixture.api.resources.items.get({ id: child.id })).data.attributes.name, 'Child')
         })

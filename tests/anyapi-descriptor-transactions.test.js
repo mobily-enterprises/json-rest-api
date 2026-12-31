@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { createConformanceFixture } from './fixtures/conformance.js'
 import { createIdConformanceApi } from './fixtures/api-configs.js'
 import { databaseClient } from './helpers/test-database.js'
+import { causesOf } from './helpers/test-utils.js'
 
 const tables = { memberships: 'conformance_memberships', items: 'conformance_items', groups: 'conformance_groups' }
 const identifier = ({ type, id }) => ({ type, id })
@@ -220,14 +221,14 @@ describe(`Published canonical descriptors after the registry cache is cleared, o
           returning: 'full',
           data: { name: 'Changed', groups: [] },
           queryParams: { include: ['group'] }
-        }, context), error => error === failFinish || error.cause === failFinish)
+        }, context), error => causesOf(error).includes(failFinish))
         assert.equal(context.transaction.isCompleted(), !managed)
         assert.equal(context.transactionCommitted, false)
         if (managed) {
           assert.notDeepEqual(await snapshot(transaction), beforeState)
         }
       }
-      if (managed) await assert.rejects(fixture.api.transaction(check), error => error.cause?.cause === failFinish)
+      if (managed) await assert.rejects(fixture.api.transaction(check), error => causesOf(error).includes(failFinish))
       else await check()
       assert.equal(context.transaction.isCompleted(), true)
       assert.equal(context.transactionOutcome, 'rolledBack')

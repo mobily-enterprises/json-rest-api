@@ -1,6 +1,6 @@
 import { after, before, beforeEach, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import { assertWriteFailure } from './helpers/test-utils.js'
+import { assertWriteFailure, causeChainOf } from './helpers/test-utils.js'
 import express from 'express'
 import fastify from 'fastify'
 import { RestApiResourceError, RestApiValidationError } from '../lib/rest-api-errors.js'
@@ -41,11 +41,7 @@ function callback (getProbe) {
 
 function assertFailure (error, original, phase, scopeName, writeOutcome) {
   if (writeOutcome) assertWriteFailure(error, { outcome: writeOutcome })
-  const chain = [error]
-  while (error && typeof error === 'object' && Object.hasOwn(error, 'cause') && !chain.includes(error.cause)) {
-    error = error.cause
-    chain.push(error)
-  }
+  const chain = causeChainOf(error)
   assert.equal(chain.at(-1), original)
   if (original === errors[0][1] || original === errors[1][1]) {
     if (writeOutcome) assertWriteFailure(chain[0], { cause: original })

@@ -3,14 +3,14 @@ import assert from 'node:assert/strict'
 import { createConformanceFixture } from './fixtures/conformance.js'
 import { createFieldTypesApi, seedStorageAdapterRecords } from './fixtures/api-configs.js'
 import { storageMode } from './helpers/storage-mode.js'
-import { cleanTables } from './helpers/test-utils.js'
+import { cleanTables, refusalOf } from './helpers/test-utils.js'
 import { createTestDatabase, databaseClient } from './helpers/test-database.js'
 import { RestApiValidationError } from '../lib/rest-api-errors.js'
 
 const tables = { contacts: 'field_type_contacts' }
 const token = '3f1c2a4e-9b7d-4c1e-8f00-0123456789ab'
 const rejectsWith = (promise, rule, pattern) => assert.rejects(promise, error => {
-  const cause = error instanceof RestApiValidationError ? error : error.cause
+  const cause = refusalOf(error, RestApiValidationError)
   return cause instanceof RestApiValidationError &&
     (rule === null || cause.details.violations.some(violation => violation.rule === rule)) &&
     pattern.test(cause.message)
@@ -75,7 +75,7 @@ describe(`Field types and retired fields (${storageMode.mode})`, () => {
       [{ token: '1234' }, 'token', uuid]
     ]) {
       await assert.rejects(post({ name: 'Ann', ...attributes }), error => {
-        const failure = error instanceof RestApiValidationError ? error : error.cause
+        const failure = refusalOf(error, RestApiValidationError)
         assert.deepEqual(failure.details.violations, [{ field: `data.attributes.${field}`, rule: 'TYPE_CAST_FAILED', message }], JSON.stringify(attributes))
         return true
       })

@@ -6,7 +6,7 @@ import knexLib from 'knex'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
 import { createConnectorParityApi, createIdConformanceApi, createRouteDispatchApi } from './fixtures/api-configs.js'
-import { cleanTables, createJsonApiDocument, validateJsonApiStructure } from './helpers/test-utils.js'
+import { causesOf, cleanTables, createJsonApiDocument, validateJsonApiStructure } from './helpers/test-utils.js'
 import { storageMode } from './helpers/storage-mode.js'
 import { CorsPlugin } from '../plugins/core/rest-api-cors-plugin.js'
 import { FileHandlingPlugin } from '../plugins/core/file-handling-plugin.js'
@@ -227,7 +227,7 @@ for (const connector of ['express', 'fastify']) {
           ])
           // A programmatic call with the same document gets the same refusal.
           await assert.rejects(api.resources.countries.post({ document: { name: 'Plain application data' } }), error => {
-            const failure = error.cause ?? error
+            const failure = causesOf(error).find(reason => reason.code === 'REST_API_VALIDATION')
             assert.equal(failure.message, notADocument('name'))
             assert.deepEqual(failure.details.violations, [{ field: 'data', rule: 'not_a_document', message: notADocument('name') }])
             return true
