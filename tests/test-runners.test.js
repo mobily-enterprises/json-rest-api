@@ -247,6 +247,12 @@ describe('Runs that run nothing', () => {
     assert.equal(error.code, 1, error.stdout + error.stderr)
     assert.match(error.stderr, /the run ran no test/)
   })
+
+  it('fails, saying so, when the database runner\'s files run no test', async () => {
+    const error = await failure(run(process.execPath, ['scripts/test-databases.js', 'better-sqlite3', 'tests/fixtures/runner-no-test-child.js'], { timeout: 20000 }))
+    assert.equal(error.code, 1, error.stdout + error.stderr)
+    assert.match(error.stderr, /the run ran no test/)
+  })
 })
 
 describe('Whole-run parts', () => {

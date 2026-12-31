@@ -276,6 +276,7 @@ async function startDatabase (client, directory) {
 
 // Every client and storage mode runs, even after one fails; the run then names each failed one.
 const failures = []
+const everyTest = []
 try {
   temporaryRoot = await mkdtemp(path.join(await disposableParent(), 'jra-db-'))
   console.log(`Disposable database directory: ${temporaryRoot}`)
@@ -310,7 +311,9 @@ try {
           if (interrupted) throw interrupted
           failures.push({ client, storage, message: error.message })
         } finally {
-          printSlowest(await readReport(report), `${client} / ${storage}`)
+          const tests = await readReport(report)
+          everyTest.push(...tests)
+          printSlowest(tests, `${client} / ${storage}`)
         }
       }
     } finally {
@@ -322,6 +325,12 @@ try {
   process.exitCode = 1
 } finally {
   try {
+    // A run that ran no test proves nothing: its files define none, or every one was skipped. A check
+    // script that defines no test of its own is reported as its file, and counts as run.
+    if (!process.exitCode && !failures.length && !interrupted && !everyTest.some(test => test.outcome !== 'skip')) {
+      console.error('\nFailed: the run ran no test')
+      process.exitCode = 1
+    }
     for (const client of new Set(failures.map(failure => failure.client))) {
       try { console.error(`${client} server log (end):\n${(await readFile(path.join(temporaryRoot, client, 'server.log'), 'utf8')).slice(-12000)}`) } catch {}
     }
