@@ -131,6 +131,32 @@ describe(`Many-row writes (${storageMode.mode})`, () => {
       assert.deepEqual(rows.map(row => row.status), ['open', 'open'])
     })
 
+    it('stores rows with different fields in request order and answers in that order, with the same statements at 6 and 60 rows', async () => {
+      const entries = fixture.api.resources.da_entries
+      // Some rows alone carry posted_at or status, so the rows have different columns.
+      const mixed = count => newEntries(count).map((entry, index) => ({
+        ...entry,
+        ...(index % 2 ? { posted_at: '2026-01-02T03:04:05.000Z' } : {}),
+        ...(index % 3 === 0 ? { status: 'closed' } : {})
+      }))
+      const write = async (count, returning) => {
+        await seedLedger(fixture)
+        const measured = await fixture.measure(() => entries.postMany({ data: mixed(count), returning }, workspaceA()))
+        const ids = measured.result.data.map(item => Number(item.id))
+        assert.deepEqual(ids, [...ids].sort((left, right) => left - right), `ids follow request order: ${ids}`)
+        const rows = (await rowsById(fixture, 'da_entries', ids)).sort((left, right) => Number(left.id) - Number(right.id))
+        assert.deepEqual(rows.map(row => [row.code, row.status, row.posted_at !== null]),
+          mixed(count).map((entry, index) => [entry.code, entry.status ?? 'open', index % 2 === 1]), 'a row without status still gets its default')
+        return measured
+      }
+      const small = await write(6, 'minimal')
+      const large = await write(60, 'minimal')
+      assert.equal(large.statements, small.statements, `6 rows: ${small.sql.join(' | ')}\n60 rows: ${large.sql.join(' | ')}`)
+
+      const full = await write(3, 'full')
+      assert.deepEqual(full.result.data.map(record => record.code), ['N100', 'N101', 'N102'])
+    })
+
     it('runs one INSERT per chunk: 10 and 200 rows cost the same statements', async () => {
       const entries = fixture.api.resources.da_entries
       await seedLedger(fixture)

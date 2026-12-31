@@ -65,7 +65,9 @@ const restocked = await api.resources.books.postMany({
 console.log(created.data, restocked.data)
 ```
 
-Rows come back in input order. Many-row writes return nothing unless you ask:
+Rows come back in input order, and `postMany`'s generated ids follow it
+whatever fields each row carries (a field a row leaves out gets its column's
+default). Many-row writes return nothing unless you ask:
 `returning: 'minimal'` gives identifiers, `returning: 'full'` the records,
 read back in the write's transaction (on MySQL and MariaDB a patch's with a
 locking read, so a row whose stored values it repeated reads as stored, not as

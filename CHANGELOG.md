@@ -698,6 +698,9 @@ added, naming the option, resource or order.
 
 ### Fixed
 
+- `postMany` stores rows that carry different fields (one alone sets an optional field, say) in request order, in
+  both storage modes and on every database, so generated ids follow the request; before, rows were inserted grouped
+  by their field set, the odd row after the others. A field a row leaves out still gets its column's default.
 - `generateKnexMigrationDiff` no longer warns "Skipping check constraint alteration" for an unchanged named check
   comparing a string, such as `note <> 'forbidden'`: PostgreSQL's stored `::text` casts and MySQL/MariaDB's `\'`
   escapes inside literals are undone before the clauses are compared.

@@ -460,16 +460,26 @@ export function createManyRowDataHelpers ({ api, getScopeStorageAdapter, scopes,
     const arbiter = onConflict ? await requireUniqueKeys({ scopeName, db, tableName, keyColumns, canonical }) : undefined
     const readIds = needIds || (arbiter !== undefined && !arbiter.exact)
 
-    // Rows with the same columns share a statement; SQLite cannot insert DEFAULT for a missing value.
+    // Rows share statements whatever fields they carry, so generated ids follow
+    // request order; only rows with and without an id go apart.
     const groups = new Map()
     storageRows.forEach((row, index) => {
-      const signature = Object.keys(row).sort().join('\u0000')
+      const signature = Object.hasOwn(row, idColumn)
       if (!groups.has(signature)) groups.set(signature, [])
       groups.get(signature).push(index)
     })
+    // A column a row lacks gets its default: DEFAULT, or on SQLite, which has
+    // no DEFAULT in a multi-row insert, the column's declared default.
+    let declared
+    const defaultOf = async () => {
+      if (family !== 'sqlite') return () => db.raw('DEFAULT')
+      declared ??= new Map((await db.raw('select name, dflt_value as value from pragma_table_info(?)', [tableName])).map(row => [row.name, row.value]))
+      return column => declared.get(column) == null ? null : db.raw(declared.get(column))
+    }
     let increment
     for (const indexes of groups.values()) {
-      const columns = Object.keys(storageRows[indexes[0]])
+      const columns = [...new Set(indexes.flatMap(index => Object.keys(storageRows[index])))]
+      const fill = indexes.some(index => Object.keys(storageRows[index]).length < columns.length) ? await defaultOf() : undefined
       // A canonical row without a logical id gets its row id as one: the
       // insert reads the generated row ids back, and copyRowIds copies them.
       // Its INSERT cannot clash on the logical id.
@@ -479,7 +489,7 @@ export function createManyRowDataHelpers ({ api, getScopeStorageAdapter, scopes,
       const size = Math.min(rowsPerStatement(db, chunkSize, columns.length + 1, { insert: true }), blobRows(scopeName, storageAdapter, db, columns))
       for (const part of chunk(indexes, size)) {
         const values = part.map(index => storageRows[index])
-        let query = db(tableName).insert(values)
+        let query = db(tableName).insert(fill ? values.map(row => Object.fromEntries(columns.map(column => [column, Object.hasOwn(row, column) ? row[column] : fill(column)]))) : values)
         // Only a clash on the conflict keys is skipped; any other unique index still fails.
         if (conflict) query = query.onConflict(arbiter.columns).ignore()
 
