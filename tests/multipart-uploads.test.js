@@ -631,6 +631,24 @@ for (const parser of ['busboy', 'formidable']) {
       assert.equal(streaming.received[0].total, 100 * 1024)
     })
 
+    it('refuses a write whose one file of several is over its maxSize with 422, storing none of them', async () => {
+      const within = [part('streamed', Buffer.from('s'), 'a.png'), part('buffered', Buffer.from('b'), 'b.png')]
+      const over = part('limited', Buffer.alloc(200 * 1024, 1), 'c.png')
+      // The file over its limit after the others, and before them.
+      for (const files of [[...within, over], [over, ...within]]) {
+        const response = await send([{ name: 'title', data: 'Several' }, ...files])
+        assert.deepEqual([response.status, response.body.errors?.map(({ status, code, detail, source }) => ({ status, code, detail, source }))], [422, [{
+          status: '422',
+          code: 'REST_API_VALIDATION',
+          detail: 'Maximum size is 100.0KB (102400 bytes), got 200.0KB (204800 bytes)',
+          source: { pointer: '/data/attributes/limited' }
+        }]], JSON.stringify(response.body))
+        assert.deepEqual([streaming.received, buffered.received], [[], []])
+        await assertNothingKept()
+      }
+      assert.deepEqual((await api.resources.documents.query()).data, [])
+    })
+
     it('refuses a streamed file outside accepts before storing it', async () => {
       const response = await send([{ name: 'title', data: 'Text' }, part('streamed', Buffer.from('hello'), 'note.txt', 'text/plain')])
       assert.equal(response.status, 422, JSON.stringify(response.body))
