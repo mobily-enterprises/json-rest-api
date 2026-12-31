@@ -47,6 +47,34 @@ export const malformedMultipartError = cause => new RestApiPayloadError('Malform
 export const multipartBoundaryError = cause => new RestApiPayloadError('Invalid multipart Content-Type: multipart/form-data needs a boundary parameter', { cause })
 export const repeatedFileError = name => new RestApiPayloadError(`Multiple files for field '${name}' are not supported`, { path: multipartPointer(name) })
 
+// How much more of a refused request's body is read, so a client that sends a little more still reads the refusal.
+export const refusedBodyReadLimit = 64 * 1024
+
+/**
+ * Discard the rest of a refused request's body, up to `limit` bytes. Past it reading stops, the refusal asks for
+ * `Connection: close` when its headers are not sent yet, and the connection closes once the refusal is sent.
+ * Without a response to wait for, reading only stops.
+ */
+export function discardRefusedBody (req, res, limit = refusedBodyReadLimit) {
+  if (req.complete || req.destroyed) return
+  let read = 0
+  let over = false
+  const close = () => { if (over && res?.writableFinished) req.socket?.destroy() }
+  const count = chunk => {
+    read += chunk.length
+    if (read <= limit) return
+    over = true
+    req.removeListener('data', count)
+    req.pause()
+    if (res && !res.headersSent) res.setHeader('Connection', 'close')
+    close()
+  }
+  req.on('data', count)
+  req.once('end', () => req.removeListener('data', count))
+  res?.once('finish', close)
+  req.resume()
+}
+
 // A file part with no file name and no bytes is a browser's file input left empty: no file was chosen, so the
 // parsers leave it out and the write keeps the attribute as it is.
 export const isUnchosenFile = (filename, size) => !filename && size === 0

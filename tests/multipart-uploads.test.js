@@ -213,6 +213,40 @@ for (const parser of ['busboy', 'formidable']) {
       }
     })
 
+    it('answers a part over the parser limit with 413, reads a bounded amount more of a body that keeps coming, then closes', { timeout: 10000 }, async () => {
+      const server = app.listen(0, '127.0.0.1')
+      await once(server, 'listening')
+      const connected = once(server, 'connection')
+      // 16 MiB after a part refused at 64 bytes; the client writes it as fast as the server reads.
+      const raw = multipartBody([title, file(Buffer.alloc(16 * 1024 * 1024))])
+      const req = httpRequest({ method: 'POST', path: '/api/documents', hostname: '127.0.0.1', port: server.address().port, agent: false, headers: { accept: 'application/vnd.api+json', 'content-type': raw.contentType, 'content-length': raw.body.length } })
+      const answered = new Promise((resolve, reject) => req.on('response', res => {
+        let text = ''
+        res.setEncoding('utf8')
+        res.on('data', chunk => { text += chunk })
+        res.on('end', () => resolve({ status: res.statusCode, errors: JSON.parse(text).errors.map(({ meta, ...error }) => error) }))
+        res.on('error', reject)
+      }))
+      const closed = new Promise(resolve => req.on('close', resolve))
+      req.on('error', () => {})
+      try {
+        const [socket] = await connected
+        for (let offset = 0; !req.destroyed && offset < raw.body.length; offset += 64 * 1024) {
+          if (!req.write(raw.body.subarray(offset, offset + 64 * 1024))) await new Promise(resolve => { req.once('drain', resolve); req.once('close', resolve) })
+        }
+        if (!req.destroyed) req.end()
+        assert.deepEqual(await answered, { status: 413, errors: [{ status: '413', code: 'REST_API_PAYLOAD', title: 'Content Too Large', detail: "File 'attachment' is larger than the 64-byte upload limit", source: { pointer: '/data/attributes/attachment' } }] })
+        await closed
+        // The refused part's first 64 bytes, at most 64 KiB more, and what the socket had read ahead before pausing.
+        assert.ok(socket.bytesRead < 1024 * 1024, `the server read ${socket.bytesRead} of ${raw.body.length} bytes`)
+        await assertEmpty()
+      } finally {
+        req.destroy()
+        server.closeAllConnections()
+        await new Promise(resolve => server.close(resolve))
+      }
+    })
+
     it('rejects malformed multipart instead of falling through to a different detector', async () => {
       const raw = multipartBody([title, file()])
       const response = await send(null, { raw: { ...raw, body: raw.body.subarray(0, raw.body.length - 12) } })

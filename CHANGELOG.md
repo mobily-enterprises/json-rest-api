@@ -679,6 +679,11 @@ added, naming the option, resource or order.
 - `generateKnexMigrationDiff` no longer warns "Skipping check constraint alteration" for an unchanged named check
   comparing a string, such as `note <> 'forbidden'`: PostgreSQL's stored `::text` casts and MySQL/MariaDB's `\'`
   escapes inside literals are undone before the clauses are compared.
+- Express multipart (Busboy and Formidable): after a refused part (a parser limit, a malformed body, a repeated file)
+  the parser reads at most 64 KiB more of the body; a client that keeps sending gets the 413 or 400 and then the
+  connection closes (`Connection: close` when the refusal's headers are still unsent). Formidable refuses a file over
+  `maxFileSize` as soon as it passes the limit, with the same 413. Before, the rest of the body was read and thrown
+  away, however long it was.
 - On PostgreSQL table storage, a cross-table filter through a polymorphic belongs-to whose id field is text and whose
   targets have integer ids failed with `operator does not exist: character varying = integer`; the join now compares
   the ids as the other polymorphic comparisons do.

@@ -199,7 +199,11 @@ than the 65536-byte limit` (both with `source.pointer`
 fields` (or files, or parts; with no pointer), `Malformed multipart body: it is
 cut short or not valid multipart/form-data`, and `Invalid multipart
 Content-Type: multipart/form-data needs a boundary parameter`. A repeated file
-field points at its field. Both also tell a file from a text field alike, as
+field points at its field. After a refusal the parser reads at most 64 KiB more
+of the body, so a client that sends a little more still reads the refusal; a
+client that keeps sending gets the refusal with `Connection: close` (when it is
+still unsent) and the connection closes once it is sent. A file over the
+parser's per-file limit is refused as soon as it passes it, by Formidable too. Both also tell a file from a text field alike, as
 Busboy does: a part with a file name, or of type `application/octet-stream`, is a
 file; its type is the lower-case media type without parameters, `text/plain`
 when the part names none (RFC 7578), and a file part without a file name has

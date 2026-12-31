@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { RestApiPayloadError } from '../../../../lib/rest-api-errors.js'
 import { isMultipartContentType } from './transport-http-helpers.js'
 import {
-  addMultipartField, fileFieldByteLimits, fileFieldStreams, isUnchosenFile, malformedMultipartError, multipartBoundaryError, multipartLimitError,
+  addMultipartField, discardRefusedBody, fileFieldByteLimits, fileFieldStreams, isUnchosenFile, malformedMultipartError, multipartBoundaryError, multipartLimitError,
   multipartLimits, repeatedFileError
 } from './multipart-helpers.js'
 
@@ -76,14 +76,15 @@ export function createFormidableDetector (options = {}) {
           // (RFC 7578); any other part is a text field.
           const type = typeof part.mimetype === 'string' ? part.mimetype.split(';')[0].trim().toLowerCase() : ''
           part.mimetype = part.originalFilename || type === 'application/octet-stream' ? type || 'text/plain' : null
-          if (!part.mimetype) {
-            let bytes = 0
-            // Counted before Formidable's total, so the field over its own limit is the one named.
-            part.on('data', chunk => {
-              bytes += chunk.length
-              if (bytes > fieldSize) rejectParsing(multipartLimitError('fieldSize', { limit: fieldSize, name: part.name }))
-            })
-          }
+          // Counted before Formidable's total, so the part over its own limit is the one named. Formidable checks
+          // maxFileSize only once the whole file is read, so a file is refused here as soon as it passes the limit.
+          // Failing the form stops Formidable resuming the request after each file write.
+          const [kind, limit] = part.mimetype ? ['fileSize', formOptions.maxFileSize] : ['fieldSize', fieldSize]
+          let bytes = 0
+          part.on('data', chunk => {
+            bytes += chunk.length
+            if (bytes > limit) form._error(multipartLimitError(kind, { limit, name: part.name }))
+          })
           return form._handlePart(part)
         }
         form.on('field', (name, value) => entries.push([name, value]))
@@ -118,7 +119,7 @@ export function createFormidableDetector (options = {}) {
         failure = [400, 413].includes(error.httpCode) ? formidableRefusal(error, formOptions, currentPart) : error
       } finally {
         req.removeListener('aborted', onAborted)
-        if (failure) req.resume()
+        if (failure) discardRefusedBody(req, params._expressRes)
         if (directory && (failure || !kept)) {
           try { await fileSystem.rm(directory, { recursive: true, force: true }) } catch (error) {
             if (failure) failure.cleanupError = error
