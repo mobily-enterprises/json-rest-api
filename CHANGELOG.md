@@ -960,6 +960,9 @@ added, naming the option, resource or order.
   hides (guide 17); relationship permission hooks may see an unknown `relationshipName` (guide 13); Socket.IO
   `maxTotal` is the server-wide bound on subscription memory (guide 28); the v2 guide's count-query sentence notes
   that both storage modes now clone the filtered query (guide 33).
+- API.md (HTTP validators) and guide 33 say what a conditional (`If-Match`) write costs: the GET it compares, one
+  locking statement and a SERIALIZABLE transaction on PostgreSQL and MySQL; a test compares its statements with a
+  plain write's on every database.
 - Guides: batch hooks register through `api.customize({ hooks })`; the README quick start runs without a Knex warning
   and is executed by `npm run test:quickstart`; the v3 migration guide covers 3.5.0's AnyAPI refusals; the guides name
   the databases actually proven (SQLite, PostgreSQL, MariaDB); API reference examples corrected; guide 30 states that

@@ -207,6 +207,31 @@ for (const connector of ['express', 'fastify']) {
       assert.equal((await send('DELETE', '/api/items/99')).status, 204)
       assert.equal((await send('GET', '/api/items/99')).status, 404)
     })
+    it('costs a conditional write one read of the selected representation and one parent lock more than a plain write', async () => {
+      // Transaction control differs by database and isolation level (PostgreSQL begins SERIALIZABLE), so it is left out.
+      const work = async run => (await fixture.measure(run)).sql.filter(sql => !/^(begin|start transaction|set transaction|commit)\b/i.test(sql))
+      // What `statements` holds beyond every statement of `included`, each matched once.
+      const beyond = (statements, included) => included.reduce((rest, sql) => {
+        const at = rest.indexOf(sql)
+        assert.notEqual(at, -1, `missing: ${sql}`)
+        return rest.toSpliced(at, 1)
+      }, statements)
+      const body = name => ({ data: { type: 'items', id: parent.id, attributes: { name } } })
+      const url = `/api/items/${parent.id}?include=children`
+      const read = await work(async () => assert.equal((await send('GET', url)).status, 200))
+      const plainRead = await work(async () => assert.equal((await send('GET', `/api/items/${parent.id}`)).status, 200))
+      const plain = await work(async () => assert.equal((await send('PATCH', url, body('Plain'))).status, 200))
+      const etag = (await send('GET', url)).headers.etag
+      const strong = await work(async () => assert.equal((await send('PATCH', url, body('Strong'), { 'if-match': etag })).status, 200))
+      // A strong tag renders the GET with the request's query; `*` reads the record alone.
+      const wildcard = await work(async () => assert.equal((await send('PATCH', url, body('Wildcard'), { 'if-match': '*' })).status, 200))
+      // The one statement left is the record's lock (a no-op UPDATE of its id).
+      for (const [statements, compared] of [[strong, read], [wildcard, plainRead]]) {
+        const rest = beyond(beyond(statements, plain), compared)
+        assert.equal(rest.length, 1, `beyond the plain write and its read:\n${rest.join('\n')}`)
+      }
+      assert.equal(strong.length, plain.length + read.length + 1)
+    })
     it('isolates a speculative response-hook failure and rolls back provisional writes', async () => {
       const url = `/api/items/${parent.id}?include=children`
       const current = await send('GET', url)

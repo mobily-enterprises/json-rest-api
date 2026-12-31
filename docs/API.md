@@ -2574,7 +2574,19 @@ await api.use(ExpressPlugin, { mountPath: '/api', httpValidators: true });
 | 422 | `source.header` `If-Match`: the header is malformed, or sent to a route that does not take it (collection POST, relationship routes, bulk routes) |
 
 Validation and permission refusals come before the comparison; a stored
-`expectedVersion` conflict stays a 409. For cross-origin clients, allow
+`expectedVersion` conflict stays a 409.
+
+A conditional write costs more than a plain one. With a strong tag it sends
+every statement of the GET it compares (the same query, so each include,
+computed field and response hook of the selected representation runs again)
+and one statement locking the record, on top of the plain write's own, in a
+SERIALIZABLE transaction on PostgreSQL and MySQL (SQLite runs one writer at a
+time). `If-Match: *` reads the record without the request's query instead.
+Under SERIALIZABLE, concurrent writes to the same rows fail more often; a
+strong-tag write that loses answers 412 and is not retried, and an `If-Match: *`
+write is started once more only when SQLite refuses its stale snapshot. Keep
+conditional requests to the representation the client edits, without includes
+it does not compare. For cross-origin clients, allow
 `If-Match` and expose `ETag` in `CorsPlugin`. The full contract, a client
 example and the speculative read a conditional write performs are in
 [opt-in HTTP representation conditions](GUIDE/33-migrating-to-v2.md#opt-in-http-representation-conditions).

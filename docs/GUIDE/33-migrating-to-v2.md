@@ -3941,5 +3941,13 @@ answers 412 as described above, with no automatic retry: read again before
 resubmitting. An `If-Match: *` write that SQLite refuses because its snapshot
 predates another connection's commit starts once more from the committed state.
 
+That speculative GET is the conditional write's extra cost: every statement of
+the representation the request selects (its includes, computed fields and their
+queries) plus one statement locking the record, on top of the plain write's
+statements, and, on PostgreSQL and MySQL, a SERIALIZABLE transaction in which
+concurrent writers to the same rows conflict more often. `If-Match: *` reads the
+record alone. `tests/conformance-http-validators.test.js` compares the two
+statement lists on every database.
+
 See the [API reference](../API.md#http-validators) for conditional request options and
 [version-field migrations](22-version-field-migrations.md) for database preparation.
