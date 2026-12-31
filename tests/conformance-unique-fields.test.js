@@ -421,6 +421,12 @@ describe(`An indexes entry with nullsDistinct: false (${storageMode.mode})`, () 
     await assert.rejects(declare([{ columns: ['owner', 'name'], nullsDistinct: false }]), /Index \(owner, name\) of 'null_key_labels' sets nullsDistinct: false without unique: true; only a unique index compares NULLs/)
   })
 
+  it('refuses it at addResource when the PostgreSQL server is before 15', { skip: !holdsNullsNotDistinct && 'needs table storage on PostgreSQL' }, async () => {
+    await assert.rejects(createNullKeyLabelsApi(database.knex, { createTable: false, serverVersion: 'PostgreSQL 14.12 on x86_64-pc-linux-gnu' }),
+      /^Error: Index \(owner, name\) of 'null_key_labels' sets nullsDistinct: false, which only table storage on PostgreSQL 15 and later holds \(NULLS NOT DISTINCT\); this server is PostgreSQL 14\.$/)
+    await createNullKeyLabelsApi(database.knex, { createTable: false, serverVersion: 'PostgreSQL 15.0 on x86_64-pc-linux-gnu' })
+  })
+
   it('refuses it before PostgreSQL 15, and in a migration generated for another database or none', () => {
     const target = "of 'null_key_labels'"
     assert.throws(() => assertNullsDistinctSupport([nullKeyIndex], target, { dialect: 'pg', version: 'PostgreSQL 14.12 on x86_64-pc-linux-gnu' }),

@@ -1054,10 +1054,12 @@ export const NULL_KEY_LABELS_TABLE = 'null_key_labels'
 
 // Labels whose (owner, name) key is unique with a null owner counting as one value: `indexes` declares it
 // with `nullsDistinct: false` (or the `indexes` given). The table is created when `createTable` is set.
-export async function createNullKeyLabelsApi (knex, { storage = storageMode.mode, indexes, createTable = true } = {}) {
+// `serverVersion` replaces the version the API observed, as another server would have answered it.
+export async function createNullKeyLabelsApi (knex, { storage = storageMode.mode, indexes, createTable = true, serverVersion } = {}) {
   const api = new JsonRestApi({ name: 'null-key-labels' })
   await api.use(RestApiPlugin, { format: 'jsonapi', returning: 'full' })
   await useStoragePlugin(api, knex, { storage, tenantId: 'null_key_labels' })
+  if (serverVersion) api.knex.capabilities.dbInfo = { ...api.knex.capabilities.dbInfo, version: serverVersion }
   await api.addResource('null_key_labels', {
     schema: {
       id: { type: 'id' },
