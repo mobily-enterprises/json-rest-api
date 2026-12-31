@@ -645,8 +645,9 @@ added, naming the option, resource or order.
   table rewrite; the plugin runs it at start unless `ensureSchema: false`, when a migration must run it before this
   release writes) and replaces the triggers; rows stored before it, and writes of earlier releases, are not
   checked. A server of an earlier release that starts meanwhile puts its unchecking trigger back on PostgreSQL and
-  MySQL/MariaDB; the next start of this release replaces it and clears the versions written in between. No write
-  sends an extra statement.
+  MySQL/MariaDB; the next start of this release replaces it and clears the versions written in between, but until
+  then no write's schema version is checked. Upgrading: stop every server of an earlier release before a server of
+  this release first writes. No write sends an extra statement.
 
 ### Added
 
