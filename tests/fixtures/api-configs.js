@@ -4897,14 +4897,17 @@ export async function createChainNodesApi (knex, { storage = storageMode.mode } 
 }
 
 /**
- * `tags`, a resource that only another resource's many-to-many links to, for refused registrations: see
- * addResourceRefusedAfterCompile.
+ * `tags`, a resource that only another resource's many-to-many or hasMany links to, for refused registrations: see
+ * addResourceRefusedAfterCompile and addVersionedOwnerRefusedAfterCompile.
  */
 export async function createRefusalIndexApi (knex, { storage = storageMode.mode } = {}) {
   const api = new JsonRestApi({ name: 'refusal-indexes' })
   await api.use(RestApiPlugin, { format: 'jsonapi', returning: 'full' })
   await useStoragePlugin(api, knex, { storage, tenantId: 'refusal_indexes' })
-  await api.addResource('tags', { schema: { id: { type: 'id' }, name: { type: 'string', required: true } }, tableName: 'refusal_tags' })
+  await api.addResource('tags', {
+    schema: { id: { type: 'id' }, name: { type: 'string', required: true }, editionId: { type: 'id', nullable: true } },
+    tableName: 'refusal_tags'
+  })
   await api.resources.tags.createKnexTable()
   mapTable(knex, api, 'refusal_tags', 'tags')
   return api
@@ -4929,6 +4932,28 @@ export async function addResourceRefusedAfterCompile (api, during) {
     schema: { id: { type: 'id' }, name: { type: 'string', required: true } },
     relationships: { tags: { type: 'manyToMany', target: 'tags', through: 'article_tags', foreignKey: 'articleId', otherKey: 'tagId' } },
     tableName: 'refusal_articles'
+  })
+}
+
+/**
+ * Registers `editions`, a versioned resource with a hasMany of `tags` (so a write of a tag advances its edition's
+ * version), which a `resource:added` hook that runs after the schema is compiled refuses, once `during()` has run.
+ */
+export async function addVersionedOwnerRefusedAfterCompile (api, during) {
+  await api.customize({
+    hooks: {
+      'resource:added': async ({ context }) => {
+        if (context.scopeName !== 'editions') return
+        await during()
+        throw new Error('editions refused after compile')
+      }
+    }
+  })
+  await api.addResource('editions', {
+    schema: { id: { type: 'id' }, name: { type: 'string', required: true }, revision: { type: 'string', required: true } },
+    versionField: 'revision',
+    relationships: { tags: { type: 'hasMany', target: 'tags', foreignKey: 'editionId' } },
+    tableName: 'refusal_editions'
   })
 }
 

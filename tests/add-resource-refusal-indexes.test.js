@@ -1,9 +1,9 @@
 import { after, before, beforeEach, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { createConformanceFixture } from './fixtures/conformance.js'
-import { addResourceRefusedAfterCompile, createRefusalIndexApi } from './fixtures/api-configs.js'
+import { addResourceRefusedAfterCompile, addVersionedOwnerRefusedAfterCompile, createRefusalIndexApi } from './fixtures/api-configs.js'
 import { storageMode } from './helpers/storage-mode.js'
-import { manyToManyLinksOf } from '../plugins/core/lib/writing/resource-version.js'
+import { inverseVersionTypes, manyToManyLinksOf } from '../plugins/core/lib/writing/resource-version.js'
 
 describe(`A refused addResource leaves no relationship index entries (${storageMode.mode})`, () => {
   let fixture
@@ -24,5 +24,18 @@ describe(`A refused addResource leaves no relationship index entries (${storageM
     const tag = await fixture.seed('tags', { name: 'kept' })
     await api.resources.tags.delete({ id: tag.id })
     assert.equal((await api.resources.tags.query({})).data.length, 0)
+  })
+  it('forgets the inverse version references of a versioned resource refused after its schema was compiled', async () => {
+    const { api } = fixture
+    const parents = () => [...inverseVersionTypes(api, 'tags', api.resources.tags.vars.schemaInfo)]
+    assert.deepEqual(parents(), [])
+    let seen
+    await assert.rejects(addVersionedOwnerRefusedAfterCompile(api, () => { seen = parents() }), { message: 'editions refused after compile' })
+    assert.deepEqual(seen, ['editions'], 'the references were read while editions was registered')
+    assert.equal(Object.hasOwn(api.resources, 'editions'), false)
+    assert.deepEqual(parents(), [])
+    // Many-row writes refuse a resource whose writes advance a versioned parent: tags advance none.
+    const written = await api.resources.tags.postMany({ data: [{ name: 'one' }, { name: 'two' }], returning: 'minimal' })
+    assert.equal(written.data.length, 2)
   })
 })
