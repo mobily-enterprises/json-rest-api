@@ -708,6 +708,9 @@ added, naming the option, resource or order.
 - Many-row writes: **Newly refused on an empty selection.** A `patchWhere` that matches no row, on a resource whose
   `normalizeId` throws a `RestApiValidationError` naming no field, is refused as a matching one is; before, only a
   refusal naming the placeholder id `data.0.id` was meant to pass, but one naming no field passed too.
+- In table storage, the `links` of a relationship read through `include` (`GET /api/books/1?include=author`) left out
+  the connector's `mountPath` or `publicBaseUrl` (`/books/1/relationships/author`); they are now built like every
+  other link, under the API prefix.
 - On PostgreSQL table storage, a cross-table filter through a polymorphic belongs-to whose id field is text and whose
   targets have integer ids failed with `operator does not exist: character varying = integer`; the join now compares
   the ids as the other polymorphic comparisons do.

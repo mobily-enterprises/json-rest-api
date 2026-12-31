@@ -85,7 +85,7 @@ export const loadBelongsTo = async (scope, deps) => {
 
         // Add links if urlPrefix is configured
         if (scopeName) {
-          relationshipObject.links = buildRelationshipLinks(scopes, scopeName, record, includeName)
+          relationshipObject.links = buildRelationshipLinks(requestContext, scopes, scopeName, record, includeName)
         }
 
         record[RELATIONSHIPS_KEY][includeName] = relationshipObject
@@ -163,7 +163,7 @@ export const loadBelongsTo = async (scope, deps) => {
 
         // Add links if urlPrefix is configured
         if (scopeName) {
-          relationshipObject.links = buildRelationshipLinks(scopes, scopeName, record, includeName)
+          relationshipObject.links = buildRelationshipLinks(requestContext, scopes, scopeName, record, includeName)
         }
 
         record[RELATIONSHIPS_KEY][includeName] = relationshipObject
@@ -199,7 +199,7 @@ export const loadBelongsTo = async (scope, deps) => {
 
         // Add links if urlPrefix is configured
         if (scopeName) {
-          relationshipObject.links = buildRelationshipLinks(scopes, scopeName, record, includeName)
+          relationshipObject.links = buildRelationshipLinks(requestContext, scopes, scopeName, record, includeName)
         }
 
         record[RELATIONSHIPS_KEY][includeName] = relationshipObject
@@ -355,7 +355,7 @@ export const loadHasOne = async (scope, deps) => {
       const relatedRecordId = getFieldValueForScope(scopes, targetScope, relatedRecord, 'id')
       record[RELATIONSHIPS_KEY][includeName] = {
         data: { type: targetScope, id: String(relatedRecordId) },
-        links: buildRelationshipLinks(scopes, scopeName, record, includeName)
+        links: buildRelationshipLinks(requestContext, scopes, scopeName, record, includeName)
       }
 
       // Add to included if not already there
@@ -369,7 +369,7 @@ export const loadHasOne = async (scope, deps) => {
       // No related record found
       record[RELATIONSHIPS_KEY][includeName] = {
         data: null,
-        links: buildRelationshipLinks(scopes, scopeName, record, includeName)
+        links: buildRelationshipLinks(requestContext, scopes, scopeName, record, includeName)
       }
     }
   }
@@ -536,7 +536,7 @@ export const loadPolymorphicBelongsTo = async (scope, deps) => {
 
             // Add links if urlPrefix is configured
             if (scopeName) {
-              relationshipObject.links = buildRelationshipLinks(scopes, scopeName, record, relName)
+              relationshipObject.links = buildRelationshipLinks(requestContext, scopes, scopeName, record, relName)
             }
 
             record[RELATIONSHIPS_KEY][relName] = relationshipObject
@@ -545,7 +545,7 @@ export const loadPolymorphicBelongsTo = async (scope, deps) => {
 
             // Add links if urlPrefix is configured
             if (scopeName) {
-              relationshipObject.links = buildRelationshipLinks(scopes, scopeName, record, relName)
+              relationshipObject.links = buildRelationshipLinks(requestContext, scopes, scopeName, record, relName)
             }
 
             record[RELATIONSHIPS_KEY][relName] = relationshipObject
@@ -571,7 +571,7 @@ export const loadPolymorphicBelongsTo = async (scope, deps) => {
 
         // Add links if urlPrefix is configured
         if (scopeName) {
-          relationshipObject.links = buildRelationshipLinks(scopes, scopeName, record, relName)
+          relationshipObject.links = buildRelationshipLinks(requestContext, scopes, scopeName, record, relName)
         }
 
         record[RELATIONSHIPS_KEY][relName] = relationshipObject

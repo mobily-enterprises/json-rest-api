@@ -138,6 +138,26 @@ for (const connector of ['express', 'fastify']) {
         assert.equal((await send('GET', `/api/countries/${id}`)).status, 404)
       })
 
+      it('builds the links of included relationships under the API prefix', async () => {
+        const country = await seed('countries', { name: 'Linked' })
+        const city = await seed('cities', { name: 'Linked city' }, { country: { data: { type: 'countries', id: country.id } } })
+        const links = (type, id, name) => ({
+          self: `${prefix}/${type}/${id}/relationships/${name}`,
+          related: `${prefix}/${type}/${id}/${name}`
+        })
+        const toOne = await send('GET', `/api/cities/${city.id}?include=country`)
+        assertDocument(toOne)
+        assert.deepEqual(toOne.body.data.relationships.country.links, links('cities', city.id, 'country'))
+        const toMany = await send('GET', `/api/countries/${country.id}?include=cities`)
+        assertDocument(toMany)
+        assert.deepEqual(toMany.body.data.relationships.cities.links, links('countries', country.id, 'cities'))
+        const nested = await send('GET', '/api/cities?include=country.cities')
+        assertDocument(nested)
+        assert.deepEqual(nested.body.data[0].relationships.country.links, links('cities', city.id, 'country'))
+        assert.deepEqual(nested.body.included.find(record => record.type === 'countries').relationships.cities.links,
+          links('countries', country.id, 'cities'))
+      })
+
       // Only the programmatic default and the public base URL vary with the variant; the HTTP behavior is the
       // same, so it runs once per connector, in the returning=none variant.
       if (http) {
