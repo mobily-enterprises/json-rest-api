@@ -191,7 +191,9 @@ to only those matching children. A filter through a `hasMany` (or a
 many-to-many) reads the matching children in one subquery,
 `publishers.id IN (SELECT ...)`, so each parent appears once and the read
 needs no `DISTINCT` over its columns; a `oneOf` that names a parent field and
-a child field still matches a parent that has no children.
+a child field still matches a parent that has no children. The subquery reads
+only the parents the caller sees, scoped by autofilter and row policy as the
+read is, so a resource's query filters run for it too.
 
 ## Change membership
 

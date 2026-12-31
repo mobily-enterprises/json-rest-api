@@ -122,7 +122,9 @@ const atFilter = (filterKey, normalize) => (field, value) => {
   try { return normalize(field, value) } catch (error) { throw atParameter(error, `filters.${filterKey}`) }
 }
 
-async function buildSearchJoinQuery ({ scopeName, scopes, context, adapterUtils, db }) {
+// `scopeName`'s rows the caller sees, as a source to join. `queryPurpose`: a read's own resource in its own
+// semi-join is scoped as that read is.
+async function buildSearchJoinQuery ({ scopeName, scopes, context, adapterUtils, db, queryPurpose = 'search-join' }) {
   const scope = scopes[scopeName]
   const storageAdapter = adapterUtils.fetchStorageAdapter(scopeName)
   if (!scope || !storageAdapter) throw unregisteredResource(scopeName)
@@ -135,7 +137,7 @@ async function buildSearchJoinQuery ({ scopeName, scopes, context, adapterUtils,
     db,
     storageAdapter,
     schemaInfo: scope.vars.schemaInfo,
-    queryPurpose: 'search-join',
+    queryPurpose,
     isAnyApi: storageAdapter.isCanonical()
   }, { ...context, queryParams: {}, scopeName, schemaInfo: scope.vars.schemaInfo, storageAdapter })
   return { query: unwrapQueryBuilderState(state, query) }
@@ -761,12 +763,19 @@ export const crossTableFiltersHook = async (hookParams, dependencies) => {
   // A join that can match several rows per parent (a hasMany, a pivot) would repeat the parent: the joins and
   // their conditions then go into one semi-join, `id IN (SELECT id FROM <the resource> LEFT JOIN ...)`, which
   // keeps the LEFT JOIN's matches (a parent with no children still meets a oneOf on its own field) and leaves
-  // the read's own rows, page and count as they are, with no DISTINCT over the whole row.
+  // the read's own rows, page and count as they are, with no DISTINCT over the whole row. Its resource is the
+  // caller's rows, scoped (autofilter, row policy) as the read itself is, so it costs what the caller's rows do,
+  // not what the whole table does.
   const hasOneToManyJoins = [...joinMap.values()].some(joinInfo => joinInfo.isOneToMany)
-  const storageAdapter = adapterUtils.fetchStorageAdapter(scopeName)
   const idColumn = adapterUtils.translateColumn(scopeName, 'id', tableAlias)
-  const target = hasOneToManyJoins ? storageAdapter.buildBaseQuery({ transaction: db, tableAlias }).select(idColumn) : query
-  if (hasOneToManyJoins) target[oneToManyFilter] = true
+  let target = query
+  if (hasOneToManyJoins) {
+    const parent = await buildSearchJoinQuery({
+      scopeName, scopes, context: hookParams.context, adapterUtils, db, queryPurpose: hookParams.context.knexQuery.queryPurpose
+    })
+    target = db.queryBuilder().from(parent.query.as(tableAlias)).select(idColumn)
+    target[oneToManyFilter] = true
+  }
 
   const processJoin = async (join) => {
     const joinKey = `${join.joinAlias}:${join.joinCondition}`

@@ -772,7 +772,9 @@ added, naming the option, resource or order.
 - A cross-table filter through a `hasMany`, a reverse polymorphic `hasMany` or a many-to-many read the parents with
   `SELECT DISTINCT` over every column of the row, joined to the children; it now keeps the row as it is and reads the
   matching parents' ids in one subquery (`id IN (SELECT ...)`), with the same rows, page and count, and the statements
-  sent do not grow with the children. Locks, claims and MySQL selection writes still refuse such a filter, as a join.
+  sent do not grow with the children. The subquery reads the caller's parents only, scoped by autofilter and row
+  policy as the read is (its query filters run for it as for the read), so its cost follows the caller's rows, not
+  the whole table. Locks, claims and MySQL selection writes still refuse such a filter, as a join.
 - On PostgreSQL table storage, a cross-table filter through a polymorphic belongs-to whose id field is text and whose
   targets have integer ids failed with `operator does not exist: character varying = integer`; the join now compares
   the ids as the other polymorphic comparisons do.

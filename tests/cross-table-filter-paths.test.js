@@ -1,12 +1,13 @@
 import { after, before, beforeEach, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { createConformanceFixture } from './fixtures/conformance.js'
-import { createCrossTableFilterApi, registerResourceDeclarations, registerSchemaDeclaration } from './fixtures/api-configs.js'
+import { createAggregateApi, createCrossTableFilterApi, registerResourceDeclarations, registerSchemaDeclaration } from './fixtures/api-configs.js'
 import { databaseClient, useRefusalDatabase } from './helpers/test-database.js'
 import { storageMode } from './helpers/storage-mode.js'
 import { refusalOf } from './helpers/test-utils.js'
 import { measureStatements } from './helpers/measure-statements.js'
 import { RestApiConfigurationError, RestApiResourceError } from '../lib/rest-api-errors.js'
+import { createSystemContext } from '../lib/system-context.js'
 
 const tables = { people: 'cross_table_people', documents: 'cross_table_documents', notes: 'cross_table_notes', remarks: 'cross_table_remarks', memos: 'cross_table_memos' }
 
@@ -83,6 +84,38 @@ describe(`Cross-table filter paths (${storageMode.mode})`, () => {
       assert.equal(either.meta.pagination.total, 3)
     }
     assert.equal(counts[0], counts[1], 'the statements sent do not grow with the children')
+  })
+})
+
+// Customers autofiltered by workspace, with a hasMany of sales, autofiltered too.
+describe(`One-to-many filter semi-joins read only the caller's rows (${storageMode.mode})`, () => {
+  let fixture
+  before(async () => { fixture = await createConformanceFixture({ createApi: createAggregateApi, tables: { customers: 'aggregate_customers', sales: 'aggregate_sales' } }) })
+  after(async () => { await fixture?.close() })
+
+  it('scopes the semi-join\'s own resource as the read is, not over the whole table', async () => {
+    await fixture.reset()
+    const seeding = { context: createSystemContext('seed customers and sales of two workspaces') }
+    const acme = await fixture.seed('customers', { name: 'Acme', workspace: 'w1' }, undefined, seeding)
+    const globex = await fixture.seed('customers', { name: 'Globex', workspace: 'w2' }, undefined, seeding)
+    for (const [customer, workspace] of [[acme, 'w1'], [globex, 'w2']]) {
+      await fixture.seed('sales', { region: 'north', amount: 1, units: 1, workspace }, { customer: { data: { type: 'customers', id: customer.id } } }, seeding)
+    }
+    const reads = []
+    // The read (and its count): the statements that bind the filter's value.
+    const record = query => { if (/^select/i.test(query.sql) && query.bindings?.includes('north')) reads.push(query) }
+    fixture.knex.on('query', record)
+    let result
+    try {
+      result = await fixture.api.resources.customers.query({ queryParams: { filters: { saleRegion: 'north' } } }, { workspace: 'w1' })
+    } finally { fixture.knex.removeListener('query', record) }
+    assert.deepEqual(result.data.map(customer => customer.id), [acme.id])
+    assert.ok(reads.length > 0)
+    for (const read of reads) assert.match(read.sql, /in \(select/i, 'the read filters through a semi-join')
+    // Each source names the caller's workspace: the read's customers, the semi-join's customers and its sales, three
+    // for each time the statement holds the filter (a storage may read the filtered rows twice in one statement).
+    const count = (read, value) => read.bindings.filter(binding => binding === value).length
+    for (const read of reads) assert.equal(count(read, 'w1'), 3 * count(read, 'north'), `${read.sql} ${JSON.stringify(read.bindings)}`)
   })
 })
 
