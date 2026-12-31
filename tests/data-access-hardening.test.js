@@ -20,9 +20,11 @@ import { applyScopeFiltersToIncludeQuery } from '../plugins/core/lib/querying/in
 import { DATA_ACCESS_TABLES, HARDENING_TABLES, addHardeningResources, createDataAccessFixture, seedLedger, workspaceA, workspaceB } from './fixtures/data-access-api.js'
 
 // Regression tests for the security review of many-row writes, scoped reads and locks.
-const cause = error => error?.cause ?? error
-const isA = Class => error => cause(error) instanceof Class
-const forbidden = error => isA(RestApiResourceError)(error) && cause(error).subtype === 'forbidden'
+// An error of Class among the error's causes, holding what `holds` checks when given.
+const isA = (Class, holds = () => true) => error => causesOf(error).some(reason => reason instanceof Class && holds(reason))
+const forbidden = isA(RestApiResourceError, reason => reason.subtype === 'forbidden')
+// Each error of the cause chain, outermost first.
+const described = error => causesOf(error).map(reason => `${reason.name}: ${reason.message}${reason.details?.fields ? ` ${reason.details.fields}` : ''}`).join(' <- ')
 const tableOnly = storageMode.isAnyApi() && 'needs table storage'
 // A caller whose workspace does not resolve: optional owner filters stay open.
 const anonymous = () => ({ visibility: { groups: ['g1'] } })
@@ -110,7 +112,7 @@ describe(`Data-access hardening (${storageMode.mode})`, () => {
       let answer
       const { statements } = await fixture.measure(async () => {
         try { await read(); answer = 'answered' } catch (error) {
-          answer = `${cause(error).name}: ${cause(error).message}${cause(error).details?.fields ? ` ${cause(error).details.fields}` : ''}`
+          answer = described(error)
         }
       })
       answers[name] = { answer, statements }
@@ -283,8 +285,8 @@ describe(`Data-access hardening (${storageMode.mode})`, () => {
   })
 
   // The owner refusal, with no field or filter it could describe.
-  const ownerRefusal = error => cause(error)?.code === 'REST_API_AUTOFILTER_CONTEXT' &&
-    cause(error).message === "'da_entries' records belong to an owner, and none was found for this caller (autofilter resolver 'workspace')" && cause(error).details?.violations === undefined
+  const ownerRefusal = error => causesOf(error).some(reason => reason.code === 'REST_API_AUTOFILTER_CONTEXT' &&
+    reason.message === "'da_entries' records belong to an owner, and none was found for this caller (autofilter resolver 'workspace')" && reason.details?.violations === undefined)
 
   it('refuses a many-row write to a caller without its owner before it validates, reads or locks anything', async () => {
     await resetAll()
@@ -477,7 +479,7 @@ describe(`Data-access hardening (${storageMode.mode})`, () => {
         for (const action of ['ignore', 'merge']) {
           const upsert = stock.postMany({ data: [{ sku: 'AB', active: true, qty: 1 }], onConflict: onConflict(action) })
           if (databaseClient === 'mysql2') {
-            await assert.rejects(upsert, error => isA(RestApiResourceError)(error) && cause(error).subtype === 'conflict' && /match exactly/.test(cause(error).message), action)
+            await assert.rejects(upsert, isA(RestApiResourceError, reason => reason.subtype === 'conflict' && /match exactly/.test(reason.message)), action)
           } else {
             await upsert
             await fixture.knex('da_stock').where('sku', 'AB').del()
@@ -485,8 +487,8 @@ describe(`Data-access hardening (${storageMode.mode})`, () => {
         }
         if (databaseClient === 'mysql2') {
           // The refusal names the row the database matched only by its collation, here the second.
-          const atSecondRow = error => isA(RestApiResourceError)(error) && /match exactly/.test(cause(error).message) &&
-            cause(error).details.index === 1 && cause(error).details.path === 'data.1'
+          const atSecondRow = isA(RestApiResourceError, reason => /match exactly/.test(reason.message) &&
+            reason.details.index === 1 && reason.details.path === 'data.1')
           for (const action of ['ignore', 'merge']) {
             await assert.rejects(stock.postMany({ data: [{ sku: 'zz', active: true, qty: 1 }, { sku: 'AB', active: true, qty: 1 }], onConflict: onConflict(action) }), atSecondRow, action)
           }
@@ -508,7 +510,7 @@ describe(`Data-access hardening (${storageMode.mode})`, () => {
         for (const action of ['ignore', 'merge']) {
           // A stored key the second row matches only by the collation: refused at that row.
           await assert.rejects(stock.postMany({ data: [{ sku: 'ab', active: true, qty: 2 }, { sku: 'AB', active: true, qty: 3 }], onConflict: onConflict(action) }),
-            error => isA(RestApiResourceError)(error) && /match exactly/.test(cause(error).message) && cause(error).details.index === 1, `${action}, stored`)
+            isA(RestApiResourceError, reason => /match exactly/.test(reason.message) && reason.details.index === 1), `${action}, stored`)
           // A new key twice: the second insert meets the first as a duplicate.
           await assert.rejects(stock.postMany({ data: [{ sku: 'cd', active: true, qty: 2 }, { sku: 'CD', active: true, qty: 3 }], onConflict: onConflict(action) }),
             error => isA(RestApiUniqueViolationError)(error), `${action}, new`)
@@ -523,7 +525,7 @@ describe(`Data-access hardening (${storageMode.mode})`, () => {
       await resetAll()
       const flags = fixture.api.resources.da_flags
       await flags.post({ data: { name: 'one' } })
-      await assert.rejects(flags.postMany({ data: [{ name: 'one', color: 'red' }], onConflict: { keys: ['name'], action: 'merge' } }), error => isA(RestApiBulkWriteUnsupportedError)(error) && /no unique index/.test(cause(error).message))
+      await assert.rejects(flags.postMany({ data: [{ name: 'one', color: 'red' }], onConflict: { keys: ['name'], action: 'merge' } }), isA(RestApiBulkWriteUnsupportedError, reason => /no unique index/.test(reason.message)))
       if (databaseClient === 'mysql2') {
         await assert.rejects(flags.postMany({ data: [{ name: 'one' }], onConflict: { keys: ['name'], action: 'ignore' } }), isA(RestApiBulkWriteUnsupportedError))
       }
@@ -537,7 +539,7 @@ describe(`Data-access hardening (${storageMode.mode})`, () => {
       try {
         const flags = fixture.api.resources.da_flags
         await flags.post({ data: { name: 'one' } })
-        await assert.rejects(flags.postMany({ data: [{ name: 'one', color: 'red' }, { name: 'two' }], onConflict: { keys: ['name'], action: 'merge' } }), error => isA(RestApiBulkWriteUnsupportedError)(error) && /no unique index/.test(cause(error).message))
+        await assert.rejects(flags.postMany({ data: [{ name: 'one', color: 'red' }, { name: 'two' }], onConflict: { keys: ['name'], action: 'merge' } }), isA(RestApiBulkWriteUnsupportedError, reason => /no unique index/.test(reason.message)))
         assert.equal(await count(fixture.knex('da_flags')), 1)
       } finally {
         await fixture.knex.raw('alter table ?? drop constraint ??', ['da_flags', 'da_flags_name_deferrable'])
@@ -577,8 +579,8 @@ describe(`Data-access hardening (${storageMode.mode})`, () => {
         { id: '3', body: 'b', workspace_id: 'ws-b' }
       ])
       const notes = fixture.api.resources.da_notes
-      const missingOwner = error => cause(error)?.code === 'REST_API_AUTOFILTER_CONTEXT' &&
-        cause(error).message === "'da_notes' records belong to an owner, and none was found for this caller (autofilter resolver 'workspace')"
+      const missingOwner = error => causesOf(error).some(reason => reason.code === 'REST_API_AUTOFILTER_CONTEXT' &&
+        reason.message === "'da_notes' records belong to an owner, and none was found for this caller (autofilter resolver 'workspace')")
       // Reads are not narrowed by the optional owner.
       assert.equal(await count((await notes.scopedQuery({}, anonymous())).query), 3)
       assert.equal((await notes.query({}, anonymous())).data.length, 3)
@@ -768,7 +770,7 @@ describe(`Data-access hardening (${storageMode.mode})`, () => {
 
       const ranked = fixture.api.resources.da_ranked
       const row = await ranked.post({ data: { name: 'first' } })
-      const refusedFor = reason => error => isA(RestApiBulkWriteUnsupportedError)(error) && cause(error).details.reason.includes(reason)
+      const refusedFor = why => isA(RestApiBulkWriteUnsupportedError, reason => reason.details.reason.includes(why))
       await assert.rejects(ranked.patchMany({ data: [{ id: row.id, position: fixture.knex.raw('?', ['a0']) }] }), refusedFor('positioned'))
       const docs = fixture.api.resources.da_docs
       const doc = await docs.post({ data: { title: 'report' } })
@@ -789,7 +791,7 @@ describe(`Data-access hardening (${storageMode.mode})`, () => {
       }
       const answers = {}
       for (const [name, write] of Object.entries(writes)) {
-        answers[name] = await write().then(() => 'written', error => isA(RestApiBulkWriteUnsupportedError)(error) ? 'refused' : `${cause(error).name}: ${cause(error).message}`)
+        answers[name] = await write().then(() => 'written', error => isA(RestApiBulkWriteUnsupportedError)(error) ? 'refused' : described(error))
       }
       assert.deepEqual(answers, Object.fromEntries(Object.keys(writes).map(name => [name, 'refused'])))
     })
@@ -812,7 +814,7 @@ describe(`Data-access hardening (${storageMode.mode})`, () => {
       const entries = fixture.api.resources.da_entries
       const fake = { isRawInstance: true, sql: 'amount + 1' }
       // The guard's own refusal: the field's type check would refuse the object too.
-      const fakeRaw = error => isA(RestApiValidationError)(error) && /Field 'amount' holds an object that is not a Knex raw value/.test(cause(error).message)
+      const fakeRaw = isA(RestApiValidationError, reason => /Field 'amount' holds an object that is not a Knex raw value/.test(reason.message))
       await assert.rejects(entries.patchMany({ data: [{ id: '1', amount: fake }] }, workspaceA()), fakeRaw)
       await assert.rejects(entries.postMany({ document: { data: [{ type: 'da_entries', attributes: { code: 'R', amount: fake, access_group: 'g1' } }] } }, workspaceA()), fakeRaw)
     })

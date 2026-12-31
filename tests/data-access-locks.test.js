@@ -16,8 +16,8 @@ import { NOWAIT_MYSQL_CODE, holdManagedTransaction } from './helpers/transaction
 import { addLedgerResources, createDataAccessFixture, seedLedger, workspaceA, workspaceB } from './fixtures/data-access-api.js'
 import { causesOf, refusalOf, refusedAt, writeConflict } from './helpers/test-utils.js'
 
-const cause = error => error?.cause ?? error
-const isA = Class => error => Boolean(refusalOf(error, Class))
+// An error of Class among the error's causes, holding what `holds` checks when given.
+const isA = (Class, holds = () => true) => error => causesOf(error).some(reason => reason instanceof Class && holds(reason))
 const serverDatabase = databaseClient !== 'better-sqlite3'
 const tableOnly = storageMode.only('knex', 'locks need table storage')
 // The refusal a NOWAIT locking read gets for a row another transaction holds.
@@ -220,7 +220,7 @@ describe(`Row locks and claims (${storageMode.mode})`, tableOnly, () => {
       await assert.rejects(entries.lockWhere({ filters: { label: 'x' }, transaction }, workspaceA()), isA(RestApiValidationError))
       await assert.rejects(
         fixture.api.resources.da_jobs.lockWhere({ filters: { state: 'queued' }, transaction }, { ...workspaceA(), joinPolicy: true }),
-        error => isA(RestApiValidationError)(error) && JSON.stringify(cause(error).details).includes('lock_single_table')
+        isA(RestApiValidationError, reason => JSON.stringify(reason.details).includes('lock_single_table'))
       )
     })
   })
@@ -229,7 +229,7 @@ describe(`Row locks and claims (${storageMode.mode})`, tableOnly, () => {
     await seedLedger(fixture)
     const entries = fixture.api.resources.da_entries
     const ids = document => document.data.map(record => String(record.id))
-    const refused = error => isA(RestApiBulkWriteUnsupportedError)(error) && /index/.test(cause(error).message + JSON.stringify(cause(error).details))
+    const refused = isA(RestApiBulkWriteUnsupportedError, reason => /index/.test(reason.message + JSON.stringify(reason.details)))
     const locked = []
     const record = query => { if (/for update/i.test(query.sql)) locked.push(query) }
     await fixture.api.transaction(async transaction => {
@@ -509,7 +509,7 @@ describe(`Row locks and claims (${storageMode.mode})`, tableOnly, () => {
   it('lockWhere on MySQL forces an index that starts with the whole ownership or a filtered column', async () => {
     await seedJobs()
     const mysql = databaseClient === 'mysql2'
-    const refused = error => isA(RestApiBulkWriteUnsupportedError)(error) && /index/.test(cause(error).message + JSON.stringify(cause(error).details))
+    const refused = isA(RestApiBulkWriteUnsupportedError, reason => /index/.test(reason.message + JSON.stringify(reason.details)))
     const jobs = () => fixture.api.transaction(transaction => fixture.api.resources.da_jobs.lockWhere({ filters: { state: 'queued' }, transaction }, workspaceA()))
     const lockSql = []
     const record = query => { if (/for update/i.test(query.sql)) lockSql.push(query.sql) }
@@ -567,7 +567,7 @@ describe(`Row locks and claims (${storageMode.mode})`, tableOnly, () => {
 
   it('lockWhere on MySQL reads the schema once for a client whose settings name a database, and at every call otherwise', { skip: databaseClient !== 'mysql2' && 'MySQL and MariaDB only' }, async () => {
     await seedLedger(fixture)
-    const refused = error => isA(RestApiBulkWriteUnsupportedError)(error) && /index/.test(cause(error).message + JSON.stringify(cause(error).details))
+    const refused = isA(RestApiBulkWriteUnsupportedError, reason => /index/.test(reason.message + JSON.stringify(reason.details)))
     const entries = fixture.api.resources.da_entries
     const lock = transaction => entries.lockWhere({ filters: { status: 'open' }, transaction }, workspaceA())
     // The fixture's client names its database, which each connection of its pool uses.
@@ -860,7 +860,7 @@ describe(`Row locks and claims (${storageMode.mode})`, tableOnly, () => {
     const local = await createDataAccessFixture({ databaseOptions: { concurrent: true, maxConnections: 4 } })
     try {
       await seedLedger(local)
-      const busy = error => /SQLITE_BUSY|database is locked/.test(`${cause(error)?.code} ${cause(error)?.message}`)
+      const busy = error => causesOf(error).some(reason => /SQLITE_BUSY|database is locked/.test(`${reason.code} ${reason.message}`))
       const otherWrite = () => local.knex.transaction(other => other('da_entries').where({ id: 2 }).update({ amount: 1 }))
       const locks = {
         lockByIds: transaction => local.api.resources.da_entries.lockByIds({ ids: ['1'], transaction }, workspaceA()),
@@ -883,7 +883,7 @@ describe(`Row locks and claims (${storageMode.mode})`, tableOnly, () => {
   it('refuses a lock or claim whose filtering hook replaces the table', async () => {
     await seedJobs()
     const derived = { ...workspaceA(), deriveTable: true }
-    const refusedAs = rule => error => isA(RestApiValidationError)(error) && JSON.stringify(cause(error).details).includes(rule)
+    const refusedAs = rule => isA(RestApiValidationError, reason => JSON.stringify(reason.details).includes(rule))
     await fixture.api.transaction(async transaction => {
       await assert.rejects(fixture.api.resources.da_entries.lockByIds({ ids: ['1'], transaction }, derived), refusedAs('lock_single_table'))
       await assert.rejects(fixture.api.resources.da_entries.lockWhere({ filters: { status: 'open' }, transaction }, derived), refusedAs('lock_single_table'))
@@ -896,7 +896,7 @@ describe(`Row locks and claims (${storageMode.mode})`, tableOnly, () => {
     await fixture.api.transaction(async transaction => {
       await assert.rejects(
         fixture.api.resources.da_jobs.claim({ filters: { state: 'queued' }, transaction }, { ...workspaceA(), joinPolicy: true }),
-        error => isA(RestApiValidationError)(error) && JSON.stringify(cause(error).details).includes('claim_single_table')
+        isA(RestApiValidationError, reason => JSON.stringify(reason.details).includes('claim_single_table'))
       )
     })
   })
@@ -968,7 +968,7 @@ describe(`Row locks and claims (${storageMode.mode})`, tableOnly, () => {
           }).catch(() => {})
           assert.equal(refusal?.code, 'REST_API_VALIDATION', label)
           assert.ok(JSON.stringify(refusal.details).includes('lockMode'), label)
-          if (lockMode === 'share') assert.match(cause(refusal).message, new RegExp(`^${name} takes lockMode 'update' or 'noKeyUpdate', not 'share'`), label)
+          if (lockMode === 'share') assert.ok(causesOf(refusal).some(reason => new RegExp(`^${name} takes lockMode 'update' or 'noKeyUpdate', not 'share'`).test(reason.message)), `${label}: ${refusal.message}`)
           assert.deepEqual(statements, [], label)
         }
         // The listener sees a transaction's statements.
@@ -1047,7 +1047,7 @@ describe(`Row locks and claims (${storageMode.mode})`, tableOnly, () => {
         ids: ['1'],
         lockMode: 'exclusive'
       })
-      await assert.rejects(fixture.api.transaction(lock), error => /^Unknown row lock mode "exclusive"/.test(cause(error).message))
+      await assert.rejects(fixture.api.transaction(lock), error => causesOf(error).some(reason => /^Unknown row lock mode "exclusive"/.test(reason.message)))
     })
 
     it('claim with noKeyUpdate skips a row another transaction holds in any mode', { skip: !serverDatabase && 'SQLite has one writer' }, async () => {

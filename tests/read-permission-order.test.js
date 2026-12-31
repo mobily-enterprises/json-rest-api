@@ -3,12 +3,12 @@ import assert from 'node:assert/strict'
 import { RestApiResourceError } from '../index.js'
 import { createConformanceFixture } from './fixtures/conformance.js'
 import { storageMode } from './helpers/storage-mode.js'
+import { causesOf } from './helpers/test-utils.js'
 
 // A caller without permission to read a resource is refused before the read
 // validates its id, relationship name, filters, sort, page, includes or sparse
 // fields, and before it reads a row, so a probing request learns nothing.
 // conformance-search-authorization sends the same probes over HTTP.
-const cause = error => error?.cause ?? error
 const denial = 'Reads denied'
 
 describe(`Reads refuse a caller without permission before validation (${storageMode.mode})`, () => {
@@ -38,7 +38,7 @@ describe(`Reads refuse a caller without permission before validation (${storageM
     const answers = {}
     for (const [name, run] of Object.entries(probes)) {
       const { result: answer, statements } = await fixture.measure(() => run().then(() => 'answered', error =>
-        `${cause(error).name}: ${cause(error).subtype ?? ''}: ${cause(error).message}${cause(error).details?.fields ? ` ${cause(error).details.fields}` : ''}`))
+        causesOf(error).map(reason => `${reason.name}: ${reason.subtype ?? ''}: ${reason.message}${reason.details?.fields ? ` ${reason.details.fields}` : ''}`).join(' <- ')))
       answers[name] = { answer, statements }
     }
     return answers
@@ -95,13 +95,13 @@ describe(`Reads refuse a caller without permission before validation (${storageM
 
   it('still answers a permitted caller with the validation details', async () => {
     const { items } = fixture.api.resources
-    await assert.rejects(items.query({ queryParams: { filters: { nope: 1 } } }), error => cause(error).details?.fields?.length > 0)
-    await assert.rejects(items.query({ queryParams: { page: { size: 0 } } }), error => cause(error).code === 'REST_API_VALIDATION' && cause(error).details.fields.some(field => field.startsWith('queryParams.page')))
+    await assert.rejects(items.query({ queryParams: { filters: { nope: 1 } } }), error => causesOf(error).some(reason => reason.details?.fields?.length > 0))
+    await assert.rejects(items.query({ queryParams: { page: { size: 0 } } }), error => causesOf(error).some(reason => reason.code === 'REST_API_VALIDATION' && reason.details.fields.some(field => field.startsWith('queryParams.page'))))
     await assert.rejects(items.get({ id: '999' }), { subtype: 'not_found' })
     await assert.rejects(items.getRelated({ id: '1', relationshipName: 'nope' }), { subtype: 'relationship_not_found' })
     // An include that is no list of paths is refused at the parameter, which HTTP reports as its source.
     await assert.rejects(items.getRelated({ id: '1', relationshipName: 'group', queryParams: { include: 'nope' } }), error =>
-      cause(error).code === 'REST_API_VALIDATION' && cause(error).details.fields.includes('queryParams.include'))
+      causesOf(error).some(reason => reason.code === 'REST_API_VALIDATION' && reason.details.fields.includes('queryParams.include')))
     await assert.rejects(items.getRelationship({ id: '1', relationshipName: 'nope' }), { subtype: 'relationship_not_found' })
   })
 })

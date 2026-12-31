@@ -34,8 +34,8 @@ import {
 import { createLockVersionDeclarationApi } from './fixtures/api-configs.js'
 import { PositioningPlugin } from '../plugins/core/rest-api-positioning-plugin.js'
 
-const cause = error => error?.cause ?? error
-const isA = Class => error => Boolean(refusalOf(error, Class))
+// An error of Class among the error's causes, holding what `holds` checks when given.
+const isA = (Class, holds = () => true) => error => causesOf(error).some(reason => reason instanceof Class && holds(reason))
 // A related record the caller may not use, refused as not found, naming its type and id.
 const relatedNotFound = (type, id) => error => {
   const refusal = refusalOf(error, RestApiResourceError)
@@ -200,9 +200,10 @@ describe(`Many-row writes (${storageMode.mode})`, () => {
       const rows = newEntries(6)
       delete rows[4].amount
       await assert.rejects(entries.postMany({ data: rows }, workspaceA()), error => {
-        const failure = cause(error)
+        const failure = refusalOf(error, RestApiValidationError)
+        assert.ok(failure, String(error))
         assert.equal(failure.details.index, 4, 'the refusal names the bad row by its index')
-        return failure instanceof RestApiValidationError && JSON.stringify(failure.details).includes('data.4.')
+        return JSON.stringify(failure.details).includes('data.4.')
       })
       assert.equal((await fixture.rows('da_entries')).length, 9, 'nothing was inserted')
     })
@@ -219,7 +220,7 @@ describe(`Many-row writes (${storageMode.mode})`, () => {
 
       await assert.rejects(
         entries.postMany({ data: newEntries(1) }, createSystemContext('import')),
-        error => JSON.stringify(cause(error).details || {}).includes('system_ownership_required')
+        error => causesOf(error).some(reason => JSON.stringify(reason.details || {}).includes('system_ownership_required'))
       )
       const imported = await entries.postMany({ data: [{ ...newEntries(1, { account: 3 })[0], workspace_id: 'ws-b' }], returning: 'full' }, createSystemContext('import'))
       assert.equal(imported.data[0].workspace_id, 'ws-b')
@@ -468,7 +469,7 @@ describe(`Many-row writes (${storageMode.mode})`, () => {
       for (const id of ['4', '7', '99']) {
         await assert.rejects(
           entries.patchMany({ data: [{ id: '1', amount: 1 }, { id, amount: 1 }] }, workspaceA()),
-          error => cause(error) instanceof RestApiRecordsNotFoundError && cause(error).details.missing === 1 && !JSON.stringify(cause(error).details).includes(`"${id}"`)
+          isA(RestApiRecordsNotFoundError, reason => reason.details.missing === 1 && !JSON.stringify(reason.details).includes(`"${id}"`))
         )
       }
       assert.equal(Number((await rowsById(fixture, 'da_entries', [1]))[0].amount), 10, 'refusals roll back')
@@ -682,9 +683,8 @@ describe(`Many-row writes (${storageMode.mode})`, () => {
       const hooked = await addPerRecordHookedResource(fixture.api)
       await hooked.post({ data: { name: 'one' } })
       // The hook names reach server code through details, not the message HTTP clients see.
-      await assert.rejects(hooked.patchMany({ data: [{ id: '1', name: 'x' }] }), error =>
-        cause(error) instanceof RestApiBulkWriteUnsupportedError && !cause(error).message.includes('per-record-only') &&
-        cause(error).details.hooks.includes('beforeDataCallPatch:per-record-only'))
+      await assert.rejects(hooked.patchMany({ data: [{ id: '1', name: 'x' }] }), isA(RestApiBulkWriteUnsupportedError, reason =>
+        !reason.message.includes('per-record-only') && reason.details.hooks.includes('beforeDataCallPatch:per-record-only')))
       // A hook marked batch: true does not block, and other resources are unaffected.
       const created = await hooked.postMany({ data: [{ name: 'two' }, { name: 'three' }], returning: 'minimal' })
       assert.equal(created.data.length, 2)
@@ -764,7 +764,7 @@ describe(`Many-row writes that skip missing rows (${storageMode.mode})`, () => {
 
 // Each statement's first word: begin, select, insert, update, delete, commit or rollback.
 const kinds = sql => sql.map(statement => statement.trim().split(/\s/)[0].replace(';', '').toLowerCase())
-const notFound = error => cause(error) instanceof RestApiResourceError && cause(error).subtype === 'not_found'
+const notFound = isA(RestApiResourceError, reason => reason.subtype === 'not_found')
 // A SELECT's columns, between its first select and from.
 const selectList = sql => /^\s*select\s+([\s\S]*?)\s+from\s/i.exec(sql)?.[1] ?? ''
 // A read of a row's own columns: every column, or one of the ledger's fields; a read of the id alone names none.
@@ -772,7 +772,7 @@ const readsColumns = sql => kinds([sql])[0] === 'select' && /\*|\b(code|amount|s
 // The error of a single patch or delete whose row the caller cannot change: the
 // not-found refusal get answers, naming the type and id.
 const writeNotFound = (scopeName, id) => error => {
-  const { code, subtype, message, details } = cause(error)
+  const { code, subtype, message, details } = refusalOf(error, RestApiResourceError) ?? error
   assert.deepEqual({ code, subtype, message, resourceType: details?.resourceType, resourceId: String(details?.resourceId) }, { code: 'REST_API_RESOURCE', subtype: 'not_found', message: `${scopeName} '${id}' not found`, resourceType: scopeName, resourceId: id })
   return true
 }
@@ -826,10 +826,10 @@ describe(`One-record write statements (${storageMode.mode})`, () => {
     }
     // An invalid value answers its validation error first, a missing owner its own error, before any write.
     await assert.rejects(entries.patch({ id: '99', data: { amount: 'many' }, returning: 'none' }, workspaceA()), isA(RestApiValidationError))
-    await assert.rejects(entries.patch({ id: '1', data: { amount: 1 }, returning: 'none' }, { visibility: { groups: ['g1'] } }), error => cause(error).code === 'REST_API_AUTOFILTER_CONTEXT')
+    await assert.rejects(entries.patch({ id: '1', data: { amount: 1 }, returning: 'none' }, { visibility: { groups: ['g1'] } }), error => causesOf(error).some(reason => reason.code === 'REST_API_AUTOFILTER_CONTEXT'))
     // A caller without its owner gets that refusal, not the field errors a malformed body would answer.
     const ownerless = { visibility: { groups: ['g1'] } }
-    const ownerRefusal = error => cause(error).code === 'REST_API_AUTOFILTER_CONTEXT' && cause(error).details?.violations === undefined
+    const ownerRefusal = error => causesOf(error).some(reason => reason.code === 'REST_API_AUTOFILTER_CONTEXT' && reason.details?.violations === undefined)
     await assert.rejects(entries.patch({ id: '1', data: { amount: 'many', bogus: 1 }, returning: 'none' }, ownerless), ownerRefusal)
     await assert.rejects(entries.post({ data: { amount: 'many', bogus: 1 }, returning: 'none' }, ownerless), ownerRefusal)
     await assert.rejects(entries.put({ id: '1', data: { amount: 'many', bogus: 1 }, returning: 'none' }, ownerless), ownerRefusal)
@@ -844,7 +844,7 @@ describe(`One-record write statements (${storageMode.mode})`, () => {
     const labels = fixture.api.resources.da_labels
     const own = await fixture.measure(() => labels.patch({ id: '2', data: { name: 'still mine' }, returning: 'none' }, workspaceA()))
     assert.deepEqual(kinds(own.sql), ['begin', 'select', 'update', 'commit'], own.sql.join(' | '))
-    await assert.rejects(labels.patch({ id: '1', data: { name: 'taken' }, returning: 'none' }, workspaceA()), error => cause(error).subtype === 'forbidden')
+    await assert.rejects(labels.patch({ id: '1', data: { name: 'taken' }, returning: 'none' }, workspaceA()), isA(RestApiResourceError, reason => reason.subtype === 'forbidden'))
     const shared = await fixture.measure(() => labels.patch({ id: '1', data: { name: 'shared, renamed' }, returning: 'none' }, createSystemContext('label maintenance')))
     assert.deepEqual(kinds(shared.sql), write, shared.sql.join(' | '))
     assert.deepEqual(await stored(fixture, 'da_labels').values('name'), { 1: 'shared, renamed', 2: 'still mine' })
@@ -914,7 +914,7 @@ describe(`One-record write statements (${storageMode.mode})`, () => {
       const missing = await fixture.measure(() => assert.rejects(entries.delete({ id }, workspaceA()), writeNotFound('da_entries', id)))
       assert.deepEqual(kinds(missing.sql), mysql ? ['begin', 'select', 'rollback'] : ['begin', 'delete', 'rollback'], missing.sql.join(' | '))
     }
-    await assert.rejects(entries.delete({ id: '2' }, { visibility: { groups: ['g1'] } }), error => cause(error).code === 'REST_API_AUTOFILTER_CONTEXT')
+    await assert.rejects(entries.delete({ id: '2' }, { visibility: { groups: ['g1'] } }), error => causesOf(error).some(reason => reason.code === 'REST_API_AUTOFILTER_CONTEXT'))
     assert.deepEqual(Object.keys(await stored(fixture, 'da_entries').values('code')), ['2', '3', '4', '5', '6', '7', '8', '9'])
 
     // A many-row write's visibility read names the ids alone.
@@ -1150,7 +1150,7 @@ describe(`One-record writes beside a concurrent writer (${storageMode.mode})`, (
       await fixture.seed('da_notes', [{ id: '1', name: 'one' }, { id: '2', name: 'two' }])
     }
     const rows = [{ id: '1', name: 'x' }, { id: '2', name: 'y' }]
-    const oneMissing = error => isA(RestApiRecordsNotFoundError)(error) && cause(error).details.missing === 1
+    const oneMissing = isA(RestApiRecordsNotFoundError, reason => reason.details.missing === 1)
     const vanishTwo = { vanishMany: ['2'] }
     await reseed()
     await assert.rejects(notes.patchMany({ data: rows, returning: 'minimal' }, vanishTwo), oneMissing)
@@ -1394,9 +1394,9 @@ describe(`Polymorphic links and merge upserts (${storageMode.mode})`, () => {
   it('refuses the type and id fields of a polymorphic link in attributes, as it refuses foreign keys', async () => {
     await seedTasks({ owner_type: 'da_labels', owner_id: 1 })
     const tasks = fixture.api.resources.da_tasks
-    const refused = error => cause(error)?.details?.violations?.some(violation => violation.rule === 'foreign_key_in_attributes' &&
+    const refused = error => causesOf(error).some(reason => reason.details?.violations?.some(violation => violation.rule === 'foreign_key_in_attributes' &&
       // Plain input names the plain relationship member, a document its relationships member.
-      (violation.message.includes("'data.relationships.owner'") || violation.message.endsWith("Use the relationship name 'owner' instead: { owner: { _type, id } }")))
+      (violation.message.includes("'data.relationships.owner'") || violation.message.endsWith("Use the relationship name 'owner' instead: { owner: { _type, id } }"))))
     const attempts = {
       'patch (plain)': () => tasks.patch({ id: '1', data: { owner_type: 'da_labels', owner_id: '2' }, returning: 'none' }, workspaceA()),
       'patch, id only': () => tasks.patch({ id: '1', data: { owner_id: null }, returning: 'none' }, workspaceA()),
