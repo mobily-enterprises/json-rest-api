@@ -7,7 +7,7 @@ import { createEnhancedLogger } from '../../lib/enhanced-logger.js'
 import { AnyapiRegistry } from './lib/anyapi/anyapi-registry.js'
 import { assertAnyApiNameLength } from './lib/anyapi/schema-utils.js'
 import { composeResourceOptions, relatedResources } from './lib/anyapi/stored-definition.js'
-import { assertAnyApiTableConstraints, validateUniqueDeclarations } from './lib/anyapi/unique-declaration.js'
+import { assertAnyApiTableConstraints, validateUniqueDeclarations, withoutTableConstraints } from './lib/anyapi/unique-declaration.js'
 import { validateReverseRelationshipKeys } from './lib/anyapi/reverse-relationship-keys.js'
 import { describeStoredValue, readUniqueKeyMapping, violatedUniqueKey } from './lib/anyapi/unique-keys.js'
 import { asUniqueViolationError, givenUniqueValue, uniqueViolationOf } from './lib/storage/unique-violation.js'
@@ -396,12 +396,18 @@ export const RestApiAnyapiKnexPlugin = {
           if (!descriptor.definition?.options) {
             throw new Error(`AnyAPI resource '${name}' has no stored definition; declare it in code or register it again with this version`)
           }
-          const { options: declaration, hiddenFilters, droppedBounds } = composeResourceOptions({
+          const { options: composed, hiddenFilters, droppedBounds } = composeResourceOptions({
             declaration: descriptor.definition.options,
             stored: { callbacks: descriptor.definition.callbacks },
             fromStorage: true
           })
           if (droppedBounds.length) await warnDroppedBounds(name, droppedBounds)
+          const { options: declaration, dropped: constraints } = withoutTableConstraints(composed)
+          if (constraints.length) {
+            await log.warn(`AnyAPI resource '${name}' drops stored table constraints AnyAPI storage does not enforce; an earlier release stored them and enforced none`, {
+              tenant: tenantId, scopeName: name, constraints
+            })
+          }
           // Fields other servers added at run time relate to resources too; publish adds them later.
           const { options: published } = composeResourceOptions({
             declaration: descriptor.definition.options,

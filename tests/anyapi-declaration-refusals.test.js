@@ -61,4 +61,33 @@ describe(`AnyAPI refuses table-only constraint declarations (${databaseClient})`
     })
     assert.deepEqual(table.resources.items.vars.schemaInfo.indexes.map(index => index.columns), [['workspace_id', 'code']])
   })
+
+  // Earlier releases stored them with the definition and enforced none. A server loading that definition drops them
+  // with a warning, as it drops stored bounds, instead of refusing a resource it has no declaration to change.
+  it('loads a stored definition an earlier release kept them in, dropping them with a warning', async () => {
+    const indexes = [{ columns: ['workspace_id', 'code'] }]
+    const first = await createUniqueDeclarationApi(database.knex, { storage: 'anyapi', fields, options: { indexes } })
+    const post = api => api.resources.items.post({ document: { data: { type: 'items', attributes: { workspace_id: 'w1', code: 'same' } } } })
+    await post(first)
+    const configs = () => database.knex('any_resource_configs').where({ tenant_id: 'unique_declaration', resource: 'items' })
+    const row = await configs().first()
+    const stored = JSON.parse(row.definition_json)
+    stored.options.indexes = [...indexes, { columns: ['workspace_id', 'code'], unique: true }]
+    stored.options.foreignKeys = [{ columns: ['workspace_id'], referencedTableName: 'workspaces' }]
+    stored.options.checkConstraints = [{ clause: "code <> ''" }]
+    await configs().update({ definition_json: JSON.stringify(stored) })
+
+    const warnings = []
+    const loader = await createUniqueDeclarationApi(database.knex, { storage: 'anyapi', declare: false, logger: { warn: (...args) => warnings.push(args) } })
+    const items = await loader.anyapi.loadResource('items')
+    const warning = warnings.find(([message]) => /drops stored table constraints/.test(String(message)))
+    assert.match(String(warning?.[0]), /AnyAPI resource 'items' drops stored table constraints AnyAPI storage does not enforce/)
+    assert.deepEqual(warning[1].constraints, ['indexes (workspace_id, code)', 'foreignKeys', 'checkConstraints'])
+    assert.deepEqual(items.vars.schemaInfo.indexes, indexes)
+    assert.deepEqual([items.vars.schemaInfo.foreignKeys, items.vars.schemaInfo.checkConstraints], [[], []])
+    // As before, nothing enforces the dropped key.
+    await post(loader)
+    const codes = await items.query({})
+    assert.deepEqual(codes.data.map(record => record.attributes.code).filter(code => code === 'same'), ['same', 'same'])
+  })
 })

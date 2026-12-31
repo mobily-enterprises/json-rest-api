@@ -125,3 +125,27 @@ export function assertAnyApiTableConstraints (scopeOptions, scopeName) {
     refuse('checkConstraints', 'checkConstraints, which AnyAPI storage does not enforce: declare the rule on the field instead (required, enum, min, max, minLength, maxLength)')
   }
 }
+
+/**
+ * A stored definition without what assertAnyApiTableConstraints refuses, and the labels of what it left out: earlier
+ * releases stored them and enforced none, so a server loading such a definition, which it cannot change, drops them.
+ * @param {Record<string, any>} scopeOptions
+ * @returns {{ options: Record<string, any>, dropped: string[] }}
+ */
+export function withoutTableConstraints (scopeOptions) {
+  const options = { ...scopeOptions }
+  const dropped = []
+  if (Array.isArray(options.indexes) && options.indexes.some(index => index?.unique === true)) {
+    for (const index of options.indexes) {
+      if (index?.unique === true) dropped.push(`indexes (${(Array.isArray(index.columns) ? index.columns : []).join(', ')})`)
+    }
+    options.indexes = options.indexes.filter(index => index?.unique !== true)
+  }
+  for (const option of ['foreignKeys', 'checkConstraints']) {
+    if (Array.isArray(options[option]) && options[option].length) {
+      delete options[option]
+      dropped.push(option)
+    }
+  }
+  return { options, dropped }
+}

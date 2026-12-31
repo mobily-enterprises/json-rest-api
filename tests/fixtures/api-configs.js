@@ -927,10 +927,12 @@ export async function createAnyApiFieldEvolutionApi (knex, {
 }
 
 // One `items` resource whose fields declare `unique`, on either storage; `options` adds resource options.
-export async function createUniqueDeclarationApi (knex, { storage, fields = {}, options = {} }) {
-  const api = new JsonRestApi({ name: 'unique-declaration' })
+// Without `declare`, an AnyAPI server loads the stored resource on demand.
+export async function createUniqueDeclarationApi (knex, { storage, fields = {}, options = {}, declare = true, logger }) {
+  const api = new JsonRestApi({ name: 'unique-declaration', logger })
   await api.use(RestApiPlugin, { format: 'jsonapi', returning: 'full' })
   await useStoragePlugin(api, knex, { storage, tenantId: 'unique_declaration' })
+  if (!declare) return api
   await api.addResource('items', { schema: { id: { type: 'id' }, name: { type: 'string' }, ...fields }, ...options })
   return api
 }

@@ -97,7 +97,9 @@ and a non-empty `checkConstraints` with `RestApiConfigurationError`, naming the
 option and what to declare instead: `unique: { scope: [...] }` (or `unique: true`)
 on the key's field, a `belongsTo` field, or the field's own rules (`required`,
 `enum`, `min`, `max`, `minLength`, `maxLength`). Non-unique `indexes` entries are
-still taken; filters on AnyAPI read [indexed slots](#anyapi-indexed-fields).
+still taken; filters on AnyAPI read [indexed slots](#anyapi-indexed-fields). A
+definition an earlier release stored with them still loads from storage, without
+them and with a warning naming them.
 ### NULLs in a unique key
 
 A unique index compares NULLs as distinct values, so rows `(owner: NULL, name:

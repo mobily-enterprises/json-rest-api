@@ -17,9 +17,9 @@ These change behaviour an application may rely on; each was a defect or an unenf
   a non-empty `foreignKeys` and a non-empty `checkConstraints` with `RestApiConfigurationError` (`details.option`
   naming the option), "AnyAPI storage does not enforce" it, and names what to declare instead: `unique: { scope:
   [...] }` (or `unique: true`) on the key's field, a `belongsTo` field, or the field's own rules (`required`, `enum`,
-  `min`, `max`, `minLength`, `maxLength`). A stored definition loaded with `loadResource` is refused the same way.
-  Before, AnyAPI kept them and enforced none, so a declared unique pair stored duplicates. Non-unique `indexes`
-  entries are still taken.
+  `min`, `max`, `minLength`, `maxLength`). Before, AnyAPI kept them and enforced none, so a declared unique pair
+  stored duplicates. Non-unique `indexes` entries are still taken. A definition an earlier release stored with them
+  still loads (`loadResource`, `loadResources`), without them and with a warning naming them, enforcing none as before.
 - **Newly refused:** `api.use(Plugin, options)` with options that are not an object (`null`, a string, a number, an
   array) throws `RestApiValidationError` `<Plugin>: options must be an object (got null)` before the plugin installs.
   Before, `RestApiPlugin` took `null` as no options and other plugins threw a raw `TypeError`.
