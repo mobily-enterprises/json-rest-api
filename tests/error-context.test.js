@@ -314,7 +314,8 @@ describe('HTTP error documents', () => {
       'Could not verify the identifiers of 3 inserted items record(s); the write was rolled back and can be retried')
     assert.deepEqual(answers, [
       [500, 'REST_API_ROW_LIMIT', undefined],
-      [500, 'REST_API_BULK_INSERT_IDS', undefined],
+      // Rolled back, so the same request can succeed when retried: 503.
+      [503, 'REST_API_BULK_INSERT_IDS', undefined],
       [500, 'REST_API_SCOPED_QUERY_READ_ONLY', undefined],
       [400, 'REST_API_RESOURCE', 'gone'],
       [409, 'REST_API_CUSTOM', undefined],
