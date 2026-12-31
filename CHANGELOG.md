@@ -789,10 +789,13 @@ added, naming the option, resource or order.
 - `email` fields: **Newly refused.** A domain with an empty label (`a@.b.c`, `a@b..c`, a trailing dot as in
   `a.b@c.d.`) is 422 `TYPE_CAST_FAILED`, on writes and equality filters and in the published JSON Schema pattern;
   before, it was stored. The check still runs in one pass.
-- `claim` on MySQL and MariaDB: with an index that reads the owner's matching rows in `sort` order, a claim is one
-  `FOR UPDATE SKIP LOCKED` read forced onto it with `LIMIT`, whatever other transactions hold; before, it read
-  candidates and paid a lock statement per window of held rows (13 statements past 40 held rows for a claim of 5,
-  now 1). Without such an index it claims in windows as before.
+- `claim` on MySQL and MariaDB: with an index that fixes the owner and every filter (each a one-value equality) and
+  then reads the rows in `sort` order, on a resource without a row policy, a claim is one `FOR UPDATE SKIP LOCKED`
+  read forced onto it with `LIMIT`, whatever other transactions hold; before, it read candidates and paid a lock
+  statement per window of held rows (13 statements past 40 held rows for a claim of 5, now 1). Every row such a read
+  examines matches, so it holds only the rows it claims. Otherwise (another filter, a row policy, no such index) it
+  claims in windows as before, since InnoDB would hold every row the read examined and the claim's filters turn
+  away, and another worker would skip them.
 - `scopedQuery`: **Newly refused.** Outside a system context, a `hidden: true` field named in `columns` is 422 at
   `columns.<n>` (rule `scoped_read`), and the default derived table leaves hidden fields out; before, both returned
   them (`columns: ['id', 'password_hash']` returned the hashes). A system context reads them as before.

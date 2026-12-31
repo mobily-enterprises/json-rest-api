@@ -876,11 +876,13 @@ export function createManyRowDataHelpers ({ api, getScopeStorageAdapter, scopes,
    * Returns the index's name and, for an `order`, the ORDER BY that reads it
    * in that order.
    * `operation` names the call in the error. With `required: false` a table
-   * without such an index gives null instead of the error.
-   * @param {{ scopeName: string, context: any, storageAdapter: any, tableName: string, filters?: Record<string, unknown>, order?: Array<{ field: string, direction: 'asc' | 'desc' }>, operation?: string, required?: boolean }} request
+   * without such an index gives null instead of the error. With `exact`, the
+   * index must also fix every filter, each a one-value equality whose column
+   * is among its leading fixed columns, so every row it reads matches.
+   * @param {{ scopeName: string, context: any, storageAdapter: any, tableName: string, filters?: Record<string, unknown>, order?: Array<{ field: string, direction: 'asc' | 'desc' }>, operation?: string, required?: boolean, exact?: boolean }} request
    * @returns {Promise<{ name: string, orderBy: Array<{ column: string, direction: 'asc' | 'desc' }> | null } | null>}
    */
-  const lockIndexFor = async ({ scopeName, context, storageAdapter, tableName, filters = {}, order, operation = 'lockWhere', required = true }) => {
+  const lockIndexFor = async ({ scopeName, context, storageAdapter, tableName, filters = {}, order, operation = 'lockWhere', required = true, exact = false }) => {
     const owned = ownedColumns(scopeName, context, storageAdapter)
     const search = context.schemaInfo.searchSchemaStructure || {}
     const simple = definition => definition && !definition.oneOf && !definition.applyFilter && !definition.polymorphicField && !definition.actualField?.includes('.')
@@ -892,13 +894,13 @@ export function createManyRowDataHelpers ({ api, getScopeStorageAdapter, scopes,
       if (['=', '=='].includes(operator)) return value !== null && value !== undefined && !Array.isArray(value)
       return operator === 'in' && Array.isArray(value) && value.length === 1 && value[0] !== null && value[0] !== undefined
     }
-    const fixed = new Set([...owned, ...Object.entries(filters)
-      .filter(([key, value]) => simple(search[key]) && oneValue(key, value))
-      .map(([key]) => columnOf(key))])
+    const fixing = ([key, value]) => simple(search[key]) && oneValue(key, value)
+    if (exact && !Object.entries(filters).every(fixing)) return null
+    const fixed = new Set([...owned, ...Object.entries(filters).filter(fixing).map(([key]) => columnOf(key))])
     const ordered = order ? lockOrderColumns(order, storageAdapter, fixed) : null
     // One pool can serve several databases, so the cache is per schema.
     const schema = await currentKnexMysqlSchema(context.db)
-    const cacheKey = JSON.stringify([schema, tableName, [...owned].sort(), [...compared].sort(), ordered && [[...fixed].sort(), ordered]])
+    const cacheKey = JSON.stringify([schema, tableName, [...owned].sort(), [...compared].sort(), ordered && [[...fixed].sort(), ordered], exact])
     if (lockIndexes.has(cacheKey)) {
       const known = lockIndexes.get(cacheKey)
       if (known || !required) return known
@@ -910,7 +912,7 @@ export function createManyRowDataHelpers ({ api, getScopeStorageAdapter, scopes,
       : indexes.filter(({ columns }) => compared.includes(columns[0]?.name))
     // Among those that read in order, the one that fixes most columns examines the fewest rows.
     const inOrder = ordered && leading.map(candidate => ({ candidate, fixes: fixedColumnsInOrder(candidate.columns, fixed, ordered) }))
-      .filter(({ fixes }) => fixes >= 0).sort((left, right) => right.fixes - left.fixes)[0]
+      .filter(({ fixes }) => fixes >= 0 && (!exact || fixes === fixed.size)).sort((left, right) => right.fixes - left.fixes)[0]
     const index = ordered
       ? inOrder?.candidate
       // Among those, one whose next column the filters compare locks fewer rows.
@@ -1061,11 +1063,15 @@ export function createManyRowDataHelpers ({ api, getScopeStorageAdapter, scopes,
     const claimQuery = () => lockingQuery({ scopeName, context, runHooks, operation: 'claim', purpose: 'claim', filters })
     const { query, storageAdapter, tableName, idColumn } = await claimQuery()
     const mysql = databaseFamily(db) === 'mysql'
-    // InnoDB locks every row a locking read examines. Through an index that
-    // reads the matching rows in the sort's order (see lockIndexFor), the read
-    // examines rows in that order and stops at the LIMIT, skipping held ones,
-    // so one statement takes the rows, as on PostgreSQL.
-    const index = mysql ? await lockIndexFor({ scopeName, context, storageAdapter, tableName, filters, order: sort, operation: 'claim', required: false }) : null
+    // InnoDB locks every row a locking read examines, matching or not, until
+    // commit. Through an index that fixes the ownership and every filter and
+    // then reads the sort's order (see lockIndexFor), every row the read
+    // examines matches, it stops at the LIMIT and skips held ones, so one
+    // statement takes the rows, as on PostgreSQL. A row policy's conditions are
+    // outside any index: the read would hold rows they turn away.
+    const index = mysql && !scopes[scopeName]?.vars?.rowPolicy
+      ? await lockIndexFor({ scopeName, context, storageAdapter, tableName, filters, order: sort, operation: 'claim', required: false, exact: true })
+      : null
     if (index) {
       query.from(db.raw('?? force index (??)', [tableName, index.name]))
       for (const { column, direction } of index.orderBy ?? []) query.orderBy(`${tableName}.${column}`, direction)
@@ -1077,8 +1083,8 @@ export function createManyRowDataHelpers ({ api, getScopeStorageAdapter, scopes,
       return readRecords({ scopeName, context, query: lockRows(query.limit(limit), db, { skipLocked: true, lockMode }), tableName })
     }
 
-    // Without such an index, a sort the index does not give reads and locks
-    // every match before the LIMIT drops most, so one claim would hold them all.
+    // Without such an index, the read would lock rows the filters turn away, or,
+    // for a sort no index gives, every match before the LIMIT drops most.
     // Instead: candidates in sort order by a plain read; then, for windows of
     // candidates no larger than what is still needed, a SKIP LOCKED lock by
     // primary key on the bare table, and a locking read of the held rows that

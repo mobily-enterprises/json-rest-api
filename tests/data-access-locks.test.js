@@ -843,6 +843,22 @@ describe(`Row locks and claims (${storageMode.mode})`, tableOnly, () => {
     if (databaseClient === 'mysql2') assert.match(skipping[0], /force index \(`[^`]+`\).* limit \?/i)
   })
 
+  // InnoDB keeps the lock of every row a locking read examines, matching or not: a claim must not hold rows its
+  // filters turn away, or another worker claiming them skips them as held.
+  it('holds only the rows it claims when its filters name a column the index lacks', { skip: !serverDatabase && 'SQLite has one writer' }, async () => {
+    const queue = fixture.api.resources.da_queue_jobs
+    const claim = (kind, transaction) => queue.claim({ filters: { state: 'queued', kind }, sort: ['-priority'], limit: 1, transaction }, workspaceA())
+    await fixture.reset()
+    await fixture.seed('da_queue_jobs', [['1', 'sms', 100], ['2', 'sms', 99], ['3', 'email', 98], ['4', 'sms', 97]]
+      .map(([id, kind, priority]) => ({ id, state: 'queued', kind, priority, workspace_id: 'ws-a' })))
+    let taken
+    await fixture.api.transaction(async first => {
+      assert.deepEqual((await claim('email', first)).data.map(record => record.id), ['3'])
+      taken = await fixture.api.transaction(second => claim('sms', second))
+    })
+    assert.deepEqual(taken.data.map(record => record.id), ['1'], 'the highest sms job, which the email claim did not take')
+  })
+
   it('skips rows another transaction has claimed', { skip: !serverDatabase && 'SQLite has one writer' }, async () => {
     await seedJobs()
     const jobs = fixture.api.resources.da_jobs

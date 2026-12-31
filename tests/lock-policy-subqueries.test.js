@@ -471,6 +471,20 @@ describe(`Lock reads decide visibility from current rows (${storageMode.mode}, $
     }
   })
 
+  // InnoDB keeps the lock of every row a locking read examines, matching or not: a claim must not hold the rows its
+  // row policy turns away, or another user claiming them skips them as held.
+  it('a claim holds only the rows it claims, never those its row policy turns away', { skip: !serverDatabase && 'SQLite has one writer' }, async () => {
+    // u1 sees project 1; u2 sees project 2 alone, and by name reads project 1 first.
+    await fixture.reset({ grants: [{ id: 2, user_id: 'u2', project_id: 2 }] })
+    const claim = (user, transaction) => fixture.projects.claim({ transaction, sort: ['name'] }, asUser(user))
+    let taken
+    await fixture.api.transaction(async first => {
+      assert.deepEqual(ids(await claim('u2', first)), ['2'])
+      taken = await fixture.api.transaction(second => claim('u1', second))
+    })
+    assert.deepEqual(ids(taken), ['1'])
+  })
+
   it('reads that do not lock keep their subqueries plain: query, get, a scoped query for a lock, and claim (its link check too)', async () => {
     for (const shape of POLICY_SHAPES) {
       await fixture.reset()

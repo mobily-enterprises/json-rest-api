@@ -409,6 +409,8 @@ const LEDGER_RESOURCES = {
     schema: {
       id: { type: 'id' },
       state: { type: 'string', required: true, search: true },
+      // Not in the index: a claim filtering on it reads rows the filter then turns away.
+      kind: { type: 'string', nullable: true, search: true },
       priority: { type: 'integer', defaultTo: 0 },
       workspace_id: { type: 'string', required: true }
     },
