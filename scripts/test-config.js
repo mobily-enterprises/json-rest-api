@@ -27,7 +27,8 @@ export function testConcurrency () {
 
 // Test processes get a test-only environment: what Node, npm, the database client libraries and the
 // project's own JSON_REST_API_* and generated-case FC_* settings need, never the shell's other variables (keys, database URLs).
-const PASSED = /^(PATH|HOME|USER|LOGNAME|TMPDIR|TMP|TEMP|TZ|LANG|LANGUAGE|LC_[A-Z]+|TERM|NO_COLOR|FORCE_COLOR|CI|NODE_OPTIONS|NODE_EXTRA_CA_CERTS|LD_LIBRARY_PATH|SystemRoot|SYSTEMROOT|ComSpec|COMSPEC|PATHEXT|WINDIR|JSON_REST_API_\w+|FC_\w+|V64_TEST_CONCURRENCY)$/
+// A Vibe64 host's npm runs only for a declared runtime, so its declaration and runtime folder pass too.
+const PASSED = /^(PATH|HOME|USER|LOGNAME|TMPDIR|TMP|TEMP|TZ|LANG|LANGUAGE|LC_[A-Z]+|TERM|NO_COLOR|FORCE_COLOR|CI|NODE_OPTIONS|NODE_EXTRA_CA_CERTS|LD_LIBRARY_PATH|SystemRoot|SYSTEMROOT|ComSpec|COMSPEC|PATHEXT|WINDIR|JSON_REST_API_\w+|FC_\w+|V64_TEST_CONCURRENCY|VIBE64_DECLARED_RUNTIMES|VIBE64_RUNTIME_PACK_ROOT)$/
 export function testEnvironment (variables = {}) {
   return { ...Object.fromEntries(Object.entries(process.env).filter(([name]) => PASSED.test(name))), ...variables }
 }
