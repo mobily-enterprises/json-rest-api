@@ -13,6 +13,9 @@ import { refuse } from './refuse.js'
 const exec = promisify(execFile)
 const listing = process.argv.includes('--list')
 const [selected = 'all', ...requestedFiles] = process.argv.slice(2).filter(arg => arg !== '--list')
+// node --test options do not pass through: the run's files are the selection.
+const unknownOption = requestedFiles.find(arg => arg.startsWith('-'))
+if (unknownOption) refuse(`Unknown option '${unknownOption}': the database runner takes a client list, --list and test files`)
 // One client, all, or a comma-separated list (pg,mariadb).
 const clients = selected === 'all' ? ['better-sqlite3', 'pg', 'mysql2'] : selected.split(',')
 const storageModes = process.env.JSON_REST_API_RUNNER_STORAGE

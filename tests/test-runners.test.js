@@ -125,6 +125,7 @@ describe('Script refusals', () => {
     [['scripts/run-tests.js', '--selection=nosuch'], {}, /^Unknown selection 'nosuch': use one of anyapi, conformance, /],
     [['scripts/run-tests.js', '--storage=tables', 'tests/fixtures/environment-probe-child.js'], {}, /^--storage takes knex, anyapi or knex,anyapi \(got 'tables'\)$/m],
     [['scripts/run-tests.js', 'tests/fixtures/environment-probe-child.js'], { V64_TEST_CONCURRENCY: 'two' }, /^V64_TEST_CONCURRENCY must be a positive integer \(got 'two'\); unset it/],
+    [['scripts/test-databases.js', 'better-sqlite3', '--test-name-pattern=zzz', 'tests/fixtures/environment-probe-child.js'], {}, /^Unknown option '--test-name-pattern=zzz': the database runner takes a client list, --list and test files$/m],
     [['scripts/run-parts.js'], {}, /^Usage: node scripts\/run-parts\.js \[--parallel\] <npm script>\.\.\.$/m],
     [['scripts/run-parts.js', '--parallel', 'lint'], { V64_TEST_CONCURRENCY: '-1' }, /^V64_TEST_CONCURRENCY must be a positive integer \(got '-1'\); unset it/],
     [['scripts/check-consumer-package.js'], {}, /^Usage: node scripts\/check-consumer-package\.js --consumer PATH \[--jskit PATH\] \[--timeout MS\] -- COMMAND \[ARGS\.\.\.\]$/m],
@@ -196,6 +197,20 @@ describe('Express 4 selection', () => {
     const error = await failure(run(process.execPath, ['scripts/run-tests.js', '--selection=express4', '--storage=knex', 'tests/fixtures/runner-unselected-child.js']))
     assert.equal(error.code, 1, error.stdout + error.stderr)
     assert.match(error.stderr, /knex storage: tests\/fixtures\/runner-unselected-child\.js ran no test matching the selection's name patterns/)
+  })
+})
+
+describe('Runs that run nothing', () => {
+  it('fails, naming the pattern, when a given test-name pattern selects no test', async () => {
+    const error = await failure(run(process.execPath, ['scripts/run-tests.js', '--test-name-pattern=zzz-none', 'tests/fixtures/environment-probe-child.js'], { timeout: 20000 }))
+    assert.equal(error.code, 1, error.stdout + error.stderr)
+    assert.match(error.stderr, /name pattern "zzz-none" selected no test/)
+  })
+
+  it('fails, saying so, when the given files run no test', async () => {
+    const error = await failure(run(process.execPath, ['scripts/run-tests.js', 'tests/fixtures/runner-no-test-child.js'], { timeout: 20000 }))
+    assert.equal(error.code, 1, error.stdout + error.stderr)
+    assert.match(error.stderr, /the run ran no test/)
   })
 })
 
