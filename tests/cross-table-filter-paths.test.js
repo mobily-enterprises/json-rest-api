@@ -5,6 +5,7 @@ import { createCrossTableFilterApi, registerResourceDeclarations, registerSchema
 import { useRefusalDatabase } from './helpers/test-database.js'
 import { storageMode } from './helpers/storage-mode.js'
 import { refusalOf } from './helpers/test-utils.js'
+import { measureStatements } from './helpers/measure-statements.js'
 import { RestApiConfigurationError, RestApiResourceError } from '../lib/rest-api-errors.js'
 
 const tables = { people: 'cross_table_people', documents: 'cross_table_documents', notes: 'cross_table_notes', remarks: 'cross_table_remarks', memos: 'cross_table_memos' }
@@ -53,6 +54,35 @@ describe(`Cross-table filter paths (${storageMode.mode})`, () => {
       .data.map(record => record.attributes.name).sort()
     assert.deepEqual(await matching('Ada'), ['on-ada', 'on-note'])
     assert.deepEqual(await matching('Bob'), ['on-bob'])
+  })
+
+  it('filters through a hasMany with one semi-join, no DISTINCT over the parent row, the same page and count at 5 and 500 children', async () => {
+    const counts = []
+    for (const children of [5, 500]) {
+      await fixture.reset()
+      const ada = await fixture.seed('people', { name: 'Ada', profile: { role: 'author' } })
+      const bob = await fixture.seed('people', { name: 'Bob', profile: { role: 'editor' } })
+      const cy = await fixture.seed('people', { name: 'match', profile: null })
+      const note = (person, name) => ({ type: 'notes', attributes: { name }, relationships: { person: { data: { type: 'people', id: person.id } } } })
+      await fixture.api.resources.notes.postMany({
+        document: { data: [...Array.from({ length: children }, () => note(ada, 'match')), note(bob, 'other'), note(bob, 'match')] },
+        returning: 'none'
+      })
+      const page = queryParams => fixture.api.resources.people.query({ queryParams: { ...queryParams, sort: ['name'], page: { number: 1, size: 10 } } })
+      const measured = await measureStatements(fixture.knex, () => page({ filters: { noteName: 'match' } }))
+      assert.deepEqual(measured.result.data.map(record => record.id), [ada.id, bob.id], `${children} children`)
+      assert.deepEqual(measured.result.data.map(record => record.attributes.profile), [{ role: 'author' }, { role: 'editor' }])
+      assert.equal(measured.result.meta.pagination.total, 2)
+      const reads = measured.sql.filter(sql => /cross_table_notes|any_records/.test(sql) && /^select/i.test(sql))
+      assert.ok(reads.length > 0, measured.sql.join('\n'))
+      for (const sql of reads) assert.doesNotMatch(sql, /select distinct /i, sql)
+      counts.push(measured.statements)
+      // A parent with no children still matches through its own field of a oneOf, as before.
+      const either = await page({ filters: { nameOrNote: 'match' } })
+      assert.deepEqual(either.data.map(record => record.id), [ada.id, bob.id, cy.id])
+      assert.equal(either.meta.pagination.total, 3)
+    }
+    assert.equal(counts[0], counts[1], 'the statements sent do not grow with the children')
   })
 })
 

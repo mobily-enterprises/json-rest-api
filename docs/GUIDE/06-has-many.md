@@ -187,7 +187,11 @@ console.log('Authors with a matching publisher:', matchingAuthors.data)
 These return French Books Inc. and Johann respectively. The server's search
 schema declares allowed paths and operators. Filtering parents by matching
 children does not itself request an include or restrict an included collection
-to only those matching children.
+to only those matching children. A filter through a `hasMany` (or a
+many-to-many) reads the matching children in one subquery,
+`publishers.id IN (SELECT ...)`, so each parent appears once and the read
+needs no `DISTINCT` over its columns; a `oneOf` that names a parent field and
+a child field still matches a parent that has no children.
 
 ## Change membership
 

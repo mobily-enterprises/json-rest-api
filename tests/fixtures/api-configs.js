@@ -1979,15 +1979,19 @@ export async function createCrossTableFilterApi (knex, { storage = storageMode.m
   await useStoragePlugin(api, knex, { storage, tenantId: 'cross_table_filters' })
   const definitions = {
     people: {
-      schema: { nickname: { type: 'string', nullable: true } },
+      // An object field: PostgreSQL has no equality for its json column, so a DISTINCT over the row fails.
+      schema: { nickname: { type: 'string', nullable: true }, profile: { type: 'object', nullable: true } },
       // The only route to remarks is the reverse of their polymorphic subject; memos keep theirs as a number.
       relationships: {
         remarks: { type: 'hasMany', target: 'remarks', via: 'subject' },
-        memos: { type: 'hasMany', target: 'memos', via: 'about' }
+        memos: { type: 'hasMany', target: 'memos', via: 'about' },
+        notes: { type: 'hasMany', target: 'notes', foreignKey: 'personId' }
       },
       searchSchema: {
         remarkName: { type: 'string', actualField: 'remarks.name' },
-        memoName: { type: 'string', actualField: 'memos.name' }
+        memoName: { type: 'string', actualField: 'memos.name' },
+        noteName: { type: 'string', actualField: 'notes.name' },
+        nameOrNote: { type: 'string', oneOf: ['name', 'notes.name'] }
       }
     },
     documents: {

@@ -34,6 +34,16 @@ const idComparison = (db, leftText, rightText) => {
 
 const referenceVisibility = Symbol('referenceVisibility')
 
+// Marks the semi-join a one-to-many cross-table filter adds: it reads other tables, as a join does.
+const oneToManyFilter = Symbol('oneToManyFilter')
+
+/**
+ * Whether a query filters through the semi-join of a one-to-many cross-table filter, which joins derived
+ * tables as a to-one filter's join does.
+ * @param {any} query
+ */
+export const hasOneToManyFilter = query => query._statements.some(statement => statement.value?.[oneToManyFilter])
+
 // Lookups that depend only on one resource's compiled schema, built at its first filtered query and kept
 // while its schemaInfo is the same object: compiling the resource again replaces that object.
 const schemaLookups = new WeakMap()
@@ -691,8 +701,8 @@ export const crossTableFiltersHook = async (hookParams, dependencies) => {
   // Apply JOINs.
   const appliedJoins = new Set()
 
-  const applyPolymorphicJoin = (join, source) => {
-    query.leftJoin(source.as(join.joinAlias), function () {
+  const applyPolymorphicJoin = (target, join, source) => {
+    target.leftJoin(source.as(join.joinAlias), function () {
       const parts = join.joinCondition.split(' AND ')
       const [typeCondition, idCondition] = parts
 
@@ -720,14 +730,24 @@ export const crossTableFiltersHook = async (hookParams, dependencies) => {
     })
   }
 
-  const applyStandardJoin = (join, source) => {
+  const applyStandardJoin = (target, join, source) => {
     const [leftSide, rightSide] = join.joinCondition.split(' = ')
     const translatedLeft = translateQualifiedColumn(leftSide.trim())
     const translatedRight = translateQualifiedColumn(rightSide.trim())
-    query.leftJoin(source.as(join.joinAlias), function () {
+    target.leftJoin(source.as(join.joinAlias), function () {
       this.on(translatedLeft, translatedRight)
     })
   }
+
+  // A join that can match several rows per parent (a hasMany, a pivot) would repeat the parent: the joins and
+  // their conditions then go into one semi-join, `id IN (SELECT id FROM <the resource> LEFT JOIN ...)`, which
+  // keeps the LEFT JOIN's matches (a parent with no children still meets a oneOf on its own field) and leaves
+  // the read's own rows, page and count as they are, with no DISTINCT over the whole row.
+  const hasOneToManyJoins = [...joinMap.values()].some(joinInfo => joinInfo.isOneToMany)
+  const storageAdapter = adapterUtils.fetchStorageAdapter(scopeName)
+  const idColumn = adapterUtils.translateColumn(scopeName, 'id', tableAlias)
+  const target = hasOneToManyJoins ? storageAdapter.buildBaseQuery({ transaction: db, tableAlias }).select(idColumn) : query
+  if (hasOneToManyJoins) target[oneToManyFilter] = true
 
   const processJoin = async (join) => {
     const joinKey = `${join.joinAlias}:${join.joinCondition}`
@@ -737,9 +757,9 @@ export const crossTableFiltersHook = async (hookParams, dependencies) => {
       ? await dependencies.buildSearchMembershipQuery({ ...join, db, context: hookParams.context })
       : await buildSearchJoinQuery({ scopeName: join.targetScopeName, scopes, context: hookParams.context, adapterUtils, db })
     if (join.isPolymorphic && join.joinCondition.includes(' AND ')) {
-      applyPolymorphicJoin(join, state.query)
+      applyPolymorphicJoin(target, join, state.query)
     } else {
-      applyStandardJoin(join, state.query)
+      applyStandardJoin(target, join, state.query)
     }
 
     appliedJoins.add(joinKey)
@@ -751,23 +771,6 @@ export const crossTableFiltersHook = async (hookParams, dependencies) => {
     } else {
       await processJoin(joinInfo)
     }
-  }
-
-  // Handle DISTINCT.
-  let hasOneToManyJoins = false
-  joinMap.forEach((joinInfo) => {
-    if (joinInfo.isOneToMany) {
-      hasOneToManyJoins = true
-    } else if (joinInfo.isMultiLevel && joinInfo.joinChain) {
-      joinInfo.joinChain.forEach(join => {
-        if (join.isOneToMany) hasOneToManyJoins = true
-      })
-    }
-  })
-
-  if (hasOneToManyJoins) {
-    log.trace('[DISTINCT] Adding DISTINCT to query due to one-to-many JOINs')
-    query.distinct()
   }
 
   // Store state for basic filters hook
@@ -790,7 +793,7 @@ export const crossTableFiltersHook = async (hookParams, dependencies) => {
   const columns = await resolveSearchColumns(references, { scopes, context: hookParams.context, adapterUtils, db })
 
   // Step 5: Apply WHERE conditions for cross-table filters
-  query.where(function () {
+  target.where(function () {
     for (const [filterKey, filterValue] of Object.entries(filters)) {
       const fieldDef = schemaInfo.searchSchemaStructure[filterKey]
       if (!fieldDef) continue
@@ -859,6 +862,7 @@ export const crossTableFiltersHook = async (hookParams, dependencies) => {
       }
     }
   })
+  if (hasOneToManyJoins) query.whereIn(idColumn, target)
 }
 
 /**

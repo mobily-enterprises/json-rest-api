@@ -743,6 +743,10 @@ added, naming the option, resource or order.
   other writes commit. Before, it failed the whole transaction with the driver's unique error (`23505` on
   `any_resources_configs_tenant_id_resource_unique`), so a host had to register on a second connection first. On
   SQLite a transaction that read before the other server wrote is still refused as a write conflict, to retry whole.
+- A cross-table filter through a `hasMany`, a reverse polymorphic `hasMany` or a many-to-many read the parents with
+  `SELECT DISTINCT` over every column of the row, joined to the children; it now keeps the row as it is and reads the
+  matching parents' ids in one subquery (`id IN (SELECT ...)`), with the same rows, page and count, and the statements
+  sent do not grow with the children. Locks, claims and MySQL selection writes still refuse such a filter, as a join.
 - On PostgreSQL table storage, a cross-table filter through a polymorphic belongs-to whose id field is text and whose
   targets have integer ids failed with `operator does not exist: character varying = integer`; the join now compares
   the ids as the other polymorphic comparisons do.

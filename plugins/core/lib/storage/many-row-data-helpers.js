@@ -15,7 +15,7 @@ import { applyFieldSelectionToQuery, buildFieldSelection } from '../querying-wri
 import { applyInsertReturning, databaseFamily } from '../querying-writing/database-capabilities.js'
 import { blobRowsPerStatement } from '../querying-writing/blob-fields.js'
 import { loadRelationshipIdentifiers } from '../querying/relationship-identifiers.js'
-import { resolveSearchOperator } from '../querying/knex-query-helpers.js'
+import { hasOneToManyFilter, resolveSearchOperator } from '../querying/knex-query-helpers.js'
 import { measuredFields, runAggregateQuery } from '../querying/aggregate-query.js'
 import { buildJsonApiResponse } from '../querying/knex-json-api-transformers-querying.js'
 import { deletePivotReferences } from '../writing/many-to-many-manipulations.js'
@@ -57,7 +57,7 @@ async function firstRowWhere (indexes, test) {
  */
 function refuseUnlockedSelection ({ db, scope, filters, method, scopeName }) {
   if (!filters || !Object.keys(filters).length || databaseFamily(db) !== 'mysql') return
-  if (!scope._statements.some(statement => statement.grouping === 'join' && typeof statement.table !== 'string')) return
+  if (!scope._statements.some(statement => statement.grouping === 'join' && typeof statement.table !== 'string') && !hasOneToManyFilter(scope)) return
   const message = `${method} on '${scopeName}' filters on another table, which MySQL and MariaDB read from the transaction snapshot without locking it; filter on the row's own columns instead, for example on a link after locking its targets with lockByIds`
   throw new RestApiValidationError(message, { fields: ['filters'], violations: [{ field: 'filters', rule: 'selection_cross_table', message }] })
 }
@@ -753,7 +753,8 @@ export function createManyRowDataHelpers ({ api, getScopeStorageAdapter, scopes,
     const storageAdapter = adapterFor(scopeName)
     const tableName = storageAdapter.getTableName()
     const { query } = await dataScopedQuery({ scopeName, context, runHooks, purpose, filters })
-    const added = query._statements.find(statement => ['join', 'with', 'union'].includes(statement.grouping))?.grouping
+    const added = query._statements.find(statement => ['join', 'with', 'union'].includes(statement.grouping))?.grouping ??
+      (hasOneToManyFilter(query) ? 'join' : undefined)
     if (added || query._single.table !== tableName) {
       const what = { join: 'joins', with: 'a common table expression', union: 'a set operation' }[added] ?? 'another source table'
       const message = `${operation} on '${scopeName}' needs a single-table query, but its filters or row policy add ${what}: ` +
