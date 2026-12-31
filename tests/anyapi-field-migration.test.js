@@ -299,6 +299,41 @@ migrationCase('a write that waited on a schema change is retried against the new
   assert.deepEqual(await storedPhones(knex), ['555-1000', '555-2000', '555-3000'])
 })
 
+migrationCase('a write that waited on migrateField, or came after retireKnexFields, is refused as writing a retired field, and stores nothing', async (knex) => {
+  const changer = await server(knex)
+  const writer = await server(knex)
+  const ann = await post(writer, { name: 'Ann', phone: '555-1000' })
+  const phoneSlot = (await fieldRows(knex)).phone
+  const phones = async () => (await knex('any_records').where({ tenant_id: tenant, resource: 'items' }).whereNotNull(phoneSlot).select({ phone: phoneSlot })).map(row => row.phone)
+
+  let written
+  await changer.resources.items.migrateField({
+    from: 'phone',
+    to: { name: 'dialCode', type: 'string', nullable: true },
+    transform: async (value) => {
+      // The write waits on the resource's config row, which the migration holds to its commit.
+      if (native && !written) {
+        written = post(writer, { name: 'Bob', phone: '555-2000' })
+        written.catch(() => {})
+        await waitForLockedStatement(knex, 'any_resource_configs', 'the write never waited for the migration', { like: '%from any_resource_configs where%NEW.resource%' })
+      }
+      return value
+    }
+  })
+  // SQLite has one writer at a time: the writer's descriptor is stale all the same.
+  written ??= post(writer, { name: 'Bob', phone: '555-2000' })
+  await assert.rejects(written, isRetiredRejection('phone'))
+  await assert.rejects(writer.resources.items.patch({ id: ann.data.id, document: { data: { type: 'items', id: ann.data.id, attributes: { phone: '555-3000' } } } }), isRetiredRejection('phone'))
+  assert.deepEqual(await phones(), ['555-1000'], 'the retired slot keeps its value, and nothing else is written there')
+
+  // retireKnexFields on its own: the writer has reloaded above, so another field.
+  await changer.resources.items.addKnexFields({ fields: { note: { type: 'string', nullable: true } } })
+  await writer.resources.items.reloadSchema()
+  await changer.resources.items.retireKnexFields(['note'])
+  await assert.rejects(post(writer, { name: 'Cy', note: 'x' }), isRetiredRejection('note'))
+  assert.equal(Number((await knex('any_records').where({ tenant_id: tenant, resource: 'items' }).count('* as count'))[0].count), 1)
+})
+
 migrationCase('a stale write in a caller transaction is refused, and the caller\'s retried transaction lands in the new slot without a manual reload', async (knex) => {
   const writer = await server(knex)
   await post(writer, { name: 'Ann', phone: '555-1000' })
