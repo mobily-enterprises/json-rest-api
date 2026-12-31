@@ -290,11 +290,13 @@ export const validateCompleteReplacePayload = ({
   }
 }
 
-// Why an attribute the schema does not take is refused: output-only, or not the resource's.
+// Why an attribute the schema does not take is refused: output-only (a computed
+// field or a query projection), or not the resource's.
 /** @param {LifecycleContext} context @param {string} field */
 const fieldNotAllowedMessage = (context, field) => {
   const resource = context.scopeName || 'This resource'
-  return Object.hasOwn(context.schemaInfo?.computed || {}, field)
+  const outputOnly = Object.hasOwn(context.schemaInfo?.computed || {}, field) || Object.hasOwn(context.schemaInfo?.queryFields || {}, field)
+  return outputOnly
     ? `'${field}' is computed by ${resource} and cannot be written; leave it out`
     : `${resource} has no attribute '${field}'`
 }

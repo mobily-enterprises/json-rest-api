@@ -77,6 +77,7 @@ export interface LifecycleSchema extends StorageSchemaInfo {
   outputRelationships: Record<string, Field>
   outputFields: Record<string, Field>
   computed: Record<string, Field>
+  queryFields?: Record<string, import('../lib/querying-writing/query-field-types.js').CompiledQueryField>
   foreignKeyFields: Set<string>
   fieldSetters: Record<string, {
     setter(value: unknown, context: FieldCallbackContext): unknown

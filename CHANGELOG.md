@@ -368,8 +368,13 @@ These change behaviour an application may rely on; each was a defect or an unenf
   another, in order. Statements and hook calls are unchanged.
 - `getRelationship` reads a to-one target (belongsTo, polymorphic, `hasOne`) for its identifier only: the target's
   getters and computed fields no longer run for linkage.
-- Query projections: a many-row write logs one "Query projection input fields ignored" warning, naming each ignored
-  field once with a new `rows` count, instead of one warning per row.
+- Query projections: **Newly refused.** A write (`post`, `put`, `patch`, `postMany`, `patchMany`, `patchWhereIds`,
+  `patchWhere`) whose attributes name a query projection field fails with `RestApiValidationError`, rule
+  `FIELD_NOT_ALLOWED` at `data.attributes.<field>` (`data.<row>.attributes.<field>` in a many-row write), message
+  "'full_name' is computed by authors and cannot be written; leave it out", as computed-field input is; HTTP answers
+  422 with the pointer `/data/attributes/<field>`. Nothing is stored. Before, the field was dropped, the write
+  succeeded and only the server log said so ("Query projection input fields ignored", now gone). Clients must leave
+  projection fields out of write bodies.
 - On table storage, a counted numbered page (`enablePaginationCounts`) calls the `knexQueryFiltering` hooks once per
   list, as AnyAPI storage already did: the count is a copy of the filtered page query, taken before sorting and
   paging, so autofilter resolvers, row policies, application filter hooks and the `search-join` hooks of a

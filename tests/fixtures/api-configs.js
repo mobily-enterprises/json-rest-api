@@ -3144,6 +3144,7 @@ async function buildProjectedFieldsApi (knex, pluginOptions, tenantId) {
   await api.use(QueryProjectionsPlugin)
 
   await useStoragePlugin(api, knex, { tenantId })
+  if (pluginOptions.includeExpress) await api.use(ExpressPlugin, { mountPath: '/api' })
 
   await api.addResource('authors', {
     schema: {

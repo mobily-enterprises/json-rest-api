@@ -1,6 +1,8 @@
 import { describe, it, before, beforeEach, after } from 'node:test'
 import assert from 'node:assert/strict'
 import knexLib from 'knex'
+import express from 'express'
+import request from 'supertest'
 import {
   cleanTables,
   createJsonApiDocument,
@@ -25,7 +27,7 @@ describe('Query Projections', () => {
   const warnings = []
 
   before(async () => {
-    api = await createProjectedFieldsApi(knex, { logger: { warn: (...args) => warnings.push(args) } })
+    api = await createProjectedFieldsApi(knex, { includeExpress: true, logger: { warn: (...args) => warnings.push(args) } })
   })
 
   after(async () => {
@@ -79,72 +81,94 @@ describe('Query Projections', () => {
     testData.books = [bookOne.data, bookTwo.data]
   })
 
-  it('should return query projection fields by default and ignore query projection input on writes', async () => {
+  const computedMessage = field => `'${field}' is computed by authors and cannot be written; leave it out`
+  const storedAuthors = async () => (await api.resources.authors.query({ format: 'plain', queryParams: { page: { size: 50 } } })).data
+
+  it('returns query projection fields by default', async () => {
     const created = await api.resources.authors.post({
-      document: createJsonApiDocument('authors', {
-        first_name: 'Nina',
-        last_name: 'Simone',
-        full_name: 'Injected Value'
-      }),
+      document: createJsonApiDocument('authors', { first_name: 'Nina', last_name: 'Simone' }),
       format: 'jsonapi'
     })
-
     validateJsonApiStructure(created)
-    assert.equal(created.data.attributes.first_name, 'Nina')
-    assert.equal(created.data.attributes.last_name, 'Simone')
     assert.equal(created.data.attributes.full_name, 'Nina Simone')
-
-    const fetched = await api.resources.authors.get({
-      id: created.data.id,
-      format: 'jsonapi'
-    })
-
+    const fetched = await api.resources.authors.get({ id: created.data.id, format: 'jsonapi' })
     validateJsonApiStructure(fetched)
     assert.equal(fetched.data.attributes.full_name, 'Nina Simone')
   })
 
-  it('drops query-field input from every row of postMany and patchMany', async () => {
-    const authors = api.resources.authors
-    const projectionWarnings = () => warnings.filter(([message]) => message === 'Query projection input fields ignored')
-    warnings.length = 0
-    const created = await authors.postMany({
-      data: [
-        { first_name: 'Ada', last_name: 'Lovelace', full_name: 'Injected One' },
-        { first_name: 'Alan', last_name: 'Turing', full_name: 'Injected Two', sort_name: 'Injected' }
-      ],
-      format: 'plain',
-      returning: 'full'
+  // Query projections are output-only, as computed fields are: input naming one is refused, not dropped.
+  for (const method of ['post', 'put', 'patch']) {
+    it(`refuses query projection ${method} input as computed-field input is, storing nothing`, async () => {
+      const before = await storedAuthors()
+      warnings.length = 0
+      await assert.rejects(api.resources.authors[method]({
+        ...(method === 'post' ? {} : { id: testData.authors[0].id }),
+        document: createJsonApiDocument('authors', { first_name: 'Nina', last_name: 'Simone', full_name: 'Injected Value' }),
+        format: 'jsonapi'
+      }), error => {
+        assert.equal(error.code, 'REST_API_VALIDATION')
+        assert.deepEqual(error.details.violations.map(({ field, rule, message }) => [field, rule, message]),
+          [['data.attributes.full_name', 'FIELD_NOT_ALLOWED', computedMessage('full_name')]])
+        return true
+      })
+      assert.deepEqual(await storedAuthors(), before)
+      assert.deepEqual(warnings, [])
     })
-    assert.deepEqual(created.data.map(row => row.full_name), ['Ada Lovelace', 'Alan Turing'])
-    // One warning per write, naming every field stripped and how many rows carried one.
-    assert.deepEqual(projectionWarnings().map(([, details]) => [details.operation, details.rows, details.fields]), [['postMany', 2, ['full_name', 'sort_name']]])
+  }
 
+  it('refuses query projection input in any row of postMany and patchMany, at that row', async () => {
+    const authors = api.resources.authors
+    const before = await storedAuthors()
     warnings.length = 0
-    const [ada, alan] = created.data
-    await authors.patchMany({
-      data: [{ id: ada.id, last_name: 'Byron', full_name: 'Injected Three' }, { id: alan.id, first_name: 'Alan M.', full_name: 'Injected Four' }],
+    await assert.rejects(authors.postMany({
+      data: [
+        { first_name: 'Ada', last_name: 'Lovelace' },
+        { first_name: 'Alan', last_name: 'Turing', sort_name: 'Injected' }
+      ],
       returning: 'minimal'
+    }), error => {
+      assert.equal(error.code, 'REST_API_VALIDATION')
+      assert.equal(error.details.index, 1)
+      assert.deepEqual(error.details.violations.map(({ field, rule, message }) => [field, rule, message]),
+        [['data.1.attributes.sort_name', 'FIELD_NOT_ALLOWED', computedMessage('sort_name')]])
+      return true
     })
-    assert.deepEqual(projectionWarnings().map(([, details]) => [details.operation, details.rows, details.fields]), [['patchMany', 2, ['full_name']]])
-    assert.equal((await authors.get({ id: ada.id, format: 'plain' })).full_name, 'Ada Byron')
-    assert.equal((await authors.get({ id: alan.id, format: 'plain' })).full_name, 'Alan M. Turing')
+    assert.deepEqual(await storedAuthors(), before)
+
+    const [first, second] = testData.authors
+    await assert.rejects(authors.patchMany({
+      data: [{ id: first.id, last_name: 'Byron', full_name: 'Injected' }, { id: second.id, first_name: 'Alan M.' }]
+    }), error => {
+      assert.equal(error.code, 'REST_API_VALIDATION')
+      assert.equal(error.details.index, 0)
+      assert.deepEqual(error.details.violations.map(({ field, rule }) => [field, rule]), [['data.0.attributes.full_name', 'FIELD_NOT_ALLOWED']])
+      return true
+    })
+    for (const [name, write] of [
+      ['patchWhereIds', () => authors.patchWhereIds({ ids: [first.id], data: { full_name: 'Injected' } })],
+      ['patchWhere', () => authors.patchWhere({ all: true, data: { last_name: 'Other', full_name: 'Injected' } })]
+    ]) {
+      await assert.rejects(write(), error => {
+        assert.equal(error.code, 'REST_API_VALIDATION', name)
+        assert.deepEqual(error.details.violations.map(({ rule, message }) => [rule, message]), [['FIELD_NOT_ALLOWED', computedMessage('full_name')]], name)
+        return true
+      })
+    }
+    assert.deepEqual(await storedAuthors(), before)
+    assert.deepEqual(warnings, [])
   })
 
-  it('warns once per many-row write, at 3 and 300 rows that carry a query field', async () => {
-    const authors = api.resources.authors
-    const projectionWarnings = () => warnings.filter(([message]) => message === 'Query projection input fields ignored')
-    const counts = {}
-    for (const size of [3, 300]) {
-      warnings.length = 0
-      // One more row that carries none: `rows` counts only the rows that carried one.
-      const created = await authors.postMany({
-        data: [...Array.from({ length: size }, (_, index) => ({ first_name: `First ${index}`, last_name: 'Last', full_name: 'Injected' })), { first_name: 'Plain', last_name: 'Last' }],
-        returning: 'minimal'
-      })
-      await authors.patchMany({ data: created.data.map(({ id }, index) => ({ id, last_name: 'Other', ...(index < size ? { full_name: 'Injected' } : {}) })) })
-      counts[size] = projectionWarnings().map(([, details]) => [details.operation, details.rows])
-    }
-    assert.deepEqual(counts, { 3: [['postMany', 3], ['patchMany', 3]], 300: [['postMany', 300], ['patchMany', 300]] })
+  it('answers query projection input over HTTP with 422 at its JSON pointer', async () => {
+    const app = express()
+    api.http.express.mount(app)
+    const response = await request(app).post('/api/authors')
+      .set('Content-Type', 'application/vnd.api+json')
+      .send({ data: { type: 'authors', attributes: { first_name: 'Nina', last_name: 'Simone', full_name: 'Injected Value' } } })
+    assert.equal(response.status, 422, response.text)
+    assert.deepEqual(response.body.errors.map(({ source, detail }) => [source?.pointer, detail]),
+      [['/data/attributes/full_name', computedMessage('full_name')]])
+    assert.ok(!response.text.includes('Injected Value'), 'the refusal does not echo the submitted value')
+    assert.equal((await storedAuthors()).some(({ first_name: name }) => name === 'Nina'), false)
   })
 
   it('should allow query projection fields in sparse fieldsets', async () => {
