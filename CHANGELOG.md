@@ -743,7 +743,9 @@ added, naming the option, resource or order.
   row lock and writes nothing, so it no longer queues behind, or deadlocks (`40P01`) with, the shared lock each record
   write takes on the resource's `any_resource_configs` row. A changing registration still locks the row, then plans
   from what is stored under the lock; in a caller's REPEATABLE READ transaction on MySQL/MariaDB it reads the stored
-  fields with a locking read, so it no longer plans from a snapshot older than the row it locked.
+  fields and unique-key mappings with a locking read, so it no longer plans from a snapshot older than the row it
+  locked (a caller's registration that lost a creation race for a resource with a unique field failed with
+  `ER_DUP_ENTRY` on `any_unique_keys`, inserting the mapping the other server had stored).
 - AnyAPI: `api.anyapi.getSchemaVersion(resource, { transaction })` and `registry.listDescriptors(tenant, { transaction })`
   read in the given transaction (and `listDescriptors` then caches nothing). Before, both ignored it and took a second
   connection from the pool, which waits for ever when the transaction holds the only one (a single-session database

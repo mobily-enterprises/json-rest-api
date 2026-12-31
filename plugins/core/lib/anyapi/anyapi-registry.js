@@ -608,12 +608,13 @@ export class AnyapiRegistry {
   }
 
   // The any_unique_keys rows that differ from the resource's unique fields, or null when none do.
-  async #uniqueKeyChanges (trx, descriptor) {
+  // `locked`: the caller holds the resource row's lock, so the rows are read as stored now.
+  async #uniqueKeyChanges (trx, descriptor, { locked = false } = {}) {
     const { tenant, resource, fields } = descriptor
     const retired = new Set(descriptor.definition?.retired || [])
     const live = Object.fromEntries(Object.entries(descriptor.schema || {}).filter(([name]) => !retired.has(name)))
     const declarations = Object.entries(validateUniqueDeclarations(live, resource))
-    const existing = await trx('any_unique_keys').where({ tenant_id: tenant, resource })
+    const existing = await latest(trx('any_unique_keys').where({ tenant_id: tenant, resource }), locked)
     if (!declarations.length && !existing.length) return null
     // A field keeps its key column; a new one takes the lowest free.
     const kept = new Map(existing.map(row => [row.field_name, Number(row.key_index)]))
@@ -642,8 +643,8 @@ export class AnyapiRegistry {
    * Each key whose mapping changed is recomputed on every row of the resource
    * in one UPDATE, which the trigger fills.
    */
-  async #syncUniqueKeys (trx, descriptor) {
-    const changes = await this.#uniqueKeyChanges(trx, descriptor)
+  async #syncUniqueKeys (trx, descriptor, { locked = false } = {}) {
+    const changes = await this.#uniqueKeyChanges(trx, descriptor, { locked })
     if (!changes) return
     const { tenant, resource } = descriptor
     const { stale, added } = changes
@@ -855,15 +856,15 @@ export class AnyapiRegistry {
       Object.entries(row).every(([column, value]) => previous.resourceRow[column] === value) &&
       rowsSignature(previous.fieldRows, FIELD_ROW_COLUMNS) === rowsSignature(plan.fieldRows, FIELD_ROW_COLUMNS) &&
       rowsSignature(previous.relationshipRows, RELATIONSHIP_ROW_COLUMNS) === rowsSignature(plan.relationshipRows, RELATIONSHIP_ROW_COLUMNS)
-    return { resourceRow, previous, previousDescriptor, isPopulated, plan, row, idProperty, unchanged }
+    return { resourceRow, previous, previousDescriptor, isPopulated, plan, row, idProperty, unchanged, locked }
   }
 
-  async #writeRegistration (trx, definition, { resourceRow, previousDescriptor, isPopulated, plan, row, idProperty, unchanged }, { mapLabel, external }) {
+  async #writeRegistration (trx, definition, { resourceRow, previousDescriptor, isPopulated, plan, row, idProperty, unchanged, locked }, { mapLabel, external }) {
     const { tenant, resource } = definition
     const now = this.knex.fn.now()
     if (unchanged) {
       // A declaration stored before unique keys existed gains its keys here.
-      if (hasUniqueFields(previousDescriptor)) await this.#syncUniqueKeys(trx, previousDescriptor)
+      if (hasUniqueFields(previousDescriptor)) await this.#syncUniqueKeys(trx, previousDescriptor, { locked })
       return { descriptor: previousDescriptor, changed: false }
     }
 
@@ -899,7 +900,7 @@ export class AnyapiRegistry {
     }
 
     const descriptor = await this.#loadDescriptor(tenant, resource, trx, { idProperty })
-    await this.#syncUniqueKeys(trx, descriptor)
+    await this.#syncUniqueKeys(trx, descriptor, { locked })
     const changedField = Object.keys(previousDescriptor?.fields || {}).find(fieldName => {
       const previousField = previousDescriptor.fields[fieldName]
       const current = descriptor.fields[fieldName]
