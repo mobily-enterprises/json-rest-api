@@ -23,7 +23,7 @@ import { polymorphicFiltersHook, crossTableFiltersHook, basicFiltersHook } from 
 import { validateSearchPaths } from './lib/querying/knex-cross-table-search.js'
 import { createStorageAdapterLookup } from './lib/storage/storage-adapter.js'
 import { isLogicalIdClash, translateCanonicalAttributesForStorage } from './lib/storage/canonical-storage-mapping.js'
-import { callbackTransaction, causeChain, onTransactionFinished, outsideTransaction } from '../../lib/error-context.js'
+import { callbackTransaction, causeChain, onTransactionFinished } from '../../lib/error-context.js'
 import { applyDatabaseReadOptions, normalizeStoredFieldValue } from './lib/querying-writing/database-value-normalizers.js'
 import { assertSupportedKnexClient, databaseFamily, observingCapabilities } from './lib/querying-writing/database-capabilities.js'
 import { inverseVersionsChanged } from './lib/writing/resource-version.js'
@@ -363,7 +363,7 @@ export const RestApiAnyapiKnexPlugin = {
               // the reload reads committed metadata, so a retry made at once plans
               // against the new schema.
               if (inTransaction) {
-                onTransactionFinished(params.transaction, () => outsideTransaction(() => reload(scope.name)).catch(() => {}))
+                onTransactionFinished(params.transaction, () => reload(scope.name).catch(() => {}))
                 throw error
               }
               try { await reload(scope.name) } catch { throw error }
