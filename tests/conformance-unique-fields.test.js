@@ -377,12 +377,22 @@ describe(`An indexes entry with nullsDistinct: false (${storageMode.mode})`, () 
   it('refuses nullsDistinct: false where the database cannot hold it, naming the option and why', async () => {
     const declare = indexes => createNullKeyLabelsApi(database.knex, { indexes, createTable: false })
     const refusal = /^Index \(owner, name\) of 'null_key_labels' sets nullsDistinct: false, which only table storage on PostgreSQL 15 and later holds \(NULLS NOT DISTINCT\)/
+    if (storageMode.isAnyApi()) {
+      // nullsDistinct: false is refused for itself; AnyAPI also refuses every other unique indexes entry (it enforces none).
+      await assert.rejects(declare([nullKeyIndex]), error => {
+        assert.match(error.message, refusal)
+        assert.match(error.message, /AnyAPI storage builds no index from indexes entries/)
+        return true
+      })
+      const anyApiRefusal = /AnyAPI resource 'null_key_labels' declares a unique indexes entry \(owner, name\), which AnyAPI storage does not enforce/
+      await assert.rejects(declare([{ ...nullKeyIndex, nullsDistinct: true }]), anyApiRefusal)
+      await assert.rejects(declare([{ columns: ['owner', 'name'], nullsDistinct: false }]), /Index \(owner, name\) of 'null_key_labels' sets nullsDistinct: false without unique: true; only a unique index compares NULLs/)
+      return
+    }
     if (holdsNullsNotDistinct) {
       await declare([nullKeyIndex])
     } else {
-      const why = storageMode.isAnyApi()
-        ? /AnyAPI storage builds no index from indexes entries/
-        : databaseClient === 'better-sqlite3' ? /SQLite counts every NULL as distinct in a unique index/ : /MySQL and MariaDB count every NULL as distinct in a unique index/
+      const why = databaseClient === 'better-sqlite3' ? /SQLite counts every NULL as distinct in a unique index/ : /MySQL and MariaDB count every NULL as distinct in a unique index/
       await assert.rejects(declare([nullKeyIndex]), error => {
         assert.match(error.message, refusal)
         assert.match(error.message, why)
