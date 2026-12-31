@@ -132,7 +132,7 @@ const composeJoinChain = async (scopes, log, fromScopeName, targetPath, searched
     }
 
     const schemaInfo = scopes[currentScope].vars.schemaInfo
-    const currentSchema = schemaInfo.schemaInstance
+    const { schemaInstance } = schemaInfo
     const currentRelationships = schemaInfo.schemaRelationships
 
     let foundRelationship = null
@@ -140,7 +140,7 @@ const composeJoinChain = async (scopes, log, fromScopeName, targetPath, searched
     let relationshipField = null
 
     const hasEstablishedPath = Object.values(currentRelationships || {}).some(rel => rel.type === 'hasMany' && rel.target === targetScope) ||
-      Object.values(currentSchema.structure).some(field => field.belongsTo === targetScope)
+      Object.values(schemaInstance.structure).some(field => field.belongsTo === targetScope)
 
     // A hasMany to the segment's resource, or a manyToMany when no hasMany or belongsTo reaches it.
     const joinsTarget = (relName, relDef) => (relDef.type === 'hasMany' && relDef.target === targetScope) ||
@@ -149,7 +149,7 @@ const composeJoinChain = async (scopes, log, fromScopeName, targetPath, searched
     // Path segments name resources, so a resource reached two ways cannot say which one to join.
     const candidates = [
       ...Object.entries(currentRelationships || {}).filter(([relName, relDef]) => joinsTarget(relName, relDef)).map(([relName]) => relName),
-      ...Object.entries(currentSchema.structure).filter(([, field]) => field.belongsTo === targetScope).map(([fieldName]) => fieldName)
+      ...Object.entries(schemaInstance.structure).filter(([, field]) => field.belongsTo === targetScope).map(([fieldName]) => fieldName)
     ]
     if (candidates.length > 1) {
       throw pathError(`Ambiguous cross-table path '${targetPath}' from '${currentScope}': ${candidates.join(', ')} reach '${targetScope}'`)
@@ -212,7 +212,7 @@ const composeJoinChain = async (scopes, log, fromScopeName, targetPath, searched
     }
 
     if (!foundRelationship) {
-      for (const [fieldName, fieldDef] of Object.entries(currentSchema.structure)) {
+      for (const [fieldName, fieldDef] of Object.entries(schemaInstance.structure)) {
         if (fieldDef.belongsTo === targetScope) {
           foundRelationship = targetScope
           relationshipType = 'belongsTo'
