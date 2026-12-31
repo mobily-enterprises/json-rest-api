@@ -722,6 +722,11 @@ added, naming the option, resource or order.
 - In table storage, the `links` of a relationship read through `include` (`GET /api/books/1?include=author`) left out
   the connector's `mountPath` or `publicBaseUrl` (`/books/1/relationships/author`); they are now built like every
   other link, under the API prefix.
+- AnyAPI: a registration that changes nothing (every unchanged server start) reads the stored definition without a
+  row lock and writes nothing, so it no longer queues behind, or deadlocks (`40P01`) with, the shared lock each record
+  write takes on the resource's `any_resource_configs` row. A changing registration still locks the row, then plans
+  from what is stored under the lock; in a caller's REPEATABLE READ transaction on MySQL/MariaDB it reads the stored
+  fields with a locking read, so it no longer plans from a snapshot older than the row it locked.
 - AnyAPI: `api.anyapi.getSchemaVersion(resource, { transaction })` and `registry.listDescriptors(tenant, { transaction })`
   read in the given transaction (and `listDescriptors` then caches nothing). Before, both ignored it and took a second
   connection from the pool, which waits for ever when the transaction holds the only one (a single-session database

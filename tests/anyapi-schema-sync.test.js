@@ -307,6 +307,18 @@ syncCase('another server reloads a runtime field with its search schema', async 
   assert.equal(await versionOf(knex), version + 1)
 })
 
+// Every record write holds the resource's config row with a shared lock, so a start that changes nothing must not queue for it.
+syncCase('an unchanged registration locks nothing; a changed one locks the resource row', async (knex) => {
+  const unique = { code: { type: 'string', nullable: true, unique: true } }
+  await server(knex, { fields: unique })
+  const locks = /for update|lock in share mode|for share|for key share/i
+  assert.equal(await countQueries(knex, locks, () => server(knex, { fields: unique })), 0, 'an unchanged start locks nothing')
+  // SQLite has no row locks: its write lock serializes the change.
+  const changed = await countQueries(knex, /any_resource_configs.*for update/i, () => server(knex, { fields: { ...unique, note } }))
+  assert.equal(changed, databaseClient === 'better-sqlite3' ? 0 : 1, 'the change locks the row it changes')
+  assert.ok(Object.hasOwn(await slotsOf(knex), 'note'))
+})
+
 syncCase('each server keeps the fields the other added', async (knex) => {
   const first = await server(knex)
   const second = await server(knex)
