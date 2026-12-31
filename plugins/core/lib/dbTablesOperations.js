@@ -1532,13 +1532,18 @@ export async function addKnexFields (knex, tableName, schema, options = {}) {
   })
 }
 
+// A Knex-like handle whose queries, raw statements and schema builders all run on `connection`.
+function boundToConnection (knex, connection) {
+  const db = (...args) => knex(...args).connection(connection)
+  db.client = knex.client
+  db.raw = (...args) => knex.raw(...args).connection(connection)
+  Object.defineProperty(db, 'schema', { get: () => knex.schema.connection(connection) })
+  return db
+}
+
 async function runSqliteAlteration (knex, execute) {
   const connection = await knex.client.acquireConnection()
-  const db = {
-    client: knex.client,
-    raw: (...args) => knex.raw(...args).connection(connection),
-    get schema () { return knex.schema.connection(connection) }
-  }
+  const db = boundToConnection(knex, connection)
   let foreignKeys
   let result
   const errors = []
@@ -1645,12 +1650,8 @@ async function withLockTimeout (db, dialect, lockTimeout, run) {
 // One pooled connection for every statement of `run`, as a session setting needs.
 async function onOneConnection (knex, run) {
   const connection = await knex.client.acquireConnection()
-  const db = (...args) => knex(...args).connection(connection)
-  db.client = knex.client
-  db.raw = (...args) => knex.raw(...args).connection(connection)
-  Object.defineProperty(db, 'schema', { get: () => knex.schema.connection(connection) })
   try {
-    return await run(db)
+    return await run(boundToConnection(knex, connection))
   } finally {
     await knex.client.releaseConnection(connection)
   }
