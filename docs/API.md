@@ -1416,7 +1416,9 @@ shared rows), `'bulk-write'`, `'lock'` or `'claim'`; row policies receive it as
 `queryPurpose`. The derived table carries every column but the blobs, or only
 the fields `columns` names (`id` and stored fields, each once): a name that is
 no stored field, a field named twice, a blob or an empty list is a
-`RestApiValidationError` before any statement. The caller needs `query`
+`RestApiValidationError` before any statement. Outside a system context the
+derived table also leaves out `hidden: true` fields, and naming one in
+`columns` is refused the same way. The caller needs `query`
 permission. The builder refuses
 writes, locking reads, table changes, clearing predicates, set operations,
 common table expressions and access to its Knex client, on clones too

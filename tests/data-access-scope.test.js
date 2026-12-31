@@ -255,6 +255,31 @@ describe(`System context, shared rows, scopedQuery and queryAll (${storageMode.m
     await refusedBefore('code', 'columns', /columns must name at least one field/)
   })
 
+  it('keeps hidden fields out of the derived table outside a system context', async () => {
+    await fixture.reset()
+    await fixture.seed('da_events', [
+      { id: '1', actor: 'ann', kind: 'sign-in', workspace_id: 'ws-a', access_group: 'g1', secret: 'hash-1' }
+    ])
+    const events = fixture.api.resources.da_events
+    const adapter = fixture.api.knex.helpers.getStorageAdapter('da_events')
+    const secret = adapter.translateColumn('secret')
+    const system = createSystemContext('event audit')
+
+    const measured = await fixture.measure(() => assert.rejects(events.scopedQuery({ columns: ['id', 'secret'] }, workspaceA()),
+      refusedAt('columns.1', { rule: 'scoped_read', message: /'secret' is hidden: only a system context reads it/ })))
+    assert.equal(measured.statements, 0, measured.sql.join(' | '))
+
+    const [row] = await (await events.scopedQuery({ alias: 'e' }, workspaceA())).query.select('e.*')
+    assert.ok(row && !Object.hasOwn(row, secret), `the default columns: ${Object.keys(row || {}).join(', ')}`)
+    assert.equal(row[adapter.translateColumn('actor')], 'ann')
+
+    // A system context reads them, by default and by name.
+    const [all] = await (await events.scopedQuery({ alias: 'e' }, system)).query.select('e.*')
+    assert.equal(all[secret], 'hash-1')
+    const [named] = await (await events.scopedQuery({ alias: 'e', columns: ['id', 'secret'] }, system)).query.select('e.*')
+    assert.equal(named[secret], 'hash-1')
+  })
+
   it('serves reports, aliases and subqueries from the scoped builder', { skip: storageMode.isAnyApi() && 'canonical rows store fields in slots' }, async () => {
     await seedLedger(fixture)
     const entries = fixture.api.resources.da_entries

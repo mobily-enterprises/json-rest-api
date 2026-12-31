@@ -695,6 +695,9 @@ added, naming the option, resource or order.
   connection closes (`Connection: close` when the refusal's headers are still unsent). Formidable refuses a file over
   `maxFileSize` as soon as it passes the limit, with the same 413. Before, the rest of the body was read and thrown
   away, however long it was.
+- `scopedQuery`: **Newly refused.** Outside a system context, a `hidden: true` field named in `columns` is 422 at
+  `columns.<n>` (rule `scoped_read`), and the default derived table leaves hidden fields out; before, both returned
+  them (`columns: ['id', 'password_hash']` returned the hashes). A system context reads them as before.
 - Many-row writes: **Newly refused on an empty selection.** A `patchWhere` that matches no row, on a resource whose
   `normalizeId` throws a `RestApiValidationError` naming no field, is refused as a matching one is; before, only a
   refusal naming the placeholder id `data.0.id` was meant to pass, but one naming no field passed too.
