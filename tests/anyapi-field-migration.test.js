@@ -26,6 +26,22 @@ function migrationCase (name, run) {
   })
 }
 
+// A case that rewrites every record's logical_id owns its database: the index entries it leaves
+// behind change the plan PostgreSQL picks for the shared database's page-plan case.
+function ownDatabaseCase (name, run) {
+  describe(`AnyAPI field migration (${databaseClient}): ${name}`, () => {
+    let own
+    before(async () => {
+      own = await createTestDatabase()
+      await ensureAnyApiSchema(own.knex)
+    })
+    after(async () => {
+      try { await own?.close() } finally { if (own) storageMode.clearRegistry(own.knex) }
+    })
+    it(name, async () => run(own.knex))
+  })
+}
+
 const server = (knex, options = {}) => createAnyApiFieldEvolutionApi(knex, { fields: { phone }, ...options })
 const post = (api, attributes) => api.resources.items.post({ document: createJsonApiDocument('items', attributes) })
 const attributes = async (api, id) => (await api.resources.items.get({ id })).data.attributes
@@ -128,7 +144,7 @@ migrationCase('migrating a field converts records past the first batch of 500', 
   assert.deepEqual(rows.filter(row => row.attributes.dialCode !== Number(row.attributes.phone)), [])
 })
 
-migrationCase('migrating a field pages by row past records that lack a logical id', async (knex) => {
+ownDatabaseCase('migrating a field pages by row past records that lack a logical id', async (knex) => {
   const api = await server(knex)
   const count = 501
   await api.resources.items.postMany({
