@@ -464,9 +464,9 @@ export function createManyRowDataHelpers ({ api, getScopeStorageAdapter, scopes,
     // request order; only rows with and without an id go apart.
     const groups = new Map()
     storageRows.forEach((row, index) => {
-      const signature = Object.hasOwn(row, idColumn)
-      if (!groups.has(signature)) groups.set(signature, [])
-      groups.get(signature).push(index)
+      const withId = Object.hasOwn(row, idColumn)
+      if (!groups.has(withId)) groups.set(withId, [])
+      groups.get(withId).push(index)
     })
     // A column a row lacks gets its default: DEFAULT, or on SQLite, which has
     // no DEFAULT in a multi-row insert, the column's declared default.
