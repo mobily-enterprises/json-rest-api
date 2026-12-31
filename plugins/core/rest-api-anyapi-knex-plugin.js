@@ -357,10 +357,12 @@ export const RestApiAnyapiKnexPlugin = {
             return await method.call(this, params, context)
           } catch (error) {
             if (isSchemaChanged(error)) {
-              // Only the caller can repeat its transaction. The reload reads committed
-              // metadata outside it, so its retry plans against the new schema.
+              // Only the caller can repeat its transaction (always an api.transaction:
+              // library writes refuse raw ones). Once it ended, and before it settles,
+              // the reload reads committed metadata, so a retry made at once plans
+              // against the new schema.
               if (inTransaction) {
-                outsideTransaction(() => reload(scope.name)).catch(() => {})
+                onTransactionFinished(params.transaction, () => outsideTransaction(() => reload(scope.name)).catch(() => {}))
                 throw error
               }
               try { await reload(scope.name) } catch { throw error }

@@ -736,6 +736,9 @@ added, naming the option, resource or order.
 
 ### Fixed
 
+- AnyAPI: an `api.transaction` whose write was refused as `schema_changed` now rejects only after the resource
+  reloaded from committed metadata, so retrying the transaction at once plans against the new schema. Before, the
+  reload ran unawaited beside it, so an immediate retry was planned against the old schema and refused again.
 - AnyAPI: inside an `api.transaction` callback, resources added (`addResource`), loaded (`loadResource`,
   `loadResources`) or reloaded (`reloadSchema`, `handleSchemaChange`, `createKnexTable`) store and read their metadata
   in that transaction, on its connection. Before, each took a second pool connection, so on a pool of one (an

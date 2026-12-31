@@ -508,8 +508,9 @@ the change moved or retired. The library then reloads the resource and repeats
 the call once; refused a second time, the call fails with
 `RestApiWriteConflictError` (`REST_API_WRITE_CONFLICT`, 409, `details.reason`
 `schema_changed`), which can be retried. A call given a caller transaction is
-not repeated: the refusal reaches the caller, the resource reloads beside it,
-and the caller's retry of its transaction plans against the new schema.
+not repeated: once that `api.transaction` has rolled back, and before it
+rejects, the resource reloads from committed metadata, so the caller's retry of
+its transaction, even one made at once, plans against the new schema.
 `ensureAnyApiSchema` adds the column to an existing `any_records` (nullable,
 without a default, so no database rewrites the table), and the plugin runs it at
 start-up unless `ensureSchema: false`, in which case a migration must run it

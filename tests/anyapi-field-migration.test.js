@@ -299,6 +299,25 @@ migrationCase('a write that waited on a schema change is retried against the new
   assert.deepEqual(await storedPhones(knex), ['555-1000', '555-2000', '555-3000'])
 })
 
+migrationCase('a stale write in a caller transaction is refused, and the caller\'s retried transaction lands in the new slot without a manual reload', async (knex) => {
+  const writer = await server(knex)
+  await post(writer, { name: 'Ann', phone: '555-1000' })
+  const oldSlot = (await fieldRows(knex)).phone
+  // Another server moves the field after the writer planned against the old slot.
+  await movePhone(knex)
+  const postIn = attributes => writer.transaction(transaction => writer.resources.items.post({ transaction, document: createJsonApiDocument('items', attributes) }))
+  const count = async () => Number((await knex('any_records').where({ tenant_id: tenant, resource: 'items' }).count('* as count'))[0].count)
+
+  await assert.rejects(postIn({ name: 'Bob', phone: '555-2000' }), isSchemaChanged)
+  assert.equal(await count(), 1, 'the refused write is not repeated inside the transaction')
+
+  // A transaction cannot be retried by the library, so a stale plan here would be refused again.
+  const created = await postIn({ name: 'Bob', phone: '555-2000' })
+  assert.equal(created.data.attributes.phone, '555-2000')
+  assert.equal(await knex('any_records').where({ tenant_id: tenant, resource: 'items' }).whereNotNull(oldSlot).first('id'), undefined, 'nothing is stored in the retired slot')
+  assert.deepEqual(await storedPhones(knex), ['555-1000', '555-2000'])
+})
+
 migrationCase('a write that meets a second schema change reaches the caller as a schema-changed write conflict', async (knex) => {
   const changer = await server(knex)
   const writer = await server(knex)
