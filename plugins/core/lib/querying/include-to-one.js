@@ -1,4 +1,5 @@
 // To-one loaders attach linkage and selected records; deps.loadNestedIncludes traverses child paths.
+import { requireRelatedResource } from '../querying-writing/relationship-declarations.js'
 import { whereInIdentifiers } from './identifier-query.js'
 import { applyFieldSelectionToQuery, buildFieldSelection } from '../querying-writing/knex-field-helpers.js'
 import { toJsonApiRecord } from './knex-json-api-transformers-querying.js'
@@ -55,15 +56,9 @@ export const loadBelongsTo = async (scope, deps) => {
     })
 
     // Get the target scope name
+    // Reached on a polymorphic path whose other target types resolve this step, so validation let it through.
     const targetScope = fieldDef.belongsTo
-    if (!scopes[targetScope]) {
-      try {
-        await log.warn('[INCLUDE] Target scope not found:', {
-          ...getOperationDiagnosticContext(requestContext || {}, { phase: 'include', scopeName, backend: knex.client?.config?.client }), targetScope
-        })
-      } catch { /* Diagnostics must preserve the missing-target decision. */ }
-      return
-    }
+    requireRelatedResource(scopes, targetScope, { owner: scopeName, relName: includeName, option: 'belongsTo' })
 
     // Collect all foreign key values
     const foreignKeyValues = records

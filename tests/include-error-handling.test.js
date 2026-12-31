@@ -1,6 +1,7 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import { RestApiValidationError } from '../lib/rest-api-errors.js'
+import { RestApiConfigurationError, RestApiValidationError } from '../lib/rest-api-errors.js'
+import { refusalOf } from './helpers/test-utils.js'
 import { processIncludes } from '../plugins/core/lib/querying/knex-process-includes.js'
 import { loadRelationshipIdentifiers } from '../plugins/core/lib/querying/relationship-identifiers.js'
 import { buildJsonApiResponse, toJsonApiRecord } from '../plugins/core/lib/querying/knex-json-api-transformers-querying.js'
@@ -63,7 +64,7 @@ const originalCause = error => {
 
 for (const scenario of ['missing target', 'unknown relationship']) {
   for (const writer of ['none', 'throw', 'reject']) {
-    it(`retains ${scenario} include handling with ${writer} warning writer`, async () => {
+    it(`${scenario === 'missing target' ? 'refuses' : 'retains'} ${scenario} include handling with ${writer} warning writer`, async () => {
       const scopes = { items: resource('items', scenario === 'missing target' ? { groupId: { belongsTo: 'missing', as: 'group' } } : {}) }
       const records = [{ id: 1, groupId: 2 }]
       const calls = []
@@ -75,9 +76,23 @@ for (const scenario of ['missing target', 'unknown relationship']) {
           if (writer === 'reject') return Promise.reject(new Error('Diagnostic writer failed'))
         }
       }
-      await processIncludeTree({
+      const include = () => processIncludeTree({
         records, scopeName: 'items', includeTree: { group: {} }, included: new Map(), processedPaths: new Set()
       }, { context: { scopes, log, knex: { client: { config: { client: 'test' } } }, requestContext: { method: 'query' } } })
+      if (scenario === 'missing target') {
+        // The declaration is at fault: the shared refusal, whatever the log writer does, and nothing logged.
+        await assert.rejects(include(), error => {
+          const refusal = refusalOf(error, RestApiConfigurationError)
+          assert.ok(refusal, `${error?.name}: ${error?.message}`)
+          assert.equal(refusal.subtype, 'related_type_not_found')
+          assert.equal(refusal.message, "Relationship 'items.group' names 'missing' as its belongsTo, but no resource 'missing' is registered. Add resource 'missing' or correct belongsTo.")
+          return true
+        })
+        assert.deepEqual(calls, [])
+        assert.deepEqual(records, [{ id: 1, groupId: 2 }])
+        return
+      }
+      await include()
       assert.equal(calls.length, 1)
       const diagnostic = calls[0][1]
       assert.deepEqual([diagnostic.method, diagnostic.scopeName, diagnostic.phase, diagnostic.backend, diagnostic.transactionOutcome],

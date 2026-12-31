@@ -1,4 +1,5 @@
 import { whereInIdentifiers } from '../querying/identifier-query.js'
+import { requireRelatedResource } from '../querying-writing/relationship-declarations.js'
 import { loadIncludedParentMap, parseIncludeTree, requireFilterableScope } from '../querying/include-query-helpers.js'
 import { getResourceFieldset, parseFieldset } from '../querying-writing/field-utils.js'
 import { COMPUTED_DEPENDENCIES_KEY } from '../querying-writing/knex-constants.js'
@@ -184,6 +185,8 @@ export function createCanonicalRelationshipReader ({ api, knex, getDescriptor, g
 
       const belongsToInfo = Object.hasOwn(descriptor.belongsTo || {}, relName) ? descriptor.belongsTo[relName] : undefined
       if (belongsToInfo) {
+        // Reached on a polymorphic path whose other target types resolve this step, so validation let it through.
+        requireRelatedResource(api.resources, belongsToInfo.target, { owner: descriptor.resource, relName, option: 'belongsTo' })
         const ids = [...new Set(resources
           .map((resource) => resource.relationships?.[relName]?.data?.id)
           .filter((id) => id !== undefined && id !== null))]

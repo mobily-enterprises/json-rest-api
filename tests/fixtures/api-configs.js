@@ -4706,7 +4706,14 @@ export async function createMisconfiguredRelationshipApi (knex, { storage = stor
       : { mis_tagged: { relationships: { ghostTags: { type: 'manyToMany', target: 'mis_ghosts', through: 'mis_ghost_tags', foreignKey: 'taggedId', otherKey: 'ghostId' } } } }),
     mis_parents: { relationships: { notes: { type: 'hasMany', target: 'mis_notes', foreignKey: 'parentId' } } },
     mis_children: { schema: { parentId: { type: 'id', belongsTo: 'mis_parents', as: 'parent', nullable: true } } },
-    mis_notes: { schema: { parentId: { type: 'id', nullable: true } } }
+    mis_notes: { schema: { parentId: { type: 'id', nullable: true } } },
+    mis_posts: { schema: { writerId: { type: 'id', belongsTo: 'mis_parents', as: 'writer', nullable: true } } },
+    mis_videos: { schema: { writerId: { type: 'id', belongsTo: 'mis_ghosts', as: 'writer', nullable: true } } },
+    // A polymorphic path whose next step resolves on one target type (posts' writer) and not on the other.
+    mis_comments: {
+      schema: { subjectType: { type: 'string', nullable: true }, subjectId: { type: 'id', nullable: true } },
+      relationships: { subject: { belongsToPolymorphic: { types: ['mis_posts', 'mis_videos'], typeField: 'subjectType', idField: 'subjectId' } } }
+    }
   }
   for (const [name, definition] of Object.entries(definitions)) {
     await api.addResource(name, {

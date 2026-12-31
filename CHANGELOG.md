@@ -18,6 +18,10 @@ These change behaviour an application may rely on; each was a defect or an unenf
 - **Status change:** over HTTP, `RestApiBulkInsertIdsError` (`REST_API_BULK_INSERT_IDS`, a MySQL many-row
   insert whose new ids could not be confirmed, rolled back) answers 503 `Service Unavailable` with `Retry-After: 1`;
   it answered 500, though the write can be retried.
+- **Newly refused.** An include path through a polymorphic relationship that reaches a belongs-to whose target was
+  never registered (`include=subject.writer` where one subject type's `writer` names an unregistered resource) logged
+  "Target scope not found" and left that linkage out; it now fails with the shared `RestApiConfigurationError`
+  (`related_type_not_found`, 500) naming the relationship, in both storage modes, as every other path does.
 - Default to-many linkage (reads without an include of the relationship) lists at most the relationship's include
   limit per parent: `include.limit`, else the target's `queryDefaultLimit` (20 by default) capped by `queryMaxLimit`
   and 1,000; `limit: null` or `false` keeps every child. The listed children are the first by id. A cut list carries
