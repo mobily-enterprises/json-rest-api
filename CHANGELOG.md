@@ -722,6 +722,9 @@ added, naming the option, resource or order.
 - In table storage, the `links` of a relationship read through `include` (`GET /api/books/1?include=author`) left out
   the connector's `mountPath` or `publicBaseUrl` (`/books/1/relationships/author`); they are now built like every
   other link, under the API prefix.
+- AnyAPI: resources reloaded at the same moment (schema notices, schema checks, `reloadSchema()`) read their stored
+  settings together, one statement per registry table, instead of three statements per resource (20 resources: 6
+  statements instead of 60). `registry.listDescriptors(tenant, { resources })` reads only the named resources.
 - AnyAPI: a registration that changes nothing (every unchanged server start) reads the stored definition without a
   row lock and writes nothing, so it no longer queues behind, or deadlocks (`40P01`) with, the shared lock each record
   write takes on the resource's `any_resource_configs` row. A changing registration still locks the row, then plans

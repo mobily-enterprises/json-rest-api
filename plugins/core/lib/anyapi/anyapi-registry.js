@@ -1094,15 +1094,20 @@ export class AnyapiRegistry {
   /**
    * The descriptors of every resource a tenant stored, read with one statement
    * per registry table however many resources there are, and remembered in the
-   * cache unless read in `transaction`.
+   * cache unless read in `transaction`. `resources`: only these.
    * @returns {Promise<Array<Record<string, any>>>}
    */
-  async listDescriptors (tenant, { transaction } = {}) {
+  async listDescriptors (tenant, { transaction, resources } = {}) {
     const db = transaction || this.knex
+    const configs = () => {
+      const query = db('any_resource_configs').where({ tenant_id: tenant })
+      return resources ? query.whereIn('resource', resources) : query
+    }
     try {
-      const resourceRows = await db('any_resource_configs').where({ tenant_id: tenant }).orderBy('id').select()
+      if (resources && !resources.length) return []
+      const resourceRows = await configs().orderBy('id').select()
       if (!resourceRows.length) return []
-      const configIds = () => db('any_resource_configs').where({ tenant_id: tenant }).select('id')
+      const configIds = () => configs().select('id')
       const byConfig = rows => Map.groupBy(rows, row => String(row.resource_config_id))
       const fieldRows = byConfig(await db('any_field_configs').whereIn('resource_config_id', configIds()).select())
       const relationshipRows = byConfig(await db('any_relationship_configs').whereIn('resource_config_id', configIds()).select())

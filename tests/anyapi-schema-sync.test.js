@@ -393,7 +393,18 @@ syncCase('loading every stored resource takes as many statements for 30 resource
   assert.equal(await statementsFor(30), await statementsFor(3))
 })
 
-syncCase('an unchanged restart reads each resource\'s config row once, the one it locks, at 60 resources as at 5', async (knex) => {
+syncCase('reloading resources at once takes as many statements for 20 resources as for 2', async (knex) => {
+  const statementsFor = async extraResources => {
+    const api = await server(knex, { tenantId: `reload_${extraResources}`, extraResources })
+    const names = Array.from({ length: extraResources }, (_, index) => `extra_${index + 1}`)
+    const statements = await countQueries(knex, /./, () => Promise.all(names.map(name => api.resources[name].reloadSchema())))
+    assert.deepEqual(names.map(name => api.resources[name].vars.schemaInfo.descriptor.schemaVersion), names.map(() => 1))
+    return statements
+  }
+  assert.equal(await statementsFor(20), await statementsFor(2))
+})
+
+syncCase('an unchanged restart reads each resource\'s config row once, at 60 resources as at 5', async (knex) => {
   const configReads = /^\s*select\b[\s\S]*\bfrom\W+any_resource_configs\b/i
   const restartFor = async extraResources => {
     const tenantId = `restart_${extraResources}`
@@ -402,7 +413,7 @@ syncCase('an unchanged restart reads each resource\'s config row once, the one i
   }
   const few = await restartFor(5)
   const many = await restartFor(60)
-  // The start's own reads are the same at both sizes; each further resource adds its locked read alone.
+  // The start's own reads are the same at both sizes; each further resource adds its one unlocked read.
   assert.equal((many - few) / 55, 1, `config row reads: ${few} at 5 extra resources, ${many} at 60`)
 })
 

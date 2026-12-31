@@ -195,11 +195,26 @@ export const RestApiAnyapiKnexPlugin = {
       lastChecked.set(scopeName, Date.now())
     }
 
+    // The stored descriptors reloads ask for in one turn of the event loop, read
+    // together: one statement per registry table however many resources reload.
+    let pendingReads = null
+    const readStored = (scopeName) => {
+      if (!pendingReads) {
+        const batch = pendingReads = { names: new Set() }
+        batch.read = new Promise(resolve => setImmediate(resolve)).then(() => {
+          pendingReads = null
+          return registry.listDescriptors(tenantId, { resources: [...batch.names] })
+        })
+      }
+      pendingReads.names.add(scopeName)
+      return pendingReads.read.then(descriptors => descriptors.find(descriptor => descriptor.resource === scopeName) || null)
+    }
+
     // Reloads of one resource run in order, so an older read never wins.
     const reload = (scopeName) => {
       const run = (reloads.get(scopeName) || Promise.resolve()).catch(() => {}).then(async () => {
         registry.invalidateDescriptor(tenantId, scopeName)
-        const descriptor = await registry.getDescriptor(tenantId, scopeName)
+        const descriptor = await readStored(scopeName)
         if (!descriptor) {
           throw new RestApiResourceError(`Resource '${scopeName}' is not registered in AnyAPI storage`, {
             subtype: 'not_found', resourceType: 'scope', resourceId: scopeName
