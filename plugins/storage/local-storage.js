@@ -4,7 +4,7 @@
  * Production-ready local storage with secure filename handling
  */
 
-import { createReadStream, promises as fs } from 'fs'
+import { constants as fsConstants, createReadStream, promises as fs } from 'fs'
 import path from 'path'
 import crypto from 'crypto'
 import { RestApiValidationError } from '../../lib/rest-api-errors.js'
@@ -75,14 +75,25 @@ async function moveSourceFile (source, destination, reservation) {
   const { mode, uid, gid } = await reservation.stat()
   if (stats.uid !== uid || stats.gid !== gid) return false
   try { await fs.rename(source, destination) } catch { return false }
-  // The source may have been swapped for a link between its check and the rename: only the checked file may
-  // stay, and the mode is set only on it, never through a link.
-  const moved = await fs.lstat(destination)
-  if (!moved.isFile() || moved.ino !== stats.ino || moved.dev !== stats.dev || moved.nlink !== 1) {
-    await fs.unlink(destination)
-    throw new Error('The upload source changed while it was moved into place; nothing was stored')
+  // The source may have been swapped for a link between its check and the rename, or the destination after it:
+  // only the checked file may stay, so it is checked and its mode set through one handle that refuses a link (and
+  // never waits on a swapped-in FIFO).
+  let moved
+  try {
+    moved = await fs.open(destination, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK)
+  } catch (error) {
+    if (error.code !== 'ELOOP') throw error
   }
-  await fs.chmod(destination, mode & 0o7777)
+  try {
+    const found = await moved?.stat()
+    if (!found?.isFile() || found.ino !== stats.ino || found.dev !== stats.dev || found.nlink !== 1) {
+      await fs.unlink(destination)
+      throw new Error('The upload source changed while it was moved into place; nothing was stored')
+    }
+    await moved.chmod(mode & 0o7777)
+  } finally {
+    await moved?.close()
+  }
   return true
 }
 

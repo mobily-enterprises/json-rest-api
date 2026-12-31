@@ -764,6 +764,8 @@ added, naming the option, resource or order.
 - `LocalStorage`: a `filepath` source swapped for a symbolic link or a hard link between its check and its rename
   into place is refused ("The upload source changed while it was moved into place; nothing was stored") and the
   moved link removed. Before, the link was stored, and the stored file's mode was set on the file it pointed to.
+  The moved file is checked and given its mode through one handle opened without following links, so a link put at
+  the destination after the move is refused the same way instead of having its target's mode set.
 - Express: a multipart write to a relationship or bulk route of a resource with file fields answers its 415 with
   "multipart/form-data is not accepted: this route takes no file uploads; upload through POST /api/<type> or
   PUT/PATCH /api/<type>/{id}, and send this route application/vnd.api+json or application/json" (the API's own mount
