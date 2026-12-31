@@ -3131,6 +3131,11 @@ error classification, original causes and write outcomes when customizing output
 awaits completion hooks before returning the callback value unchanged. The
 callback receives a real Knex transaction for library operations and raw SQL.
 Await every operation and use a separate context object per enlisted operation.
+With AnyAPI storage, a resource added, loaded or reloaded while the callback runs
+(`addResource`, `loadResource`, `loadResources`, `reloadSchema`,
+`handleSchemaChange`, `createKnexTable`) stores and reads its metadata in this
+transaction, on its connection, and is forgotten again (unpublished, or its earlier
+schema restored) unless the transaction commits.
 
 ```javascript
 // Automatic transaction (recommended)

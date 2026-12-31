@@ -178,6 +178,8 @@ const rowsSignature = (rows, columns) => JSON.stringify(rows.map(row => columns.
 // writer already read it.
 const latest = (query, locked) => locked && databaseFamily(query) === 'mysql' ? query.forShare() : query
 const hasUniqueFields = descriptor => Object.values(descriptor.schema || {}).some(definition => definition?.unique)
+/** @param {Array<Record<string, any>>} rows any_unique_keys rows */
+const uniqueKeysOf = rows => Object.fromEntries(rows.map(row => [Number(row.key_index), { field: row.field_name, slot: row.value_slot }]))
 const isWriteConflict = error => WRITE_CONFLICT_CODES.has(error?.code) || [1020, 1062, 1213].includes(error?.errno)
 // The other server's row is committed: unlike a deadlock or a busy database, the transaction can go on.
 const isUniqueViolation = error => ['23505', 'ER_DUP_ENTRY', 'SQLITE_CONSTRAINT_UNIQUE'].includes(error?.code) || error?.errno === 1062
@@ -468,6 +470,7 @@ export class AnyapiRegistry {
       if (values) await this.#bumpVersion(trx, resourceRow, { ...values, updated_at: this.knex.fn.now() })
       const updated = values ? await this.#loadDescriptor(tenant, resource, trx) : descriptor
       if (values) await this.#syncUniqueKeys(trx, updated)
+      else await this.#attachUniqueKeys(trx, [descriptor])
       if (managed) {
         await commitTransaction(trx, context)
         this.#rememberDescriptor(updated)
@@ -633,7 +636,22 @@ export class AnyapiRegistry {
       ...Array.from({ length: UNIQUE_SCOPE_SLOTS }, (_, index) => row[`scope_slot_${index + 1}`] ?? null), row.live_slot ?? null])
     const stale = existing.filter(row => !wanted.some(entry => signature(entry) === signature(row)))
     const added = wanted.filter(entry => !existing.some(row => signature(row) === signature(entry)))
+    // What the keys hold once the changes are written.
+    descriptor.uniqueKeys = uniqueKeysOf(wanted)
     return stale.length || added.length ? { stale, added } : null
+  }
+
+  // Each descriptor with unique fields gets the field and slot behind each key
+  // (`uniqueKeys`), read with one statement: a write that breaks a key is named
+  // without a read, which an aborted PostgreSQL transaction could not make.
+  async #attachUniqueKeys (db, descriptors) {
+    const unique = descriptors.filter(hasUniqueFields)
+    if (!unique.length) return
+    const rows = Map.groupBy(await db('any_unique_keys')
+      .where({ tenant_id: unique[0].tenant })
+      .whereIn('resource', unique.map(descriptor => descriptor.resource))
+      .select('resource', 'key_index', 'field_name', 'value_slot'), row => row.resource)
+    for (const descriptor of unique) descriptor.uniqueKeys = uniqueKeysOf(rows.get(descriptor.resource) || [])
   }
 
   /**
@@ -701,6 +719,7 @@ export class AnyapiRegistry {
         if (!options.transaction) this.cache.delete(key)
         return null
       }
+      await this.#attachUniqueKeys(options.transaction || this.knex, [descriptor])
 
       if (!options.transaction) this.#rememberDescriptor(descriptor)
       return clone(descriptor)
@@ -1111,14 +1130,15 @@ export class AnyapiRegistry {
       const byConfig = rows => Map.groupBy(rows, row => String(row.resource_config_id))
       const fieldRows = byConfig(await db('any_field_configs').whereIn('resource_config_id', configIds()).select())
       const relationshipRows = byConfig(await db('any_relationship_configs').whereIn('resource_config_id', configIds()).select())
-      return resourceRows.map(resourceRow => {
-        const { descriptor } = this.#stateOf({
-          tenant,
-          resource: resourceRow.resource,
-          resourceRow,
-          fieldRows: fieldRows.get(String(resourceRow.id)) || [],
-          relationshipRows: relationshipRows.get(String(resourceRow.id)) || []
-        })
+      const descriptors = resourceRows.map(resourceRow => this.#stateOf({
+        tenant,
+        resource: resourceRow.resource,
+        resourceRow,
+        fieldRows: fieldRows.get(String(resourceRow.id)) || [],
+        relationshipRows: relationshipRows.get(String(resourceRow.id)) || []
+      }).descriptor)
+      await this.#attachUniqueKeys(db, descriptors)
+      return descriptors.map(descriptor => {
         if (!transaction) this.#rememberDescriptor(descriptor)
         return clone(descriptor)
       })

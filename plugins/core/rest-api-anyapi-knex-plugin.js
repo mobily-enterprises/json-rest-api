@@ -22,7 +22,7 @@ import { polymorphicFiltersHook, crossTableFiltersHook, basicFiltersHook } from 
 import { validateSearchPaths } from './lib/querying/knex-cross-table-search.js'
 import { createStorageAdapterLookup } from './lib/storage/storage-adapter.js'
 import { isLogicalIdClash, translateCanonicalAttributesForStorage } from './lib/storage/canonical-storage-mapping.js'
-import { causeChain } from '../../lib/error-context.js'
+import { callbackTransaction, causeChain, onTransactionFinished } from '../../lib/error-context.js'
 import { applyDatabaseReadOptions, normalizeStoredFieldValue } from './lib/querying-writing/database-value-normalizers.js'
 import { assertSupportedKnexClient, databaseFamily, observingCapabilities } from './lib/querying-writing/database-capabilities.js'
 import { inverseVersionsChanged } from './lib/writing/resource-version.js'
@@ -153,11 +153,50 @@ export const RestApiAnyapiKnexPlugin = {
       return compiled.vars.schemaInfo
     }
 
+    // What each resource published before a caller transaction first changed it,
+    // restored unless that transaction commits.
+    const publishedIn = new WeakMap()
+    const undoUnlessCommitted = (transaction, scopeName) => {
+      if (!publishedIn.has(transaction)) {
+        const before = new Map()
+        publishedIn.set(transaction, before)
+        onTransactionFinished(transaction, outcome => {
+          publishedIn.delete(transaction)
+          if (outcome === 'committed') return
+          for (const [name, { scope, schemaInfo, sortableFields, signature, published }] of before) {
+            if (api.resources[name] !== scope || !published.has(scope.vars.schemaInfo)) continue
+            scope.vars.schemaInfo = schemaInfo
+            scope.vars.sortableFields = sortableFields
+            if (signature === undefined) compiledSignatures.delete(name)
+            else compiledSignatures.set(name, signature)
+            lastChecked.delete(name)
+            registry.invalidateDescriptor(tenantId, name)
+            getScopeStorageAdapter(name)
+          }
+          inverseVersionsChanged(api)
+        })
+      }
+      const before = publishedIn.get(transaction)
+      const scope = api.resources[scopeName]
+      if (!before.has(scopeName)) {
+        before.set(scopeName, {
+          scope,
+          schemaInfo: scope.vars.schemaInfo,
+          sortableFields: scope.vars.sortableFields,
+          signature: compiledSignatures.get(scopeName),
+          published: new WeakSet()
+        })
+      }
+      return before.get(scopeName).published
+    }
+
     // Publish a descriptor with the schema it implies. Recompile only when the
-    // field set changed, so schema hooks do not rerun on every refresh.
-    const publish = async (scopeName, descriptor, { compiled } = {}) => {
+    // field set changed, so schema hooks do not rerun on every refresh. A
+    // descriptor read in a caller transaction is published until it rolls back.
+    const publish = async (scopeName, descriptor, { compiled, transaction } = {}) => {
       const scope = api.resources[scopeName]
       if (publishedVersion(scopeName) > descriptor.schemaVersion) return
+      const published = transaction && undoUnlessCommitted(transaction, scopeName)
       const { options: scopeOptions, hidden, hiddenFilters: composedFilters, droppedBounds } = composeOptions(scopeName, descriptor)
       if (droppedBounds.length) await warnDroppedBounds(scopeName, droppedBounds)
       // A load from storage already removed the filters it hid from the declaration.
@@ -188,6 +227,7 @@ export const RestApiAnyapiKnexPlugin = {
         descriptor,
         canonicalFieldMap: descriptor.canonicalFieldMap,
       }
+      published?.add(scope.vars.schemaInfo)
       // The composed sortable fields leave out the fields this server hides.
       scope.vars.sortableFields = snapshotResourceConfiguration(scopeOptions.sortableFields || [])
       inverseVersionsChanged(api)
@@ -196,31 +236,35 @@ export const RestApiAnyapiKnexPlugin = {
     }
 
     // The stored descriptors reloads ask for in one turn of the event loop, read
-    // together: one statement per registry table however many resources reload.
-    let pendingReads = null
-    const readStored = (scopeName) => {
-      if (!pendingReads) {
-        const batch = pendingReads = { names: new Set() }
+    // together (in their caller transaction, if any): one statement per registry
+    // table however many resources reload.
+    const pendingReads = new Map()
+    const readStored = (scopeName, transaction) => {
+      if (!pendingReads.has(transaction)) {
+        const batch = { names: new Set() }
+        pendingReads.set(transaction, batch)
         batch.read = new Promise(resolve => setImmediate(resolve)).then(() => {
-          pendingReads = null
-          return registry.listDescriptors(tenantId, { resources: [...batch.names] })
+          pendingReads.delete(transaction)
+          return registry.listDescriptors(tenantId, { resources: [...batch.names], transaction })
         })
       }
-      pendingReads.names.add(scopeName)
-      return pendingReads.read.then(descriptors => descriptors.find(descriptor => descriptor.resource === scopeName) || null)
+      const batch = pendingReads.get(transaction)
+      batch.names.add(scopeName)
+      return batch.read.then(descriptors => descriptors.find(descriptor => descriptor.resource === scopeName) || null)
     }
 
     // Reloads of one resource run in order, so an older read never wins.
     const reload = (scopeName) => {
+      const transaction = callbackTransaction()
       const run = (reloads.get(scopeName) || Promise.resolve()).catch(() => {}).then(async () => {
         registry.invalidateDescriptor(tenantId, scopeName)
-        const descriptor = await readStored(scopeName)
+        const descriptor = await readStored(scopeName, transaction)
         if (!descriptor) {
           throw new RestApiResourceError(`Resource '${scopeName}' is not registered in AnyAPI storage`, {
             subtype: 'not_found', resourceType: scopeName
           })
         }
-        await publish(scopeName, descriptor)
+        await publish(scopeName, descriptor, { transaction })
         return publishedVersion(scopeName)
       })
       reloads.set(scopeName, run)
@@ -255,8 +299,9 @@ export const RestApiAnyapiKnexPlugin = {
     }
 
     // A write that broke a unique key fails with RestApiUniqueViolationError,
-    // naming the field and the value the write gave it. A PostgreSQL caller
-    // transaction is aborted by then, so the field is read outside it.
+    // naming the field (from the published descriptor) and the value the write
+    // gave it. A PostgreSQL caller transaction is aborted by then and takes no
+    // read, and no other connection reads for it.
     const asUniqueViolation = async (error, scopeName, params) => {
       const schemaInfo = api.resources[scopeName]?.vars.schemaInfo
       const keyIndex = violatedUniqueKey(error)
@@ -265,12 +310,15 @@ export const RestApiAnyapiKnexPlugin = {
         if (!causeChain(error).some(isLogicalIdClash)) return error
         return asUniqueViolationError(error, uniqueViolationOf(params, ['id'], { resourceType: scopeName, schemaInfo }))
       }
-      const db = params?.transaction && databaseFamily(knex) !== 'pg' ? params.transaction : knex
-      const mapping = await readUniqueKeyMapping(db, { tenant: tenantId, resource: scopeName, keyIndex }).catch(() => null)
+      const db = !params?.transaction ? knex : databaseFamily(knex) !== 'pg' ? params.transaction : null
+      const known = schemaInfo?.descriptor?.uniqueKeys?.[keyIndex]
+      const mapping = known
+        ? { field_name: known.field, value_slot: known.slot }
+        : db && await readUniqueKeyMapping(db, { tenant: tenantId, resource: scopeName, keyIndex }).catch(() => null)
       const field = mapping?.field_name
       const violation = uniqueViolationOf(params, field === undefined ? [] : [field], { resourceType: scopeName, schemaInfo })
       // A write that did not name the field (bringing a record back) clashes with its stored value.
-      if (!givenUniqueValue(params, field, schemaInfo?.schemaStructure).named && mapping && params?.id !== undefined && !Array.isArray(params?.document?.data ?? params?.data)) {
+      if (db && !givenUniqueValue(params, field, schemaInfo?.schemaStructure).named && mapping && params?.id !== undefined && !Array.isArray(params?.document?.data ?? params?.data)) {
         const stored = await readCanonicalSlotValue(db, getDescriptor(scopeName), { id: String(params.id), slot: mapping.value_slot }).catch(() => null)
         // As a read would return it: SQLite keeps dates as epoch milliseconds, MySQL slots as driver values.
         const definition = schemaInfo?.schemaStructure?.[field]
@@ -320,7 +368,9 @@ export const RestApiAnyapiKnexPlugin = {
 
     // The descriptors loadResources read for the whole tenant, used by each resource's load.
     const preloaded = new Map()
-    const storedDescriptor = name => preloaded.has(name) ? structuredClone(preloaded.get(name)) : registry.getDescriptor(tenantId, name)
+    const storedDescriptor = name => preloaded.has(name)
+      ? structuredClone(preloaded.get(name))
+      : registry.getDescriptor(tenantId, name, { transaction: callbackTransaction() })
 
     const loadResource = async (name, chain = new Set()) => {
       if (typeof name !== 'string' || !name) throw new TypeError('loadResource requires a resource name')
@@ -370,7 +420,7 @@ export const RestApiAnyapiKnexPlugin = {
 
     api.anyapi.loadResource = name => loadResource(name)
     api.anyapi.loadResources = async () => {
-      for (const descriptor of await registry.listDescriptors(tenantId)) preloaded.set(descriptor.resource, descriptor)
+      for (const descriptor of await registry.listDescriptors(tenantId, { transaction: callbackTransaction() })) preloaded.set(descriptor.resource, descriptor)
       try {
         for (const name of [...preloaded.keys()]) await loadResource(name)
       } finally { preloaded.clear() }
@@ -454,7 +504,7 @@ export const RestApiAnyapiKnexPlugin = {
         if (!isNameRefusal(error)) throw error
         refusal = error
       }
-      const previous = await registry.getDescriptor(tenantId, scopeName)
+      const previous = await registry.getDescriptor(tenantId, scopeName, { transaction: callbackTransaction() })
       if (!previous) throw refusal
       const { options } = composeResourceOptions({ declaration, stored: previous.definition, local: runtimeDeclarations.get(scopeName) })
       const schemaInfo = await compileOptions(scopeName, options)
@@ -477,6 +527,8 @@ export const RestApiAnyapiKnexPlugin = {
       validateReverseRelationshipKeys(api.resources, scopeName)
       const scope = api.resources[scopeName]
       const declaration = snapshotResourceConfiguration(scopeOptions)
+      // Added or loaded in a caller transaction: stored and read in it, and forgotten unless it commits.
+      const transaction = callbackTransaction()
       declarations.set(scopeName, declaration)
       compiledSignatures.set(scopeName, optionsSignature(declaration))
       let descriptor
@@ -498,19 +550,33 @@ export const RestApiAnyapiKnexPlugin = {
           canonicalFieldMapLabel: 'canonicalFieldsMap',
           idProperty,
           declaration
-        }))
+        }, { transaction }))
       }
-      await publish(scopeName, descriptor, { compiled })
+      await publish(scopeName, descriptor, { compiled, transaction })
       wrapMethods(scope)
-      if (changed) await notifySchemaChanged(scopeName, descriptor.schemaVersion)
+      if (!transaction) {
+        if (changed) await notifySchemaChanged(scopeName, descriptor.schemaVersion)
+        return
+      }
+      onTransactionFinished(transaction, async outcome => {
+        if (outcome === 'committed') {
+          if (changed) await notifySchemaChanged(scopeName, descriptor.schemaVersion)
+        } else if (api.resources[scopeName] === scope) {
+          delete api.resources[scopeName]
+          for (const state of [declarations, runtimeDeclarations, storageLoaded, compiledSignatures, lastChecked]) state.delete(scopeName)
+          registry.invalidateDescriptor(tenantId, scopeName)
+          inverseVersionsChanged(api)
+        }
+      })
     })
 
     // The start's check, shared by the registry: a check per resource would repeat it.
     addResourceMethod('createKnexTable', async ({ scopeName }) => {
       if (ensureSchema) await registry.ensureSchema({ slots, indexedSlots })
-      const descriptor = await registry.getDescriptor(tenantId, scopeName)
+      const transaction = callbackTransaction()
+      const descriptor = await registry.getDescriptor(tenantId, scopeName, { transaction })
       if (!descriptor) throw new Error(`Descriptor not found for resource '${scopeName}'`)
-      await publish(scopeName, descriptor)
+      await publish(scopeName, descriptor, { transaction })
     })
 
     addResourceMethod('reloadSchema', async ({ scopeName }) => reload(scopeName))

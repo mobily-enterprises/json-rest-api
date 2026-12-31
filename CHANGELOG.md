@@ -717,6 +717,17 @@ added, naming the option, resource or order.
 
 ### Fixed
 
+- AnyAPI: inside an `api.transaction` callback, resources added (`addResource`), loaded (`loadResource`,
+  `loadResources`) or reloaded (`reloadSchema`, `handleSchemaChange`, `createKnexTable`) store and read their metadata
+  in that transaction, on its connection. Before, each took a second pool connection, so on a pool of one (an
+  on-device PostgreSQL) it waited for the acquire timeout and failed. What they publish now lasts only if the
+  transaction commits: on a rollback a resource added or loaded in it is unpublished, and a reloaded one gets back
+  the schema it had; `onSchemaChanged` for a registration in it runs after the commit.
+- AnyAPI: a unique clash names its field from the published descriptor, which now carries the key mapping
+  (`uniqueKeys`, read with the descriptor for a resource with unique fields), not from a read after the failure. In
+  a PostgreSQL caller transaction the field was read on a second connection, and on a pool of one the error named no
+  field after the acquire timeout. **Changed:** there, a single-record write that did not name the field (bringing a
+  record back) reports no stored value, since the aborted transaction takes no read.
 - `postMany` stores rows that carry different fields (one alone sets an optional field, say) in request order, in
   both storage modes and on every database, so generated ids follow the request; before, rows were inserted grouped
   by their field set, the odd row after the others. A field a row leaves out still gets its column's default.

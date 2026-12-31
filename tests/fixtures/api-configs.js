@@ -4711,6 +4711,11 @@ export async function addRegistrationLatecomer (api) {
   await api.addResource('latecomers', { schema: { id: { type: 'id' }, name: { type: 'string' } } })
 }
 
+// A resource with a unique field, added to an AnyAPI API after its start.
+export async function addAnyApiUniqueBadges (api) {
+  await api.addResource('badges', { schema: { id: { type: 'id' }, code: { type: 'string', unique: true } } })
+}
+
 /**
  * Relationships registration accepts but a call cannot follow: a target never
  * registered (to-one and to-many, and on AnyAPI many-to-many) and, on table

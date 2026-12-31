@@ -527,6 +527,15 @@ query. Where that matters, keep the names still to be created apart: skip a name
 after `loadResource` returns `null`, and try it again once a schema-change
 notification for it arrives.
 
+Inside an `api.transaction` callback, resources added with `addResource` or loaded
+with `loadResource` and `loadResources`, and reloads (`reloadSchema`,
+`handleSchemaChange`), read and store their metadata in that transaction, on its
+connection, so a database with a single connection (an on-device PostgreSQL)
+serves them. What they publish lasts only if the transaction commits: on a rollback
+a resource added or loaded in it is unpublished again (add or load it again
+later), a reloaded one gets back the schema it had, and `onSchemaChanged` is told
+of a registration only after the commit.
+
 Without the allow-list, any stored resource of the tenant is served on request,
 with only the permission hooks that happen to match its name. Loading a resource
 also loads the resources it relates to, so give each of them permissions too, and

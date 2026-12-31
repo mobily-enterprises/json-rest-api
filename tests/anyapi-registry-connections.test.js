@@ -1,11 +1,12 @@
 import { after, before, test } from 'node:test'
 import assert from 'node:assert/strict'
-import { createAnyApiFieldEvolutionApi, emptyAnyApiTables } from './fixtures/api-configs.js'
+import { addAnyApiUniqueBadges, createAnyApiFieldEvolutionApi, emptyAnyApiTables } from './fixtures/api-configs.js'
 import { createTestDatabase } from './helpers/test-database.js'
 import { storageMode } from './helpers/storage-mode.js'
-import { createJsonApiDocument } from './helpers/test-utils.js'
+import { causesOf, createJsonApiDocument } from './helpers/test-utils.js'
 import { interceptTransactionCompletion } from './helpers/transaction-completion.js'
 import { ensureAnyApiSchema } from '../plugins/core/lib/anyapi/schema-utils.js'
+import { RestApiUniqueViolationError } from '../index.js'
 
 // One single-connection database for the file; each test empties it and starts its own server.
 let database
@@ -95,6 +96,88 @@ test('registry reads and writes in a caller transaction use its connection', asy
     assert.equal(acquired, 1, 'only the transaction took a connection')
     // What the transaction read is not remembered for other requests.
     assert.equal(registry.cache.has(JSON.stringify([tenant, 'new_items'])), false)
+  } finally {
+    pool.removeListener('acquireRequest', counting)
+    await api.release()
+  }
+})
+
+// Each transaction takes the pool's one connection; resources added, loaded and written in it,
+// and the field a unique clash names (PostgreSQL has aborted the transaction by then), need no other.
+test('resources added and loaded in a caller transaction use its connection, and a unique clash in one names its field', async () => {
+  await emptyAnyApiTables(database.knex)
+  const tenant = 'field_evolution'
+  const api = await createAnyApiFieldEvolutionApi(database.knex, { pluginOptions: { ownsKnex: false } })
+  const pool = database.knex.client.pool
+  let acquired = 0
+  const counting = () => { acquired++ }
+  pool.on('acquireRequest', counting)
+  try {
+    const registry = api.anyapi.registry
+    await api.transaction(async transaction => {
+      await registry.register({ tenant, resource: 'stored_notes', schema: { id: { type: 'id' }, title: { type: 'string' } } }, { transaction })
+      await api.anyapi.loadResource('stored_notes')
+      await addAnyApiUniqueBadges(api)
+      await api.resources.stored_notes.post({ transaction, document: createJsonApiDocument('stored_notes', { title: 'Loaded' }) })
+      await api.resources.badges.post({ transaction, document: createJsonApiDocument('badges', { code: 'B1' }) })
+      await api.resources.badges.reloadSchema()
+    })
+    assert.equal(acquired, 1, 'only the transaction took a connection')
+    // Committed, both stay published.
+    assert.equal((await api.resources.badges.query({})).data[0].attributes.code, 'B1')
+    assert.equal((await api.resources.stored_notes.query({})).data[0].attributes.title, 'Loaded')
+
+    acquired = 0
+    await assert.rejects(api.transaction(async transaction => {
+      await api.resources.badges.post({ transaction, document: createJsonApiDocument('badges', { code: 'B2' }) })
+      await api.resources.badges.post({ transaction, document: createJsonApiDocument('badges', { code: 'B2' }) })
+    }), error => {
+      assert.ok(causesOf(error).at(-1) instanceof RestApiUniqueViolationError, `${error?.name}: ${error?.message}`)
+      assert.equal(error.details?.field, 'code')
+      return true
+    })
+    assert.equal(acquired, 1, 'only the transaction took a connection')
+  } finally {
+    pool.removeListener('acquireRequest', counting)
+    await api.release()
+  }
+})
+
+test('a resource published in a caller transaction that rolls back is forgotten with it', async () => {
+  await emptyAnyApiTables(database.knex)
+  const tenant = 'field_evolution'
+  const api = await createAnyApiFieldEvolutionApi(database.knex, { pluginOptions: { ownsKnex: false } })
+  const pool = database.knex.client.pool
+  let acquired = 0
+  const counting = () => { acquired++ }
+  pool.on('acquireRequest', counting)
+  try {
+    const registry = api.anyapi.registry
+    const items = () => api.resources.items.vars.schemaInfo
+    const itemsVersion = items().descriptor.schemaVersion
+    await assert.rejects(api.transaction(async transaction => {
+      await registry.allocateField({ tenant, resource: 'items', fieldName: 'nickname', definition: { type: 'string' } }, { transaction })
+      assert.equal(await api.resources.items.reloadSchema(), itemsVersion + 1)
+      assert.equal(items().schemaStructure.nickname.type, 'string')
+      await registry.register({ tenant, resource: 'stored_notes', schema: { id: { type: 'id' }, title: { type: 'string' } } }, { transaction })
+      await api.anyapi.loadResource('stored_notes')
+      await addAnyApiUniqueBadges(api)
+      await api.resources.badges.post({ transaction, document: createJsonApiDocument('badges', { code: 'B1' }) })
+      assert.ok(Object.hasOwn(api.resources, 'badges') && Object.hasOwn(api.resources, 'stored_notes'))
+      throw new Error('undone')
+    }), /undone/)
+    assert.equal(acquired, 1, 'only the transaction took a connection')
+    assert.equal(Object.hasOwn(api.resources, 'badges'), false)
+    assert.equal(Object.hasOwn(api.resources, 'stored_notes'), false)
+    // A reload in it is undone too.
+    assert.equal(items().descriptor.schemaVersion, itemsVersion)
+    assert.equal(items().schemaStructure.nickname, undefined)
+    assert.equal(await registry.getDescriptor(tenant, 'badges', { bypassCache: true }), null)
+    assert.equal(await registry.getDescriptor(tenant, 'stored_notes', { bypassCache: true }), null)
+    // Added again outside a transaction, it registers and serves.
+    await addAnyApiUniqueBadges(api)
+    await api.resources.badges.post({ document: createJsonApiDocument('badges', { code: 'B1' }) })
+    assert.deepEqual((await api.resources.badges.query({})).data.map(record => record.attributes.code), ['B1'])
   } finally {
     pool.removeListener('acquireRequest', counting)
     await api.release()
