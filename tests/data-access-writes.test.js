@@ -7,6 +7,7 @@ import {
   RestApiBulkInsertIdsError,
   RestApiBulkWriteUnsupportedError,
   RestApiRecordsNotFoundError,
+  RestApiReferencedError,
   RestApiResourceError,
   RestApiUniqueViolationError,
   RestApiValidationError,
@@ -20,6 +21,7 @@ import { connectionId, waitForLockWait } from './helpers/lock-wait.js'
 import { causesOf, refusalOf, refusedAt } from './helpers/test-utils.js'
 import {
   addCounterResource,
+  addLedgerResources,
   addPerRecordHookedResource,
   addSignInsResource,
   addTasksResource,
@@ -2061,6 +2063,32 @@ describe(`Server reads and the caller's query parameters (${storageMode.mode})`,
     const write = {}
     await entries.post({ data: newEntries(1, { start: 300 })[0], queryParams: write }, workspaceA())
     assert.deepEqual(write, {})
+  })
+})
+
+// A fixture of its own: children reference their parent through a real foreign key, which table storage words.
+describe(`Many-row deletes of a row others reference (${storageMode.mode})`, storageMode.only('knex', 'a foreign key between two tables'), () => {
+  let fixture
+  before(async () => {
+    fixture = await createDataAccessFixture()
+    await addLedgerResources(fixture, ['da_lm_parents', 'da_lm_children'])
+  })
+  after(async () => { await fixture?.close() })
+
+  it('refuses deleteMany and deleteWhere of a referenced parent as still referenced, deleting nothing', async () => {
+    await fixture.reset()
+    await fixture.knex('da_lm_parents').insert([{ id: 1, name: 'p1' }, { id: 2, name: 'p2' }])
+    await fixture.knex('da_lm_children').insert({ id: 1, parent_id: 1 })
+    const parents = fixture.api.resources.da_lm_parents
+    for (const [method, write] of [['deleteMany', () => parents.deleteMany({ ids: ['1', '2'] }, {})], ['deleteWhere', () => parents.deleteWhere({ all: true }, {})]]) {
+      await assert.rejects(write(), error => {
+        const refusal = refusalOf(error, RestApiReferencedError)
+        assert.ok(refusal, `${method}: ${error?.name} ${error?.code}: ${error?.message}`)
+        assert.equal(refusal.details.resourceType, 'da_lm_parents', method)
+        return true
+      })
+    }
+    assert.equal((await fixture.rows('da_lm_parents')).length, 2)
   })
 })
 
