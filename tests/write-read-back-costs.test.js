@@ -112,6 +112,7 @@ describe(`Write read-back costs (${storageMode.mode})`, () => {
       allowedMinimal: 'Allowed minimal',
       hiddenProject: 'Hidden project',
       unreadableAfterwardsMinimal: 'Group b task',
+      unreadableAfterwardsNone: 'Group b task none',
       unreadableAfterwardsFull: 'Group b task full'
     }
     const written = Object.values(titles)
@@ -129,6 +130,7 @@ describe(`Write read-back costs (${storageMode.mode})`, () => {
         allowedMinimal: await attempt(taskDocument(fixture, 'Allowed minimal'), 'minimal'),
         hiddenProject: await attempt(taskDocument(fixture, 'Hidden project', { project: fixture.projects.b }), 'minimal'),
         unreadableAfterwardsMinimal: await attempt(taskDocument(fixture, 'Group b task', { group: 'group-b' }), 'minimal'),
+        unreadableAfterwardsNone: await attempt(taskDocument(fixture, 'Group b task none', { group: 'group-b' }), 'none'),
         unreadableAfterwardsFull: await attempt(taskDocument(fixture, 'Group b task full', { group: 'group-b' }), 'full')
       }
       // Each title this test writes is read by its own filter, so earlier tests' rows cannot push it off a page.
@@ -148,6 +150,12 @@ describe(`Write read-back costs (${storageMode.mode})`, () => {
     assert.deepEqual(outcomes.plain.hiddenProject.error.slice(0, 2), ['REST_API_RESOURCE', 'not_found'], JSON.stringify(outcomes.plain))
     assert.equal(outcomes.plain.hiddenProject.error[2], `Cannot create relationship to non-existent policy_projects with id ${fixtures.plain.projects.b.id}`)
     assert.equal(outcomes.plain.allowedFull.attributes.title, 'Allowed')
+    // A row the policy hides from its creator (guide 17): minimal answers its identifier and none nothing, both
+    // stored; full reads it back through the policy, answers not found and stores nothing.
+    assert.equal(outcomes.plain.unreadableAfterwardsMinimal.ok, 'policy_tasks', JSON.stringify(outcomes.plain))
+    assert.equal(outcomes.plain.unreadableAfterwardsNone.ok, 'none', JSON.stringify(outcomes.plain))
+    assert.deepEqual(outcomes.plain.unreadableAfterwardsFull.error?.slice(0, 2), ['REST_API_RESOURCE', 'not_found'], JSON.stringify(outcomes.plain))
+    assert.deepEqual(outcomes.plain.storedTitles.filter(title => title.startsWith('Group b')), ['Group b task', 'Group b task none'])
     // The same outcomes but the generated id a not-found message names: the observed fixture holds one more task.
     const comparable = outcome => JSON.parse(JSON.stringify(outcome).replace(/policy_tasks '\d+' not found/g, "policy_tasks '<id>' not found"))
     assert.deepEqual(comparable(outcomes.plain), comparable(outcomes.observed))
