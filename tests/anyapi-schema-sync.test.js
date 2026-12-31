@@ -723,6 +723,74 @@ syncCase('servers that create the same new resource at once both get it', async 
   assert.deepEqual(rows.map(row => Number(row.schema_version)), [1])
 }, databaseClient === 'better-sqlite3' ? undefined : { concurrent: true, maxConnections: 4 })
 
+// A caller's transaction registers a resource another server creates at the
+// same moment: its insert meets the other's row, and the registration goes on
+// as an update of it, so the caller's own write still commits.
+const racedDefinition = { tenant, resource: 'raced', schema: { id: { type: 'id' }, name: { type: 'string' } } }
+// Pauses `registry`'s next registration after it read no stored row, until `rival` (started then) lets it go on.
+const pauseAfterRead = (registry, rival) => {
+  const readSlotPools = registry.getSlotPools
+  registry.getSlotPools = async function (options) {
+    registry.getSlotPools = readSlotPools
+    await rival()
+    return readSlotPools.call(registry, options)
+  }
+}
+const callerWrite = (api, transaction) => api.resources.items.post({ document: createJsonApiDocument('items', { name: 'Caller write' }), transaction })
+const assertOneRaced = async (knex, api, descriptors) => {
+  for (const descriptor of descriptors) assert.deepEqual(descriptor.fields, descriptors[0].fields)
+  const rows = await knex('any_resource_configs').where({ tenant_id: tenant, resource: 'raced' })
+  assert.deepEqual(rows.map(row => Number(row.schema_version)), [1])
+  assert.deepEqual((await api.resources.items.query()).data.map(item => item.attributes.name), ['Caller write'])
+}
+
+syncCase('a registration in a caller transaction goes on when the resource appears before its insert', async (knex) => {
+  const api = await server(knex)
+  const registry = api.anyapi.registry
+  let rival
+  const registered = await api.transaction(async transaction => {
+    // The row appears in the transaction itself, so the race is the same on every database and pool.
+    pauseAfterRead(registry, async () => { rival = await new AnyapiRegistry({ knex }).registerResource(racedDefinition, { transaction }) })
+    const descriptor = await registry.registerResource(racedDefinition, { transaction })
+    await callerWrite(api, transaction)
+    return descriptor
+  })
+  await assertOneRaced(knex, api, [registered, rival])
+})
+
+// Two servers, each on a connection of its own. PostgreSQL and MariaDB queue the second
+// insert of the row; SQLite refuses the transaction that read before the other wrote.
+syncCase('a caller transaction and another server that create the same new resource at once both get it', async (knex) => {
+  const api = await server(knex)
+  const registry = api.anyapi.registry
+  let rival
+  pauseAfterRead(registry, () => {
+    rival = new AnyapiRegistry({ knex }).registerResource(racedDefinition)
+    if (databaseClient === 'better-sqlite3') return rival
+    // On MariaDB the caller's locking read holds the other insert until the caller commits.
+    let sent
+    const inserting = new Promise(resolve => { sent = resolve })
+    const listener = ({ sql }) => { if (/insert into .any_resource_configs/i.test(sql)) sent() }
+    knex.on('query', listener)
+    return Promise.race([rival, inserting]).finally(() => knex.off('query', listener))
+  })
+  const register = () => api.transaction(async transaction => {
+    const descriptor = await registry.registerResource(racedDefinition, { transaction })
+    await callerWrite(api, transaction)
+    return descriptor
+  })
+  let registered
+  try {
+    registered = await register()
+  } catch (error) {
+    // The caller read before the other server wrote, so SQLite cannot let it write: the caller retries its transaction.
+    assert.equal(databaseClient, 'better-sqlite3', error.stack)
+    writeConflict(['SQLITE_BUSY', 'SQLITE_BUSY_SNAPSHOT'], 'busy')(error)
+    registered = await register()
+  }
+  await assertOneRaced(knex, api, [registered, await rival])
+}, { ownDatabase: { concurrent: true, maxConnections: 4 } })
+
 syncCase('a migration raises slot limits for every server', async (knex) => {
   const api = await server(knex)
   const registry = api.anyapi.registry

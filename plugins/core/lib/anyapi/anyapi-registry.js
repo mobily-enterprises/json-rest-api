@@ -4,7 +4,8 @@ import { DEFAULT_CANONICAL_CONFIG, INDEXED_STRING_LENGTH, TYPE_TO_POOL, assertAn
 import { toStoredJson } from './stored-definition.js'
 import { validateUniqueDeclarations } from './unique-declaration.js'
 import { UNIQUE_KEY_COUNT, UNIQUE_SCOPE_SLOTS, describeStoredValue, findDuplicateValue, uniqueKeyColumn, violatedUniqueKey } from './unique-keys.js'
-import { beginWriteTransaction, commitTransaction, endWriteOperation, getOperationDiagnosticContext, rollbackAfterError, wrapUnexpectedError, wrapWriteError } from '../../../../lib/error-context.js'
+import { beginWriteTransaction, commitTransaction, endWriteOperation, getOperationDiagnosticContext, handledQueryError, rollbackAfterError, wrapUnexpectedError, wrapWriteError } from '../../../../lib/error-context.js'
+import { undoneAloneWhenRefused } from '../storage/canonical-storage-mapping.js'
 import { createEnhancedLogger } from '../../../../lib/enhanced-logger.js'
 import { RestApiResourceError, RestApiUniqueViolationError, RestApiValidationError } from '../../../../lib/rest-api-errors.js'
 import { assertFieldName, assertFieldNameMap } from '../querying-writing/field-utils.js'
@@ -172,6 +173,8 @@ const rowsSignature = (rows, columns) => JSON.stringify(rows.map(row => columns.
 })).sort((left, right) => String(left[0]).localeCompare(String(right[0]))))
 
 const isWriteConflict = error => WRITE_CONFLICT_CODES.has(error?.code) || [1020, 1062, 1213].includes(error?.errno)
+// The other server's row is committed: unlike a deadlock or a busy database, the transaction can go on.
+const isUniqueViolation = error => ['23505', 'ER_DUP_ENTRY', 'SQLITE_CONSTRAINT_UNIQUE'].includes(error?.code) || error?.errno === 1062
 
 /**
  * Canonical resource metadata. One registry can serve every tenant API that
@@ -750,117 +753,128 @@ export class AnyapiRegistry {
   }
 
   async #register (definition, externalTrx, context) {
-    const { tenant, resource, schema, relationships = {}, canonicalFieldMap = null } = definition
     // Refusals name the option the caller wrote: the registry's own, or the resource option a plugin maps onto it.
     const mapLabel = definition.canonicalFieldMapLabel || 'canonicalFieldMap'
-    const idProperty = resolveIdProperty(schema, definition.idProperty)
+    const idProperty = resolveIdProperty(definition.schema, definition.idProperty)
     let trx
     const managed = !externalTrx
 
     try {
       trx = await beginWriteTransaction(context, externalTrx, ownerContext => createKnexTransaction(this.knex, ownerContext))
-      const now = this.knex.fn.now()
-      const resourceRow = await this.#lockResourceRow(trx, tenant, resource)
-      // Validate persisted mappings before registration can replace migration evidence.
-      const previous = resourceRow ? await this.#loadState(tenant, resource, trx, { idProperty, resourceRow }) : null
-      const previousDescriptor = previous?.descriptor
-      const stored = previousDescriptor?.definition || null
-      const runtime = clone(stored?.runtime || EMPTY_RUNTIME)
-      let populated
-      const isPopulated = () => (populated ??= this.#hasRecords(trx, previousDescriptor))
-
-      // Registration never drops a mapping other servers may still use. Runtime
-      // additions stay published; a populated field the declaration omits keeps
-      // its slot but is no longer published. Metadata written before
-      // definitions were stored cannot tell the two apart, so it keeps both.
-      const retained = {}
-      for (const [fieldName, fieldDef] of Object.entries(previousDescriptor?.schema || {})) {
-        if (Object.hasOwn(schema, fieldName)) continue
-        if (!stored?.options && !Object.hasOwn(runtime.schema, fieldName)) runtime.schema[fieldName] = fieldDef
-        if (Object.hasOwn(runtime.schema, fieldName) || await isPopulated()) retained[fieldName] = fieldDef
+      let result
+      try {
+        result = await this.#registerIn(trx, definition, { mapLabel, idProperty, external: !managed })
+      } catch (error) {
+        // In a caller's transaction, another server created the resource after this
+        // one read: its insert was undone alone, so it goes on as an update of that row.
+        if (managed || !creationRaces.has(error) || !isUniqueViolation(error)) throw error
+        handledQueryError(trx, error)
+        result = await this.#registerIn(trx, definition, { mapLabel, idProperty, external: true })
       }
-      const storageSchema = { ...schema, ...retained }
-
-      const plan = await this.#withSlotPools(trx, pools => this.#planRegistration({
-        tenant, resource, schema, storageSchema, relationships, canonicalFieldMap, mapLabel, idProperty, previousDescriptor, pools
-      }))
-      const declaration = toStoredJson(definition.declaration ?? { schema, relationships })
-      const row = {
-        schema_json: JSON.stringify(storageSchema),
-        relationships_json: JSON.stringify(relationships || {}),
-        definition_json: JSON.stringify({
-          options: declaration.json,
-          callbacks: declaration.callbacks,
-          runtime,
-          // Retirement outlives declarations that still list the field.
-          ...(stored?.retired?.length ? { retired: stored.retired } : {})
-        }),
-      }
-      const unchanged = previous &&
-        Object.entries(row).every(([column, value]) => previous.resourceRow[column] === value) &&
-        rowsSignature(previous.fieldRows, FIELD_ROW_COLUMNS) === rowsSignature(plan.fieldRows, FIELD_ROW_COLUMNS) &&
-        rowsSignature(previous.relationshipRows, RELATIONSHIP_ROW_COLUMNS) === rowsSignature(plan.relationshipRows, RELATIONSHIP_ROW_COLUMNS)
-      if (unchanged) {
-        // A declaration stored before unique keys existed gains its keys here.
-        if (Object.values(previousDescriptor.schema || {}).some(definition => definition?.unique)) await this.#syncUniqueKeys(trx, previousDescriptor)
-        if (managed) await commitTransaction(trx, context)
-        return { descriptor: previousDescriptor, changed: false }
-      }
-
-      let resourceConfigId = resourceRow?.id
-      if (resourceRow) {
-        await trx('any_field_configs').where({ resource_config_id: resourceRow.id }).delete()
-        await trx('any_relationship_configs').where({ resource_config_id: resourceRow.id }).delete()
-        await this.#bumpVersion(trx, resourceRow, { ...row, updated_at: now })
-      } else {
-        try {
-          const [inserted] = await applyInsertReturning(trx('any_resource_configs').insert({
-            tenant_id: tenant,
-            resource,
-            ...row,
-            schema_version: 1,
-            created_at: now,
-            updated_at: now,
-          }), 'id')
-          resourceConfigId = inserted && typeof inserted === 'object' ? inserted.id : inserted
-        } catch (error) {
-          if (isWriteConflict(error)) creationRaces.add(error)
-          throw error
-        }
-      }
-
-      const stamp = { resource_config_id: resourceConfigId, created_at: now, updated_at: now }
-      if (plan.fieldRows.length > 0) {
-        await trx('any_field_configs').insert(plan.fieldRows.map(fieldRow => ({ ...fieldRow, ...stamp })))
-      }
-      if (plan.relationshipRows.length > 0) {
-        await trx('any_relationship_configs').insert(plan.relationshipRows.map(relationshipRow => ({ ...relationshipRow, ...stamp })))
-      }
-
-      const descriptor = await this.#loadDescriptor(tenant, resource, trx, { idProperty })
-      await this.#syncUniqueKeys(trx, descriptor)
-      const changedField = Object.keys(previousDescriptor?.fields || {}).find(fieldName => {
-        const previousField = previousDescriptor.fields[fieldName]
-        const current = descriptor.fields[fieldName]
-        if (!current || previousField.slot !== current.slot || previousField.slotType !== current.slotType) return true
-        return previousField.slotType === 'belongsTo' &&
-          previousDescriptor.belongsTo[previousField.alias]?.typeColumn !== descriptor.belongsTo[current.alias]?.typeColumn
-      })
-      if (changedField && await isPopulated()) {
-        throw new Error(migrationRequired(resource, changedField, previousDescriptor, descriptor, mapLabel))
-      }
-
-      if (managed) {
-        await commitTransaction(trx, context)
-      }
-
-      return { descriptor, changed: true }
+      if (managed) await commitTransaction(trx, context)
+      return result
     } catch (error) {
       if (managed) {
         await this.#handleWriteFailure(error, trx || context.transaction, context)
       }
       throw error
     }
+  }
+
+  async #registerIn (trx, definition, { mapLabel, idProperty, external }) {
+    const { tenant, resource, schema, relationships = {}, canonicalFieldMap = null } = definition
+    const now = this.knex.fn.now()
+    const resourceRow = await this.#lockResourceRow(trx, tenant, resource)
+    // Validate persisted mappings before registration can replace migration evidence.
+    const previous = resourceRow ? await this.#loadState(tenant, resource, trx, { idProperty, resourceRow }) : null
+    const previousDescriptor = previous?.descriptor
+    const stored = previousDescriptor?.definition || null
+    const runtime = clone(stored?.runtime || EMPTY_RUNTIME)
+    let populated
+    const isPopulated = () => (populated ??= this.#hasRecords(trx, previousDescriptor))
+
+    // Registration never drops a mapping other servers may still use. Runtime
+    // additions stay published; a populated field the declaration omits keeps
+    // its slot but is no longer published. Metadata written before
+    // definitions were stored cannot tell the two apart, so it keeps both.
+    const retained = {}
+    for (const [fieldName, fieldDef] of Object.entries(previousDescriptor?.schema || {})) {
+      if (Object.hasOwn(schema, fieldName)) continue
+      if (!stored?.options && !Object.hasOwn(runtime.schema, fieldName)) runtime.schema[fieldName] = fieldDef
+      if (Object.hasOwn(runtime.schema, fieldName) || await isPopulated()) retained[fieldName] = fieldDef
+    }
+    const storageSchema = { ...schema, ...retained }
+
+    const plan = await this.#withSlotPools(trx, pools => this.#planRegistration({
+      tenant, resource, schema, storageSchema, relationships, canonicalFieldMap, mapLabel, idProperty, previousDescriptor, pools
+    }))
+    const declaration = toStoredJson(definition.declaration ?? { schema, relationships })
+    const row = {
+      schema_json: JSON.stringify(storageSchema),
+      relationships_json: JSON.stringify(relationships || {}),
+      definition_json: JSON.stringify({
+        options: declaration.json,
+        callbacks: declaration.callbacks,
+        runtime,
+        // Retirement outlives declarations that still list the field.
+        ...(stored?.retired?.length ? { retired: stored.retired } : {})
+      }),
+    }
+    const unchanged = previous &&
+      Object.entries(row).every(([column, value]) => previous.resourceRow[column] === value) &&
+      rowsSignature(previous.fieldRows, FIELD_ROW_COLUMNS) === rowsSignature(plan.fieldRows, FIELD_ROW_COLUMNS) &&
+      rowsSignature(previous.relationshipRows, RELATIONSHIP_ROW_COLUMNS) === rowsSignature(plan.relationshipRows, RELATIONSHIP_ROW_COLUMNS)
+    if (unchanged) {
+      // A declaration stored before unique keys existed gains its keys here.
+      if (Object.values(previousDescriptor.schema || {}).some(definition => definition?.unique)) await this.#syncUniqueKeys(trx, previousDescriptor)
+      return { descriptor: previousDescriptor, changed: false }
+    }
+
+    let resourceConfigId = resourceRow?.id
+    if (resourceRow) {
+      await trx('any_field_configs').where({ resource_config_id: resourceRow.id }).delete()
+      await trx('any_relationship_configs').where({ resource_config_id: resourceRow.id }).delete()
+      await this.#bumpVersion(trx, resourceRow, { ...row, updated_at: now })
+    } else {
+      try {
+        const insert = () => applyInsertReturning(trx('any_resource_configs').insert({
+          tenant_id: tenant,
+          resource,
+          ...row,
+          schema_version: 1,
+          created_at: now,
+          updated_at: now,
+        }), 'id')
+        const [inserted] = await (external ? undoneAloneWhenRefused(trx, insert) : insert())
+        resourceConfigId = inserted && typeof inserted === 'object' ? inserted.id : inserted
+      } catch (error) {
+        if (isWriteConflict(error)) creationRaces.add(error)
+        throw error
+      }
+    }
+
+    const stamp = { resource_config_id: resourceConfigId, created_at: now, updated_at: now }
+    if (plan.fieldRows.length > 0) {
+      await trx('any_field_configs').insert(plan.fieldRows.map(fieldRow => ({ ...fieldRow, ...stamp })))
+    }
+    if (plan.relationshipRows.length > 0) {
+      await trx('any_relationship_configs').insert(plan.relationshipRows.map(relationshipRow => ({ ...relationshipRow, ...stamp })))
+    }
+
+    const descriptor = await this.#loadDescriptor(tenant, resource, trx, { idProperty })
+    await this.#syncUniqueKeys(trx, descriptor)
+    const changedField = Object.keys(previousDescriptor?.fields || {}).find(fieldName => {
+      const previousField = previousDescriptor.fields[fieldName]
+      const current = descriptor.fields[fieldName]
+      if (!current || previousField.slot !== current.slot || previousField.slotType !== current.slotType) return true
+      return previousField.slotType === 'belongsTo' &&
+        previousDescriptor.belongsTo[previousField.alias]?.typeColumn !== descriptor.belongsTo[current.alias]?.typeColumn
+    })
+    if (changedField && await isPopulated()) {
+      throw new Error(migrationRequired(resource, changedField, previousDescriptor, descriptor, mapLabel))
+    }
+
+    return { descriptor, changed: true }
   }
 
   #planRegistration ({ tenant, resource, schema, storageSchema, relationships, canonicalFieldMap, mapLabel, idProperty, previousDescriptor, pools }) {

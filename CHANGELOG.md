@@ -722,6 +722,12 @@ added, naming the option, resource or order.
 - In table storage, the `links` of a relationship read through `include` (`GET /api/books/1?include=author`) left out
   the connector's `mountPath` or `publicBaseUrl` (`/books/1/relationships/author`); they are now built like every
   other link, under the API prefix.
+- AnyAPI: `register()` / `registerResource()` given `{ transaction }` (an `api.transaction`) survive another server
+  creating the same new resource at the same moment: the insert that meets the other's row is undone alone (a
+  savepoint on PostgreSQL) and the registration goes on as an update of that row, so the caller's transaction and its
+  other writes commit. Before, it failed the whole transaction with the driver's unique error (`23505` on
+  `any_resources_configs_tenant_id_resource_unique`), so a host had to register on a second connection first. On
+  SQLite a transaction that read before the other server wrote is still refused as a write conflict, to retry whole.
 - On PostgreSQL table storage, a cross-table filter through a polymorphic belongs-to whose id field is text and whose
   targets have integer ids failed with `operator does not exist: character varying = integer`; the join now compares
   the ids as the other polymorphic comparisons do.
