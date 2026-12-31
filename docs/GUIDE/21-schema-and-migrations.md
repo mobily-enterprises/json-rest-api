@@ -527,8 +527,10 @@ value it rejects names the record and rolls everything back. The new field must 
 a plain stored attribute: add fields with callbacks with `addKnexFields` and
 backfill them. Values are written directly, so setters, hooks and record versions
 do not run. Records are read 500 at a time in logical ID order, through the
-`(tenant_id, resource, logical_id)` unique index, and each batch is written with
-one `UPDATE`, so the statements grow with the batches, not the records.
+`(tenant_id, resource, logical_id)` unique index, then any records without a
+logical ID (rows from before that column, until the next start fills it in) in
+row order, and each batch is written with one `UPDATE`, so the statements grow
+with the batches, not the records.
 
 The whole copy is still one transaction, and it locks as one: the resource's
 configuration row is locked from the allocation to the commit, and every write

@@ -614,23 +614,36 @@ export const RestApiAnyapiKnexPlugin = {
     }
 
     // Pages follow the (tenant, resource, logical id) unique index, so each one
-    // seeks its rows in order. Each page is written with one UPDATE.
+    // seeks its rows in order. Records without a logical id (rows from before
+    // the column, until the next start fills it in) come last, paged by row id:
+    // no logical id can bound their page. Each page is written with one UPDATE.
     const copyFieldValues = async ({ transaction, descriptor, schemaInfo, from, fromDefinition, to, transform }) => {
       const { canonical } = descriptor
       const source = descriptor.fields[from].slot
       const target = descriptor.fields[to].slot
       const idColumn = canonical.logicalIdColumn
       const unique = Boolean(schemaInfo.schemaStructure[to]?.unique)
-      for (let lastId = null; ;) {
-        const query = transaction(canonical.tableName)
-          .where(canonical.tenantColumn, tenantId)
-          .where(canonical.resourceColumn, descriptor.resource)
-          .orderBy(idColumn)
-          .limit(MIGRATION_BATCH_SIZE)
-          .select('id', idColumn, source)
-        if (lastId !== null) query.where(idColumn, '>', lastId)
-        const rows = await applyDatabaseReadOptions(query)
-        if (!rows.length) return
+      const passes = [
+        { key: idColumn, rows: query => query.whereNotNull(idColumn) },
+        { key: 'id', rows: query => query.whereNull(idColumn) }
+      ]
+      for (const pass of passes) {
+        for (let last = null; ;) {
+          const query = pass.rows(transaction(canonical.tableName)
+            .where(canonical.tenantColumn, tenantId)
+            .where(canonical.resourceColumn, descriptor.resource))
+            .orderBy(pass.key)
+            .limit(MIGRATION_BATCH_SIZE)
+            .select('id', idColumn, source)
+          if (last !== null) query.where(pass.key, '>', last)
+          const rows = await applyDatabaseReadOptions(query)
+          if (rows.length) await copyPage(rows)
+          if (rows.length < MIGRATION_BATCH_SIZE) break
+          last = rows.at(-1)[pass.key]
+        }
+      }
+
+      async function copyPage (rows) {
         const page = []
         for (const row of rows) {
           const value = normalizeStoredFieldValue(row[source], fromDefinition, { fieldName: from, resourceType: descriptor.resource })
@@ -684,8 +697,6 @@ export const RestApiAnyapiKnexPlugin = {
             throw error
           }
         }
-        if (rows.length < MIGRATION_BATCH_SIZE) return
-        lastId = rows.at(-1)[idColumn]
       }
     }
 

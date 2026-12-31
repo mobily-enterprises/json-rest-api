@@ -128,6 +128,32 @@ migrationCase('migrating a field converts records past the first batch of 500', 
   assert.deepEqual(rows.filter(row => row.attributes.dialCode !== Number(row.attributes.phone)), [])
 })
 
+migrationCase('migrating a field pages by row past records that lack a logical id', async (knex) => {
+  const api = await server(knex)
+  const count = 501
+  await api.resources.items.postMany({
+    document: { data: Array.from({ length: count }, (_, index) => ({ type: 'items', attributes: { name: `n${index}`, phone: String(index) } })) },
+    returning: 'none'
+  })
+  // Rows from before the logical_id column lack one until the next start fills it in: a page can end on such a row.
+  const records = () => knex('any_records').where({ tenant_id: tenant, resource: 'items' })
+  await records().update({ logical_id: null })
+  let calls = 0
+  await api.resources.items.migrateField({
+    from: 'phone',
+    to: { name: 'dialCode', type: 'number', nullable: true },
+    transform: (value) => {
+      if (++calls > count) throw new Error(`transform called ${calls} times for ${count} records: a page was read again`)
+      return Number(value)
+    }
+  })
+  assert.equal(calls, count)
+  const slots = await fieldRows(knex)
+  const rows = await records().select({ phone: slots.phone, dialCode: slots.dialCode })
+  assert.equal(rows.length, count)
+  assert.deepEqual(rows.filter(row => Number(row.dialCode) !== Number(row.phone)), [])
+})
+
 // One migrateField over a fresh resource of `count` records: the statements it sent, its values checked.
 const measuredMigration = async (knex, count) => {
   await emptyAnyApiTables(knex)

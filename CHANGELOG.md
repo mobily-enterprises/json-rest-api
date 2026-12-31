@@ -939,6 +939,9 @@ added, naming the option, resource or order.
 - A numbered page past the end links `prev` to the last page with rows (with counts), and an empty cursor page reached
   through `page[after]` or `page[before]` links `first`.
 - `splitBy` search terms are trimmed, so `Gamma , special` matches a note that is exactly `special`.
+- AnyAPI `migrateField` copies records without a logical ID (rows from before that column, until the next start fills
+  it in) after the others, paged by row id. A page that ended on such a record was read again forever, and on
+  PostgreSQL, where they sort last, they were skipped.
 
 ### Documentation, tests and CI
 
