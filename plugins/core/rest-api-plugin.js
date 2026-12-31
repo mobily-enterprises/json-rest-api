@@ -96,10 +96,6 @@ export const RestApiPlugin = {
     vars.idProperty = restApiOptions.idProperty ?? 'id'
     vars.normalizeId = restApiOptions.normalizeId ?? defaultNormalizeResourceId
 
-    // Schema cache vars
-    vars.schemaProcessed = false
-    vars.schema = null
-
     // ******************************
     // Scope (resources) added hooks
     // ******************************
