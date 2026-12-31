@@ -864,11 +864,12 @@ export function createManyRowDataHelpers ({ api, getScopeStorageAdapter, scopes,
    * secondary index with.
    * Returns the index's name and, for an `order`, the ORDER BY that reads it
    * in that order.
-   * `operation` names the call in the error.
-   * @param {{ scopeName: string, context: any, storageAdapter: any, tableName: string, filters?: Record<string, unknown>, order?: Array<{ field: string, direction: 'asc' | 'desc' }>, operation?: string }} request
-   * @returns {Promise<{ name: string, orderBy: Array<{ column: string, direction: 'asc' | 'desc' }> | null }>}
+   * `operation` names the call in the error. With `required: false` a table
+   * without such an index gives null instead of the error.
+   * @param {{ scopeName: string, context: any, storageAdapter: any, tableName: string, filters?: Record<string, unknown>, order?: Array<{ field: string, direction: 'asc' | 'desc' }>, operation?: string, required?: boolean }} request
+   * @returns {Promise<{ name: string, orderBy: Array<{ column: string, direction: 'asc' | 'desc' }> | null } | null>}
    */
-  const lockIndexFor = async ({ scopeName, context, storageAdapter, tableName, filters = {}, order, operation = 'lockWhere' }) => {
+  const lockIndexFor = async ({ scopeName, context, storageAdapter, tableName, filters = {}, order, operation = 'lockWhere', required = true }) => {
     const owned = ownedColumns(scopeName, context, storageAdapter)
     const search = context.schemaInfo.searchSchemaStructure || {}
     const simple = definition => definition && !definition.oneOf && !definition.applyFilter && !definition.polymorphicField && !definition.actualField?.includes('.')
@@ -887,7 +888,10 @@ export function createManyRowDataHelpers ({ api, getScopeStorageAdapter, scopes,
     // One pool can serve several databases, so the cache is per schema.
     const schema = await currentKnexMysqlSchema(context.db)
     const cacheKey = JSON.stringify([schema, tableName, [...owned].sort(), [...compared].sort(), ordered && [[...fixed].sort(), ordered]])
-    if (lockIndexes.has(cacheKey)) return lockIndexes.get(cacheKey)
+    if (lockIndexes.has(cacheKey)) {
+      const known = lockIndexes.get(cacheKey)
+      if (known || !required) return known
+    }
     const indexes = await listKnexMysqlIndexes(context.db, schema, tableName)
     const leading = owned.length
       ? indexes.filter(({ columns }) => columns.length >= owned.length &&
@@ -900,6 +904,10 @@ export function createManyRowDataHelpers ({ api, getScopeStorageAdapter, scopes,
       ? inOrder?.candidate
       // Among those, one whose next column the filters compare locks fewer rows.
       : leading.find(({ columns }) => compared.includes(columns[owned.length]?.name)) ?? leading[0]
+    if (!index && !required) {
+      lockIndexes.set(cacheKey, null)
+      return null
+    }
     if (!index) {
       const start = owned.length ? `the whole ownership column(s) ${owned.join(', ')}` : 'a column the filters compare'
       const sorted = ordered?.slice(0, -1).map(({ column }) => column) ?? []
@@ -1041,14 +1049,25 @@ export function createManyRowDataHelpers ({ api, getScopeStorageAdapter, scopes,
     const db = context.db
     const claimQuery = () => lockingQuery({ scopeName, context, runHooks, operation: 'claim', purpose: 'claim', filters })
     const { query, storageAdapter, tableName, idColumn } = await claimQuery()
-    for (const { field, direction } of sort) query.orderBy(`${tableName}.${storageAdapter.translateColumn(field)}`, direction)
-    if (databaseFamily(db) !== 'mysql') {
+    const mysql = databaseFamily(db) === 'mysql'
+    // InnoDB locks every row a locking read examines. Through an index that
+    // reads the matching rows in the sort's order (see lockIndexFor), the read
+    // examines rows in that order and stops at the LIMIT, skipping held ones,
+    // so one statement takes the rows, as on PostgreSQL.
+    const index = mysql ? await lockIndexFor({ scopeName, context, storageAdapter, tableName, filters, order: sort, operation: 'claim', required: false }) : null
+    if (index) {
+      query.from(db.raw('?? force index (??)', [tableName, index.name]))
+      for (const { column, direction } of index.orderBy ?? []) query.orderBy(`${tableName}.${column}`, direction)
+    } else {
+      for (const { field, direction } of sort) query.orderBy(`${tableName}.${storageAdapter.translateColumn(field)}`, direction)
+    }
+    if (!mysql || index) {
       // PostgreSQL locks rows as the LIMIT takes them; SQLite has one writer.
       return readRecords({ scopeName, context, query: lockRows(query.limit(limit), db, { skipLocked: true, lockMode }), tableName })
     }
 
-    // InnoDB locks every row a locking read examines, including rows a sort
-    // reads and the LIMIT then drops, so one claim would hold every match.
+    // Without such an index, a sort the index does not give reads and locks
+    // every match before the LIMIT drops most, so one claim would hold them all.
     // Instead: candidates in sort order by a plain read; then, for windows of
     // candidates no larger than what is still needed, a SKIP LOCKED lock by
     // primary key on the bare table, and a locking read of the held rows that

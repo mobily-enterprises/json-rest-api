@@ -403,6 +403,17 @@ const LEDGER_RESOURCES = {
     autofilter: 'workspace',
     indexes: [{ columns: ['workspace_id', 'code'] }]
   }),
+  // A work queue with an index that reads an owner's rows of one state in priority order, for claim on MySQL and MariaDB.
+  da_queue_jobs: () => ({
+    schema: {
+      id: { type: 'id' },
+      state: { type: 'string', required: true, search: true },
+      priority: { type: 'integer', defaultTo: 0 },
+      workspace_id: { type: 'string', required: true }
+    },
+    autofilter: 'workspace',
+    indexes: [{ columns: ['workspace_id', 'state', 'priority'] }]
+  }),
   // A parent row that child rows reference through a real foreign key.
   da_lm_parents: () => ({
     schema: {

@@ -1617,7 +1617,9 @@ index must read the rows in that order, and throws
 `RestApiBulkWriteUnsupportedError` when the table has no such index.
 `claim` takes up to `limit` (default 1, at most 1,000) matching rows that no
 other transaction holds (`SKIP LOCKED`), in `sort` order (stored fields, default
-`['id']`). A row policy that joins tables is refused for all three. In
+`['id']`). On MySQL and MariaDB it is one locking read forced onto an index that
+reads the matching rows in that order, as `lockWhere`'s, when the table has
+one; otherwise it locks candidates in windows by primary key. A row policy that joins tables is refused for all three. In
 `lockByIds` and `lockWhere`, every SELECT nested in the read's conditions (a
 row policy's `whereExists` or `whereIn`, a filter's, and those in a joining
 subquery's join conditions) takes a shared lock,

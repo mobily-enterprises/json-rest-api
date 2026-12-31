@@ -27,7 +27,7 @@ describe(`Row locks and claims (${storageMode.mode})`, tableOnly, () => {
   let fixture
   before(async () => {
     fixture = await createDataAccessFixture({ databaseOptions: { maxConnections: 4 } })
-    await addLedgerResources(fixture, ['da_areas'])
+    await addLedgerResources(fixture, ['da_areas', 'da_queue_jobs'])
     // A filtering hook that reads from a derived table instead of the table.
     await fixture.api.customize({
       hooks: {
@@ -810,6 +810,37 @@ describe(`Row locks and claims (${storageMode.mode})`, tableOnly, () => {
     assert.deepEqual(past.result.data.map(record => Number(record.id)), [41, 42, 43, 44, 45])
     const bound = free.statements + (databaseClient === 'mysql2' ? Math.ceil(held / 5) + Math.ceil(held / pageSize) : 0)
     assert.ok(past.statements <= bound, `${past.statements} statements past ${held} held rows, bound ${bound}: ${past.sql.join(' | ')}`)
+  })
+
+  // With an index that reads the owner's matching rows in the sort's order, a
+  // MySQL or MariaDB claim is one SKIP LOCKED read through it, as on PostgreSQL.
+  it('claims through an index in sort order with one SKIP LOCKED read, however many rows others hold', { skip: !serverDatabase && 'SQLite has one writer' }, async () => {
+    const held = 40
+    const queue = fixture.api.resources.da_queue_jobs
+    const claim = (limit, transaction) => queue.claim({ filters: { state: 'queued' }, sort: ['-priority'], limit, transaction }, workspaceA())
+    const measured = async holding => {
+      await fixture.reset()
+      await fixture.seed('da_queue_jobs', Array.from({ length: held + 30 }, (_, index) => ({
+        id: String(index + 1), state: index % 7 === 3 ? 'done' : 'queued', priority: 1000 - index, workspace_id: index % 5 === 4 ? 'ws-b' : 'ws-a'
+      })))
+      let claimed
+      await fixture.api.transaction(async first => {
+        if (holding) assert.equal((await claim(held, first)).data.length, held)
+        claimed = await fixture.api.transaction(second => fixture.measure(() => claim(5, second)))
+      })
+      return claimed
+    }
+    // The first claim reads the table's indexes, which later ones reuse.
+    await measured(false)
+    const free = await measured(false)
+    const past = await measured(true)
+    const queued = (await fixture.rows('da_queue_jobs')).filter(row => row.workspace_id === 'ws-a' && row.state === 'queued').map(row => Number(row.id))
+    assert.deepEqual(free.result.data.map(record => Number(record.id)), queued.slice(0, 5))
+    assert.deepEqual(past.result.data.map(record => Number(record.id)), queued.slice(held, held + 5))
+    assert.equal(past.statements, free.statements, `free: ${free.sql.join(' | ')}\npast ${held} held rows: ${past.sql.join(' | ')}`)
+    const skipping = past.sql.filter(sql => /skip locked/i.test(sql))
+    assert.equal(skipping.length, 1, past.sql.join(' | '))
+    if (databaseClient === 'mysql2') assert.match(skipping[0], /force index \(`[^`]+`\).* limit \?/i)
   })
 
   it('skips rows another transaction has claimed', { skip: !serverDatabase && 'SQLite has one writer' }, async () => {

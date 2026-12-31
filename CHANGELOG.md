@@ -695,6 +695,10 @@ added, naming the option, resource or order.
   connection closes (`Connection: close` when the refusal's headers are still unsent). Formidable refuses a file over
   `maxFileSize` as soon as it passes the limit, with the same 413. Before, the rest of the body was read and thrown
   away, however long it was.
+- `claim` on MySQL and MariaDB: with an index that reads the owner's matching rows in `sort` order, a claim is one
+  `FOR UPDATE SKIP LOCKED` read forced onto it with `LIMIT`, whatever other transactions hold; before, it read
+  candidates and paid a lock statement per window of held rows (13 statements past 40 held rows for a claim of 5,
+  now 1). Without such an index it claims in windows as before.
 - `scopedQuery`: **Newly refused.** Outside a system context, a `hidden: true` field named in `columns` is 422 at
   `columns.<n>` (rule `scoped_read`), and the default derived table leaves hidden fields out; before, both returned
   them (`columns: ['id', 'password_hash']` returned the hashes). A system context reads them as before.
