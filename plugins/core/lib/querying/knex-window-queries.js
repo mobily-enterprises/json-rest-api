@@ -86,25 +86,19 @@ export function cutIncludedRows (rows, { parentColumn, cut }) {
 /**
  * Narrows `query` to each parent's row with the highest `orderColumn`, in one
  * statement: how a hasOne with several children per parent lists the highest.
- * With window functions it is ranked by ROW_NUMBER; without, it is the MAX per
- * parent. With `withCount` each row also carries `ROW_COUNT_KEY`, how many of
+ * It is the MAX per parent (GROUP BY), on every database, so it needs no window
+ * functions. With `withCount` each row also carries `ROW_COUNT_KEY`, how many of
  * the parent's rows `query` finds, which callers drop. `query` keeps its own
  * selection and order.
  * @param {any} query - A filtered SELECT whose rows name their parent
- * @param {{ db: any, parentColumn: string, orderColumn: string, windowFunctions?: boolean, withCount?: boolean }} options
+ * @param {{ parentColumn: string, orderColumn: string, withCount?: boolean }} options
  */
-export function highestRowPerParent (query, { db, parentColumn, orderColumn, windowFunctions, withCount = false }) {
+export function highestRowPerParent (query, { parentColumn, orderColumn, withCount = false }) {
   const alias = '_highest_per_parent'
   const parent = '__$jsonrestapi_parent$__'
   const highest = '__$jsonrestapi_highest$__'
-  const rows = query.clone().clearSelect().clearOrder()
-  const perParent = windowFunctions === false
-    ? rows.select({ [parent]: parentColumn }).max({ [highest]: orderColumn }).count({ [ROW_COUNT_KEY]: '*' }).groupBy(parentColumn)
-    : db.select(parent, highest, ROW_COUNT_KEY).from(rows.select(
-      { [parent]: parentColumn, [highest]: orderColumn },
-      db.raw('COUNT(*) OVER (PARTITION BY ??) as ??', [parentColumn, ROW_COUNT_KEY]),
-      db.raw('ROW_NUMBER() OVER (PARTITION BY ?? ORDER BY ?? DESC) as ??', [parentColumn, orderColumn, ROW_NUMBER_KEY])
-    ).as('_ranked_per_parent')).where(ROW_NUMBER_KEY, 1)
+  const perParent = query.clone().clearSelect().clearOrder()
+    .select({ [parent]: parentColumn }).max({ [highest]: orderColumn }).count({ [ROW_COUNT_KEY]: '*' }).groupBy(parentColumn)
   query.join(perParent.as(alias), join => join.on(orderColumn, `${alias}.${highest}`).andOn(parentColumn, `${alias}.${parent}`))
   return withCount ? query.select({ [ROW_COUNT_KEY]: `${alias}.${ROW_COUNT_KEY}` }) : query
 }

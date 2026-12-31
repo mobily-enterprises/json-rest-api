@@ -305,7 +305,7 @@ export const loadHasOne = async (scope, deps) => {
   // Several rows for a parent: the highest target id, read alone, with the parent's row count.
   const idColumn = `${targetTable}.${storageAdapter.getIdColumn()}`
   query = highestRowPerParent(scopedQueryState.query.orderBy(idColumn), {
-    db: knex, parentColumn: `${targetTable}.${foreignKeyColumn}`, orderColumn: idColumn, windowFunctions: capabilities?.windowFunctions, withCount: true
+    parentColumn: `${targetTable}.${foreignKeyColumn}`, orderColumn: idColumn, withCount: true
   })
 
   const relatedRecords = await query

@@ -61,9 +61,8 @@ describe(`hasOne reads one row per parent (${storageMode.mode})`, () => {
     const small = await measureRows(work, options)
     await seedChildren(50)
     const large = await measureRows(work, options)
-    if (options.windowFunctions === false) {
-      assert.equal([...small.sql, ...large.sql].some(sql => /row_number\s*\(/i.test(sql)), false)
-    }
+    // The highest child is the MAX per parent whether or not the database has window functions: one SQL form.
+    assert.equal([...small.sql, ...large.sql].some(sql => /row_number\s*\(|over\s*\(/i.test(sql)), false, [...small.sql, ...large.sql].join('\n'))
     assert.equal(large.statements, small.statements, `statements: ${small.statements} at 2 children per parent, ${large.statements} at 50`)
     assert.equal(large.rows, small.rows, `rows read: ${small.rows} at 2 children per parent, ${large.rows} at 50`)
     return { small, large }

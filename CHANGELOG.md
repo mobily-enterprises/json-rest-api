@@ -747,6 +747,9 @@ added, naming the option, resource or order.
   other writes commit. Before, it failed the whole transaction with the driver's unique error (`23505` on
   `any_resources_configs_tenant_id_resource_unique`), so a host had to register on a second connection first. On
   SQLite a transaction that read before the other server wrote is still refused as a write conflict, to retry whole.
+- A `hasOne` whose parent holds several children read the highest with `ROW_NUMBER()` on databases with window
+  functions and with `MAX ... GROUP BY` without them; it now has one form, the GROUP BY, everywhere, with the same rows
+  and statements.
 - On PostgreSQL table storage, a polymorphic id kept as text that names integer ids was compared as
   `cast(id as text) = text_id` alone, so a read from the polymorphic side could not seek the target's primary key (a
   filter on the id read every target row). The comparison now also matches the text, when it is an integer's own decimal

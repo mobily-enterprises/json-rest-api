@@ -344,7 +344,7 @@ export function createCanonicalRelationshipReader ({ api, knex, getDescriptor, g
         const orderColumn = `${tableName}.${getScopeStorageAdapter(targetDescriptor.resource).getIdColumn()}`
         const limited = reverseInfo.type === 'hasOne'
           ? {
-              query: highestRowPerParent(filtered.query.orderBy(orderColumn), { db, parentColumn: `${tableName}.${groupingColumn}`, orderColumn, windowFunctions: api.knex.capabilities?.windowFunctions }),
+              query: highestRowPerParent(filtered.query.orderBy(orderColumn), { parentColumn: `${tableName}.${groupingColumn}`, orderColumn }),
               parentColumn: groupingColumn,
               temporaryFields: []
             }
@@ -479,7 +479,7 @@ export function createCanonicalRelationshipReader ({ api, knex, getDescriptor, g
   const capLinkageQuery = (query, { columns, parentColumn, targetDescriptor, limit, db, hasOne = false }) => {
     const orderColumn = `${targetDescriptor.canonical.tableName}.${getScopeStorageAdapter(targetDescriptor.resource).getIdColumn()}`
     // Several rows for a hasOne parent: the highest target id, read alone.
-    if (hasOne) return highestRowPerParent(query, { db, parentColumn, orderColumn, windowFunctions: api.knex.capabilities?.windowFunctions })
+    if (hasOne) return highestRowPerParent(query, { parentColumn, orderColumn })
     if (limit === null) return query
     return limitRowsPerParent(query, { db, columns, parentColumn, orderColumn, limit: limit + 1, windowFunctions: api.knex.capabilities?.windowFunctions })
   }
