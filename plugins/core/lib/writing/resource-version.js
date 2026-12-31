@@ -77,6 +77,14 @@ export function manyToManyLinksOf (api, scopeName) {
 
 const NO_LINKS = Object.freeze({ links: Object.freeze([]), versionedOwners: Object.freeze([]) })
 
+/**
+ * A `versionedOwners` entry's relationship as read from its target's side: the
+ * owner is the target, and the pivot keys swap.
+ * @param {{ ownerType: string, relationship: any }} link
+ */
+export const versionedOwnerInverse = ({ ownerType, relationship }) =>
+  ({ target: ownerType, through: relationship.through, foreignKey: relationship.otherKey, otherKey: relationship.foreignKey })
+
 function indexManyToMany (api) {
   const index = new Map()
   const of = type => {
