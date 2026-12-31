@@ -40,8 +40,9 @@ undefined. The helper does not clone or serialize the callback result.
 Run the operations of one transaction one at a time: await each before starting
 the next, and never pass one transaction to operations started together (for
 example in `Promise.all`). They share the transaction's one connection, so their
-statements interleave. On PostgreSQL, AnyAPI storage sends each try of a
-generated-id write in a savepoint of the transaction; a statement another
+statements interleave. On PostgreSQL, AnyAPI storage gives new records their
+generated ids in a savepoint of the transaction (every `postMany`, and a `post`
+whose row number a client already chose as an id); a statement another
 operation sends while that savepoint is open is undone with it when the try is
 refused, so that operation can report success for a row that is not stored.
 
