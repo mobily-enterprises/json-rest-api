@@ -97,6 +97,28 @@ describe('RestApiPlugin options', () => {
   })
 })
 
+describe('Plugin options argument', () => {
+  it('refuses options that are not an object, naming the plugin, and installs nothing', async () => {
+    const api = new JsonRestApi()
+    const custom = { name: 'audit-trail', install: () => {} }
+    for (const [plugin, value, message] of [
+      [RestApiPlugin, null, 'RestApiPlugin: options must be an object (got null)'],
+      [RestApiPlugin, 'strict', "RestApiPlugin: options must be an object (got 'strict')"],
+      [RestApiPlugin, [], 'RestApiPlugin: options must be an object (got an array)'],
+      [custom, 5, "Plugin 'audit-trail': options must be an object (got 5)"]
+    ]) {
+      await assert.rejects(api.use(plugin, value), error => {
+        assert.ok(error instanceof RestApiValidationError, `${error?.name}: ${error?.message}`)
+        assert.equal(error.message, message)
+        return true
+      })
+    }
+    // Nothing was installed, so the same plugins install with an object, or with none.
+    await api.use(RestApiPlugin, {})
+    await api.use(custom)
+  })
+})
+
 describe(`Unknown registry names list the registered ones (${storageMode.mode})`, () => {
   const tenant = () => true
   const workspace = () => 'w1'

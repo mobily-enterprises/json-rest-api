@@ -140,7 +140,7 @@ so installing either plugin after it throws, naming the resources already added.
 
 | Member | Contract |
 | --- | --- |
-| `api.use(plugin, options?)` | Installs a named plugin after checking dependencies; resolves to the API |
+| `api.use(plugin, options?)` | Installs a named plugin after checking dependencies; resolves to the API. `options` must be an object when given: `null`, a string or an array is refused with `RestApiValidationError` (`RestApiPlugin: options must be an object (got null)`) |
 | `api.addResource(name, options?)` | Registers a unique resource, runs setup hooks and resolves to that resource |
 | `api.resources[name]` | The registered resource object and its methods |
 | `api.customize({ hooks, methods, vars, helpers })` | Adds global hooks, shared resource methods and API defaults; resolves to the API |

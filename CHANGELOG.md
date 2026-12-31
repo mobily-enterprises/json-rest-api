@@ -12,6 +12,9 @@ These change behaviour an application may rely on; each was a defect or an unenf
   an SVG upload answers 422 (rule `file_type`, "Expected image/*, got image/svg+xml: an SVG is accepted only by a
   field that lists image/svg+xml"), since an SVG can carry script. A field that should take SVG lists
   `image/svg+xml` in `accepts` (or uses `['*']`). Before, `image/*` stored it.
+- **Newly refused:** `api.use(Plugin, options)` with options that are not an object (`null`, a string, a number, an
+  array) throws `RestApiValidationError` `<Plugin>: options must be an object (got null)` before the plugin installs.
+  Before, `RestApiPlugin` took `null` as no options and other plugins threw a raw `TypeError`.
 - **Status change:** over HTTP, `RestApiBulkInsertIdsError` (`REST_API_BULK_INSERT_IDS`, a MySQL many-row
   insert whose new ids could not be confirmed, rolled back) answers 503 `Service Unavailable` with `Retry-After: 1`;
   it answered 500, though the write can be retried.
