@@ -621,6 +621,11 @@ added, naming the option, resource or order.
 
 ### Added
 
+- Many-row writes: `deleteWhere` takes an opt-in `limit` (a positive integer). A selection of more rows is refused
+  with `RestApiValidationError` (422, rule `row_limit`, "deleteWhere selects more than N rows (its limit); nothing was
+  deleted...") before any row is deleted, in both storage modes; the selection reads at most `limit + 1` ids. Within
+  the limit it deletes as before, and without `limit` nothing changes. A `limit` that is not a positive integer is
+  refused (rule `many_row_input`) before any statement.
 - Socket.IO: an `unsubscribe` sent without an acknowledgement emits `subscription.removed` with `{ subscriptionId }`
   when it succeeds, as `subscribe` emits `subscription.created`. Before, success sent nothing.
 - Migrations: `alterKnexFields` and `generateKnexMigrationDiff` take an opt-in `lockTimeout` (milliseconds, no

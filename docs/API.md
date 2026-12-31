@@ -1535,7 +1535,7 @@ await resource.patchMany({ data | document, onlyIf, missing, returning, format, 
 await resource.patchWhereIds({ ids, data | document, onlyIf, missing, returning, format, queryParams, chunkSize, transaction }, context)
 await resource.patchWhere({ filters | all: true, data | document, onlyIf, lockMode, returning, format, queryParams, chunkSize, transaction }, context)
 await resource.deleteMany({ ids, missing, returning, chunkSize, transaction }, context)
-await resource.deleteWhere({ filters | all: true, returning, chunkSize, transaction }, context)
+await resource.deleteWhere({ filters | all: true, limit, returning, chunkSize, transaction }, context)
 ```
 
 | Parameter | Description |
@@ -1548,6 +1548,7 @@ await resource.deleteWhere({ filters | all: true, returning, chunkSize, transact
 | `onlyIf` | Compare-and-set: only rows whose stored values equal these change and are returned. |
 | `missing` | Id lists only: `'throw'` (default; `RestApiRecordsNotFoundError`, 404) or `'skip'` for ids the caller cannot see. `patchWhere` and `deleteWhere` refuse it: they write the rows their selection finds, with the scope and filters inside each write, and return only the rows written. |
 | `chunkSize` | Rows per statement (default 500), lowered to the database's parameter limit. |
+| `limit` | `deleteWhere` only, opt-in: the most rows its selection may hold, a positive integer. A larger selection is refused with `RestApiValidationError` (422, rule `row_limit`, "deleteWhere selects more than N rows (its limit); nothing was deleted...") before any row is deleted; the selection then reads at most `limit + 1` ids. Within the limit it deletes as without it. Any other value is refused (rule `many_row_input`) before any statement. |
 | `lockMode` | `patchWhere` only: the row lock its selection takes before the write, as for the lock reads below. On MySQL and MariaDB the selection of `patchWhere` and `deleteWhere` is itself a locking read in that mode (`deleteWhere`: `FOR UPDATE`), which sees the rows committed since the transaction's first plain read, as `UPDATE … WHERE` does. |
 | `transaction` | A transaction from `api.transaction` to join; otherwise the call owns one. |
 

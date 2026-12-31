@@ -139,8 +139,9 @@ export interface DataAccessMethods<
     context?: Context
   ): Promise<DeleteResult<Returning, Type>>
   // Deletes the rows its selection finds and answers with those it deleted; it never throws for missing rows.
+  // limit (a positive integer): a selection of more rows is refused (RestApiValidationError, rule row_limit) before any is deleted.
   deleteWhere<Returning extends 'none' | 'minimal' | 'count' = 'none'>(
-    params: RemovedResourceOptions & WhereScope & { transaction?: ManagedTransaction; returning?: Returning; chunkSize?: number },
+    params: RemovedResourceOptions & WhereScope & { transaction?: ManagedTransaction; returning?: Returning; chunkSize?: number; limit?: number },
     context?: Context
   ): Promise<DeleteResult<Returning, Type>>
   // Locks the visible rows among ids (FOR UPDATE, or the lockMode's lock; id order) until the transaction ends.

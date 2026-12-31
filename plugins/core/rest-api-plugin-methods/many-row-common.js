@@ -82,7 +82,7 @@ const METHOD_OPTIONS = {
   // missing has a refusal of its own that says why a selection takes none.
   patchWhere: ['filters', 'all', 'data', 'document', 'onlyIf', 'lockMode', 'missing', 'returning', 'format', 'queryParams', 'chunkSize', 'transaction'],
   deleteMany: ['ids', 'missing', 'returning', 'format', 'chunkSize', 'transaction'],
-  deleteWhere: ['filters', 'all', 'missing', 'returning', 'format', 'chunkSize', 'transaction'],
+  deleteWhere: ['filters', 'all', 'limit', 'missing', 'returning', 'format', 'chunkSize', 'transaction'],
   lockByIds: ['ids', 'missing', 'lockMode', 'queryParams', 'format', 'transaction'],
   lockWhere: ['filters', 'sort', 'limit', 'after', 'lockMode', 'queryParams', 'format', 'transaction'],
   claim: ['filters', 'sort', 'limit', 'lockMode', 'queryParams', 'format', 'transaction']
@@ -156,6 +156,20 @@ export function resolveChunkSize (value) {
   if (value === undefined) return DEFAULT_CHUNK_SIZE
   if (!Number.isSafeInteger(value) || /** @type {number} */ (value) < 1) {
     throw new RestApiValidationError('chunkSize must be a positive integer', { fields: ['chunkSize'] })
+  }
+  return /** @type {number} */ (value)
+}
+
+/**
+ * deleteWhere's `limit`: the most rows its selection may hold, or undefined.
+ * @param {unknown} value
+ * @returns {number | undefined}
+ */
+export function resolveRowLimit (value) {
+  if (value === undefined) return undefined
+  if (!Number.isSafeInteger(value) || /** @type {number} */ (value) < 1) {
+    const message = 'limit must be a positive integer'
+    throw new RestApiValidationError(message, { fields: ['limit'], violations: [{ field: 'limit', rule: 'many_row_input', message }] })
   }
   return /** @type {number} */ (value)
 }

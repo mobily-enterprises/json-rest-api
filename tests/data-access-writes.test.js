@@ -675,6 +675,48 @@ describe(`Many-row writes (${storageMode.mode})`, () => {
       const system = await entries.deleteWhere({ filters: { access_group: 'g2' }, returning: 'minimal' }, createSystemContext('purge hidden group'))
       assert.deepEqual(system.data.map(item => item.id), ['4', '5', '6'])
     })
+
+    it('deleteWhere with a limit refuses a larger selection before deleting and deletes one within it, at the same statements at 10 and 200 rows', async () => {
+      const entries = fixture.api.resources.da_entries
+      const select = { filters: { status: 'open' } }
+      const measured = async selected => {
+        await seedLedger(fixture, { entriesPerAccount: selected })
+        const bindings = []
+        const record = query => { if (/^\s*select/i.test(query.sql)) bindings.push(...(query.bindings || [])) }
+        fixture.knex.on('query', record)
+        const refused = await fixture.measure(() => entries.deleteWhere({ ...select, limit: selected - 1 }, workspaceA()).then(() => undefined, error => error))
+        fixture.knex.removeListener('query', record)
+        assert.ok(refusedAt('limit', { rule: 'row_limit', message: new RegExp(`more than ${selected - 1} rows`) })(refused.result))
+        assert.ok(!kinds(refused.sql).includes('delete'), refused.sql.join(' | '))
+        // The selection reads at most limit + 1 ids, whatever it holds.
+        assert.ok(bindings.includes(selected), `a read bounded at ${selected} ids: ${JSON.stringify(bindings)}`)
+        assert.equal((await fixture.rows('da_entries')).length, selected * 3)
+        const within = await fixture.measure(() => entries.deleteWhere({ ...select, limit: selected, returning: 'count' }, workspaceA()))
+        assert.deepEqual(within.result, { meta: { count: selected } })
+        assert.equal((await fixture.rows('da_entries')).length, selected * 2)
+        await seedLedger(fixture, { entriesPerAccount: selected })
+        const unlimited = await fixture.measure(() => entries.deleteWhere({ ...select, returning: 'count' }, workspaceA()))
+        assert.equal(within.statements, unlimited.statements, `limit: ${within.sql.join(' | ')}\nno limit: ${unlimited.sql.join(' | ')}`)
+        return { refused, within }
+      }
+      const small = await measured(10)
+      const large = await measured(200)
+      for (const outcome of ['refused', 'within']) {
+        assert.equal(large[outcome].statements, small[outcome].statements, `${outcome} 10 rows: ${small[outcome].sql.join(' | ')}\n200 rows: ${large[outcome].sql.join(' | ')}`)
+      }
+    })
+
+    it('refuses a deleteWhere limit that is not a positive safe integer before reading, and a limit on deleteMany', async () => {
+      await seedLedger(fixture)
+      const entries = fixture.api.resources.da_entries
+      for (const limit of [0, -1, 1.5, '3', null, Number.MAX_SAFE_INTEGER + 1, Infinity]) {
+        const refused = await fixture.measure(() => entries.deleteWhere({ filters: { status: 'open' }, limit }, workspaceA()).then(() => undefined, error => error))
+        assert.ok(refusedAt('limit', { rule: 'many_row_input', message: /limit must be a positive integer/ })(refused.result), String(limit))
+        assert.equal(refused.statements, 0, `${limit}: ${refused.sql.join(' | ')}`)
+      }
+      await assert.rejects(entries.deleteMany({ ids: ['1'], limit: 1 }, workspaceA()), refusedAt('limit', { rule: 'unknown_option' }))
+      assert.equal((await fixture.rows('da_entries')).length, 9)
+    })
   })
 
   describe('batch hooks', () => {

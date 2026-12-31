@@ -397,17 +397,20 @@ function requireIds (ids, { scopeOptions, vars, scopeName }) {
 /**
  * Reads every visible identifier the filters select, in keyset pages, with
  * the row lock the write takes (on MySQL and MariaDB; see dataVisibleIds).
+ * With `atMost`, stops after that many.
  * @param {any} args
  * @param {Record<string, unknown> | undefined} filters
  * @param {'update' | 'noKeyUpdate'} lockMode
+ * @param {{ atMost?: number }} [options]
  */
-export async function visibleIdsByFilters ({ helpers, context, runHooks, scopeName }, filters, lockMode) {
+export async function visibleIdsByFilters ({ helpers, context, runHooks, scopeName }, filters, lockMode, { atMost = Infinity } = {}) {
   const ids = []
   let after
   for (;;) {
-    const page = await helpers.dataVisibleIds({ scopeName, context, runHooks, filters, queryPurpose: 'bulk-write', after, limit: VISIBLE_PAGE_SIZE, lockMode })
+    const limit = Math.min(VISIBLE_PAGE_SIZE, atMost - ids.length)
+    const page = await helpers.dataVisibleIds({ scopeName, context, runHooks, filters, queryPurpose: 'bulk-write', after, limit, lockMode })
     ids.push(...page)
-    if (page.length < VISIBLE_PAGE_SIZE) return ids
+    if (page.length < limit || ids.length >= atMost) return ids
     after = page[page.length - 1]
   }
 }
