@@ -944,10 +944,12 @@ names are bound in catalog queries.
 
 A snapshot of a table that does not exist yet is refused with `Table "<name>"
 does not exist`, naming `createKnexTable()` and `generateKnexMigration()`; diff
-a resource only once its table is created. Snapshots read the current schema,
-so a schema-qualified `tableName` (`app.memberships`) is refused; change such a
-table with a hand-written migration. Each refusal of what a snapshot cannot
-represent names the table and that same way forward.
+a resource only once its table is created. On PostgreSQL a schema-qualified
+`tableName` (`app.memberships`) is snapshotted and diffed in that schema, never
+the current one. MySQL, MariaDB and SQLite snapshots read the current schema
+only, so there a schema-qualified `tableName` is refused; change such a table
+with a hand-written migration. Each refusal of what a snapshot cannot represent
+names the table and that same way forward.
 
 The snapshot requires a single, non-null integer or string primary key.
 Database allocation/default is optional: application-supplied IDs are supported,

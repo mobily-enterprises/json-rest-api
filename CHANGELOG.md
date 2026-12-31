@@ -608,6 +608,9 @@ added, naming the option, resource or order.
 
 - Socket.IO: an `unsubscribe` sent without an acknowledgement emits `subscription.removed` with `{ subscriptionId }`
   when it succeeds, as `subscribe` emits `subscription.created`. Before, success sent nothing.
+- PostgreSQL: `introspectKnexTableSnapshot` and `generateKnexMigrationDiff` read a schema-qualified `tableName`
+  (`app.memberships`) in that schema (newly accepted input). Before, it was refused as "names a schema"; MySQL,
+  MariaDB and SQLite still refuse it.
 - File uploads: a storage adapter that declares `acceptsStream: true` receives `file.stream` (a `Readable`, closed by
   the plugin once `upload()` settles) with `filename`, `mimetype` and `size`, and no `data`, `filepath` or `cleanup`.
   For such a field Busboy writes the part to a temporary file beneath its new `uploadDir` option (default: the OS

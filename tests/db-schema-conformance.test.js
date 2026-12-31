@@ -769,6 +769,41 @@ describe(`Real table schema and migration contracts (${databaseClient}, regular 
     }
   })
 
+  it('snapshots and diffs a schema-qualified table, reading that schema and not the current one', { skip: databaseClient !== 'pg' && 'PostgreSQL only (MySQL and SQLite refuse schema.table): npm run test:databases:pg runs it' }, async () => {
+    const appSchema = `${tableName}_app`
+    const qualified = `${appSchema}.${tableName}`
+    await db.raw('CREATE SCHEMA ??', [appSchema])
+    try {
+      // A same-named table in the current schema, which the snapshot must not read.
+      await create({ structure: { unrelated: { type: 'string' } } })
+      const resource = async extra => (await createRegularSchemaApi(db, {
+        tableName: qualified,
+        schema: { id: { type: 'id', storage: { column: idColumn } }, label: { type: 'string', maxLength: 40 }, ...extra },
+        indexes: [{ name: 'idx_schema_app_label', columns: ['label'] }],
+        checkConstraints: [{ name: 'ck_schema_app_id', clause: `${idColumn} > 0` }]
+      })).resources.items
+      const items = await resource()
+      await items.createKnexTable()
+      await db(qualified).insert({ label: 'Existing' })
+      const current = await items.introspectKnexTableSnapshot()
+      assert.equal(current.schemaName, appSchema)
+      assert.deepEqual(current.columns.map(column => column.name), [idColumn, 'label'])
+      assert.deepEqual(current.indexes.map(index => index.name), ['idx_schema_app_label'])
+      assert.deepEqual(current.checkConstraints.map(check => check.name), ['ck_schema_app_id'])
+      assertEmptyPlan(await items.generateKnexMigrationDiff())
+
+      const wider = await resource({ count: { type: 'integer', defaultTo: 0 } })
+      const change = await wider.generateKnexMigrationDiff()
+      assert.deepEqual(change.plan.addColumns.map(column => column.name), ['count'])
+      await loadMigration(change.migration).up(db)
+      assert.deepEqual(await db(qualified).first(), { [idColumn]: 1, label: 'Existing', count: 0 })
+      assert.deepEqual(Object.keys(await db(tableName).columnInfo()), [idColumn, 'unrelated'])
+      assertEmptyPlan(await wider.generateKnexMigrationDiff())
+    } finally {
+      await db.raw('DROP SCHEMA ?? CASCADE', [appSchema])
+    }
+  })
+
   it('adds mapped fields with static defaults without evaluating function defaults', async () => {
     await create({ structure: { displayName: { type: 'string', maxLength: 80, required: true } } })
     await db(tableName).insert({ display_name: 'Existing' })

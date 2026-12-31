@@ -19,19 +19,22 @@ function requireKnexRaw (knex) {
   }
 }
 
-function requireTableName (value) {
+// PostgreSQL snapshots bind the schema of a schema.table name; MySQL and SQLite read the current schema only.
+function requireTableName (value, dialect) {
   const tableName = normalizeText(value)
   if (!tableName) {
     throw new TypeError('introspectKnexTableSnapshot requires tableName.')
   }
-  if (/^[A-Za-z0-9_]+\.[A-Za-z0-9_]+$/.test(tableName)) {
+  const qualified = /^([A-Za-z0-9_]+)\.([A-Za-z0-9_]+)$/.exec(tableName)
+  if (qualified && dialect === 'pg') return { schemaName: qualified[1], tableName: qualified[2] }
+  if (qualified) {
     throw new Error(`Table snapshots read the current schema only, and "${tableName}" names a schema; generateKnexMigrationDiff cannot diff it, so change this table with a hand-written migration.`)
   }
   if (!TABLE_NAME_PATTERN.test(tableName)) {
     throw new Error(`Invalid table name "${tableName}". Use letters, numbers, and underscore only.`)
   }
 
-  return tableName
+  return { tableName }
 }
 
 function detectDialect (knex) {
@@ -1228,8 +1231,8 @@ async function introspectPostgresColumns (knex, tableName, explicitSchema) {
   return { schemaName, columns, constraints, generatedColumns: columnRows.filter(row => row.is_generated === 'ALWAYS') }
 }
 
-async function introspectPostgresTableSnapshot (knex, { tableName, idColumn }) {
-  const { schemaName, columns, constraints, generatedColumns } = await introspectPostgresColumns(knex, tableName)
+async function introspectPostgresTableSnapshot (knex, { tableName, schemaName: explicitSchema, idColumn }) {
+  const { schemaName, columns, constraints, generatedColumns } = await introspectPostgresColumns(knex, tableName, explicitSchema)
   if (generatedColumns.length) throw new Error(`Column '${generatedColumns[0].column_name}' of table "${tableName}" is generated and cannot be represented by this table snapshot; ${HAND_WRITTEN}.`)
   const indexRows = normalizeRows(await knex.raw(`
     SELECT idx.relname AS "indexName", CASE WHEN i.indisunique THEN 0 ELSE 1 END AS "nonUnique",
@@ -1507,8 +1510,8 @@ export async function introspectKnexColumnConstraints (knex, tableName) {
 
 export async function introspectKnexTableSnapshot (knex, { tableName = '', idColumn = 'id' } = {}) {
   requireKnexRaw(knex)
-  const resolvedTableName = requireTableName(tableName)
   const dialect = detectDialect(knex)
+  const { tableName: resolvedTableName, schemaName } = requireTableName(tableName, dialect)
 
   if (dialect === 'sqlite') {
     return introspectSqliteTableSnapshot(knex, {
@@ -1524,7 +1527,7 @@ export async function introspectKnexTableSnapshot (knex, { tableName = '', idCol
     })
   }
   if (dialect === 'pg') {
-    return introspectPostgresTableSnapshot(knex, { tableName: resolvedTableName, idColumn })
+    return introspectPostgresTableSnapshot(knex, { tableName: resolvedTableName, schemaName, idColumn })
   }
 
   throw new Error(`Unsupported dialect "${dialect}" for introspectKnexTableSnapshot.`)
