@@ -18,7 +18,7 @@ import { storageMode } from './helpers/storage-mode.js'
 import { createTestDatabase, databaseClient } from './helpers/test-database.js'
 import { holdManagedTransaction } from './helpers/transaction-completion.js'
 import { connectionId, waitForLockWait } from './helpers/lock-wait.js'
-import { causesOf, refusalOf, refusedAt } from './helpers/test-utils.js'
+import { causesOf, isA, refusalOf, refusedAt } from './helpers/test-utils.js'
 import {
   addCounterResource,
   addLedgerResources,
@@ -36,8 +36,6 @@ import {
 import { createLockVersionDeclarationApi } from './fixtures/api-configs.js'
 import { PositioningPlugin } from '../plugins/core/rest-api-positioning-plugin.js'
 
-// An error of Class among the error's causes, holding what `holds` checks when given.
-const isA = (Class, holds = () => true) => error => causesOf(error).some(reason => reason instanceof Class && holds(reason))
 // A related record the caller may not use, refused as not found, naming its type and id.
 const relatedNotFound = (type, id) => error => {
   const refusal = refusalOf(error, RestApiResourceError)

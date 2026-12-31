@@ -45,6 +45,9 @@ export function refusalOf (error, type) {
   return causesOf(error).find(reason => reason instanceof type)
 }
 
+/** An `assert.rejects` check: an error of `type` among the error's causes, holding what `holds` checks when given. */
+export const isA = (type, holds = () => true) => error => causesOf(error).some(reason => reason instanceof type && holds(reason))
+
 /**
  * An `assert.rejects` check that the database refused a statement for another
  * transaction (REST_API_WRITE_CONFLICT, a RestApiWriteConflictError for `reason`)

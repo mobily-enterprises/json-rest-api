@@ -14,10 +14,8 @@ import { databaseClient } from './helpers/test-database.js'
 import { connectionId, waitForLockWait } from './helpers/lock-wait.js'
 import { NOWAIT_MYSQL_CODE, holdManagedTransaction } from './helpers/transaction-completion.js'
 import { addLedgerResources, createDataAccessFixture, seedLedger, workspaceA, workspaceB } from './fixtures/data-access-api.js'
-import { causesOf, refusalOf, refusedAt, writeConflict } from './helpers/test-utils.js'
+import { causesOf, isA, refusalOf, refusedAt, writeConflict } from './helpers/test-utils.js'
 
-// An error of Class among the error's causes, holding what `holds` checks when given.
-const isA = (Class, holds = () => true) => error => causesOf(error).some(reason => reason instanceof Class && holds(reason))
 const serverDatabase = databaseClient !== 'better-sqlite3'
 const tableOnly = storageMode.only('knex', 'locks need table storage')
 // The refusal a NOWAIT locking read gets for a row another transaction holds.

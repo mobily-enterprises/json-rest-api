@@ -15,13 +15,11 @@ import { PositioningPlugin } from '../plugins/core/rest-api-positioning-plugin.j
 import { readOnlyQueryBuilder } from '../plugins/core/lib/querying/read-only-query.js'
 import { storageMode } from './helpers/storage-mode.js'
 import { databaseClient } from './helpers/test-database.js'
-import { causesOf, cleanTables, refusedAt } from './helpers/test-utils.js'
+import { causesOf, cleanTables, isA, refusedAt } from './helpers/test-utils.js'
 import { applyScopeFiltersToIncludeQuery } from '../plugins/core/lib/querying/include-query-helpers.js'
 import { DATA_ACCESS_TABLES, HARDENING_TABLES, addHardeningResources, createDataAccessFixture, seedLedger, workspaceA, workspaceB } from './fixtures/data-access-api.js'
 
 // Regression tests for the security review of many-row writes, scoped reads and locks.
-// An error of Class among the error's causes, holding what `holds` checks when given.
-const isA = (Class, holds = () => true) => error => causesOf(error).some(reason => reason instanceof Class && holds(reason))
 const forbidden = isA(RestApiResourceError, reason => reason.subtype === 'forbidden')
 // Each error of the cause chain, outermost first.
 const described = error => causesOf(error).map(reason => `${reason.name}: ${reason.message}${reason.details?.fields ? ` ${reason.details.fields}` : ''}`).join(' <- ')
