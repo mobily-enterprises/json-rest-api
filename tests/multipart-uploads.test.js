@@ -282,7 +282,14 @@ for (const parser of ['busboy', 'formidable']) {
       try {
         const [socket] = await connected
         for (let offset = 0; !req.destroyed && offset < raw.body.length; offset += 64 * 1024) {
-          if (!req.write(raw.body.subarray(offset, offset + 64 * 1024))) await new Promise(resolve => { req.once('drain', resolve); req.once('close', resolve) })
+          if (!req.write(raw.body.subarray(offset, offset + 64 * 1024))) {
+            // Each wait removes its own listeners, so a long body never piles them up.
+            await new Promise(resolve => {
+              const done = () => { req.off('drain', done); req.off('close', done); resolve() }
+              req.once('drain', done)
+              req.once('close', done)
+            })
+          }
         }
         if (!req.destroyed) req.end()
         assert.deepEqual(await answered, { status: 413, errors: [{ status: '413', code: 'REST_API_PAYLOAD', title: 'Content Too Large', detail: "File 'attachment' is larger than the 64-byte upload limit", source: { pointer: '/data/attributes/attachment' } }] })
