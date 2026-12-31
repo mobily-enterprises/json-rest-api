@@ -22,7 +22,7 @@ import { withQueryFilteringContext } from '../lib/querying/query-builder-utils.j
  * }) => unknown | Promise<unknown> }} request.scope
  * @param {string} request.scopeName
  */
-export default async function applyQueryFiltersMethod ({ context, params = {}, runHooks, scope, scopeName }) {
+export async function applyQueryFiltersMethod ({ context, params = {}, runHooks, scope, scopeName }) {
   const { query, filters, storageAdapter, ...knexQuery } = params
 
   if (!query) {

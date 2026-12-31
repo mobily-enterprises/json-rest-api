@@ -15,7 +15,7 @@ import { askedNamedTypes, relationshipTargetTypes } from './common.js'
  * to-many linkage must not be truncated by ordinary include limits.
  * @param {RelationshipArguments} args
  */
-export default async function getRelationshipMethod ({ params, context: callerContext, vars, scope, scopes, runHooks, scopeOptions, scopeName, api }) {
+export async function getRelationshipMethod ({ params, context: callerContext, vars, scope, scopes, runHooks, scopeOptions, scopeName, api }) {
   rejectRemovedOptions(params)
   rejectReturning(params, 'getRelationship')
   if (params.format !== undefined) resolveFormat(params.format)

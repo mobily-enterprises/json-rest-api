@@ -19,7 +19,7 @@ import { linkageOf, queryConstraint, readsLockedRows } from '../lib/querying/que
  * reject; the final resource uses the selected plain or JSON:API representation.
  * @param {LifecycleArguments<Resource>} args
  */
-export default async function getMethod ({
+export async function getMethod ({
   params,
   context: callerContext,
   vars,

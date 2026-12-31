@@ -105,7 +105,7 @@ function rowNeeds (plan, keys) {
 
 // Resolve field dependencies before filtering and running resource enrichment hooks.
 /** @param {EnrichmentArguments} args */
-export default async function enrichAttributesMethod ({ context, params, runHooks, scopeName, scopes, api, helpers }) {
+export async function enrichAttributesMethod ({ context, params, runHooks, scopeName, scopes, api, helpers }) {
   const { id, attributes, parentContext, requestedComputedFields, isMainResource } = params || {}
 
   if (!attributes) {

@@ -32,7 +32,7 @@ import {
  * returns no resource and completes only an owned transaction.
  * @param {RelationshipWriteArguments<Identifier[]>} args
  */
-export default async function postRelationshipMethod ({ params, context: callerContext, vars, helpers, scope, scopes, runHooks, hasHooks, hookNames, scopeOptions, scopeName, api, log }) {
+export async function postRelationshipMethod ({ params, context: callerContext, vars, helpers, scope, scopes, runHooks, hasHooks, hookNames, scopeOptions, scopeName, api, log }) {
   rejectRemovedOptions(params)
   rejectReturning(params, 'postRelationship')
   if (params.format !== undefined) resolveFormat(params.format)

@@ -23,7 +23,7 @@ import { requireRelationshipDefinition } from '../lib/querying-writing/relations
  * runs its own finish hooks and completes the transaction only when it owns it.
  * @param {RelationshipWriteArguments} args
  */
-export default async function patchRelationshipMethod ({ params, context: callerContext, vars, helpers, scope, scopes, runHooks, scopeOptions, scopeName, api, log }) {
+export async function patchRelationshipMethod ({ params, context: callerContext, vars, helpers, scope, scopes, runHooks, scopeOptions, scopeName, api, log }) {
   rejectRemovedOptions(params)
   rejectReturning(params, 'patchRelationship')
   if (params.format !== undefined) resolveFormat(params.format)

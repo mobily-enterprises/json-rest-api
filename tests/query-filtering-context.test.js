@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import applyQueryFiltersMethod from '../plugins/core/rest-api-plugin-methods/apply-query-filters.js'
+import { applyQueryFiltersMethod } from '../plugins/core/rest-api-plugin-methods/apply-query-filters.js'
 import { withQueryFilteringContext } from '../plugins/core/lib/querying/query-builder-utils.js'
 
 // Any attempt to assimilate this builder would execute a database query.

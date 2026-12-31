@@ -13,7 +13,7 @@ import { requireExistingResourceId, resourceNotFound } from '../lib/querying-wri
  * The programmatic method returns no resource; connectors choose HTTP status.
  * @param {LifecycleArguments} args
  */
-export default async function deleteMethod ({
+export async function deleteMethod ({
   params,
   context: callerContext,
   vars,

@@ -2,7 +2,7 @@ import { RestApiResourceError } from '../../../lib/rest-api-errors.js'
 import { parseJsonApiQuery } from '../lib/querying-writing/connectors-query-parser.js'
 import { writePrecondition } from '../rest-api-plugin-methods/common.js'
 
-export default async function registerScopeRoutes ({ context, api, vars, log }) {
+export async function registerScopeRoutes ({ context, api, vars, log }) {
   const { scopeName } = context
   const basePath = vars.transport?.mountPath || ''
 

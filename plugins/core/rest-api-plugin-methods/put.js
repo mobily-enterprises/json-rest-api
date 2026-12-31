@@ -30,7 +30,7 @@ import {
  * links existing related resources rather than creating an included graph.
  * @param {LifecycleArguments} args
  */
-export default async function putMethod ({
+export async function putMethod ({
   params,
   context: callerContext,
   vars,

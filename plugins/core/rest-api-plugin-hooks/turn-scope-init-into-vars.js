@@ -3,7 +3,7 @@ import { snapshotResourceConfiguration } from '../lib/querying-writing/schema-he
 import { rejectRemovedOptions, resolveFormat, resolveReturning } from '../lib/querying-writing/response-options.js'
 import { assertIncludeDepthLimit, checkQueryOptions } from '../lib/querying-writing/request-contracts.js'
 
-export default async function turnScopeInitIntoVars ({ context, scopes, vars: apiVars }) {
+export async function turnScopeInitIntoVars ({ context, scopes, vars: apiVars }) {
   // Refer to the scope's vars
   const scope = scopes[context.scopeName]
   const scopeOptions = scope?.scopeOptions || context.scopeOptions || {}

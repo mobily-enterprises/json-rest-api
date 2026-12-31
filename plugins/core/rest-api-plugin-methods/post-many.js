@@ -253,7 +253,7 @@ async function mergeRows ({ context, helpers, scope, scopes, runHooks, scopeName
 }
 
 /** @param {any} args */
-export default async function postManyMethod ({
+export async function postManyMethod ({
   params, context, vars, helpers, scope, scopes, runHooks, hasHooks, hookNames, perRecordHooks, scopeOptions, scopeName, api, log
 }) {
   try {
