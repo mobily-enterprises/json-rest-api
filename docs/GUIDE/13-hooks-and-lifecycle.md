@@ -455,7 +455,9 @@ or options and before it reads a row: `query`, `get`, `aggregate`,
 `claim` through the wrapper (method `query`, or `get` for GET), and
 `getRelated` and `getRelationship` by running their permission hooks with the
 operation context, whose `id` is then the normalized id, or `undefined` for a
-malformed one. A caller refused there gets the hook's refusal whatever the
+malformed one, and whose `relationshipName` is the name as requested, not yet
+checked: a hook that looks it up (`schemaRelationships[context.relationshipName]`)
+must allow for a name the resource does not have. A caller refused there gets the hook's refusal whatever the
 request names, so it learns no field, relationship or row from a validation
 error or a `not_found`. The checks described below follow with stage `'record'`.
 
@@ -542,8 +544,10 @@ Each relationship write authorizes first, through `checkPermissions` and its
 method-specific hook (`checkPermissionsPostRelationship`,
 `checkPermissionsPatchRelationship` or `checkPermissionsDeleteRelationship`),
 before it checks the relationship name, its cardinality or the linkage, and
-before it reads a stored row: a refused caller learns nothing about them. It
-then reads the parent in the caller's visible dataset, so a parent the caller
+before it reads a stored row: a refused caller learns nothing about them. These
+hooks see `context.id` normalized (a malformed id is refused before them) and
+`context.relationshipName` as requested, possibly a name the resource does not
+have. It then reads the parent in the caller's visible dataset, so a parent the caller
 cannot see answers not found before any target is read or locked. PATCH
 relationship then invokes a source-resource PATCH with `returning: 'none'`,
 followed by `finish` and `finishPatchRelationship`. POST/DELETE relationship

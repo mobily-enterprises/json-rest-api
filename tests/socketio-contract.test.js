@@ -902,6 +902,9 @@ for (const transport of ['websocket', 'polling']) {
       assert.deepEqual(await answer('unsubscribe', { subscriptionId: 'never-subscribed' }, 'unsubscribe.error'),
         { code: 'SUBSCRIPTION_NOT_FOUND', message: 'Subscription not found' })
       assert.deepEqual(await answer('unsubscribe', {}, 'unsubscribe.error'), { code: 'MISSING_SUBSCRIPTION_ID', message: 'Subscription ID is required' })
+      await subscribe(socket, { resource: 'countries', subscriptionId: 'removable' })
+      assert.deepEqual(await answer('unsubscribe', { subscriptionId: 'removable' }, 'subscription.removed'), { subscriptionId: 'removable' })
+      assert.equal(api.io.sockets.sockets.get(socket.id).data.subscriptions.some(item => item.id === 'removable'), false)
       assert.deepEqual(await answer('restore-subscriptions', { subscriptions: 'countries' }, 'restore-subscriptions.error'),
         { code: 'INVALID_DATA', message: 'Subscriptions must be an array' })
       const restore = { subscriptions: [{ resource: 'countries', subscriptionId: 'kept' }, { resource: 'missing', subscriptionId: 'gone' }] }

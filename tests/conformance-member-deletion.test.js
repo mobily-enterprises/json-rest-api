@@ -162,7 +162,7 @@ if (storageMode.mode === 'knex') {
         const revision = async () => (await fixture.api.resources.groups.get({ id: parent.id, format: 'plain' })).revision
         const token = await revision()
         await assert.rejects(fixture.api.resources.items.delete({ id: child.id }, { vanish: true }), error => {
-          const cause = error.cause ?? error
+          const cause = causesOf(error).find(reason => reason.subtype === 'not_found')
           return cause.subtype === 'not_found' && cause.message === `items '${child.id}' not found`
         })
         assert.equal(await revision(), token)

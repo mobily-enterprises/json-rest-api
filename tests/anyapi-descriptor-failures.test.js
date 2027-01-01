@@ -6,6 +6,7 @@ import { RestApiValidationError } from '../lib/rest-api-errors.js'
 import { createIdConformanceApi } from './fixtures/api-configs.js'
 import { createConformanceFixture } from './fixtures/conformance.js'
 import { databaseClient } from './helpers/test-database.js'
+import { causeChainOf } from './helpers/test-utils.js'
 
 const failures = [
   new RestApiValidationError('Descriptor access failed'),
@@ -13,14 +14,6 @@ const failures = [
   null,
   undefined
 ]
-const errorChain = error => {
-  const chain = [error]
-  while (error && typeof error === 'object' && Object.hasOwn(error, 'cause') && !chain.includes(error.cause)) {
-    error = error.cause
-    chain.push(error)
-  }
-  return chain
-}
 const tables = { memberships: 'conformance_memberships', items: 'conformance_items', groups: 'conformance_groups' }
 
 function installDescriptorProbe (registry, knex, getProbe) {
@@ -81,7 +74,7 @@ describe(`Canonical descriptor publication failures (${databaseClient})`, () => 
     links: await fixture.knex('any_links').orderBy('id')
   })
   const assertFailure = (error, original, resource) => {
-    const chain = errorChain(error)
+    const chain = causeChainOf(error)
     assert.equal(chain.at(-1), original)
     if (original === failures[0]) assert.equal(error, original)
     else {

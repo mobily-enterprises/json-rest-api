@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { createConformanceFixture } from './fixtures/conformance.js'
 import { createSchemaEnrichmentApi } from './fixtures/api-configs.js'
 import { RestApiVersionConflictError } from '../index.js'
-import { assertWriteFailure } from './helpers/test-utils.js'
+import { assertWriteFailure, causesOf } from './helpers/test-utils.js'
 import { storageMode } from './helpers/storage-mode.js'
 import { mapRestApiErrorToHttp } from '../plugins/core/connectors/lib/transport-http-helpers.js'
 
@@ -93,7 +93,7 @@ describe(`Version conflict visibility (${storageMode.mode})`, () => {
 
     it(`answers not found, not a version conflict, when the ${method} row is deleted before its unconditional write`, async () => {
       const error = await failureOf(change(item.id, undefined, { vanish: true }))
-      const failure = error.cause ?? error
+      const failure = causesOf(error).find(reason => reason.code === 'REST_API_RESOURCE')
       assert.deepEqual([failure.code, failure.subtype, failure.message, failure.details.resourceType, String(failure.details.resourceId)],
         ['REST_API_RESOURCE', 'not_found', `items '${item.id}' not found`, 'items', String(item.id)])
       assert.deepEqual([successfulWrites, commits], [[], []])

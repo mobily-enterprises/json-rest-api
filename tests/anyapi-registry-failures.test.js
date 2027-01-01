@@ -501,6 +501,21 @@ describe(`AnyAPI registry failures (${databaseClient}, canonical storage)`, () =
     assert.ok(await fixture.knex('any_resource_configs').where({ tenant_id: 't'.repeat(64), resource }).first())
   })
 
+  it('refuses to reload a resource whose stored definition is gone, naming the resource', async () => {
+    const config = await fixture.knex('any_resource_configs').where({ tenant_id: tenant, resource: 'items' }).first()
+    await fixture.knex('any_records').where({ tenant_id: tenant, resource: 'items' }).delete()
+    await fixture.knex('any_field_configs').where({ resource_config_id: config.id }).delete()
+    await fixture.knex('any_relationship_configs').where({ resource_config_id: config.id }).delete()
+    await fixture.knex('any_resource_configs').where({ id: config.id }).delete()
+    await assert.rejects(fixture.api.resources.items.reloadSchema(), error => {
+      assert.equal(error.code, 'REST_API_RESOURCE', error.message)
+      assert.equal(error.subtype, 'not_found')
+      assert.equal(error.message, "Resource 'items' is not registered in AnyAPI storage")
+      assert.deepEqual(error.details, { resourceType: 'items', resourceId: undefined })
+      return true
+    })
+  })
+
   it('refuses to read slots before the AnyAPI tables exist', async () => {
     const empty = await createTestDatabase()
     try {

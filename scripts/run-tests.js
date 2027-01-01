@@ -6,7 +6,8 @@
 //
 // Given files, it runs only those; given none, the selection's files (the whole suite by default).
 // --list prints the files a run would take and their count, and runs no test. Other options go to
-// node --test as given (--test-name-pattern=PATTERN, say).
+// node --test as given (--test-name-pattern=PATTERN, say). A run that runs no test fails, and so does
+// a given --test-name-pattern that selects none.
 import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
@@ -50,10 +51,10 @@ if (missing.length) {
 // After the first storage mode, a run repeats only the files whose work depends on the mode.
 const plan = modes.map((mode, index) => ({ mode, files: index === 0 ? selected(mode) : selected(mode).filter(storageDependent) }))
 
+// The listing is written whole before the exit, which would otherwise cut a pipe's unread output.
 if (options.list) {
   const files = [...new Set(plan.flatMap(run => run.files))]
-  for (const file of files) console.log(file)
-  console.log(`Total: ${files.length} file(s)`)
+  await new Promise(resolve => process.stdout.write(`${[...files, `Total: ${files.length} file(s)`].join('\n')}\n`, resolve))
   process.exit(0)
 }
 const concurrency = testConcurrency()
@@ -89,8 +90,11 @@ const everyTest = []
 const directory = await mkdtemp(path.join(tmpdir(), 'jra-test-report-'))
 try {
   for (const [index, { mode, files }] of plan.entries()) {
-    if (!files.length) continue
     const part = `${mode ?? process.env.JSON_REST_API_STORAGE ?? 'knex'} storage`
+    if (!files.length) {
+      console.log(`Skipping ${part}: no given file depends on the storage mode`)
+      continue
+    }
     if (plan.length > 1) console.log(`Running ${part}`)
     const report = path.join(directory, `${index}.json`)
     const env = testEnvironment(mode ? { JSON_REST_API_STORAGE: mode } : {})
@@ -118,9 +122,14 @@ try {
   }
 } finally { await rm(directory, { recursive: true, force: true }) }
 
-// Run whole, a name-pattern selection fails for each pattern that selected no test in any storage mode.
-if (selection.namePatterns && !requestedFiles.length && !runnerArguments.length && !process.exitCode) {
-  for (const pattern of patternsWithoutTests(everyTest, selection.namePatterns)) failures.push(`name pattern "${pattern}" selected no test`)
+// Run whole, a name-pattern selection fails for each pattern that selected no test in any storage mode,
+// and a given --test-name-pattern does whatever the files.
+const givenPatterns = runnerArguments.flatMap(argument => argument.match(/^--test-name-pattern=(.+)$/)?.[1] ?? [])
+const checkedPatterns = [...(selection.namePatterns && !requestedFiles.length && !runnerArguments.length ? selection.namePatterns : []), ...givenPatterns]
+if (!process.exitCode) {
+  for (const pattern of patternsWithoutTests(everyTest, checkedPatterns)) failures.push(`name pattern "${pattern}" selected no test`)
+  // A run that ran no test proves nothing: its files define none, or every one was skipped or left out.
+  if (!failures.length && !everyTest.some(test => !test.wrapper && test.outcome !== 'skip')) failures.push('the run ran no test')
 }
 if (failures.length) {
   console.error(`\nFailed (${options.selection ?? 'tests'}):`)

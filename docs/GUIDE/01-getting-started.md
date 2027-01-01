@@ -103,6 +103,9 @@ const api = new JsonRestApi({
 
 The logger can supply `trace`, `debug`, `info`, `warn`, `error` and `fatal` methods.
 Missing methods are silent. Your logger controls formatting and filtering.
+A write or request the library refuses (a 4xx: invalid input, not found, a
+unique clash) is logged at `info`; a failure of the server, at `error`. With the
+logger above, refusals are not logged.
 Resource and connector diagnostics use the library's bounded error formatting;
 see the [API reference](../API.md) for diagnostic and error contracts.
 The old `log` and `logging` constructor options are rejected.
@@ -243,7 +246,7 @@ mutating compiled resource metadata after registration.
 | `queryDefaultLimit` | `20` | Default collection size |
 | `queryMaxLimit` | `100` | Maximum requested collection size |
 | `includeDepthLimit` | `3` | Maximum nested include depth; a value that is not a positive integer is refused when the plugin or resource is registered |
-| `enablePaginationCounts` | `true` | Counts for numbered pagination |
+| `enablePaginationCounts` | `true` | Counts for numbered pagination: each numbered page also counts every matching row; turn it off, or use cursor pages, on large collections |
 | `idProperty` | `'id'` | Physical primary-key column for table-backed resources |
 | `normalizeId` | Built-in normalizer | Canonical resource identifiers |
 

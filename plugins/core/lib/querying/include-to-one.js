@@ -1,4 +1,5 @@
 // To-one loaders attach linkage and selected records; deps.loadNestedIncludes traverses child paths.
+import { requireRelatedResource } from '../querying-writing/relationship-declarations.js'
 import { whereInIdentifiers } from './identifier-query.js'
 import { applyFieldSelectionToQuery, buildFieldSelection } from '../querying-writing/knex-field-helpers.js'
 import { toJsonApiRecord } from './knex-json-api-transformers-querying.js'
@@ -55,15 +56,9 @@ export const loadBelongsTo = async (scope, deps) => {
     })
 
     // Get the target scope name
+    // Reached on a polymorphic path whose other target types resolve this step, so validation let it through.
     const targetScope = fieldDef.belongsTo
-    if (!scopes[targetScope]) {
-      try {
-        await log.warn('[INCLUDE] Target scope not found:', {
-          ...getOperationDiagnosticContext(requestContext || {}, { phase: 'include', scopeName, backend: knex.client?.config?.client }), targetScope
-        })
-      } catch { /* Diagnostics must preserve the missing-target decision. */ }
-      return
-    }
+    requireRelatedResource(scopes, targetScope, { owner: scopeName, relName: includeName, option: 'belongsTo' })
 
     // Collect all foreign key values
     const foreignKeyValues = records
@@ -83,9 +78,8 @@ export const loadBelongsTo = async (scope, deps) => {
         if (!record[RELATIONSHIPS_KEY]) record[RELATIONSHIPS_KEY] = {}
         const relationshipObject = { data: null }
 
-        // Add links if urlPrefix is configured
         if (scopeName) {
-          relationshipObject.links = buildRelationshipLinks(scopes, scopeName, record, includeName)
+          relationshipObject.links = buildRelationshipLinks(requestContext, scopes, scopeName, record, includeName)
         }
 
         record[RELATIONSHIPS_KEY][includeName] = relationshipObject
@@ -161,9 +155,8 @@ export const loadBelongsTo = async (scope, deps) => {
       if (targetRecord) {
         const relationshipObject = { data: { type: targetScope, id: String(targetId) } }
 
-        // Add links if urlPrefix is configured
         if (scopeName) {
-          relationshipObject.links = buildRelationshipLinks(scopes, scopeName, record, includeName)
+          relationshipObject.links = buildRelationshipLinks(requestContext, scopes, scopeName, record, includeName)
         }
 
         record[RELATIONSHIPS_KEY][includeName] = relationshipObject
@@ -197,9 +190,8 @@ export const loadBelongsTo = async (scope, deps) => {
       } else {
         const relationshipObject = { data: null }
 
-        // Add links if urlPrefix is configured
         if (scopeName) {
-          relationshipObject.links = buildRelationshipLinks(scopes, scopeName, record, includeName)
+          relationshipObject.links = buildRelationshipLinks(requestContext, scopes, scopeName, record, includeName)
         }
 
         record[RELATIONSHIPS_KEY][includeName] = relationshipObject
@@ -310,7 +302,7 @@ export const loadHasOne = async (scope, deps) => {
   // Several rows for a parent: the highest target id, read alone, with the parent's row count.
   const idColumn = `${targetTable}.${storageAdapter.getIdColumn()}`
   query = highestRowPerParent(scopedQueryState.query.orderBy(idColumn), {
-    db: knex, parentColumn: `${targetTable}.${foreignKeyColumn}`, orderColumn: idColumn, windowFunctions: capabilities?.windowFunctions, withCount: true
+    parentColumn: `${targetTable}.${foreignKeyColumn}`, orderColumn: idColumn, withCount: true
   })
 
   const relatedRecords = await query
@@ -355,7 +347,7 @@ export const loadHasOne = async (scope, deps) => {
       const relatedRecordId = getFieldValueForScope(scopes, targetScope, relatedRecord, 'id')
       record[RELATIONSHIPS_KEY][includeName] = {
         data: { type: targetScope, id: String(relatedRecordId) },
-        links: buildRelationshipLinks(scopes, scopeName, record, includeName)
+        links: buildRelationshipLinks(requestContext, scopes, scopeName, record, includeName)
       }
 
       // Add to included if not already there
@@ -369,7 +361,7 @@ export const loadHasOne = async (scope, deps) => {
       // No related record found
       record[RELATIONSHIPS_KEY][includeName] = {
         data: null,
-        links: buildRelationshipLinks(scopes, scopeName, record, includeName)
+        links: buildRelationshipLinks(requestContext, scopes, scopeName, record, includeName)
       }
     }
   }
@@ -534,18 +526,16 @@ export const loadPolymorphicBelongsTo = async (scope, deps) => {
               data: { type: targetType, id: String(targetId) }
             }
 
-            // Add links if urlPrefix is configured
             if (scopeName) {
-              relationshipObject.links = buildRelationshipLinks(scopes, scopeName, record, relName)
+              relationshipObject.links = buildRelationshipLinks(requestContext, scopes, scopeName, record, relName)
             }
 
             record[RELATIONSHIPS_KEY][relName] = relationshipObject
           } else {
             const relationshipObject = { data: null }
 
-            // Add links if urlPrefix is configured
             if (scopeName) {
-              relationshipObject.links = buildRelationshipLinks(scopes, scopeName, record, relName)
+              relationshipObject.links = buildRelationshipLinks(requestContext, scopes, scopeName, record, relName)
             }
 
             record[RELATIONSHIPS_KEY][relName] = relationshipObject
@@ -569,9 +559,8 @@ export const loadPolymorphicBelongsTo = async (scope, deps) => {
       if (!Object.hasOwn(record[RELATIONSHIPS_KEY], relName)) {
         const relationshipObject = { data: null }
 
-        // Add links if urlPrefix is configured
         if (scopeName) {
-          relationshipObject.links = buildRelationshipLinks(scopes, scopeName, record, relName)
+          relationshipObject.links = buildRelationshipLinks(requestContext, scopes, scopeName, record, relName)
         }
 
         record[RELATIONSHIPS_KEY][relName] = relationshipObject

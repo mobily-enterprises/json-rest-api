@@ -65,9 +65,9 @@ describe(`Large numeric identifier lists (${storageMode.mode})`, () => {
     assert.deepEqual((await query).map(row => adapter.getFieldValue(row, 'name')), ['Group 33000', 'Group 00101'])
     // PostgreSQL and SQLite send the IDs as one array or JSON value; MySQL's text
     // protocol has no bound-parameter limit, so it sends them as a plain IN list.
-    const bindings = query.toSQL().bindings.length
-    if (fixture.knex.client.config.client === 'mysql2') assert.ok(bindings <= new Set(ids).size + 5, `${bindings} bindings`)
-    else assert.ok(bindings <= 5, `${bindings} bindings`)
+    // Beside the list: the base query's own bindings, the excluded id and the limit.
+    const listed = fixture.knex.client.config.client === 'mysql2' ? new Set(ids).size : 1
+    assert.equal(query.toSQL().bindings.length, adapter.buildBaseQuery().toSQL().bindings.length + listed + 2)
   })
 
   it('retains aliases, subqueries and a caller-owned transaction', async () => {

@@ -1,7 +1,7 @@
 import { after, before, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { createTestDatabase, databaseClient } from './helpers/test-database.js'
-import { createJsonApiDocument } from './helpers/test-utils.js'
+import { causesOf, createJsonApiDocument } from './helpers/test-utils.js'
 import { storageMode } from './helpers/storage-mode.js'
 import { createAnyApiFieldEvolutionApi } from './fixtures/api-configs.js'
 import { AnyapiRegistry } from '../plugins/core/lib/anyapi/anyapi-registry.js'
@@ -11,10 +11,9 @@ const fields = {
   code: { type: 'string', nullable: true, indexed: true, search: true },
   note: { type: 'string', nullable: true }
 }
-const cause = error => error?.cause ?? error
 // A stored field's slot is fixed, so its `indexed` declaration is too.
 const indexedChange = field => error => {
-  const refusal = cause(error)
+  const refusal = causesOf(error).find(reason => reason.type === 'rest_api_validation')
   return refusal?.type === 'rest_api_validation' &&
     refusal.details.violations.some(violation => violation.field === field && violation.rule === 'indexed_change') &&
     /moveAnyApiFieldSlot/.test(refusal.message)

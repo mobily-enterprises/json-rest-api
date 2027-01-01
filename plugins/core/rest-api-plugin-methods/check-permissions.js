@@ -15,7 +15,7 @@ const STAGES = new Set(['request', 'record'])
  * @param {{ method: string, originalContext: HookContext, stage?: 'request' | 'record' }} request.params
  * @param {(name: 'checkPermissions') => unknown} request.runHooks
  */
-export default async function checkPermissionsMethod ({ context, params, runHooks }) {
+export async function checkPermissionsMethod ({ context, params, runHooks }) {
   const stage = params.stage ?? 'record'
   if (!STAGES.has(stage)) throw new TypeError(`checkPermissions stage must be 'request' or 'record', not ${String(stage)}`)
   const permissionContext = /** @satisfies {PermissionHookContext} */ ({

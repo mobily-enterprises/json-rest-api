@@ -132,7 +132,7 @@ describe(`Blob packet refusal after a provisional start (${storageMode.mode})`, 
     assert.equal(api.knex.capabilities.dbInfo.version, 'unknown')
     goLive()
     for (let call = 0; call < 2; call++) {
-      await assert.rejects(api.resources.scans.query({}), error => /max_allowed_packet/.test(`${error?.message} ${error?.cause?.message}`))
+      await assert.rejects(api.resources.scans.query({}), error => causesOf(error).some(reason => /max_allowed_packet/.test(reason.message)))
     }
   })
 })

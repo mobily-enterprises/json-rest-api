@@ -91,7 +91,7 @@ describe(`Request contract reuse (${storageMode.mode})`, () => {
     assert.notEqual(narrow.query, original.query)
     assert.notEqual(narrow.get, original.get)
     assert.throws(() => validateRequestContractOrThrow(narrow.query, { queryParams: { sort: ['name'] } }), { code: 'REST_API_VALIDATION' })
-    assert.throws(() => validateRequestContractOrThrow(narrow.get, { id: '1', queryParams: { include: ['group.items'] } }), { code: 'REST_API_VALIDATION' })
+    assert.throws(() => validateRequestContractOrThrow(narrow.get, { id: '1', queryParams: { include: ['group.items'] } }), { code: 'REST_API_INCLUDE_INVALID' })
     assert.equal(contracts({ includeDepthLimit: 1, sortableFields: ['id'] }).query, narrow.query)
     // Sortable fields alone, at the same depth, select their own query contract.
     const sameDepth = contracts({ sortableFields: ['id'] })

@@ -2480,9 +2480,12 @@ path as well.
 When a hook needs a separate builder, clone the supplied query and apply further
 conditions to that clone. Keep its tenant/resource constraints, relationship
 membership and existing visibility predicates. The selected builder governs the
-page. Ordinary storage also runs filtering hooks for its separate count query;
-canonical storage clones the filtered collection query for that count. Apply the
-complete predicate on every filtering call, including count calls. Surrounding
+page. In 2.0 ordinary storage also ran filtering hooks for its separate count
+query, and canonical storage cloned the filtered collection query for that count.
+Since the Unreleased change after 3.7.1, both storage modes clone the filtered
+collection query for the count, so a counted page calls the listed resource's
+filtering hooks once, with `queryPurpose: 'collection'`, and no call has `queryPurpose: 'count'`. Apply the
+complete predicate on every filtering call. Surrounding
 `context.knexQuery` metadata is restored after filtering succeeds or fails.
 Row-policy functions retain their existing
 `true`/`false` return contract. This correction adds no public option and requires
@@ -3937,6 +3940,14 @@ loses a transaction conflict (serialization failure, deadlock or busy database)
 answers 412 as described above, with no automatic retry: read again before
 resubmitting. An `If-Match: *` write that SQLite refuses because its snapshot
 predates another connection's commit starts once more from the committed state.
+
+That speculative GET is the conditional write's extra cost: every statement of
+the representation the request selects (its includes, computed fields and their
+queries) plus one statement locking the record, on top of the plain write's
+statements, and, on PostgreSQL and MySQL, a SERIALIZABLE transaction in which
+concurrent writers to the same rows conflict more often. `If-Match: *` reads the
+record alone. `tests/conformance-http-validators.test.js` compares the two
+statement lists on every database.
 
 See the [API reference](../API.md#http-validators) for conditional request options and
 [version-field migrations](22-version-field-migrations.md) for database preparation.

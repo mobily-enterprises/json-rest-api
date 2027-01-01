@@ -5,14 +5,13 @@ import { lockRelationshipTargets } from './relationship-processor.js'
 import { LINK_VISIBILITY_BATCH_SIZE, RELATIONSHIP_WRITE_BATCH_SIZE } from '../querying-writing/knex-constants.js'
 import { storedSpellings, whereInIdentifiers } from '../querying/identifier-query.js'
 import { applyDatabaseReadOptions, databaseIdentityExpression } from '../querying-writing/database-value-normalizers.js'
-import { assertVersionedRelationshipTransaction, hasVersionedInverse, invalidateManyToManyVersions, manyToManyLinksOf } from './resource-version.js'
+import { assertVersionedRelationshipTransaction, hasVersionedInverse, invalidateManyToManyVersions, manyToManyLinksOf, versionedOwnerInverse } from './resource-version.js'
 
 // Advances the versions of parents linked to a record about to be deleted.
 // When there are such parents, `lockRow` first locks the record's row against
 // link writers, and answers not found when it has gone.
 export async function invalidateDeletedPivotTargets (api, scopeName, context, lockRow) {
-  const relationships = manyToManyLinksOf(api, scopeName).versionedOwners.map(({ ownerType, relationship }) =>
-    ({ target: ownerType, through: relationship.through, foreignKey: relationship.otherKey, otherKey: relationship.foreignKey }))
+  const relationships = manyToManyLinksOf(api, scopeName).versionedOwners.map(versionedOwnerInverse)
   if (!relationships.length) return
   assertVersionedRelationshipTransaction(api, relationships[0], context.transaction)
   await lockRow()

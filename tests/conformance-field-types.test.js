@@ -3,14 +3,14 @@ import assert from 'node:assert/strict'
 import { createConformanceFixture } from './fixtures/conformance.js'
 import { createFieldTypesApi, seedStorageAdapterRecords } from './fixtures/api-configs.js'
 import { storageMode } from './helpers/storage-mode.js'
-import { cleanTables } from './helpers/test-utils.js'
+import { cleanTables, refusalOf } from './helpers/test-utils.js'
 import { createTestDatabase, databaseClient } from './helpers/test-database.js'
 import { RestApiValidationError } from '../lib/rest-api-errors.js'
 
 const tables = { contacts: 'field_type_contacts' }
 const token = '3f1c2a4e-9b7d-4c1e-8f00-0123456789ab'
 const rejectsWith = (promise, rule, pattern) => assert.rejects(promise, error => {
-  const cause = error instanceof RestApiValidationError ? error : error.cause
+  const cause = refusalOf(error, RestApiValidationError)
   return cause instanceof RestApiValidationError &&
     (rule === null || cause.details.violations.some(violation => violation.rule === rule)) &&
     pattern.test(cause.message)
@@ -75,7 +75,7 @@ describe(`Field types and retired fields (${storageMode.mode})`, () => {
       [{ token: '1234' }, 'token', uuid]
     ]) {
       await assert.rejects(post({ name: 'Ann', ...attributes }), error => {
-        const failure = error instanceof RestApiValidationError ? error : error.cause
+        const failure = refusalOf(error, RestApiValidationError)
         assert.deepEqual(failure.details.violations, [{ field: `data.attributes.${field}`, rule: 'TYPE_CAST_FAILED', message }], JSON.stringify(attributes))
         return true
       })
@@ -97,9 +97,11 @@ describe(`Field types and retired fields (${storageMode.mode})`, () => {
     assert.equal(longest.length, 254)
     assert.equal((await post({ name: 'Ann', email: longest })).data.attributes.email, longest)
     await rejectsWith(post({ name: 'Ann', email: `a${longest}` }), null, /validation failed/i)
-    // Dots anywhere but first or last in the domain are accepted, as before.
-    for (const email of ['a@b.c', 'a@.b.c', 'a@b..c', 'a.b@c.d.']) assert.equal((await post({ name: 'Ann', email })).data.attributes.email, email)
-    for (const email of ['a@b.', 'a@.b', 'a@b', '@b.c', 'a@b@c.d', 'a b@c.d']) await rejectsWith(post({ name: 'Ann', email }), null, /validation failed/i)
+    // The domain is two or more labels, none empty: no dot first, last or beside another.
+    for (const email of ['a@b.c', 'a@b.c.d', 'a.b@c.d']) assert.equal((await post({ name: 'Ann', email })).data.attributes.email, email)
+    for (const email of ['a@b.', 'a@.b', 'a@b', '@b.c', 'a@b@c.d', 'a b@c.d', 'a@.b.c', 'a@b..c', 'a.b@c.d.']) {
+      await rejectsWith(post({ name: 'Ann', email }), null, /validation failed/i)
+    }
   })
 
   // The email pattern, as the transport schema exports it.

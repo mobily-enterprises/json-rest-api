@@ -34,10 +34,9 @@ for (const hiddenBy of ['policy', 'workspace']) {
         }
       })
     })
-    // Most tests only read, so they share one seeding (fixture.seedOnce); a test that writes other than
-    // through the fixture calls changesSeed() first.
+    // Most tests only read, so they share one seeding (fixture.seedOnce), which any write marks for
+    // reseeding.
     let seeding
-    const changesSeed = () => seeding?.changed()
     beforeEach(async () => {
       seeding ??= fixture.seedOnce(async () => {
         await post('groups', '100', 'Visible A')
@@ -128,7 +127,6 @@ for (const hiddenBy of ['policy', 'workspace']) {
     })
     for (const field of ['parent_id', 'parent']) {
       it(`scopes both sides of a self-reference sort through ${field}`, async () => {
-        changesSeed()
         await post('teams', '100', 'Visible parent')
         await post('teams', '900', 'Hidden parent', {}, true)
         await post('teams', '101', 'Visible child', { parent: linkage('teams', '100') })
@@ -175,7 +173,6 @@ for (const hiddenBy of ['policy', 'workspace']) {
       assert.equal(again.meta.pagination.cursor.next, 'group_id:~null,id:102')
     })
     it('isolates source lookups from records with the same ID in other scopes', async () => {
-      changesSeed()
       await post('groups', '101', 'Other resource with source ID')
       await post('teams', '900', 'Other resource with hidden target ID')
       const sourceAdapter = fixture.api.knex.helpers.getStorageAdapter('items')
@@ -209,7 +206,6 @@ for (const hiddenBy of ['policy', 'workspace']) {
       }
     })
     it('uses uncommitted target visibility without completing a caller transaction', async () => {
-      changesSeed()
       const transaction = await fixture.knex.transaction()
       try {
         const adapter = fixture.api.knex.helpers.getStorageAdapter('groups')

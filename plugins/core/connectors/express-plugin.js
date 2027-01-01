@@ -1,9 +1,10 @@
 import { throwMissingPackage } from '../../../lib/missing-package.js'
 import onHeaders from 'on-headers'
+import { parse as parseContentType } from 'content-type'
 import { getOperationDiagnosticContext } from '../../../lib/error-context.js'
 import { createContext } from './lib/request-helpers.js'
 import { createEnhancedLogger } from '../../../lib/enhanced-logger.js'
-import { checkExpressOptions } from './lib/connector-options.js'
+import { checkExpressOptions, sizeInBytes } from './lib/connector-options.js'
 import {
   isWriteMethod,
   isAllowedWriteContentType,
@@ -26,7 +27,7 @@ import {
   logHttpRequestError,
   handleConnectorError
 } from './lib/connector-core.js'
-import { takesFileUploads } from './lib/multipart-helpers.js'
+import { discardRefusedBody, discardUnreadBody, refusedBodyReadLimit, takesFileUploads } from './lib/multipart-helpers.js'
 
 export const ExpressPlugin = {
   name: 'express',
@@ -160,6 +161,8 @@ export const ExpressPlugin = {
       onHeaders(res, function () {
         // Only the connector's validator is sent, never Express's generated weak tag.
         if ((httpValidators && req.method === 'PUT') || this.getHeader('ETag') !== res[connectorEtag]) this.removeHeader('ETag')
+        // A refusal sent before anything read the body reads at most a bounded part of it.
+        if (this.statusCode >= 400) discardUnreadBody(req, this)
         if (String(this.getHeader('Content-Type')).split(';')[0] === 'application/vnd.api+json') {
           // Express adds a charset during JSON serialization; JSON:API forbids it.
           this.setHeader('Content-Type', 'application/vnd.api+json')
@@ -207,12 +210,34 @@ export const ExpressPlugin = {
       })
     }
 
-    // Add body parsing middleware
-    router.use(express.json({
-      limit: requestSizeLimit,
-      strict: false,
-      type: ['application/json', 'application/vnd.api+json']
-    }))
+    // body-parser reads all of a body it refuses as too large before it answers. A declared length over the
+    // limit is refused here, unread, as body-parser words it; a body found too large while reading is answered
+    // once a bounded amount more has been read, and the connection then closes.
+    const jsonTypes = ['application/json', 'application/vnd.api+json']
+    const parseJson = express.json({ limit: requestSizeLimit, strict: false, type: jsonTypes })
+    const sizeLimit = sizeInBytes(requestSizeLimit)
+    const tooLarge = length => Object.assign(new Error('request entity too large'), {
+      status: 413, statusCode: 413, expose: true, type: 'entity.too.large', expected: length, length, limit: sizeLimit
+    })
+    // What body-parser answers before it reads (RFC 7159: a JSON body is UTF-8, UTF-16 or UTF-32).
+    const readsCharset = req => {
+      let charset
+      try { charset = parseContentType(req).parameters.charset } catch {}
+      return (charset || 'utf-8').toLowerCase().startsWith('utf-')
+    }
+    router.use((req, res, next) => {
+      // A body already read (by a host's own parser: body-parser 1 marks it, 2 checks the stream), of another type,
+      // or of a charset body-parser refuses unread is left to body-parser, which answers it as before.
+      if (req._body || (req.complete && !req.readable) || !req.is(jsonTypes) || !readsCharset(req)) return parseJson(req, res, next)
+      const identity = (req.headers['content-encoding'] || 'identity').toLowerCase() === 'identity'
+      const declared = req.headers['content-length'] === undefined ? undefined : Number(req.headers['content-length'])
+      if (identity && declared > sizeLimit) return next(tooLarge(declared))
+      let settled = false
+      const done = error => { if (!settled) { settled = true; next(error) } }
+      parseJson(req, res, done)
+      // Raw bytes past the limit and the bound: the parser refused (a compressed body inflates to at least as much).
+      if (!settled && req.readableFlowing) discardRefusedBody(req, res, { limit: sizeLimit + refusedBodyReadLimit, onOver: () => done(tooLarge(declared)) })
+    })
     router.use((req, res, next) => {
       // The request hooks ran before parsing; later stages see the parsed body.
       if (req.transportData) req.transportData.request.body = req.body
@@ -305,9 +330,10 @@ export const ExpressPlugin = {
             // drop the form unread, so it refuses multipart as Fastify does. A custom route may read the body itself.
             if (multipart && !uploadRoute && strictContentType && routeMeta && isWriteMethod(req.method)) {
               // The refusal names a resource without file fields; one with them takes uploads on its own writes only.
-              await sendResponse(req, res, 415, getUnsupportedMediaTypeErrorBody(hasFileFields
-                ? {}
-                : { contentType: req.get('Content-Type'), resourceType: routeMeta.scopeName }))
+              await sendResponse(req, res, 415, getUnsupportedMediaTypeErrorBody({
+                contentType: req.get('Content-Type'),
+                ...(hasFileFields ? { uploadPath: `${mountPath}/${routeMeta.scopeName}` } : { resourceType: routeMeta.scopeName })
+              }))
               return
             }
 

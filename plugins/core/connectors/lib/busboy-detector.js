@@ -7,7 +7,7 @@ import { throwMissingPackage } from '../../../../lib/missing-package.js'
 import { RestApiPayloadError } from '../../../../lib/rest-api-errors.js'
 import { isMultipartContentType } from './transport-http-helpers.js'
 import {
-  addMultipartField, fileFieldByteLimits, fileFieldStreams, isUnchosenFile, malformedMultipartError, multipartBoundaryError, multipartLimitError,
+  addMultipartField, discardRefusedBody, fileFieldByteLimits, fileFieldStreams, isUnchosenFile, malformedMultipartError, multipartBoundaryError, multipartLimitError,
   multipartLimits, repeatedFileError
 } from './multipart-helpers.js'
 
@@ -47,7 +47,7 @@ export function createBusboyDetector (options = {}) {
           fields.clear()
           files.clear()
           req.unpipe(parser)
-          req.resume()
+          discardRefusedBody(req, params._expressRes)
           cleanup()
           // A limit event can run inside Busboy's current write; destroy afterwards.
           queueMicrotask(() => parser?.destroy())

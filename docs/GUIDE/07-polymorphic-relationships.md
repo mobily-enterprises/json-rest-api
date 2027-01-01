@@ -157,6 +157,14 @@ Books; the same filter on authors returns no records. These are declared search
 contracts, not arbitrary client-selected SQL paths. Filtering does not itself
 request included resource attributes.
 
+Declare the id field with the type of the ids it names: `reviewable_id` is an
+`id` field because every target has integer ids, so the join compares integers
+and reads either side through its index. A `string` id field naming integer ids
+also works. PostgreSQL then compares the text with the integer's decimal text
+and also as a number. Only text that is an integer's own decimal form matches
+(`'7'`, never `'07'` or `' 7'`), and either index can still be read. SQLite and
+MySQL convert the text by their own rules, so `'07'` matches `7` there.
+
 ## Move a review to a different target type
 
 ```javascript

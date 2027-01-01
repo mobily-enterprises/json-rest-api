@@ -6,8 +6,9 @@ import request from 'supertest'
 import { createConformanceFixture } from './fixtures/conformance.js'
 import { createSchemaEnrichmentApi } from './fixtures/api-configs.js'
 import { storageMode } from './helpers/storage-mode.js'
+import { causesOf } from './helpers/test-utils.js'
 
-const unsupported = error => (error?.cause ?? error).code === 'REST_API_BULK_WRITE_UNSUPPORTED'
+const unsupported = error => causesOf(error).some(reason => reason.code === 'REST_API_BULK_WRITE_UNSUPPORTED')
 
 // A version token changes per row on every write; one statement per chunk cannot
 // check and advance tokens row by row, so many-row writes refuse versioned resources.
@@ -55,7 +56,7 @@ describe(`Many-row writes on versioned resources (${storageMode.mode})`, () => {
   it('rejects the 2.x bulk options with their replacements', async () => {
     for (const [option, message] of [['atomic', /all-or-nothing/], ['expectedVersions', /lockVersionField and onlyIf/], ['operations', /data: \[\{ id/]]) {
       await assert.rejects(items.deleteMany({ ids: [first.id], [option]: option === 'atomic' ? false : [] }),
-        error => (error?.cause ?? error).code === 'REST_API_VALIDATION' && message.test((error?.cause ?? error).message), option)
+        error => causesOf(error).some(reason => reason.code === 'REST_API_VALIDATION' && message.test(reason.message)), option)
     }
     assert.equal(await fixture.count('items'), 2)
   })

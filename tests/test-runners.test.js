@@ -1,10 +1,11 @@
 import { describe, it, before, after } from 'node:test'
 import assert from 'node:assert/strict'
-import { execFile } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
+import { pathToFileURL } from 'node:url'
 import timings from '../scripts/test-timings-reporter.js'
 import { filesWithoutTests, patternsWithoutTests } from '../scripts/test-report.js'
 import { existsSync } from 'node:fs'
@@ -125,6 +126,7 @@ describe('Script refusals', () => {
     [['scripts/run-tests.js', '--selection=nosuch'], {}, /^Unknown selection 'nosuch': use one of anyapi, conformance, /],
     [['scripts/run-tests.js', '--storage=tables', 'tests/fixtures/environment-probe-child.js'], {}, /^--storage takes knex, anyapi or knex,anyapi \(got 'tables'\)$/m],
     [['scripts/run-tests.js', 'tests/fixtures/environment-probe-child.js'], { V64_TEST_CONCURRENCY: 'two' }, /^V64_TEST_CONCURRENCY must be a positive integer \(got 'two'\); unset it/],
+    [['scripts/test-databases.js', 'better-sqlite3', '--test-name-pattern=zzz', 'tests/fixtures/environment-probe-child.js'], {}, /^Unknown option '--test-name-pattern=zzz': the database runner takes a client list, --list and test files$/m],
     [['scripts/run-parts.js'], {}, /^Usage: node scripts\/run-parts\.js \[--parallel\] <npm script>\.\.\.$/m],
     [['scripts/run-parts.js', '--parallel', 'lint'], { V64_TEST_CONCURRENCY: '-1' }, /^V64_TEST_CONCURRENCY must be a positive integer \(got '-1'\); unset it/],
     [['scripts/check-consumer-package.js'], {}, /^Usage: node scripts\/check-consumer-package\.js --consumer PATH \[--jskit PATH\] \[--timeout MS\] -- COMMAND \[ARGS\.\.\.\]$/m],
@@ -199,16 +201,115 @@ describe('Express 4 selection', () => {
   })
 })
 
+describe('Storage-mode detection', () => {
+  let directory
+  const module = async (name, source) => {
+    const file = path.join(directory, name)
+    await writeFile(file, source)
+    return file
+  }
+  const detect = file => run(process.execPath, ['--input-type=module', '-e', "const { storageDependent } = await import('./scripts/test-config.js'); console.log('DEPENDENT=' + storageDependent(process.argv[1]))", file], { timeout: 20000 })
+  before(async () => {
+    directory = await mkdtemp(path.join(tmpdir(), 'jra-storage-detection-'))
+    await module('reader.js', 'export const mode = process.env.JSON_REST_API_STORAGE\n')
+  })
+  after(async () => { await rm(directory, { recursive: true, force: true }) })
+
+  it('follows absolute paths and file URLs to a module that reads the mode', async () => {
+    const reader = path.join(directory, 'reader.js')
+    for (const [name, specifier] of [['absolute.js', reader], ['url.js', pathToFileURL(reader).href]]) {
+      const { stdout } = await detect(await module(name, `import { mode } from '${specifier}'\nvoid mode\n`))
+      assert.match(stdout, /DEPENDENT=true/, name)
+    }
+  })
+
+  it('refuses, naming the file and specifier, a file it cannot follow, unless the file reads the mode itself', async () => {
+    // A computed dynamic import: import(`./${name}.js`).
+    const computed = "const name = 'reader'\nawait import(`./" + '$' + '{name}.js`)\n'
+    const error = await failure(detect(await module('computed.js', computed)))
+    assert.equal(error.code, 1, error.stdout + error.stderr)
+    assert.match(error.stderr, /^Storage-mode detection cannot follow import\(`\.\/\$\{name\}\.js`\) in .*computed\.js: /m)
+    assert.doesNotMatch(error.stderr, STACK_LINE)
+    const { stdout } = await detect(await module('direct.js', `${computed}void process.env.JSON_REST_API_STORAGE\n`))
+    assert.match(stdout, /DEPENDENT=true/)
+  })
+
+  it('refuses a bare specifier it cannot resolve, and does not follow Node modules or installed packages', async () => {
+    const error = await failure(detect(await module('unresolved.js', "import 'jra-no-such-package'\n")))
+    assert.equal(error.code, 1, error.stdout + error.stderr)
+    assert.match(error.stderr, /^Storage-mode detection cannot follow 'jra-no-such-package' in .*unresolved\.js: /m)
+    const { stdout } = await detect(await module('installed.js', "import knex from 'knex'\nimport path from 'path'\nimport 'node:fs'\nvoid knex, path\n"))
+    assert.match(stdout, /DEPENDENT=false/)
+  })
+})
+
+describe('Runs that run nothing', () => {
+  it('fails, naming the pattern, when a given test-name pattern selects no test', async () => {
+    const error = await failure(run(process.execPath, ['scripts/run-tests.js', '--test-name-pattern=zzz-none', 'tests/fixtures/environment-probe-child.js'], { timeout: 20000 }))
+    assert.equal(error.code, 1, error.stdout + error.stderr)
+    assert.match(error.stderr, /name pattern "zzz-none" selected no test/)
+  })
+
+  it('fails, saying so, when the given files run no test', async () => {
+    const error = await failure(run(process.execPath, ['scripts/run-tests.js', 'tests/fixtures/runner-no-test-child.js'], { timeout: 20000 }))
+    assert.equal(error.code, 1, error.stdout + error.stderr)
+    assert.match(error.stderr, /the run ran no test/)
+  })
+
+  it('fails, saying so, when the database runner\'s files run no test', async () => {
+    const error = await failure(run(process.execPath, ['scripts/test-databases.js', 'better-sqlite3', 'tests/fixtures/runner-no-test-child.js'], { timeout: 20000 }))
+    assert.equal(error.code, 1, error.stdout + error.stderr)
+    assert.match(error.stderr, /the run ran no test/)
+  })
+})
+
 describe('Whole-run parts', () => {
   let directory
   before(async () => {
     directory = await mkdtemp(path.join(tmpdir(), 'jra-run-parts-'))
     await writeFile(path.join(directory, 'package.json'), JSON.stringify({
       private: true,
-      scripts: { first: 'node -e "process.exit(3)"', second: 'node -e "process.exit(0)"', third: 'node -e "process.exit(4)"' }
+      scripts: {
+        first: 'node -e "process.exit(3)"',
+        second: 'node -e "process.exit(0)"',
+        third: 'node -e "process.exit(4)"',
+        // A part whose program the shell does not replace: it runs as npm's grandchild, writing its pid to the file named.
+        lingering: 'node -e "require(\'fs\').writeFileSync(process.env.PID_FILE, String(process.pid)); setInterval(() => {}, 1000)" && echo after'
+      }
     }))
   })
   after(async () => { await rm(directory, { recursive: true, force: true }) })
+
+  // Polls, every 50 ms and for at most 10 s, until the condition holds; returns whether it did.
+  const eventually = async condition => {
+    for (const deadline = Date.now() + 10000; Date.now() < deadline; await new Promise(resolve => setTimeout(resolve, 50))) {
+      if (await condition()) return true
+    }
+    return false
+  }
+  // A stopped program whose parent is gone may stay a zombie (state Z) until the host's init reaps it.
+  const alive = async pid => {
+    try { process.kill(pid, 0) } catch (error) { if (error.code === 'ESRCH') return false; throw error }
+    return !/^\d+ \(.*\) Z /.test(await readFile(`/proc/${pid}/stat`, 'utf8').catch(() => ''))
+  }
+
+  for (const parallel of [false, true]) {
+    it(`stops each part's whole process group when it is stopped${parallel ? ' (side by side)' : ''}`, async () => {
+      const pidFile = path.join(directory, `lingering-${parallel}.pid`)
+      const child = spawn(process.execPath, [path.resolve('scripts/run-parts.js'), ...(parallel ? ['--parallel'] : []), 'lingering'], { cwd: directory, env: { ...process.env, PID_FILE: pidFile }, stdio: 'ignore' })
+      let pid
+      try {
+        assert.ok(await eventually(async () => { pid = Number(await readFile(pidFile, 'utf8').catch(() => '')); return pid > 0 }), 'the part never started')
+        child.kill('SIGTERM')
+        // Side by side, a part's output is piped: a program left running holds the pipe and run-parts with it.
+        assert.ok(await eventually(() => child.exitCode !== null || child.signalCode !== null), 'run-parts did not exit')
+        assert.ok(await eventually(async () => !await alive(pid)), `the part's program ${pid} outlived run-parts`)
+      } finally {
+        if (pid && await alive(pid)) process.kill(pid, 'SIGKILL')
+        if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
+      }
+    })
+  }
 
   for (const parallel of [false, true]) {
     it(`runs every part after one fails and names each failed part${parallel ? ' (side by side)' : ''}`, async () => {

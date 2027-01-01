@@ -13,6 +13,7 @@ import { databaseFamily } from '../lib/querying-writing/database-capabilities.js
 import { ANY_OWNER, writeConditions } from '../lib/querying/query-constraint.js'
 import { applyDatabaseReadOptions, normalizeRecordAttributes, normalizeStoredFieldValue } from '../lib/querying-writing/database-value-normalizers.js'
 import { assertBlobReads, columnsWithoutBlobs } from '../lib/querying-writing/blob-fields.js'
+import { isSystemContext } from '../../../lib/system-context.js'
 import { askedNamedTypes, checkNamedTypePermissions, filterToOneResponseLinkage, snapshotReadRecord } from './common.js'
 import { refuseDuplicateIds, rejectUnknownMethodOptions, requireLockTransaction, resolveLockMode, resolveMissing, validateFilters } from './many-row-common.js'
 
@@ -32,13 +33,15 @@ const invalid = (field, message) => new RestApiValidationError(message, { fields
 
 /**
  * The fields a scopedQuery's `columns` names, checked against the resource's
- * schema: `id` and stored fields, each once, never a blob.
+ * schema: `id` and stored fields, each once, never a blob, and a hidden
+ * field only in a system context.
  * @param {unknown} columns
  * @param {any} schemaInfo
  * @param {string} scopeName
+ * @param {boolean} system
  * @returns {string[]}
  */
-function scopedColumnFields (columns, schemaInfo, scopeName) {
+function scopedColumnFields (columns, schemaInfo, scopeName, system) {
   if (!Array.isArray(columns) || !columns.length) throw invalid('columns', 'columns must name at least one field')
   const schema = schemaInfo.schemaStructure || {}
   const named = new Set()
@@ -49,6 +52,7 @@ function scopedColumnFields (columns, schemaInfo, scopeName) {
     if (definition && (definition.virtual || definition.computed || definition.belongsToPolymorphic)) {
       throw invalid(`columns.${index}`, `'${field}' is not a stored field of ${scopeName}`)
     }
+    if (definition?.hidden === true && !system) throw invalid(`columns.${index}`, `'${field}' is hidden: only a system context reads it`)
     if (named.has(field)) throw invalid(`columns.${index}`, `'${field}' is named twice`)
     named.add(field)
     return /** @type {string} */ (field)
@@ -80,16 +84,18 @@ export async function scopedQueryMethod ({ params, context, vars, helpers, scope
   if (typeof helpers.dataScopedQuery !== 'function') {
     throw new RestApiBulkWriteUnsupportedError({ resourceType: scopeName, operation: 'scopedQuery', reason: 'its storage plugin provides no scoped builder' })
   }
-  const fields = columns === undefined ? undefined : scopedColumnFields(columns, context.schemaInfo, scopeName)
+  const system = isSystemContext(context)
+  const fields = columns === undefined ? undefined : scopedColumnFields(columns, context.schemaInfo, scopeName, system)
   context.queryParams = { filters: validateFilters({ filters, scopeName, schemaInfo: context.schemaInfo, vars }) || {} }
   // A caller who may not query the resource may not build reports on it either.
   await checkQueryPermission(scope, context, { scopedQuery: true }, 'record')
   const { query, alias: name } = await helpers.dataScopedQuery({ scopeName, context, runHooks, alias, purpose, filters: context.queryParams.filters })
-  // A report reads no blob: the derived table carries the named fields, or every column but the blobs.
+  // A report reads no blob: the derived table carries the named fields, or every column but the blobs
+  // (and, outside a system context, the hidden fields).
   const storageAdapter = helpers.getStorageAdapter(scopeName)
   const selected = fields
     ? fields.map(field => `${name}.${field === 'id' ? storageAdapter.getIdColumn() : storageAdapter.translateColumn(field)}`)
-    : columnsWithoutBlobs(context.schemaInfo, storageAdapter, name)
+    : columnsWithoutBlobs(context.schemaInfo, storageAdapter, name, { hidden: system })
   const derived = (transaction || api.knex.instance).from(query.select(selected).as(name))
   return { query: readOnlyQueryBuilder(derived, { resourceType: scopeName }) }
 }

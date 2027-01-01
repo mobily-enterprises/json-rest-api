@@ -140,7 +140,7 @@ async function getRelatedDocument ({ params, context: callerContext, vars, helpe
 }
 
 /** @param {RelationshipArguments} args */
-export default async function getRelatedMethod (args) {
+export async function getRelatedMethod (args) {
   const { params, vars, scopes } = args
   rejectRemovedOptions(params)
   rejectReturning(params, 'getRelated')

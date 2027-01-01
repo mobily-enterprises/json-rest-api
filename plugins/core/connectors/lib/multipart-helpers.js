@@ -47,6 +47,50 @@ export const malformedMultipartError = cause => new RestApiPayloadError('Malform
 export const multipartBoundaryError = cause => new RestApiPayloadError('Invalid multipart Content-Type: multipart/form-data needs a boundary parameter', { cause })
 export const repeatedFileError = name => new RestApiPayloadError(`Multiple files for field '${name}' are not supported`, { path: multipartPointer(name) })
 
+// How much more of a refused request's body is read, so a client that sends a little more still reads the refusal.
+export const refusedBodyReadLimit = 64 * 1024
+
+// Set on a request whose body is being discarded, so it is discarded once.
+const discarding = Symbol('discarding')
+
+/**
+ * Discard the rest of a refused request's body, up to `limit` bytes. Past it reading stops, the refusal asks for
+ * `Connection: close` when its headers are not sent yet, and the connection closes once the refusal is sent;
+ * `onOver` is called then. Without a response to wait for, reading only stops.
+ */
+export function discardRefusedBody (req, res, { limit = refusedBodyReadLimit, onOver } = {}) {
+  if (req.complete || req.destroyed || req[discarding]) return
+  req[discarding] = true
+  let read = 0
+  let over = false
+  const close = () => { if (over && res?.writableFinished) req.socket?.destroy() }
+  const count = chunk => {
+    read += chunk.length
+    if (read <= limit) return
+    over = true
+    req.removeListener('data', count)
+    req.pause()
+    if (res && !res.headersSent) res.setHeader('Connection', 'close')
+    onOver?.()
+    close()
+  }
+  req.on('data', count)
+  req.once('end', () => req.removeListener('data', count))
+  res?.once('finish', close)
+  req.resume()
+}
+
+/**
+ * Called as a refusal's headers are written: a body no one reads (refused before it was parsed, or left by a parser
+ * that refused it) is discarded as above, and a declared length past the bound asks for `Connection: close` at
+ * once. Otherwise Node reads such a body to its end after the response, to keep the connection.
+ */
+export function discardUnreadBody (req, res) {
+  if (req.listenerCount('data') > 0 || req.listenerCount('readable') > 0) return
+  if (!req.complete && Number(req.headers['content-length']) > refusedBodyReadLimit && !res.headersSent) res.setHeader('Connection', 'close')
+  discardRefusedBody(req, res)
+}
+
 // A file part with no file name and no bytes is a browser's file input left empty: no file was chosen, so the
 // parsers leave it out and the write keeps the attribute as it is.
 export const isUnchosenFile = (filename, size) => !filename && size === 0

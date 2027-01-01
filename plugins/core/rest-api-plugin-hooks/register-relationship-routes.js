@@ -17,7 +17,7 @@ function atRouteBody (error, relationshipName) {
   return error
 }
 
-export default async function registerRelationshipRoutes ({ context, api, log }) {
+export async function registerRelationshipRoutes ({ context, api, log }) {
   const { scopeName } = context
   const basePath = api.resources[scopeName].vars.transport?.mountPath || ''
   const scopePath = `${basePath}/${scopeName}`

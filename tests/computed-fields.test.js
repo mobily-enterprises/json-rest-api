@@ -1,10 +1,11 @@
 import { describe, it, before, beforeEach, after } from 'node:test'
 import assert from 'node:assert/strict'
-import { assertWriteFailure, cleanTables } from './helpers/test-utils.js'
+import { assertWriteFailure, causesOf, cleanTables, refusalOf } from './helpers/test-utils.js'
 import { createComputedFieldsApi } from './fixtures/api-configs.js'
 import {
   REST_API_FIELDSET_ERROR_CODE,
-  RestApiFieldsetError
+  RestApiFieldsetError,
+  RestApiValidationError
 } from '../index.js'
 import { mapRestApiErrorToHttp } from '../plugins/core/connectors/lib/transport-http-helpers.js'
 import { createTestDatabase } from './helpers/test-database.js'
@@ -84,7 +85,8 @@ describe('Computed Fields and Sparse Fieldsets', () => {
       format: 'jsonapi',
       document: { data: { type: 'products', attributes: { name: 'Unknown member', price: 1, cost: 1, colour: 'red' } } }
     }), error => {
-      const failure = error.cause ?? error
+      const failure = refusalOf(error, RestApiValidationError)
+      assert.ok(failure, String(error))
       assert.deepEqual(failure.details.violations.map(({ field, rule, message }) => [field, rule, message]),
         [['data.attributes.colour', 'FIELD_NOT_ALLOWED', "products has no attribute 'colour'"]])
       return true
@@ -366,13 +368,13 @@ describe('Computed Fields and Sparse Fieldsets', () => {
       const resource = api.resources.faulty_products
       const inputRecord = { data: { type: 'faulty_products', attributes: { value: 42 } } }
       const rejectsCompute = error => {
-        assert.equal(error.cause.message, 'Computation failed')
+        assert.ok(causesOf(error).some(reason => reason.message === 'Computation failed'), String(error))
         assert.deepEqual(error.context, { scopeName: 'faulty_products', fieldName: 'bad_compute', phase: 'computed' })
         return true
       }
       await assert.rejects(resource.post({ format: 'jsonapi', document: inputRecord }), error => {
         assertWriteFailure(error, { outcome: 'rolledBack' })
-        return rejectsCompute(error.cause)
+        return rejectsCompute(causesOf(error).find(reason => reason.context?.phase === 'computed'))
       })
       assert.equal((await resource.query({ format: 'jsonapi' })).data.length, 0)
 
@@ -465,13 +467,13 @@ describe('Computed Fields and Sparse Fieldsets', () => {
       const resource = api.resources.failing_async_products
       const inputRecord = { data: { type: 'failing_async_products', attributes: { value: 42 } } }
       const rejectsCompute = error => {
-        assert.equal(error.cause.message, 'Async computation failed')
+        assert.ok(causesOf(error).some(reason => reason.message === 'Async computation failed'), String(error))
         assert.deepEqual(error.context, { scopeName: 'failing_async_products', fieldName: 'failing_async', phase: 'computed' })
         return true
       }
       await assert.rejects(resource.post({ format: 'jsonapi', document: inputRecord }), error => {
         assertWriteFailure(error, { outcome: 'rolledBack' })
-        return rejectsCompute(error.cause)
+        return rejectsCompute(causesOf(error).find(reason => reason.context?.phase === 'computed'))
       })
       assert.equal((await resource.query({ format: 'jsonapi' })).data.length, 0)
 

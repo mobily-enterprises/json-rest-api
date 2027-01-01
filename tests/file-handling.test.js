@@ -317,6 +317,32 @@ describe('File field settings', () => {
     assert.deepEqual(wildcardStorage.uploaded, ['/uploads/photo.jpg'])
   })
 
+  it('refuses an SVG from an image/* field, and takes it only where the field lists image/svg+xml', async () => {
+    const svg = () => createTestFile({ filename: 'drawing.svg', mimetype: 'image/svg+xml' })
+    wildcardStorage.uploaded = []
+    await assert.rejects(uploadTo(wildcardApi, wildcardState, svg()), error => {
+      refusedAt('data.attributes.attachment', { rule: 'file_type', message: /^Invalid file type for field 'attachment'$/ })(error)
+      assert.deepEqual(refusalOf(error, RestApiValidationError).details.violations.map(violation => violation.message), ['Expected image/*, got image/svg+xml: an SVG is accepted only by a field that lists image/svg+xml'])
+      return true
+    })
+    // A detector's own spelling of the type is no way around it.
+    await assert.rejects(uploadTo(wildcardApi, wildcardState, { ...svg(), mimetype: 'image/SVG+XML; charset=utf-8' }), refusedAt('data.attributes.attachment', { rule: 'file_type' }))
+    assert.deepEqual(wildcardStorage.uploaded, [])
+    const state = { payload: null }
+    const storage = createTrackingStorage()
+    const listed = await createFileUploadApi(settingsKnex, {
+      apiName: 'file-svg-listed-api',
+      tableName: 'file_svg_listed_documents',
+      tablePrefix: 'file_svg_listed',
+      detectorState: state,
+      storage,
+      fileAccepts: ['image/*', 'image/svg+xml']
+    })
+    const created = await uploadTo(listed, state, svg())
+    assert.equal(created.data.attributes.attachment, '/uploads/drawing.svg')
+    assert.deepEqual(storage.uploaded, ['/uploads/drawing.svg'])
+  })
+
   it('refuses a file over a numeric maxSize with the limit and the size it got, both in bytes', async () => {
     await assert.rejects(uploadTo(wildcardApi, wildcardState, { ...createTestFile(), size: 2048 }), error => {
       refusedAt('data.attributes.attachment', { rule: 'file_size', message: /^File too large for field 'attachment'$/ })(error)

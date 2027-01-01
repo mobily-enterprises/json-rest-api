@@ -2,6 +2,7 @@
 import { serializeFieldValueForStorage } from './storage-mapping.js'
 import { getPolymorphicLinkage } from '../querying-writing/relationship-contracts.js'
 import { INDEXED_STRING_LENGTH } from '../anyapi/schema-utils.js'
+import { SCHEMA_VERSION_COLUMN } from '../anyapi/unique-keys.js'
 import { RestApiValidationError } from '../../../../lib/rest-api-errors.js'
 import { databaseFamily } from '../querying-writing/database-capabilities.js'
 import { handledQueryError } from '../../../../lib/error-context.js'
@@ -40,8 +41,10 @@ export const translateCanonicalAttributesForStorage = (attributes = {}, descript
       })
       row[slot.slot] = definition?.type === 'id' && serialized != null ? String(serialized) : serialized
       const stored = row[slot.slot]
+      // An online slot move copies the field: its writes fill the slot it moves to as well.
+      if (slot.copySlot) row[slot.copySlot] = stored
       // Databases count code points; one surrogate pair is one character.
-      if (slot.indexed && typeof stored === 'string' && stored.length > INDEXED_STRING_LENGTH && [...stored].length > INDEXED_STRING_LENGTH) {
+      if ((slot.indexed || slot.copySlot?.startsWith('indexed_')) && typeof stored === 'string' && stored.length > INDEXED_STRING_LENGTH && [...stored].length > INDEXED_STRING_LENGTH) {
         const field = `data.attributes.${fieldName}`
         throw new RestApiValidationError(`Field '${fieldName}' holds at most ${INDEXED_STRING_LENGTH} characters in its indexed slot.`, {
           fields: [field],
@@ -59,6 +62,8 @@ export const translateCanonicalAttributesForStorage = (attributes = {}, descript
     }
   }
 
+  // The trigger refuses the write if the resource's schema changed since this descriptor.
+  if (Object.keys(row).length && descriptor.schemaVersion != null) row[SCHEMA_VERSION_COLUMN] = descriptor.schemaVersion
   return row
 }
 
@@ -192,9 +197,10 @@ const textOf = (db, column) => db.raw(databaseFamily(db) === 'mysql' ? 'CAST(?? 
 /**
  * Gives new canonical rows their row ids as logical ids in one UPDATE, but
  * not a row id a client already chose as an id: those rows get ids past the
- * resource's largest integer id. A single create (dataPost) and a many-row
- * insert both come here, so a generated id costs one statement after the
- * insert, with no read first. PostgreSQL and SQLite leave such rows out of
+ * resource's largest integer id. A many-row insert and a single create
+ * (dataPost) come here, so a generated id costs one statement after the
+ * insert, with no read first; on PostgreSQL a single create comes only when a
+ * client already chose its row number as an id. PostgreSQL and SQLite leave such rows out of
  * the UPDATE. MySQL and MariaDB cannot read the table an UPDATE writes, so
  * there it meets the duplicate, which undoes that statement only, and every
  * row takes the second way. Returns, by row id, the ids given that are not

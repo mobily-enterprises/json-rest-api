@@ -12,7 +12,7 @@ const refuse = (/** @type {string[]} */ named, /** @type {string} */ member, /**
  * Registers a new route with the transport layer
  */
 /** @param {import('../../../types/runtime.js').RuntimeArguments} args */
-export default async ({ params, context, runHooks }) => {
+export async function addRouteMethod ({ params, context, runHooks }) {
   const { method, path, handler } = params
 
   const validMethod = typeof method === 'string' && /^[A-Za-z]+$/.test(method)

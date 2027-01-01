@@ -36,8 +36,7 @@ for (const [strategy, limit] of [['standard', 20], ['window', 20], ['standard', 
     const seed = async (type, records) => {
       for (let offset = 0; offset < records.length; offset += 100) await seedStorageAdapterRecords(fixture.knex, fixture.api.resources[type].vars.schemaInfo, records.slice(offset, offset + 100))
     }
-    // The tests share one seed; ensure() reseeds after a test that changed it, and a
-    // write the fixture does not see calls seeding.changed().
+    // The tests share one seed; ensure() reseeds after any write since it was made.
     let seeding
     before(() => {
       seeding = fixture.seedOnce(async () => {
@@ -173,7 +172,6 @@ for (const [strategy, limit] of [['standard', 20], ['window', 20], ['standard', 
     if (strategy === 'standard' && limit === null) {
       for (const borrowed of [false, true]) {
         it(`propagates second mapping-batch failures during full PATCH (${borrowed ? 'borrowed' : 'owned'})`, async t => {
-          seeding.changed()
           // A page of pairs more, so that the mapping takes a second statement.
           const more = Array.from({ length: LINKAGE_READ_PAGE_SIZE }, (_, i) => String(size + 1 + i))
           await seed('groups', more.map(id => ({ id, name: `Target ${id}` })))
@@ -228,8 +226,7 @@ describe(`Included parent-map batches (${storageMode.mode})`, () => {
     fixture = await createConformanceFixture({ createApi: createIdConformanceApi, apiOptions: { idType: 'string', idColumnType: 'bigint' }, tables: { memberships: 'conformance_memberships', items: 'conformance_items', groups: 'conformance_groups' } })
     adapter = createStorageAdapter({ knex: fixture.knex, schemaInfo: fixture.api.resources.items.vars.schemaInfo })
   })
-  // The tests share one seed; ensure() reseeds after a test that changed it, and a
-  // write the fixture does not see calls seeding.changed().
+  // The tests share one seed; ensure() reseeds after any write since it was made.
   let seeding
   before(() => {
     seeding = fixture.seedOnce(async () => {
@@ -296,7 +293,6 @@ describe(`Included parent-map batches (${storageMode.mode})`, () => {
   })
 
   it('keeps adjacent signed 64-bit child IDs distinct', async () => {
-    seeding.changed()
     const large = ['9223372036854775806', '9223372036854775807']
     await seedStorageAdapterRecords(fixture.knex, fixture.api.resources.groups.vars.schemaInfo, large.map(id => ({ id, name: 'Parent' })))
     await seedStorageAdapterRecords(fixture.knex, fixture.api.resources.items.vars.schemaInfo, large.map(id => ({ id, groupId: id, name: 'Child' })))

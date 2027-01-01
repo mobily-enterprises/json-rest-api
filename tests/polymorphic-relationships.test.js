@@ -1,12 +1,7 @@
 import { describe, it, before, after, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { createExtendedApi } from './fixtures/api-configs.js'
-import {
-  validateJsonApiStructure,
-  cleanTables,
-  createJsonApiDocument,
-  createRelationship
-} from './helpers/test-utils.js'
+import { causesOf, cleanTables, createJsonApiDocument, createRelationship, validateJsonApiStructure } from './helpers/test-utils.js'
 
 import { createTestDatabase } from './helpers/test-database.js'
 import { storageMode } from './helpers/storage-mode.js'
@@ -110,7 +105,7 @@ describe('Polymorphic Relationship Operations', () => {
       const author = await api.resources.authors.post({ document: createJsonApiDocument('authors', { name: 'Jane Doe' }) })
       const country = await api.resources.countries.post({ document: createJsonApiDocument('countries', { name: 'USA', code: 'US' }) })
       const refused = (expected) => error => {
-        const failure = error.cause ?? error
+        const failure = causesOf(error).find(reason => reason.code === 'REST_API_VALIDATION')
         assert.equal(failure.code, 'REST_API_VALIDATION')
         assert.deepEqual(failure.details.violations.map(({ field, rule, message }) => [field, rule, message]), expected)
         assert.equal(failure.message, expected[0][2])

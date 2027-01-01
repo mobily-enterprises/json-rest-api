@@ -49,7 +49,7 @@ export interface TransactionState {
     failed?: boolean
   }>
   contexts: Set<TransactionContext>
-  finalizers: Array<() => unknown | Promise<unknown>>
+  finalizers: Array<(outcome: TransactionOutcome) => unknown | Promise<unknown>>
   inFlight: Map<TransactionContext, {
     promise: Promise<void>
     resolve: () => void

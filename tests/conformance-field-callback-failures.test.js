@@ -1,6 +1,6 @@
 import { after, before, beforeEach, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import { assertWriteFailure } from './helpers/test-utils.js'
+import { assertWriteFailure, causeChainOf } from './helpers/test-utils.js'
 import express from 'express'
 import fastify from 'fastify'
 import { RestApiResourceError, RestApiValidationError } from '../lib/rest-api-errors.js'
@@ -41,11 +41,7 @@ function callback (getProbe) {
 
 function assertFailure (error, original, phase, scopeName, writeOutcome) {
   if (writeOutcome) assertWriteFailure(error, { outcome: writeOutcome })
-  const chain = [error]
-  while (error && typeof error === 'object' && Object.hasOwn(error, 'cause') && !chain.includes(error.cause)) {
-    error = error.cause
-    chain.push(error)
-  }
+  const chain = causeChainOf(error)
   assert.equal(chain.at(-1), original)
   if (original === errors[0][1] || original === errors[1][1]) {
     if (writeOutcome) assertWriteFailure(chain[0], { cause: original })
@@ -85,10 +81,9 @@ describe(`Field callback failures (${storageMode.mode})`, () => {
       apiOptions: { inverseMembership: true, fieldCallback: callback(() => probe) }
     })
   })
-  // Most tests only read, so they share one seeding (fixture.seedOnce); a test that writes other than
-  // through the fixture calls changesSeed() first.
+  // Most tests only read, so they share one seeding (fixture.seedOnce), which any write marks for
+  // reseeding.
   let seeding
-  const changesSeed = () => seeding?.changed()
   beforeEach(async () => {
     probe = undefined
     seeding ??= fixture.seedOnce(async () => {
@@ -156,7 +151,6 @@ describe(`Field callback failures (${storageMode.mode})`, () => {
 
       for (const returning of ['minimal', 'none']) {
         it(`${format}/${returning} does not evaluate an unused write-response ${phase}`, async () => {
-          changesSeed()
           probe = { phase, scopeName: 'items', value: 'Changed', error: errors[2][1], calls: 0 }
           const inputRecord = format === 'plain' ? { name: 'Changed' } : { data: { type: 'items', id: records.items.id, attributes: { name: 'Changed' } } }
           await fixture.api.resources.items.patch({ id: records.items.id, [format === 'plain' ? 'data' : 'document']: inputRecord, format, returning })
@@ -171,7 +165,6 @@ describe(`Field callback failures (${storageMode.mode})`, () => {
       for (const operation of [{ method: 'post', creates: true }, { method: 'put', creates: true }, { method: 'put' }, { method: 'patch' }]) {
         for (const borrowed of [false, true]) {
           it(`${operation.method} ${operation.creates ? 'create' : 'update'} ${format} rejects ${phase} before ${borrowed ? 'borrowed' : 'owned'} commit`, async () => {
-            changesSeed()
             const id = operation.creates ? '99' : records.items.id
             const attributes = { name: 'Changed', ...(operation.method === 'put' ? { active: true, score: 0 } : {}) }
             const relationships = {
@@ -217,7 +210,6 @@ describe(`Field callback failures (${storageMode.mode})`, () => {
       for (const [label, original, async] of [errors[0], errors[2], errors[3]]) {
         for (const borrowed of [false, true]) {
           it(`${operation} preserves included ${phase} ${label} failure in a full write response (${borrowed ? 'borrowed' : 'owned'})`, async () => {
-            changesSeed()
             const beforeState = await snapshot(fixture)
             const unit = borrowed ? await holdManagedTransaction(fixture.api) : undefined
             const transaction = unit?.transaction
@@ -261,7 +253,6 @@ describe(`Field callback failures (${storageMode.mode})`, () => {
   for (const phase of ['getter', 'computed']) {
     for (const borrowed of [false, true]) {
       it(`relationship replacement does not run target ${phase} callbacks (${borrowed ? 'borrowed' : 'owned'})`, async () => {
-        changesSeed()
         const unit = borrowed ? await holdManagedTransaction(fixture.api) : undefined
         const transaction = unit?.transaction
         probe = { phase, scopeName: 'groups', value: 'Other group', error: errors[0][1], async: false, calls: 0 }

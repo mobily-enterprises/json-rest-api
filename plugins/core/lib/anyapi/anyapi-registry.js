@@ -4,7 +4,8 @@ import { DEFAULT_CANONICAL_CONFIG, INDEXED_STRING_LENGTH, TYPE_TO_POOL, assertAn
 import { toStoredJson } from './stored-definition.js'
 import { validateUniqueDeclarations } from './unique-declaration.js'
 import { UNIQUE_KEY_COUNT, UNIQUE_SCOPE_SLOTS, describeStoredValue, findDuplicateValue, uniqueKeyColumn, violatedUniqueKey } from './unique-keys.js'
-import { beginWriteTransaction, commitTransaction, endWriteOperation, getOperationDiagnosticContext, rollbackAfterError, wrapUnexpectedError, wrapWriteError } from '../../../../lib/error-context.js'
+import { beginWriteTransaction, commitTransaction, endWriteOperation, getOperationDiagnosticContext, handledQueryError, rollbackAfterError, wrapUnexpectedError, wrapWriteError } from '../../../../lib/error-context.js'
+import { undoneAloneWhenRefused } from '../storage/canonical-storage-mapping.js'
 import { createEnhancedLogger } from '../../../../lib/enhanced-logger.js'
 import { RestApiResourceError, RestApiUniqueViolationError, RestApiValidationError } from '../../../../lib/rest-api-errors.js'
 import { assertFieldName, assertFieldNameMap } from '../querying-writing/field-utils.js'
@@ -84,8 +85,47 @@ const isDeclarationRefusal = error => error instanceof RestApiValidationError &&
 const indexedChange = (resource, fieldName, indexed) => {
   const message = `Field '${resource}.${fieldName}' is stored in ${indexed ? 'an indexed' : 'an unindexed'} slot, so it cannot ${indexed ? 'drop' : 'add'} indexed: ` +
     `move its values first with moveAnyApiFieldSlot(knex, { tenant, resource: '${resource}', field: '${fieldName}', indexed: ${!indexed} }) from a migration, ` +
-    'with every server that writes this resource stopped'
+    'with every server that writes this resource stopped, or online while they write (options { online: true })'
   return new RestApiValidationError(message, { fields: [fieldName], violations: [{ field: fieldName, rule: 'indexed_change', message }] })
+}
+
+const SLOT_MOVE_BATCH_SIZE = 1000
+
+const moveInProgress = move => `an online move of '${move.field}' is in progress; run moveAnyApiFieldSlot for '${move.field}' with { online: true } again to finish it`
+
+// The slots a resource's fields hold, with the one an online move reserves: its target
+// while it copies, the field's old slot while it clears.
+const usedSlots = (descriptor) => {
+  const used = new Set(Object.values(descriptor.fields).map(info => info.slot))
+  for (const info of Object.values(descriptor.belongsTo)) used.add(info.idColumn).add(info.typeColumn)
+  for (const slot of reservedSlots(descriptor)) used.add(slot)
+  return used
+}
+const reservedSlots = (descriptor) => {
+  const move = descriptor?.definition?.slotMove
+  return move ? [move.phase === 'copying' ? move.to : move.from] : []
+}
+
+// The stored declaration says what the slot is, so the next registration with it is unchanged.
+const withIndexedFlag = (descriptor, field, indexed, extra = {}) => {
+  const flag = definition => {
+    if (!definition || typeof definition !== 'object') return definition
+    const { indexed: _indexed, ...rest } = definition
+    return indexed ? { ...rest, indexed: true } : rest
+  }
+  const stored = descriptor.definition || null
+  const withFlag = schema => schema && Object.hasOwn(schema, field) ? { ...schema, [field]: flag(schema[field]) } : schema
+  const definition = stored
+    ? {
+        ...stored,
+        ...(stored.options ? { options: { ...stored.options, schema: withFlag(stored.options.schema) } } : {}),
+        ...(stored.runtime ? { runtime: { ...stored.runtime, schema: withFlag(stored.runtime.schema) } } : {})
+      }
+    : null
+  return {
+    schema_json: JSON.stringify(withFlag(descriptor.schema)),
+    ...(definition || Object.keys(extra).length ? { definition_json: JSON.stringify({ ...definition, ...extra }) } : {})
+  }
 }
 
 const slotMoveRefusal = (resource, fieldName, reason) => {
@@ -171,7 +211,17 @@ const rowsSignature = (rows, columns) => JSON.stringify(rows.map(row => columns.
   return value ?? null
 })).sort((left, right) => String(left[0]).localeCompare(String(right[0]))))
 
+// Under the resource row's lock, what is stored now: in a caller's REPEATABLE READ
+// transaction on MySQL/MariaDB a plain read returns its snapshot, which may be older
+// than the row it locked. PostgreSQL's READ COMMITTED statements and SQLite's one
+// writer already read it.
+const latest = (query, locked) => locked && databaseFamily(query) === 'mysql' ? query.forShare() : query
+const hasUniqueFields = descriptor => Object.values(descriptor.schema || {}).some(definition => definition?.unique)
+/** @param {Array<Record<string, any>>} rows any_unique_keys rows */
+const uniqueKeysOf = rows => Object.fromEntries(rows.map(row => [Number(row.key_index), { field: row.field_name, slot: row.value_slot }]))
 const isWriteConflict = error => WRITE_CONFLICT_CODES.has(error?.code) || [1020, 1062, 1213].includes(error?.errno)
+// The other server's row is committed: unlike a deadlock or a busy database, the transaction can go on.
+const isUniqueViolation = error => ['23505', 'ER_DUP_ENTRY', 'SQLITE_CONSTRAINT_UNIQUE'].includes(error?.code) || error?.errno === 1062
 
 /**
  * Canonical resource metadata. One registry can serve every tenant API that
@@ -366,78 +416,160 @@ export class AnyapiRegistry {
   }
 
   /**
-   * Moves a stored field into a free slot of the other kind, indexed or plain,
-   * in one transaction: its values (one UPDATE over the resource's rows), its
-   * field config, the unique-key mappings that read it and its stored
-   * declaration. The old slot is cleared and free. A field already in a slot
-   * of the asked kind is left as it is. A write in flight finishes first: the
-   * move waits on the resource's config row, which every write locks. It holds
-   * that row to the commit, so the resource's writes wait for the whole UPDATE.
+   * Moves a stored field into a free slot of the other kind, indexed or plain:
+   * its values, its field config, the unique-key mappings that read it and its
+   * stored declaration. The old slot is cleared and free. A field already in a
+   * slot of the asked kind is left as it is.
+   *
+   * By default in one transaction (one UPDATE over the resource's rows). A write
+   * in flight finishes first: the move waits on the resource's config row, which
+   * every write locks, and holds it to the commit, so the resource's writes wait
+   * for the whole UPDATE.
+   *
+   * With `online: true` the resource's writes go on. A short transaction stores
+   * the move (`slotMove` in the stored definition, which reserves the target
+   * slot) and bumps the schema version, so every write after it, refused and
+   * repeated by a server that planned before, writes the field into both slots.
+   * The values are copied `batchSize` records a statement, each committed alone;
+   * a second short transaction copies again, under the lock, any record whose
+   * slots differ (none, unless the slots were written outside the library), points
+   * the field at the new slot and bumps the version again; the old slot is then
+   * cleared in batches and the reservation released. `onProgress({ phase, records })`
+   * is awaited after each batch ('copy' and 'clear', with the records done so far)
+   * and after the switch ('verify', with the records it copied again); its
+   * failure stops the move.
+   * A stopped move keeps its reservation, and both slots stay in step; running
+   * the same move online again finishes it, and any other move of the resource
+   * is refused until then.
    */
   async moveFieldSlot (params, options = {}) {
-    return this.#changeResource(options, 'moveFieldSlot', () => {
+    const { online = false, batchSize = SLOT_MOVE_BATCH_SIZE, onProgress, transaction } = options
+    const readParams = () => {
       const { tenant, resource, field, indexed } = params || {}
       if (!tenant || !resource || typeof field !== 'string' || typeof indexed !== 'boolean') {
         throw new Error('moveFieldSlot requires tenant, resource, field and indexed (a boolean)')
       }
       return { tenant, resource, field, indexed }
-    }, async ({ trx, resourceRow, descriptor }, { field, indexed }) => {
-      const { resource } = descriptor
-      const current = descriptor.fields[field]
-      if (!current) throw slotMoveRefusal(resource, field, 'it has no stored slot')
-      if (current.slotType === 'belongsTo') throw slotMoveRefusal(resource, field, 'relationship slots are always indexed')
-      if (isIndexedSlot(current.slot) === indexed) return null
-      const pool = current.slotType
-      const pools = await this.getSlotPools({ db: trx, refresh: true })
-      // A pool with no indexed slot yet takes them from a migration, below.
-      if (indexed && !pools.indexed?.[pool]) throw slotMoveRefusal(resource, field, `AnyAPI ${pool} slots cannot be indexed`)
-      const used = new Set(Object.values(descriptor.fields).map(info => info.slot))
-      for (const info of Object.values(descriptor.belongsTo)) used.add(info.idColumn).add(info.typeColumn)
-      const columns = slotColumnsOf(pools, pool, indexed)
-      const target = columns.find(column => !used.has(column))
-      if (!target) {
-        throw slotMoveRefusal(resource, field, indexed
-          ? `no free indexed ${pool} slot is left; add them with ensureAnyApiSchema(knex, { indexedSlots: { ${pool}: count } })`
-          : `no free ${pool} slot is left; add them with ensureAnyApiSchema(knex, { slots: { ${pool}: count } })`)
-      }
-      const { canonical } = descriptor
-      const rows = () => trx(canonical.tableName).where(canonical.tenantColumn, descriptor.tenant).where(canonical.resourceColumn, resource)
-      if (pool === 'string' && indexed) {
-        const length = databaseFamily(trx) === 'sqlite' ? 'length' : 'char_length'
-        const long = await rows().whereRaw(`${length}(??) > ?`, [current.slot, INDEXED_STRING_LENGTH]).first(canonical.logicalIdColumn)
-        if (long) throw slotMoveRefusal(resource, field, `record '${long[canonical.logicalIdColumn]}' holds more than ${INDEXED_STRING_LENGTH} characters, which indexed string slots cannot`)
-      }
+    }
+    if (!online) {
+      return this.#changeResource(options, 'moveFieldSlot', readParams, async ({ trx, resourceRow, descriptor }, { field, indexed }) => {
+        const running = descriptor.definition?.slotMove
+        if (running) throw slotMoveRefusal(descriptor.resource, field, moveInProgress(running))
+        const plan = await this.#planSlotMove(trx, descriptor, field, indexed)
+        if (!plan) return null
+        const { current, target } = plan
+        await this.#pointFieldAt(trx, resourceRow, descriptor, field, plan)
+        await this.#recordRows(trx, descriptor).whereNotNull(current.slot).update({ [target]: trx.ref(current.slot), [current.slot]: null })
+        return withIndexedFlag(descriptor, field, indexed)
+      })
+    }
+    if (transaction) throw new Error('moveFieldSlot online commits each step on its own; it takes no transaction')
+    if (!Number.isInteger(batchSize) || batchSize < 1) throw new Error('moveFieldSlot batchSize must be a positive integer')
+    if (onProgress !== undefined && typeof onProgress !== 'function') throw new Error('moveFieldSlot onProgress must be a function')
 
-      await trx('any_field_configs').where({ resource_config_id: resourceRow.id, field_name: field })
-        .update({ slot_column: target, slot_index: columns.indexOf(target) + 1 })
-      // Mappings first, so the trigger computes each key from the moved value, which is the same.
-      const where = { tenant_id: descriptor.tenant, resource }
-      for (const column of ['value_slot', ...Array.from({ length: UNIQUE_SCOPE_SLOTS }, (_, index) => `scope_slot_${index + 1}`), 'live_slot']) {
-        await trx('any_unique_keys').where({ ...where, [column]: current.slot }).update({ [column]: target })
+    // Begin, or take up the move an earlier run left.
+    let move
+    let descriptor = await this.#changeResource({}, 'moveFieldSlot', readParams, async ({ trx, descriptor }, { field, indexed }) => {
+      const running = descriptor.definition?.slotMove
+      if (running) {
+        if (running.field !== field || running.indexed !== indexed) throw slotMoveRefusal(descriptor.resource, field, moveInProgress(running))
+        move = running
+        return null
       }
-      await rows().whereNotNull(current.slot).update({ [target]: trx.ref(current.slot), [current.slot]: null })
-
-      // The stored declaration says what the slot is, so the next registration with it is unchanged.
-      const flag = definition => {
-        if (!definition || typeof definition !== 'object') return definition
-        const { indexed: _indexed, ...rest } = definition
-        return indexed ? { ...rest, indexed: true } : rest
-      }
-      const stored = descriptor.definition || null
-      const withFlag = schema => schema && Object.hasOwn(schema, field) ? { ...schema, [field]: flag(schema[field]) } : schema
-      return {
-        schema_json: JSON.stringify(withFlag(descriptor.schema)),
-        ...(stored
-          ? {
-              definition_json: JSON.stringify({
-                ...stored,
-                ...(stored.options ? { options: { ...stored.options, schema: withFlag(stored.options.schema) } } : {}),
-                ...(stored.runtime ? { runtime: { ...stored.runtime, schema: withFlag(stored.runtime.schema) } } : {})
-              })
-            }
-          : {})
-      }
+      const plan = await this.#planSlotMove(trx, descriptor, field, indexed)
+      if (!plan) return null
+      move = { field, indexed, from: plan.current.slot, to: plan.target, slotIndex: plan.slotIndex, phase: 'copying' }
+      return { definition_json: JSON.stringify({ ...descriptor.definition, slotMove: move }) }
     })
+    if (!move) return descriptor
+    const { field } = move
+    const sameMove = running => running?.field === move.field && running.from === move.from && running.to === move.to
+    const changed = () => slotMoveRefusal(descriptor.resource, field, 'its online move was changed by another run; run it again')
+
+    if (move.phase === 'copying') {
+      await this.#inBatches(descriptor, batchSize, rows => rows.whereNotNull(move.from).update({ [move.to]: this.knex.ref(move.from) }),
+        records => onProgress?.({ phase: 'copy', records }))
+      let recopied = 0
+      descriptor = await this.#changeResource({}, 'moveFieldSlot', readParams, async ({ trx, resourceRow, descriptor }, { indexed }) => {
+        const running = descriptor.definition?.slotMove
+        if (!sameMove(running) || running.phase !== 'copying') throw changed()
+        // No write is in flight under the lock, and every write since the move began wrote both slots.
+        recopied = Number(await this.#recordRows(trx, descriptor)
+          .whereRaw('(?? <> ?? or (?? is null) <> (?? is null))', [move.from, move.to, move.from, move.to])
+          .update({ [move.to]: trx.ref(move.from) }))
+        await this.#pointFieldAt(trx, resourceRow, descriptor, field, { current: descriptor.fields[field], target: move.to, slotIndex: move.slotIndex })
+        move = { ...move, phase: 'clearing' }
+        return withIndexedFlag(descriptor, field, indexed, { slotMove: move })
+      })
+      await onProgress?.({ phase: 'verify', records: recopied })
+    }
+
+    // Servers that planned before the switch are refused now: none writes the old slot.
+    await this.#inBatches(descriptor, batchSize, rows => rows.whereNotNull(move.from).update({ [move.from]: null }),
+      records => onProgress?.({ phase: 'clear', records }))
+    return this.#changeResource({}, 'moveFieldSlot', readParams, ({ descriptor }) => {
+      if (!sameMove(descriptor.definition?.slotMove)) throw changed()
+      const { slotMove: _released, ...stored } = descriptor.definition
+      return { definition_json: JSON.stringify(stored) }
+    })
+  }
+
+  // The free slot of the other kind a field moves to, checked against its values; null when it is there already.
+  async #planSlotMove (trx, descriptor, field, indexed) {
+    const { resource } = descriptor
+    const current = descriptor.fields[field]
+    if (!current) throw slotMoveRefusal(resource, field, 'it has no stored slot')
+    if (current.slotType === 'belongsTo') throw slotMoveRefusal(resource, field, 'relationship slots are always indexed')
+    if (isIndexedSlot(current.slot) === indexed) return null
+    const pool = current.slotType
+    const pools = await this.getSlotPools({ db: trx, refresh: true })
+    // A pool with no indexed slot yet takes them from a migration, below.
+    if (indexed && !pools.indexed?.[pool]) throw slotMoveRefusal(resource, field, `AnyAPI ${pool} slots cannot be indexed`)
+    const used = usedSlots(descriptor)
+    const columns = slotColumnsOf(pools, pool, indexed)
+    const target = columns.find(column => !used.has(column))
+    if (!target) {
+      throw slotMoveRefusal(resource, field, indexed
+        ? `no free indexed ${pool} slot is left; add them with ensureAnyApiSchema(knex, { indexedSlots: { ${pool}: count } })`
+        : `no free ${pool} slot is left; add them with ensureAnyApiSchema(knex, { slots: { ${pool}: count } })`)
+    }
+    if (pool === 'string' && indexed) {
+      const { canonical } = descriptor
+      const length = databaseFamily(trx) === 'sqlite' ? 'length' : 'char_length'
+      const long = await this.#recordRows(trx, descriptor).whereRaw(`${length}(??) > ?`, [current.slot, INDEXED_STRING_LENGTH]).first(canonical.logicalIdColumn)
+      if (long) throw slotMoveRefusal(resource, field, `record '${long[canonical.logicalIdColumn]}' holds more than ${INDEXED_STRING_LENGTH} characters, which indexed string slots cannot`)
+    }
+    return { current, target, slotIndex: columns.indexOf(target) + 1 }
+  }
+
+  // The field's config and the unique-key mappings that read its slot name the target.
+  async #pointFieldAt (trx, resourceRow, descriptor, field, { current, target, slotIndex }) {
+    await trx('any_field_configs').where({ resource_config_id: resourceRow.id, field_name: field })
+      .update({ slot_column: target, slot_index: slotIndex })
+    // Mappings first, so the trigger computes each key from the moved value, which is the same.
+    const where = { tenant_id: descriptor.tenant, resource: descriptor.resource }
+    for (const column of ['value_slot', ...Array.from({ length: UNIQUE_SCOPE_SLOTS }, (_, index) => `scope_slot_${index + 1}`), 'live_slot']) {
+      await trx('any_unique_keys').where({ ...where, [column]: current.slot }).update({ [column]: target })
+    }
+  }
+
+  #recordRows (db, descriptor) {
+    const { canonical } = descriptor
+    return db(canonical.tableName).where(canonical.tenantColumn, descriptor.tenant).where(canonical.resourceColumn, descriptor.resource)
+  }
+
+  // Writes the resource's records `size` at a time in row-id order, each statement committed alone.
+  async #inBatches (descriptor, size, write, report) {
+    let records = 0
+    for (let last = 0; ;) {
+      const ids = await this.#recordRows(this.knex, descriptor).where('id', '>', last).orderBy('id').limit(size).pluck('id')
+      if (!ids.length) return
+      await write(this.#recordRows(this.knex, descriptor).where('id', '>', last).where('id', '<=', ids.at(-1)))
+      records += ids.length
+      last = ids.at(-1)
+      await report(records)
+      if (ids.length < size) return
+    }
   }
 
   // Run one schema change under the resource's row lock and bump its version once.
@@ -459,6 +591,7 @@ export class AnyapiRegistry {
       if (values) await this.#bumpVersion(trx, resourceRow, { ...values, updated_at: this.knex.fn.now() })
       const updated = values ? await this.#loadDescriptor(tenant, resource, trx) : descriptor
       if (values) await this.#syncUniqueKeys(trx, updated)
+      else await this.#attachUniqueKeys(trx, [descriptor])
       if (managed) {
         await commitTransaction(trx, context)
         this.#rememberDescriptor(updated)
@@ -478,11 +611,7 @@ export class AnyapiRegistry {
   // `mapLabel` is the option the caller wrote: each field's canonicalField, or a plugin's map onto them.
   #planAllocation (descriptor, fields, pools, mapLabel) {
     const { resource } = descriptor
-    const used = new Set(Object.values(descriptor.fields).map(info => info.slot))
-    for (const info of Object.values(descriptor.belongsTo)) {
-      used.add(info.idColumn)
-      used.add(info.typeColumn)
-    }
+    const used = usedSlots(descriptor)
     const fieldRows = []
     const relationshipRows = []
     const definitions = {}
@@ -598,19 +727,14 @@ export class AnyapiRegistry {
     return version + 1
   }
 
-  /**
-   * Makes any_unique_keys match the resource's unique fields, under the lock
-   * on its config row. A field keeps its key column while it stays unique.
-   * Each key whose mapping changed is recomputed on every row of the resource
-   * in one UPDATE, which the trigger fills.
-   */
-  async #syncUniqueKeys (trx, descriptor) {
+  // The any_unique_keys rows that differ from the resource's unique fields, or null when none do.
+  async #uniqueKeyChanges (trx, descriptor) {
     const { tenant, resource, fields } = descriptor
     const retired = new Set(descriptor.definition?.retired || [])
     const live = Object.fromEntries(Object.entries(descriptor.schema || {}).filter(([name]) => !retired.has(name)))
     const declarations = Object.entries(validateUniqueDeclarations(live, resource))
     const existing = await trx('any_unique_keys').where({ tenant_id: tenant, resource })
-    if (!declarations.length && !existing.length) return
+    if (!declarations.length && !existing.length) return null
     // A field keeps its key column; a new one takes the lowest free.
     const kept = new Map(existing.map(row => [row.field_name, Number(row.key_index)]))
     const taken = new Set(declarations.map(([name]) => kept.get(name)).filter(Boolean))
@@ -629,7 +753,35 @@ export class AnyapiRegistry {
       ...Array.from({ length: UNIQUE_SCOPE_SLOTS }, (_, index) => row[`scope_slot_${index + 1}`] ?? null), row.live_slot ?? null])
     const stale = existing.filter(row => !wanted.some(entry => signature(entry) === signature(row)))
     const added = wanted.filter(entry => !existing.some(row => signature(row) === signature(entry)))
-    if (!stale.length && !added.length) return
+    // What the keys hold once the changes are written.
+    descriptor.uniqueKeys = uniqueKeysOf(wanted)
+    return stale.length || added.length ? { stale, added } : null
+  }
+
+  // Each descriptor with unique fields gets the field and slot behind each key
+  // (`uniqueKeys`), read with one statement: a write that breaks a key is named
+  // without a read, which an aborted PostgreSQL transaction could not make.
+  async #attachUniqueKeys (db, descriptors) {
+    const unique = descriptors.filter(hasUniqueFields)
+    if (!unique.length) return
+    const rows = Map.groupBy(await db('any_unique_keys')
+      .where({ tenant_id: unique[0].tenant })
+      .whereIn('resource', unique.map(descriptor => descriptor.resource))
+      .select('resource', 'key_index', 'field_name', 'value_slot'), row => row.resource)
+    for (const descriptor of unique) descriptor.uniqueKeys = uniqueKeysOf(rows.get(descriptor.resource) || [])
+  }
+
+  /**
+   * Makes any_unique_keys match the resource's unique fields, under the lock
+   * on its config row. A field keeps its key column while it stays unique.
+   * Each key whose mapping changed is recomputed on every row of the resource
+   * in one UPDATE, which the trigger fills.
+   */
+  async #syncUniqueKeys (trx, descriptor) {
+    const changes = await this.#uniqueKeyChanges(trx, descriptor)
+    if (!changes) return
+    const { tenant, resource } = descriptor
+    const { stale, added } = changes
     if (stale.length) await trx('any_unique_keys').whereIn('id', stale.map(row => row.id)).delete()
     if (added.length) await trx('any_unique_keys').insert(added)
     const changed = [...new Set([...stale, ...added].map(row => Number(row.key_index)))]
@@ -654,11 +806,11 @@ export class AnyapiRegistry {
     }
   }
 
-  async #hasRecords (trx, descriptor) {
+  async #hasRecords (trx, descriptor, { locked = false } = {}) {
     const { canonical } = descriptor
-    return Boolean(await trx(canonical.tableName)
+    return Boolean(await latest(trx(canonical.tableName)
       .where(canonical.tenantColumn, descriptor.tenant)
-      .where(canonical.resourceColumn, descriptor.resource)
+      .where(canonical.resourceColumn, descriptor.resource), locked)
       .first('id'))
   }
 
@@ -684,6 +836,7 @@ export class AnyapiRegistry {
         if (!options.transaction) this.cache.delete(key)
         return null
       }
+      await this.#attachUniqueKeys(options.transaction || this.knex, [descriptor])
 
       if (!options.transaction) this.#rememberDescriptor(descriptor)
       return clone(descriptor)
@@ -750,111 +903,26 @@ export class AnyapiRegistry {
   }
 
   async #register (definition, externalTrx, context) {
-    const { tenant, resource, schema, relationships = {}, canonicalFieldMap = null } = definition
     // Refusals name the option the caller wrote: the registry's own, or the resource option a plugin maps onto it.
     const mapLabel = definition.canonicalFieldMapLabel || 'canonicalFieldMap'
-    const idProperty = resolveIdProperty(schema, definition.idProperty)
+    const idProperty = resolveIdProperty(definition.schema, definition.idProperty)
     let trx
     const managed = !externalTrx
 
     try {
       trx = await beginWriteTransaction(context, externalTrx, ownerContext => createKnexTransaction(this.knex, ownerContext))
-      const now = this.knex.fn.now()
-      const resourceRow = await this.#lockResourceRow(trx, tenant, resource)
-      // Validate persisted mappings before registration can replace migration evidence.
-      const previous = resourceRow ? await this.#loadState(tenant, resource, trx, { idProperty, resourceRow }) : null
-      const previousDescriptor = previous?.descriptor
-      const stored = previousDescriptor?.definition || null
-      const runtime = clone(stored?.runtime || EMPTY_RUNTIME)
-      let populated
-      const isPopulated = () => (populated ??= this.#hasRecords(trx, previousDescriptor))
-
-      // Registration never drops a mapping other servers may still use. Runtime
-      // additions stay published; a populated field the declaration omits keeps
-      // its slot but is no longer published. Metadata written before
-      // definitions were stored cannot tell the two apart, so it keeps both.
-      const retained = {}
-      for (const [fieldName, fieldDef] of Object.entries(previousDescriptor?.schema || {})) {
-        if (Object.hasOwn(schema, fieldName)) continue
-        if (!stored?.options && !Object.hasOwn(runtime.schema, fieldName)) runtime.schema[fieldName] = fieldDef
-        if (Object.hasOwn(runtime.schema, fieldName) || await isPopulated()) retained[fieldName] = fieldDef
+      let result
+      try {
+        result = await this.#registerIn(trx, definition, { mapLabel, idProperty, external: !managed })
+      } catch (error) {
+        // In a caller's transaction, another server created the resource after this
+        // one read: its insert was undone alone, so it goes on as an update of that row.
+        if (managed || !creationRaces.has(error) || !isUniqueViolation(error)) throw error
+        handledQueryError(trx, error)
+        result = await this.#registerIn(trx, definition, { mapLabel, idProperty, external: true, locked: true })
       }
-      const storageSchema = { ...schema, ...retained }
-
-      const plan = await this.#withSlotPools(trx, pools => this.#planRegistration({
-        tenant, resource, schema, storageSchema, relationships, canonicalFieldMap, mapLabel, idProperty, previousDescriptor, pools
-      }))
-      const declaration = toStoredJson(definition.declaration ?? { schema, relationships })
-      const row = {
-        schema_json: JSON.stringify(storageSchema),
-        relationships_json: JSON.stringify(relationships || {}),
-        definition_json: JSON.stringify({
-          options: declaration.json,
-          callbacks: declaration.callbacks,
-          runtime,
-          // Retirement outlives declarations that still list the field.
-          ...(stored?.retired?.length ? { retired: stored.retired } : {})
-        }),
-      }
-      const unchanged = previous &&
-        Object.entries(row).every(([column, value]) => previous.resourceRow[column] === value) &&
-        rowsSignature(previous.fieldRows, FIELD_ROW_COLUMNS) === rowsSignature(plan.fieldRows, FIELD_ROW_COLUMNS) &&
-        rowsSignature(previous.relationshipRows, RELATIONSHIP_ROW_COLUMNS) === rowsSignature(plan.relationshipRows, RELATIONSHIP_ROW_COLUMNS)
-      if (unchanged) {
-        // A declaration stored before unique keys existed gains its keys here.
-        if (Object.values(previousDescriptor.schema || {}).some(definition => definition?.unique)) await this.#syncUniqueKeys(trx, previousDescriptor)
-        if (managed) await commitTransaction(trx, context)
-        return { descriptor: previousDescriptor, changed: false }
-      }
-
-      let resourceConfigId = resourceRow?.id
-      if (resourceRow) {
-        await trx('any_field_configs').where({ resource_config_id: resourceRow.id }).delete()
-        await trx('any_relationship_configs').where({ resource_config_id: resourceRow.id }).delete()
-        await this.#bumpVersion(trx, resourceRow, { ...row, updated_at: now })
-      } else {
-        try {
-          const [inserted] = await applyInsertReturning(trx('any_resource_configs').insert({
-            tenant_id: tenant,
-            resource,
-            ...row,
-            schema_version: 1,
-            created_at: now,
-            updated_at: now,
-          }), 'id')
-          resourceConfigId = inserted && typeof inserted === 'object' ? inserted.id : inserted
-        } catch (error) {
-          if (isWriteConflict(error)) creationRaces.add(error)
-          throw error
-        }
-      }
-
-      const stamp = { resource_config_id: resourceConfigId, created_at: now, updated_at: now }
-      if (plan.fieldRows.length > 0) {
-        await trx('any_field_configs').insert(plan.fieldRows.map(fieldRow => ({ ...fieldRow, ...stamp })))
-      }
-      if (plan.relationshipRows.length > 0) {
-        await trx('any_relationship_configs').insert(plan.relationshipRows.map(relationshipRow => ({ ...relationshipRow, ...stamp })))
-      }
-
-      const descriptor = await this.#loadDescriptor(tenant, resource, trx, { idProperty })
-      await this.#syncUniqueKeys(trx, descriptor)
-      const changedField = Object.keys(previousDescriptor?.fields || {}).find(fieldName => {
-        const previousField = previousDescriptor.fields[fieldName]
-        const current = descriptor.fields[fieldName]
-        if (!current || previousField.slot !== current.slot || previousField.slotType !== current.slotType) return true
-        return previousField.slotType === 'belongsTo' &&
-          previousDescriptor.belongsTo[previousField.alias]?.typeColumn !== descriptor.belongsTo[current.alias]?.typeColumn
-      })
-      if (changedField && await isPopulated()) {
-        throw new Error(migrationRequired(resource, changedField, previousDescriptor, descriptor, mapLabel))
-      }
-
-      if (managed) {
-        await commitTransaction(trx, context)
-      }
-
-      return { descriptor, changed: true }
+      if (managed) await commitTransaction(trx, context)
+      return result
     } catch (error) {
       if (managed) {
         await this.#handleWriteFailure(error, trx || context.transaction, context)
@@ -863,8 +931,128 @@ export class AnyapiRegistry {
     }
   }
 
+  // An unchanged declaration is told from plain reads and locks nothing, so it never waits
+  // for, or deadlocks with, the shared lock each record write takes on the resource's row.
+  // A change locks the row and plans again from what is stored then. `locked`: lock first,
+  // as a snapshot read in the caller's transaction may not see the row another server made.
+  async #registerIn (trx, definition, { mapLabel, idProperty, external, locked = false }) {
+    const { tenant, resource } = definition
+    if (!locked) {
+      const storedRow = await trx('any_resource_configs').where({ tenant_id: tenant, resource }).first()
+      const read = storedRow && await this.#prepareRegistration(trx, definition, storedRow, { mapLabel, idProperty })
+      if (read?.unchanged && !(hasUniqueFields(read.previousDescriptor) && await this.#uniqueKeyChanges(trx, read.previousDescriptor))) {
+        return { descriptor: read.previousDescriptor, changed: false }
+      }
+      if (!storedRow) return this.#writeRegistration(trx, definition, await this.#prepareRegistration(trx, definition, null, { mapLabel, idProperty }), { mapLabel, external })
+    }
+    const resourceRow = await this.#lockResourceRow(trx, tenant, resource)
+    return this.#writeRegistration(trx, definition, await this.#prepareRegistration(trx, definition, resourceRow, { mapLabel, idProperty, locked: true }), { mapLabel, external })
+  }
+
+  // What registering `definition` over the stored `resourceRow` (null: none) would store.
+  async #prepareRegistration (trx, definition, resourceRow, { mapLabel, idProperty, locked = false }) {
+    const { tenant, resource, schema, relationships = {}, canonicalFieldMap = null } = definition
+    // Validate persisted mappings before registration can replace migration evidence.
+    const previous = resourceRow ? await this.#loadState(tenant, resource, trx, { idProperty, resourceRow, locked }) : null
+    const previousDescriptor = previous?.descriptor
+    const stored = previousDescriptor?.definition || null
+    const runtime = clone(stored?.runtime || EMPTY_RUNTIME)
+    let populated
+    const isPopulated = () => (populated ??= this.#hasRecords(trx, previousDescriptor, { locked }))
+
+    // Registration never drops a mapping other servers may still use. Runtime
+    // additions stay published; a populated field the declaration omits keeps
+    // its slot but is no longer published. Metadata written before
+    // definitions were stored cannot tell the two apart, so it keeps both.
+    const retained = {}
+    for (const [fieldName, fieldDef] of Object.entries(previousDescriptor?.schema || {})) {
+      if (Object.hasOwn(schema, fieldName)) continue
+      if (!stored?.options && !Object.hasOwn(runtime.schema, fieldName)) runtime.schema[fieldName] = fieldDef
+      if (Object.hasOwn(runtime.schema, fieldName) || await isPopulated()) retained[fieldName] = fieldDef
+    }
+    const storageSchema = { ...schema, ...retained }
+
+    const plan = await this.#withSlotPools(trx, pools => this.#planRegistration({
+      tenant, resource, schema, storageSchema, relationships, canonicalFieldMap, mapLabel, idProperty, previousDescriptor, pools
+    }))
+    const declaration = toStoredJson(definition.declaration ?? { schema, relationships })
+    const row = {
+      schema_json: JSON.stringify(storageSchema),
+      relationships_json: JSON.stringify(relationships || {}),
+      definition_json: JSON.stringify({
+        options: declaration.json,
+        callbacks: declaration.callbacks,
+        runtime,
+        // Retirement outlives declarations that still list the field, and an online slot move its servers' starts.
+        ...(stored?.retired?.length ? { retired: stored.retired } : {}),
+        ...(stored?.slotMove ? { slotMove: stored.slotMove } : {})
+      }),
+    }
+    const unchanged = previous &&
+      Object.entries(row).every(([column, value]) => previous.resourceRow[column] === value) &&
+      rowsSignature(previous.fieldRows, FIELD_ROW_COLUMNS) === rowsSignature(plan.fieldRows, FIELD_ROW_COLUMNS) &&
+      rowsSignature(previous.relationshipRows, RELATIONSHIP_ROW_COLUMNS) === rowsSignature(plan.relationshipRows, RELATIONSHIP_ROW_COLUMNS)
+    return { resourceRow, previous, previousDescriptor, isPopulated, plan, row, idProperty, unchanged }
+  }
+
+  async #writeRegistration (trx, definition, { resourceRow, previousDescriptor, isPopulated, plan, row, idProperty, unchanged }, { mapLabel, external }) {
+    const { tenant, resource } = definition
+    const now = this.knex.fn.now()
+    if (unchanged) {
+      // A declaration stored before unique keys existed gains its keys here.
+      if (hasUniqueFields(previousDescriptor)) await this.#syncUniqueKeys(trx, previousDescriptor)
+      return { descriptor: previousDescriptor, changed: false }
+    }
+
+    let resourceConfigId = resourceRow?.id
+    if (resourceRow) {
+      await trx('any_field_configs').where({ resource_config_id: resourceRow.id }).delete()
+      await trx('any_relationship_configs').where({ resource_config_id: resourceRow.id }).delete()
+      await this.#bumpVersion(trx, resourceRow, { ...row, updated_at: now })
+    } else {
+      try {
+        const insert = () => applyInsertReturning(trx('any_resource_configs').insert({
+          tenant_id: tenant,
+          resource,
+          ...row,
+          schema_version: 1,
+          created_at: now,
+          updated_at: now,
+        }), 'id')
+        const [inserted] = await (external ? undoneAloneWhenRefused(trx, insert) : insert())
+        resourceConfigId = inserted && typeof inserted === 'object' ? inserted.id : inserted
+      } catch (error) {
+        if (isWriteConflict(error)) creationRaces.add(error)
+        throw error
+      }
+    }
+
+    const stamp = { resource_config_id: resourceConfigId, created_at: now, updated_at: now }
+    if (plan.fieldRows.length > 0) {
+      await trx('any_field_configs').insert(plan.fieldRows.map(fieldRow => ({ ...fieldRow, ...stamp })))
+    }
+    if (plan.relationshipRows.length > 0) {
+      await trx('any_relationship_configs').insert(plan.relationshipRows.map(relationshipRow => ({ ...relationshipRow, ...stamp })))
+    }
+
+    const descriptor = await this.#loadDescriptor(tenant, resource, trx, { idProperty })
+    await this.#syncUniqueKeys(trx, descriptor)
+    const changedField = Object.keys(previousDescriptor?.fields || {}).find(fieldName => {
+      const previousField = previousDescriptor.fields[fieldName]
+      const current = descriptor.fields[fieldName]
+      if (!current || previousField.slot !== current.slot || previousField.slotType !== current.slotType) return true
+      return previousField.slotType === 'belongsTo' &&
+        previousDescriptor.belongsTo[previousField.alias]?.typeColumn !== descriptor.belongsTo[current.alias]?.typeColumn
+    })
+    if (changedField && await isPopulated()) {
+      throw new Error(migrationRequired(resource, changedField, previousDescriptor, descriptor, mapLabel))
+    }
+
+    return { descriptor, changed: true }
+  }
+
   #planRegistration ({ tenant, resource, schema, storageSchema, relationships, canonicalFieldMap, mapLabel, idProperty, previousDescriptor, pools }) {
-    const used = new Set()
+    const used = new Set(reservedSlots(previousDescriptor))
     const canonicalOverrides = canonicalFieldMap ? new Map(Object.entries(canonicalFieldMap)) : null
     const entries = []
     const fieldRows = []
@@ -1029,12 +1217,12 @@ export class AnyapiRegistry {
       .first()
     if (!resourceRow) return null
 
-    const fieldRows = await (trx || this.knex)('any_field_configs')
-      .where({ resource_config_id: resourceRow.id })
+    const fieldRows = await latest((trx || this.knex)('any_field_configs')
+      .where({ resource_config_id: resourceRow.id }), options.locked)
       .select()
 
-    const relationshipRows = await (trx || this.knex)('any_relationship_configs')
-      .where({ resource_config_id: resourceRow.id })
+    const relationshipRows = await latest((trx || this.knex)('any_relationship_configs')
+      .where({ resource_config_id: resourceRow.id }), options.locked)
       .select()
 
     return this.#stateOf({ tenant, resource, resourceRow, fieldRows, relationshipRows, idProperty: options.idProperty })
@@ -1043,26 +1231,33 @@ export class AnyapiRegistry {
   /**
    * The descriptors of every resource a tenant stored, read with one statement
    * per registry table however many resources there are, and remembered in the
-   * cache.
+   * cache unless read in `transaction`. `resources`: only these.
    * @returns {Promise<Array<Record<string, any>>>}
    */
-  async listDescriptors (tenant) {
+  async listDescriptors (tenant, { transaction, resources } = {}) {
+    const db = transaction || this.knex
+    const configs = () => {
+      const query = db('any_resource_configs').where({ tenant_id: tenant })
+      return resources ? query.whereIn('resource', resources) : query
+    }
     try {
-      const resourceRows = await this.knex('any_resource_configs').where({ tenant_id: tenant }).orderBy('id').select()
+      if (resources && !resources.length) return []
+      const resourceRows = await configs().orderBy('id').select()
       if (!resourceRows.length) return []
-      const configIds = () => this.knex('any_resource_configs').where({ tenant_id: tenant }).select('id')
+      const configIds = () => configs().select('id')
       const byConfig = rows => Map.groupBy(rows, row => String(row.resource_config_id))
-      const fieldRows = byConfig(await this.knex('any_field_configs').whereIn('resource_config_id', configIds()).select())
-      const relationshipRows = byConfig(await this.knex('any_relationship_configs').whereIn('resource_config_id', configIds()).select())
-      return resourceRows.map(resourceRow => {
-        const { descriptor } = this.#stateOf({
-          tenant,
-          resource: resourceRow.resource,
-          resourceRow,
-          fieldRows: fieldRows.get(String(resourceRow.id)) || [],
-          relationshipRows: relationshipRows.get(String(resourceRow.id)) || []
-        })
-        this.#rememberDescriptor(descriptor)
+      const fieldRows = byConfig(await db('any_field_configs').whereIn('resource_config_id', configIds()).select())
+      const relationshipRows = byConfig(await db('any_relationship_configs').whereIn('resource_config_id', configIds()).select())
+      const descriptors = resourceRows.map(resourceRow => this.#stateOf({
+        tenant,
+        resource: resourceRow.resource,
+        resourceRow,
+        fieldRows: fieldRows.get(String(resourceRow.id)) || [],
+        relationshipRows: relationshipRows.get(String(resourceRow.id)) || []
+      }).descriptor)
+      await this.#attachUniqueKeys(db, descriptors)
+      return descriptors.map(descriptor => {
+        if (!transaction) this.#rememberDescriptor(descriptor)
         return clone(descriptor)
       })
     } catch (error) {
@@ -1111,6 +1306,9 @@ export class AnyapiRegistry {
     descriptor.canonicalFieldMap = canonicalFieldMap
     descriptor.schemaVersion = Number(resourceRow.schema_version ?? 1)
     descriptor.definition = resourceRow.definition_json ? JSON.parse(resourceRow.definition_json) : null
+    // While an online move copies a field, its writes also go to the slot it moves to.
+    const move = descriptor.definition?.slotMove
+    if (move?.phase === 'copying' && descriptor.fields[move.field]?.slot === move.from) descriptor.fields[move.field].copySlot = move.to
 
     return { resourceRow, fieldRows, relationshipRows, descriptor }
   }
@@ -1331,9 +1529,10 @@ export class AnyapiRegistry {
 /**
  * Moves a stored AnyAPI field's values into a free slot of the other kind, so
  * its `indexed` declaration can change; run it from a migration, before the
- * servers that declare the new setting register. See AnyapiRegistry#moveFieldSlot.
+ * servers that declare the new setting register. With `online: true` the
+ * resource's writes go on during it. See AnyapiRegistry#moveFieldSlot.
  * @param {import('knex').Knex} knex
  * @param {{ tenant: string, resource: string, field: string, indexed: boolean }} params
- * @param {{ transaction?: import('knex').Knex.Transaction }} [options]
+ * @param {{ transaction?: import('knex').Knex.Transaction, online?: boolean, batchSize?: number, onProgress?: (step: { phase: 'copy' | 'verify' | 'clear', records: number }) => unknown }} [options]
  */
 export const moveAnyApiFieldSlot = (knex, params, options) => new AnyapiRegistry({ knex }).moveFieldSlot(params, options)

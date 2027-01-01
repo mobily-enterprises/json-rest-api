@@ -69,9 +69,9 @@ describe('Seed once while tests only read', () => {
     await seeding.ensure()
     assert.equal(seeds, 2, 'a write through the fixture marks the seed changed')
     assert.equal(await fixture.count('groups'), 1)
-    seeding.changed()
+    await fixture.api.resources.groups.post({ format: 'jsonapi', returning: 'minimal', document: { data: { type: 'groups', attributes: { name: 'Written through the API' } } } })
     await seeding.ensure()
-    assert.equal(seeds, 3, 'a write outside the fixture is marked by changed()')
+    assert.equal(seeds, 3, 'a write outside the fixture\'s helpers marks the seed changed too')
   })
 })
 

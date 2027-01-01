@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { createConformanceFixture } from './fixtures/conformance.js'
 import { createQueryConformanceApi } from './fixtures/api-configs.js'
 import { storageMode } from './helpers/storage-mode.js'
+import { causesOf } from './helpers/test-utils.js'
 
 const documentFor = (attributes, id, relationships) => ({
   data: { type: 'items', ...(id === undefined ? {} : { id }), attributes, ...(relationships ? { relationships } : {}) }
@@ -134,7 +135,7 @@ describe(`Independent input and output (${storageMode.mode})`, () => {
       const capture = query => statements.push(query.sql)
       fixture.knex.on('query', capture)
       try {
-        await assert.rejects(items[method](params), error => (error?.cause ?? error).code === 'REST_API_VALIDATION')
+        await assert.rejects(items[method](params), error => causesOf(error).some(reason => reason.code === 'REST_API_VALIDATION'))
         assert.deepEqual(statements, [])
       } finally { fixture.knex.off('query', capture) }
     })
@@ -173,7 +174,7 @@ describe(`Plain to-many relationship input (${storageMode.mode})`, () => {
       const child = await fixture.seed('items', { name: 'Child' }, { collections: { data: [{ type: 'groups', id: first.id }] } })
       const input = valueOf(second)
       await assert.rejects(items.patch({ id: child.id, data: { name: 'Renamed', collections: input }, returning: 'none' }), error => {
-        const cause = error?.cause ?? error
+        const cause = causesOf(error).find(reason => reason.code === 'REST_API_VALIDATION')
         assert.equal(cause.code, 'REST_API_VALIDATION')
         assert.deepEqual(cause.details.fields, ['data.relationships.collections.data'])
         return true
@@ -205,7 +206,7 @@ describe(`Write input selection refusals (${storageMode.mode})`, () => {
       fixture.knex.on('query', capture)
       try {
         await assert.rejects(fixture.api.resources.items.post(params), error => {
-          const failure = error?.cause ?? error
+          const failure = causesOf(error).find(reason => reason.code === 'REST_API_VALIDATION')
           assert.equal(failure.code, 'REST_API_VALIDATION')
           assert.equal(failure.message, message)
           assert.deepEqual(failure.details.fields, fields)

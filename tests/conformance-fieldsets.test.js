@@ -2,7 +2,7 @@ import { after, before, beforeEach, describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import { createConformanceFixture } from './fixtures/conformance.js'
 import { createQueryConformanceApi, createReverseRelationshipApi } from './fixtures/api-configs.js'
-import { createJsonApiDocument } from './helpers/test-utils.js'
+import { causesOf, createJsonApiDocument } from './helpers/test-utils.js'
 import { storageMode } from './helpers/storage-mode.js'
 
 describe(`Sparse resource fields (${storageMode.mode})`, () => {
@@ -60,10 +60,9 @@ describe(`Sparse resource fields (${storageMode.mode})`, () => {
       }
     })
   })
-  // Most tests only read, so they share one seeding (fixture.seedOnce); a test that writes other than
-  // through the fixture calls changesSeed() first.
+  // Most tests only read, so they share one seeding (fixture.seedOnce), which any write marks for
+  // reseeding.
   let seeding
-  const changesSeed = () => seeding?.changed()
   beforeEach(async () => {
     seeding ??= fixture.seedOnce(async () => {
       group = await fixture.seed('groups', { name: 'Group' })
@@ -150,7 +149,6 @@ describe(`Sparse resource fields (${storageMode.mode})`, () => {
       for (const phase of ['finish', 'specific', 'afterCommit']) {
         for (const fields of ['', 'name,group']) {
           it(`${method} preserves '${fields}' on primary and included fields through ${phase} hooks (${format})`, async () => {
-            changesSeed()
             const id = method === 'post' ? '99' : item.id
             const inputRecord = format === 'plain'
               ? { id, name: 'Changed', group: group.id }
@@ -174,7 +172,6 @@ describe(`Sparse resource fields (${storageMode.mode})`, () => {
         }
       }
       it(`${method} applies the fieldset to its full response without losing stored input (${format})`, async () => {
-        changesSeed()
         const attributes = { name: 'Changed', transient: 'Input only' }
         const inputRecord = format === 'plain'
           ? { ...attributes, group: group.id }
@@ -206,7 +203,7 @@ describe(`Sparse resource fields (${storageMode.mode})`, () => {
   it('refuses a fieldset that is not a comma-separated string', async () => {
     for (const value of [5, ['name'], { name: true }, null]) {
       await assert.rejects(fixture.api.resources.items.query({ queryParams: { fields: { items: value } } }), error => {
-        const failure = error?.cause ?? error
+        const failure = causesOf(error).find(reason => reason.code === 'REST_API_VALIDATION')
         assert.equal(failure.code, 'REST_API_VALIDATION', failure.stack)
         assert.deepEqual(failure.details.violations.map(violation => [violation.field, violation.rule, violation.message]),
           [['queryParams.fields.items', 'INVALID_MAP_VALUE', 'fields[items] must be a comma-separated string of field names.']])

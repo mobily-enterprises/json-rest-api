@@ -9,7 +9,7 @@ import express from 'express'
 import { RestApiResourceError, RestApiUniqueViolationError, RestApiValidationError } from '../lib/rest-api-errors.js'
 import { createConformanceFixture } from './fixtures/conformance.js'
 import { createFileUploadApi } from './fixtures/api-configs.js'
-import { assertWriteFailure } from './helpers/test-utils.js'
+import { assertWriteFailure, causesOf, rootCauseOf } from './helpers/test-utils.js'
 import { storageMode } from './helpers/storage-mode.js'
 import { databaseClient } from './helpers/test-database.js'
 import { abortTransactionBeforeCommit } from './helpers/transaction-completion.js'
@@ -18,10 +18,6 @@ import { LocalStorage } from '../plugins/storage/local-storage.js'
 
 const exists = async path => {
   try { await stat(path); return true } catch (error) { if (error.code === 'ENOENT') return false; throw error }
-}
-const originalCause = error => {
-  while (error && typeof error === 'object' && Object.hasOwn(error, 'cause')) error = error.cause
-  return error
 }
 
 describe(`Stored file handles (${storageMode.mode})`, () => {
@@ -502,7 +498,7 @@ describe(`File cleanup failure boundaries (${storageMode.mode})`, () => {
         it(`${format} retains ${String(value)} from detector ${method}`, async t => {
           detectorState.payload = { fields: {}, files: {} }
           t.mock.method(fixture.api.rest.fileDetectors[0], method, async () => { throw value })
-          await assert.rejects(post(format, {}), error => originalCause(error) === value)
+          await assert.rejects(post(format, {}), error => rootCauseOf(error) === value)
           assert.equal(await fixture.count('documents'), 0)
         })
       }
@@ -553,7 +549,7 @@ describe(`File cleanup failure boundaries (${storageMode.mode})`, () => {
         probe = { uploadFailure: true, error }
         await prepare()
         await assert.rejects(post(format, {}), actual => {
-          assert.equal(originalCause(actual), error)
+          assert.equal(rootCauseOf(actual), error)
           if (error instanceof RestApiResourceError) assertWriteFailure(actual, { cause: error })
           else assert.ok(!(actual instanceof RestApiValidationError))
           return true
@@ -683,7 +679,7 @@ describe(`LocalStorage managed rollback (${storageMode.mode})`, () => {
           assert.ok(databaseError, 'The failure must come from an executed SQL statement')
           // The database's duplicate key reaches the caller as the library's refusal of the id.
           assert.ok(['23505', 'ER_DUP_ENTRY', 'SQLITE_CONSTRAINT_PRIMARYKEY', 'SQLITE_CONSTRAINT_UNIQUE'].includes(databaseError.code), String(databaseError))
-          const refusal = originalCause(error)
+          const refusal = rootCauseOf(error)
           assert.ok(refusal instanceof RestApiUniqueViolationError, `${refusal?.name}: ${refusal?.message}`)
           assert.deepEqual([refusal.message, refusal.details.field], ['documents already has a record with this id; choose another id', 'id'])
           return assertWriteFailure(error, { outcome: 'rolledBack' })
@@ -740,7 +736,6 @@ describe(`LocalStorage managed rollback (${storageMode.mode})`, () => {
 // Uploads run per record; many-row writes keep file fields to single writes.
 describe(`Many-row writes and file fields (${storageMode.mode})`, () => {
   let fixture
-  const cause = error => error?.cause ?? error
   before(async () => {
     const storage = { async upload () { throw new Error('No upload expected') }, async delete () {} }
     fixture = await createConformanceFixture({
@@ -763,8 +758,9 @@ describe(`Many-row writes and file fields (${storageMode.mode})`, () => {
       ['patchMany', { data: [{ id: created.data[0].id, thumbnail: '/uploads/file.png' }] }]
     ]) {
       await assert.rejects(documents[method]({ format: 'plain', ...params }), error => {
-        assert.equal(cause(error).code, 'REST_API_BULK_WRITE_UNSUPPORTED')
-        assert.match(cause(error).message, /file fields/)
+        const refusal = causesOf(error).find(reason => reason.code === 'REST_API_BULK_WRITE_UNSUPPORTED')
+        assert.ok(refusal, String(error))
+        assert.match(refusal.message, /file fields/)
         return true
       }, method)
     }
@@ -818,7 +814,7 @@ describe(`Uploads from a refused caller (${storageMode.mode})`, () => {
       detectorState.payload = { fields: { title: 'Changed' }, files: { attachment: file({ cleanup: async () => { cleanups++ } }) } }
       const document = { data: { type: 'documents', ...(method === 'post' ? {} : { id }), attributes: {} } }
       await assert.rejects(documents[method]({ ...(method === 'post' ? {} : { id }), document, format: 'jsonapi' }), error => {
-        const cause = originalCause(error)
+        const cause = rootCauseOf(error)
         assert.ok(cause instanceof RestApiResourceError, String(cause))
         assert.equal(cause.message, 'Write refused')
         return true
@@ -860,7 +856,7 @@ describe(`Uploads from a refused caller (${storageMode.mode})`, () => {
         detectorState.payload = { fields: { title: 'Changed' }, files: { [label === 'an unknown file field' ? 'other' : 'attachment']: upload } }
         const document = { data: { type: 'documents', ...(method === 'post' ? {} : { id }), attributes: {} } }
         await assert.rejects(documents[method]({ ...(method === 'post' ? {} : { id }), document, format: 'jsonapi' }), error => {
-          const cause = originalCause(error)
+          const cause = rootCauseOf(error)
           assert.ok(cause instanceof RestApiResourceError, String(cause))
           assert.equal(cause.subtype, 'forbidden')
           assert.equal(cause.message, 'Write refused')
@@ -899,7 +895,7 @@ describe(`Uploads to a missing record (${storageMode.mode})`, () => {
     detectorState.payload = { fields: { title: 'Changed' }, files: { attachment: file } }
     const document = { data: { type: 'documents', id: '999999', attributes: {} } }
     await assert.rejects(fixture.api.resources.documents.patch({ id: '999999', document, format: 'jsonapi', returning: 'none' }), error => {
-      const cause = originalCause(error)
+      const cause = rootCauseOf(error)
       assert.ok(cause instanceof RestApiResourceError, String(cause))
       assert.equal(cause.subtype, 'not_found')
       return true
@@ -913,7 +909,7 @@ describe(`File fields with value rules (${storageMode.mode})`, () => {
   let fixture, detectorState, uploaded, deleted
   const file = filename => ({ filename, mimetype: 'image/png', size: 1, data: Buffer.from('x') })
   const refusal = error => {
-    const cause = originalCause(error)
+    const cause = rootCauseOf(error)
     assert.ok(cause instanceof RestApiValidationError, String(cause))
     return cause.details.violations
   }

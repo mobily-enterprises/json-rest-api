@@ -142,6 +142,9 @@ Without them one limit covers every parent's included children together, and
 once it cut the set every parent's list is marked (see
 [window includes](34-scoped-reads-and-locks.md#window-includes)). `getRelationship` (the relationship
 endpoint) always returns every identifier, and `getRelated` pages the children.
+So a to-many `getRelationship` costs one statement per 1,000 identifiers and
+puts the whole list in one response body: for a relationship that can hold
+many thousands of members, page it with `getRelated` instead.
 
 ## Page related records and select fields
 
@@ -184,7 +187,11 @@ console.log('Authors with a matching publisher:', matchingAuthors.data)
 These return French Books Inc. and Johann respectively. The server's search
 schema declares allowed paths and operators. Filtering parents by matching
 children does not itself request an include or restrict an included collection
-to only those matching children.
+to only those matching children. A filter through a `hasMany` (or a
+many-to-many) reads the matching children in one subquery,
+`publishers.id IN (SELECT ...)`, so each parent appears once and the read
+needs no `DISTINCT` over its columns; a `oneOf` that names a parent field and
+a child field still matches a parent that has no children.
 
 ## Change membership
 

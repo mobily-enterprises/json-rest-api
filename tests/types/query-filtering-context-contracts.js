@@ -1,6 +1,6 @@
 // @ts-check
 import { unwrapQueryBuilderState, withQueryFilteringContext } from '../../plugins/core/lib/querying/query-builder-utils.js'
-import checkPermissionsMethod from '../../plugins/core/rest-api-plugin-methods/check-permissions.js'
+import { checkPermissionsMethod } from '../../plugins/core/rest-api-plugin-methods/check-permissions.js'
 /** @import { StorageDatabase, QueryFilteringState } from '../../plugins/core/lib/storage/storage-types.js' */
 
 /** @param {StorageDatabase} database */

@@ -5,7 +5,7 @@ import { waitForLockedStatement } from './helpers/lock-wait.js'
 import { causesOf, createJsonApiDocument } from './helpers/test-utils.js'
 import { storageMode } from './helpers/storage-mode.js'
 import { createAnyApiFieldEvolutionApi } from './fixtures/api-configs.js'
-import { RestApiUniqueViolationError } from '../index.js'
+import { RestApiUniqueViolationError, RestApiWriteConflictError } from '../index.js'
 import { ensureAnyApiSchema } from '../plugins/core/lib/anyapi/schema-utils.js'
 
 const tenant = 'field_evolution'
@@ -99,10 +99,18 @@ describe(`AnyAPI unique fields with concurrent servers (${databaseClient})`, () 
     } finally {
       open.finish(transaction => post(writer, 'dup', transaction))
     }
-    // PostgreSQL refuses the old snapshot's lock (a serialization failure); MySQL reads the new mapping and the key clashes.
-    await assert.rejects(open.done, databaseClient === 'pg'
-      ? error => causesOf(error).at(-1).code === '40001'
-      : { code: 'REST_API_UNIQUE_VIOLATION' })
+    // Both are write conflicts the caller retries. PostgreSQL refuses the old snapshot's lock (a serialization
+    // failure, the driver's 40001 as its cause); MySQL's locking read sees the version the change stored, newer
+    // than the one the writer planned against, and the trigger refuses the write as planned against an old schema.
+    await assert.rejects(open.done, error => {
+      // What the caller reads, however many write errors wrap the conflict.
+      assert.deepEqual([error.code, error.statusCode, error.details?.reason], ['REST_API_WRITE_CONFLICT', 409, databaseClient === 'pg' ? 'serialization' : 'schema_changed'])
+      const conflict = causesOf(error).find(cause => cause instanceof RestApiWriteConflictError)
+      assert.ok(conflict, `no RestApiWriteConflictError in ${causesOf(error).map(cause => `${cause?.name}: ${cause?.code}`).join(' <- ')}`)
+      assert.deepEqual([conflict.code, conflict.statusCode, conflict.details.reason], ['REST_API_WRITE_CONFLICT', 409, databaseClient === 'pg' ? 'serialization' : 'schema_changed'])
+      if (databaseClient === 'pg') assert.equal(causesOf(conflict).at(-1).code, '40001')
+      return true
+    })
     assert.deepEqual(await codes(), ['dup'])
   })
 })

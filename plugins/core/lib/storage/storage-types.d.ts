@@ -84,6 +84,8 @@ export interface CanonicalFieldSlot {
   // The slot has a (tenant_id, resource, slot) index; belongsTo slots always do.
   indexed?: boolean
   alias?: string
+  /** While an online slot move copies the field, the slot its writes also fill. */
+  copySlot?: string
 }
 
 export interface CanonicalDescriptor {
@@ -98,6 +100,8 @@ export interface CanonicalDescriptor {
   }
   fields?: Record<string, CanonicalFieldSlot>
   schema?: Record<string, StorageFieldDefinition>
+  /** The stored resource schema version this descriptor was read at; every write of a field names it. */
+  schemaVersion?: number
   reverseAttributes?: Record<string, string>
   canonicalFieldMap?: Record<string, string | {
     slot?: string

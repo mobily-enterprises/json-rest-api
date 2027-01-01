@@ -133,9 +133,9 @@ Query projection fields are:
 - available in sparse fieldsets
 - usable in sorting and cursor pagination
 - available on included resources
-- ignored on writes
+- refused on writes
 
-They are **not** stored columns, and they are **not** part of write validation.
+They are **not** stored columns: write input naming one is refused, as computed-field input is.
 
 A failed `select()` callback or rejected promise rejects the operation. On reads,
 typed API errors retain their identity; unexpected errors are wrapped with the
@@ -244,14 +244,29 @@ const included = await api.resources.books.get({
 
 ## Write behavior
 
-Query projection fields are output-only. If a client sends them in `POST`, `PUT`, or `PATCH`, they are ignored.
+Query projection fields are output-only, like [computed fields](12-field-transformations.md).
+Supplying one in the attributes of `POST`, `PUT` or `PATCH`, or of any row of a
+many-row write (`postMany`, `patchMany`, `patchWhereIds`, `patchWhere`), fails
+validation with `FIELD_NOT_ALLOWED`; it is not silently discarded, and nothing is
+stored:
 
-The configured logger receives a bounded warning with the operation, resource,
-validation phase and total ignored-field count. It does not include submitted
-attribute values. A many-row write (`postMany`, `patchMany`, `patchWhereIds`,
-`patchWhere`) logs one warning for the whole batch, naming each ignored field
-once, with `rows`, the number of rows that carried one. A failure to write this
-advisory warning does not reject the operation.
+```json
+{
+  "errors": [{
+    "status": "422",
+    "code": "REST_API_VALIDATION",
+    "title": "Validation Error",
+    "detail": "'full_name' is computed by authors and cannot be written; leave it out",
+    "source": { "pointer": "/data/attributes/full_name" },
+    "meta": { "rule": "FIELD_NOT_ALLOWED", "transactionOutcome": "rolledBack" }
+  }]
+}
+```
+
+In JavaScript the `RestApiValidationError` names the field in `details.fields`
+(`data.attributes.full_name`; `data.1.attributes.full_name` and `details.index: 1`
+for the second row of a many-row write). Leave projection fields out of write
+bodies; a client that echoes a whole read record back must drop them first.
 
 That keeps the boundary clean:
 

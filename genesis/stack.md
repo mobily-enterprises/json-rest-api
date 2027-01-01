@@ -52,6 +52,7 @@
 - `scripts/check-setup-guide.js`
 - `scripts/check-socket-guide.js`
 - `scripts/check-tutorial-guides.js`
+- `scripts/check-type-contracts.js`
 - `scripts/measure-query-baseline.js`
 
 ## Test files

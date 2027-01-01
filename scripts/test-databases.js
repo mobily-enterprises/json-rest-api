@@ -13,6 +13,9 @@ import { refuse } from './refuse.js'
 const exec = promisify(execFile)
 const listing = process.argv.includes('--list')
 const [selected = 'all', ...requestedFiles] = process.argv.slice(2).filter(arg => arg !== '--list')
+// node --test options do not pass through: the run's files are the selection.
+const unknownOption = requestedFiles.find(arg => arg.startsWith('-'))
+if (unknownOption) refuse(`Unknown option '${unknownOption}': the database runner takes a client list, --list and test files`)
 // One client, all, or a comma-separated list (pg,mariadb).
 const clients = selected === 'all' ? ['better-sqlite3', 'pg', 'mysql2'] : selected.split(',')
 const storageModes = process.env.JSON_REST_API_RUNNER_STORAGE
@@ -53,10 +56,9 @@ const files = requestedFiles.length
     ? ['tests/integration/socketio-lifecycle.test.js', 'tests/integration/socketio-redis.test.js']
     : ['scripts/measure-query-baseline.js', 'tests/integration/database-environment.test.js', ...await databaseTests()]
 // --list prints the files a run would take, their count and how many run side by side, and starts no database.
+// The listing is written whole before the exit, which would otherwise cut a pipe's unread output.
 if (listing) {
-  for (const file of files) console.log(file)
-  console.log(`Side by side: ${concurrency}`)
-  console.log(`Total: ${files.length} file(s)`)
+  await new Promise(resolve => process.stdout.write(`${[...files, `Side by side: ${concurrency}`, `Total: ${files.length} file(s)`].join('\n')}\n`, resolve))
   process.exit(0)
 }
 // After the first storage mode, a run repeats only the files whose work depends on the mode; a mode left
@@ -233,19 +235,21 @@ async function startDatabase (client, directory) {
     server = launch(path.join(bin, 'postgres'), ['-D', data, '-k', directory, '-c', 'listen_addresses=', '-c', 'unix_socket_permissions=0700', ...NO_FLUSH.pg], { log, server: client })
     connection = { host: directory, user: 'jra_test', database: 'postgres', connectionTimeoutMillis: 1000 }
   } else if (client === 'mariadb') {
+    // Each server keeps its temporary tables in its own directory: servers started side by side, by
+    // parallel runs whose processes can share pids, would otherwise name the same files in the system's.
     const base = await mariadbBase()
     // A release keeps the installer in scripts/, a packaged server in bin/.
     const scripts = path.join(base, 'scripts', 'mariadb-install-db')
     const installer = await access(scripts, constants.X_OK).then(() => scripts, () => path.join(base, 'bin', 'mariadb-install-db'))
     await run(installer, ['--no-defaults', `--basedir=${base}`, `--datadir=${data}`, '--auth-root-authentication-method=normal', '--skip-test-db'], { log, server: client })
     const socketPath = path.join(directory, 'mysql.sock')
-    server = launch(path.join(base, 'bin', 'mariadbd'), ['--no-defaults', `--basedir=${base}`, `--datadir=${data}`, `--socket=${socketPath}`, `--pid-file=${path.join(directory, 'mysql.pid')}`, '--skip-networking', '--default-time-zone=+00:00', ...NO_FLUSH.mysql], { log, server: client })
+    server = launch(path.join(base, 'bin', 'mariadbd'), ['--no-defaults', `--basedir=${base}`, `--datadir=${data}`, `--socket=${socketPath}`, `--pid-file=${path.join(directory, 'mysql.pid')}`, `--tmpdir=${directory}`, '--skip-networking', '--default-time-zone=+00:00', ...NO_FLUSH.mysql], { log, server: client })
     connection = { socketPath, user: 'root', connectTimeout: 1000, timezone: 'Z' }
   } else {
     const binary = process.env.JSON_REST_API_MYSQL_BIN || 'mysqld'
     await run(binary, ['--no-defaults', '--initialize-insecure', `--datadir=${data}`], { log, server: client })
     const socketPath = path.join(directory, 'mysql.sock')
-    server = launch(binary, ['--no-defaults', `--datadir=${data}`, `--socket=${socketPath}`, `--pid-file=${path.join(directory, 'mysql.pid')}`, '--secure-file-priv=NULL', '--skip-networking', '--mysqlx=OFF', '--default-time-zone=+00:00', ...NO_FLUSH.mysql], { log, server: client })
+    server = launch(binary, ['--no-defaults', `--datadir=${data}`, `--socket=${socketPath}`, `--pid-file=${path.join(directory, 'mysql.pid')}`, `--tmpdir=${directory}`, '--secure-file-priv=NULL', '--skip-networking', '--mysqlx=OFF', '--default-time-zone=+00:00', ...NO_FLUSH.mysql], { log, server: client })
     connection = { socketPath, user: 'root', connectTimeout: 1000, timezone: 'Z' }
   }
 
@@ -272,6 +276,7 @@ async function startDatabase (client, directory) {
 
 // Every client and storage mode runs, even after one fails; the run then names each failed one.
 const failures = []
+const everyTest = []
 try {
   temporaryRoot = await mkdtemp(path.join(await disposableParent(), 'jra-db-'))
   console.log(`Disposable database directory: ${temporaryRoot}`)
@@ -306,7 +311,9 @@ try {
           if (interrupted) throw interrupted
           failures.push({ client, storage, message: error.message })
         } finally {
-          printSlowest(await readReport(report), `${client} / ${storage}`)
+          const tests = await readReport(report)
+          everyTest.push(...tests)
+          printSlowest(tests, `${client} / ${storage}`)
         }
       }
     } finally {
@@ -318,6 +325,12 @@ try {
   process.exitCode = 1
 } finally {
   try {
+    // A run that ran no test proves nothing: its files define none, or every one was skipped. A check
+    // script that defines no test of its own is reported as its file, and counts as run.
+    if (!process.exitCode && !failures.length && !interrupted && !everyTest.some(test => test.outcome !== 'skip')) {
+      console.error('\nFailed: the run ran no test')
+      process.exitCode = 1
+    }
     for (const client of new Set(failures.map(failure => failure.client))) {
       try { console.error(`${client} server log (end):\n${(await readFile(path.join(temporaryRoot, client, 'server.log'), 'utf8')).slice(-12000)}`) } catch {}
     }

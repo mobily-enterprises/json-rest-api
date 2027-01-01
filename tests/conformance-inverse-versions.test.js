@@ -5,6 +5,7 @@ import { createIdConformanceApi, createQueryConformanceApi, createSchemaEnrichme
 import { databaseClient } from './helpers/test-database.js'
 import { storageMode } from './helpers/storage-mode.js'
 import { createPivotRecords, updateManyToManyRelationship } from '../plugins/core/lib/writing/many-to-many-manipulations.js'
+import { causesOf } from './helpers/test-utils.js'
 
 describe(`Inverse resource revisions (${storageMode.mode})`, () => {
   let fixture, first, second
@@ -74,7 +75,7 @@ describe(`Inverse resource revisions (${storageMode.mode})`, () => {
       const changed = await fixture.api.resources.groups.get({ id: first.id, format: 'plain', transaction })
       assert.notEqual(changed.revision, token)
       throw failure
-    }), error => error === failure || error.cause === failure)
+    }), error => causesOf(error).includes(failure))
     assert.equal(await revision(first), token)
     await fixture.api.resources.items.delete({ id: child.id })
     assert.notEqual(await revision(first), token)
@@ -168,7 +169,7 @@ describe(`Inverse resource revisions (${storageMode.mode})`, () => {
       await assert.rejects(fixture.api.transaction(async transaction => {
         await fixture.api.resources.items.patchRelationship({ id: child.id, relationshipName: 'collections', relationshipData: [identifiers[0]], transaction })
         throw failure
-      }), error => error === failure || error.cause === failure)
+      }), error => causesOf(error).includes(failure))
       assert.deepEqual(await revisions(), linked)
       assert.equal(await fixture.count('memberships'), groups.length)
       updates.length = 0
@@ -234,7 +235,7 @@ describe(`Inverse resource revisions (${storageMode.mode})`, () => {
       const changed = await fixture.api.resources.groups.get({ id: second.id, format: 'plain', transaction })
       assert.notEqual(changed.revision, moved)
       throw failure
-    }), error => error === failure || error.cause === failure)
+    }), error => causesOf(error).includes(failure))
     assert.equal(await revision(second), moved)
     assert.deepEqual(await members(second), [other.id])
     await fixture.api.resources.memberships.delete({ id: pivot.id })
@@ -254,7 +255,7 @@ describe(`Inverse resource revisions (${storageMode.mode})`, () => {
       assert.notEqual(parent.revision, token)
       assert.deepEqual((await fixture.api.resources.groups.getRelationship({ id: first.id, relationshipName: 'members', transaction })).data, [])
       throw failure
-    }), error => error === failure || error.cause === failure)
+    }), error => causesOf(error).includes(failure))
     assert.equal(await revision(first), token)
     assert.deepEqual(await members(), [child.id])
     await fixture.api.resources.items.delete({ id: child.id })
@@ -269,7 +270,7 @@ describe(`Inverse resource revisions (${storageMode.mode})`, () => {
     const child = await fixture.seed('items', { name: 'Child' }, link(first))
     const token = await revision(first)
     await assert.rejects(fixture.api.resources.items.delete({ id: child.id }, { vanish: true }), error => {
-      const cause = error.cause ?? error
+      const cause = causesOf(error).find(reason => reason.subtype === 'not_found')
       return cause.subtype === 'not_found' && cause.message === `items '${child.id}' not found`
     })
     assert.equal(await fixture.count('items'), 1, 'the vanished row came back with the rollback')
@@ -319,8 +320,8 @@ describe(`Polymorphic inverse revisions (${storageMode.mode})`, () => {
 // the relationship's name. Items' `groups` relationship is declared that way.
 describe(`Revisions through a many-to-many without target (${storageMode.mode})`, () => {
   const tables = { memberships: 'conformance_memberships', items: 'conformance_items', groups: 'conformance_groups' }
-  const conflict = error => (error?.cause ?? error).code === 'REST_API_VERSION_CONFLICT'
-  const unsupported = error => (error?.cause ?? error).code === 'REST_API_BULK_WRITE_UNSUPPORTED' && /through a many-to-many relationship/.test((error?.cause ?? error).message)
+  const conflict = error => causesOf(error).some(reason => reason.code === 'REST_API_VERSION_CONFLICT')
+  const unsupported = error => causesOf(error).some(reason => reason.code === 'REST_API_BULK_WRITE_UNSUPPORTED' && /through a many-to-many relationship/.test(reason.message))
   const linkGroups = (...groups) => ({ groups: { data: groups.map(group => ({ type: 'groups', id: group.id })) } })
 
   describe('when the owner is versioned', () => {

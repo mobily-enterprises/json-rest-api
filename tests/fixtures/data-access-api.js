@@ -87,7 +87,8 @@ export async function createDataAccessApi (knex, { storage = storageMode.mode, e
     autofilter: 'workspace',
     rowPolicy: 'groupVisibility',
     ...(storage === 'anyapi' ? {} : { lockVersionField: 'lock_version' }),
-    indexes: [{ columns: ['workspace_id', 'code'], unique: true }],
+    // AnyAPI refuses unique indexes; these suites test no AnyAPI unique key, so it declares none.
+    ...(storage === 'anyapi' ? {} : { indexes: [{ columns: ['workspace_id', 'code'], unique: true }] }),
     tableName: 'da_entries',
     ...entryOptions
   })
@@ -100,7 +101,7 @@ export async function createDataAccessApi (knex, { storage = storageMode.mode, e
       workspace_id: { type: 'string', nullable: true }
     },
     autofilter: 'workspace_or_shared',
-    indexes: [{ columns: ['workspace_id', 'name'], unique: true }, { columns: ['slug'], unique: true }],
+    ...(storage === 'anyapi' ? {} : { indexes: [{ columns: ['workspace_id', 'name'], unique: true }, { columns: ['slug'], unique: true }] }),
     tableName: 'da_labels'
   })
   await api.addResource('da_entry_labels', {
@@ -290,7 +291,7 @@ export async function addTasksResource (fixture) {
     },
     relationships: { owner: { belongsToPolymorphic: { types: ['da_accounts', 'da_labels'], typeField: 'owner_type', idField: 'owner_id' } } },
     autofilter: 'workspace',
-    indexes: [{ columns: ['workspace_id', 'code'], unique: true }],
+    ...(storageMode.isAnyApi() ? {} : { indexes: [{ columns: ['workspace_id', 'code'], unique: true }] }),
     tableName: 'da_tasks'
   })
   if (storageMode.isAnyApi()) storageMode.registerTable(fixture.knex, 'da_tasks', 'da_tasks', fixture.api.anyapi.tenantId)
@@ -402,6 +403,19 @@ const LEDGER_RESOURCES = {
     schema: { id: { type: 'id' }, workspace_id: { type: 'string', required: true }, code: { type: 'string', required: true } },
     autofilter: 'workspace',
     indexes: [{ columns: ['workspace_id', 'code'] }]
+  }),
+  // A work queue with an index that reads an owner's rows of one state in priority order, for claim on MySQL and MariaDB.
+  da_queue_jobs: () => ({
+    schema: {
+      id: { type: 'id' },
+      state: { type: 'string', required: true, search: true },
+      // Not in the index: a claim filtering on it reads rows the filter then turns away.
+      kind: { type: 'string', nullable: true, search: true },
+      priority: { type: 'integer', defaultTo: 0 },
+      workspace_id: { type: 'string', required: true }
+    },
+    autofilter: 'workspace',
+    indexes: [{ columns: ['workspace_id', 'state', 'priority'] }]
   }),
   // A parent row that child rows reference through a real foreign key.
   da_lm_parents: () => ({

@@ -7,7 +7,7 @@ import { createIdConformanceApi } from './fixtures/api-configs.js'
 import { createConformanceFixture } from './fixtures/conformance.js'
 import { storageMode } from './helpers/storage-mode.js'
 import { holdManagedTransaction } from './helpers/transaction-completion.js'
-import { causesOf } from './helpers/test-utils.js'
+import { causesOf, rootCauseOf } from './helpers/test-utils.js'
 
 const tables = { memberships: 'conformance_memberships', items: 'conformance_items', groups: 'conformance_groups' }
 
@@ -195,8 +195,7 @@ describe(`Stored relationship metadata (${storageMode.mode})`, () => {
           calls = 0
           failAt = index
           await assert.rejects(read(), error => {
-            while (error && Object.hasOwn(error, 'cause')) error = error.cause
-            assert.equal(error, original)
+            assert.equal(rootCauseOf(error), original)
             return true
           }, `metadata read ${index}/${count}`)
           assert.ok(calls >= index)

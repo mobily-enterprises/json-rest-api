@@ -428,6 +428,15 @@ a row it has already linked must not count on a later link check to refuse that
 row. Until the Unreleased change, a `SELECT` that called `set_config` or
 assigned a user variable also kept the remembered checks.
 
+Two later changes (Unreleased) forget less. Taking or releasing a savepoint now
+keeps the remembered checks; rolling back to one still forgets them. Under AnyAPI
+storage, forgetting is now by resource: a write to `any_records` that plainly
+writes rows of other resources only (its inserted rows, or a top-level `AND` of
+its `UPDATE`'s `WHERE`, name another resource) keeps the checks of a resource
+whose statement read its own rows alone, so creating many notes that link the
+same person checks that person once per transaction, as on table storage. A
+statement that does not plainly say so forgets every check, as before.
+
 ## Aggregates read only the rows they group (3.1.7)
 
 | 3.1.6 | 3.1.7 |

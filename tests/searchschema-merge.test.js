@@ -33,11 +33,6 @@ describe('SearchSchema Merge Behavior', () => {
   })
 
   it('should merge search:true fields with explicit searchSchema', async () => {
-    // First do a query to trigger schema compilation
-    await api.resources.products.query({
-      queryParams: {}
-    })
-
     // Get the compiled searchSchema for products (has both search:true and searchSchema)
     const scope = api.resources.products
     const searchSchema = scope.vars.schemaInfo.searchSchemaInstance
@@ -77,11 +72,6 @@ describe('SearchSchema Merge Behavior', () => {
   })
 
   it('should work with only search:true fields (no explicit searchSchema)', async () => {
-    // First do a query to trigger schema compilation
-    await api.resources.users.query({
-      queryParams: {}
-    })
-
     // Get the compiled searchSchema for users (only search:true fields)
     const scope = api.resources.users
     const searchSchema = scope.vars.schemaInfo.searchSchemaInstance
@@ -95,11 +85,6 @@ describe('SearchSchema Merge Behavior', () => {
   })
 
   it('should work with only explicit searchSchema (no search:true)', async () => {
-    // First do a query to trigger schema compilation
-    await api.resources.orders.query({
-      queryParams: {}
-    })
-
     // Get the compiled searchSchema for orders (only explicit searchSchema)
     const scope = api.resources.orders
     const searchSchema = scope.vars.schemaInfo.searchSchemaInstance

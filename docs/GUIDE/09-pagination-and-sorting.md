@@ -100,7 +100,10 @@ Page 10 returns an empty array. `enablePaginationCounts: false` suppresses the
 count query and count-derived metadata (`total`, `pageCount` and the `last`
 link); do not assume every collection response contains totals. The page then
 reads one extra row, so `hasMore` and the `next` link remain, and a numbered
-page costs one statement. Every mode respects `queryMaxLimit`: a larger
+page costs one statement. With counts, each numbered page request also counts
+every row its filters and policies match, so its cost grows with the matching
+rows, not with the page: for a large or often-paged collection, turn counts off
+or use cursor pages. Every mode respects `queryMaxLimit`: a larger
 `page[size]` is not refused but lowered to it (with `queryMaxLimit: 3`,
 `page[size]=1000` reads 3 rows), and `meta.pagination.pageSize` and the
 generated links carry the size used, so read the size from the response, not

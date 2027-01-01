@@ -10,7 +10,7 @@ import { calculatePaginationMeta, generatePaginationLinks, generateCursorPaginat
 import { getUrlPrefix, buildJsonApiLink, buildCollectionUrl } from '../querying/url-helpers.js'
 import { applyFieldSelectionToQuery, buildFieldSelection } from '../querying-writing/knex-field-helpers.js'
 import { applyDatabaseReadOptions } from '../querying-writing/database-value-normalizers.js'
-import { copyRowIds, translateCanonicalAttributesForStorage, getCanonicalReadColumns, getCanonicalResourceId, getCanonicalResourceIdColumn, translateCanonicalRecordFromStorage } from '../storage/canonical-storage-mapping.js'
+import { CANONICAL_ROW_ID, copyRowIds, translateCanonicalAttributesForStorage, getCanonicalReadColumns, getCanonicalResourceId, getCanonicalResourceIdColumn, translateCanonicalRecordFromStorage } from '../storage/canonical-storage-mapping.js'
 import { unwrapQueryBuilderState, withQueryFilteringContext } from '../querying/query-builder-utils.js'
 import { applyInsertReturning, databaseFamily } from '../querying-writing/database-capabilities.js'
 import { serializeJsonApiQuery } from '../querying-writing/connectors-query-parser.js'
@@ -177,6 +177,22 @@ export function createCanonicalDataHelpers ({
 
     row[canonical.tenantColumn] = descriptor.tenant
     row[canonical.resourceColumn] = descriptor.resource
+
+    // PostgreSQL draws the row number before the INSERT, which then writes it
+    // as the logical id too: no UPDATE after it and no savepoint around one.
+    // When a client already chose that number as an id, the INSERT does
+    // nothing, and the row keeps the number and takes its id as on the other
+    // databases, below.
+    if ((explicitId === undefined || explicitId === null) && databaseFamily(context.db) === 'pg') {
+      const drawn = /** @type {{ id: string }} */ (await context.db.first(context.db.raw('nextval(pg_get_serial_sequence(?, ?)) as id', [canonical.tableName, CANONICAL_ROW_ID])))
+      const rowId = drawn.id
+      const written = await context.db(canonical.tableName)
+        .insert({ ...row, [CANONICAL_ROW_ID]: rowId, [logicalIdColumn]: String(rowId) })
+        .onConflict([canonical.tenantColumn, canonical.resourceColumn, logicalIdColumn]).ignore()
+        .returning(CANONICAL_ROW_ID)
+      if (written.length) return String(rowId)
+      row[CANONICAL_ROW_ID] = rowId
+    }
 
     const insert = async () => {
       const result = await applyInsertReturning(context.db(canonical.tableName).insert(row), 'id')

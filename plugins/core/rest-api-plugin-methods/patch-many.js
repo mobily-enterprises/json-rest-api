@@ -6,7 +6,7 @@ import { processRelationships } from '../lib/writing/relationship-processor.js'
 import { rejectRemovedOptions, resolveFormat } from '../lib/querying-writing/response-options.js'
 import { requireDocumentResourceId, requireExistingResourceId } from '../lib/querying-writing/resource-id-normalization.js'
 import { validateUpdateRequest } from '../lib/querying-writing/request-contracts.js'
-import { atIndex, beginWriteTransaction } from '../../../lib/error-context.js'
+import { atIndex, beginWriteTransaction, isRestApiError } from '../../../lib/error-context.js'
 import { calledMethod } from '../../../lib/runtime/json-rest-api.js'
 import { RestApiRecordsNotFoundError, RestApiValidationError } from '../../../lib/rest-api-errors.js'
 import { chunk } from '../lib/storage/many-row-data-helpers.js'
@@ -379,7 +379,9 @@ async function refuseSharedRecord (args, shared) {
     checkRowRequest(args, { rowContext, entry, index: 0 })
   } catch (error) {
     // A resource's id normalizer may refuse the placeholder; no row id is the caller's here.
-    if (!(error instanceof RestApiValidationError) || !error.details.fields.every(field => field === 'data.0.id')) throw error
+    // A refusal that names no field is not known to be about the id.
+    const fields = isRestApiError(error) && error instanceof RestApiValidationError ? error.details.fields : []
+    if (!fields.length || !fields.every(field => field === 'data.0.id')) throw error
     rowContext.inputRecord = entry.document
   }
   delete rowContext.inputRecord.data.id
@@ -395,17 +397,20 @@ function requireIds (ids, { scopeOptions, vars, scopeName }) {
 /**
  * Reads every visible identifier the filters select, in keyset pages, with
  * the row lock the write takes (on MySQL and MariaDB; see dataVisibleIds).
+ * With `atMost`, stops after that many.
  * @param {any} args
  * @param {Record<string, unknown> | undefined} filters
  * @param {'update' | 'noKeyUpdate'} lockMode
+ * @param {{ atMost?: number }} [options]
  */
-export async function visibleIdsByFilters ({ helpers, context, runHooks, scopeName }, filters, lockMode) {
+export async function visibleIdsByFilters ({ helpers, context, runHooks, scopeName }, filters, lockMode, { atMost = Infinity } = {}) {
   const ids = []
   let after
   for (;;) {
-    const page = await helpers.dataVisibleIds({ scopeName, context, runHooks, filters, queryPurpose: 'bulk-write', after, limit: VISIBLE_PAGE_SIZE, lockMode })
+    const limit = Math.min(VISIBLE_PAGE_SIZE, atMost - ids.length)
+    const page = await helpers.dataVisibleIds({ scopeName, context, runHooks, filters, queryPurpose: 'bulk-write', after, limit, lockMode })
     ids.push(...page)
-    if (page.length < VISIBLE_PAGE_SIZE) return ids
+    if (page.length < limit || ids.length >= atMost) return ids
     after = page[page.length - 1]
   }
 }
@@ -424,7 +429,7 @@ export async function patchManyMethod (args) {
     })
     return await runPatchMany(args, { operation: 'patchMany', entries })
   } catch (error) {
-    await handleWriteMethodError(error, context, 'PATCH_MANY', scopeName, log)
+    await handleWriteMethodError(error, context, 'PATCH_MANY', scopeName, log, { scope: args.scope, params })
   }
 }
 
@@ -437,7 +442,7 @@ export async function patchWhereIdsMethod (args) {
     const ids = requireIds(params.ids, args)
     return await runPatchMany(args, { operation: 'patchWhereIds', entries: entriesFor(ids, shared, { scopeName, schemaInfo: context.schemaInfo }), shared: true })
   } catch (error) {
-    await handleWriteMethodError(error, context, 'PATCH_WHERE_IDS', scopeName, log)
+    await handleWriteMethodError(error, context, 'PATCH_WHERE_IDS', scopeName, log, { scope: args.scope, params })
   }
 }
 
@@ -469,6 +474,6 @@ export async function patchWhereMethod (args) {
       operation: 'patchWhere', entries: entriesFor(ids, shared, { scopeName, schemaInfo: context.schemaInfo }), started: true, selection: { filters, lockMode }, shared: true
     })
   } catch (error) {
-    await handleWriteMethodError(error, context, 'PATCH_WHERE', scopeName, log)
+    await handleWriteMethodError(error, context, 'PATCH_WHERE', scopeName, log, { scope: args.scope, params })
   }
 }

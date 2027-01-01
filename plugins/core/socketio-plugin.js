@@ -812,6 +812,7 @@ export const SocketIOPlugin = {
               ...getOperationDiagnosticContext({}, { phase: 'subscriptionRemoved', method: 'unsubscribe', scopeName, backend: 'socketio' }), subscriptionId
             })
             if (callback) callback({ success: true })
+            else socket.emit('subscription.removed', { subscriptionId })
           } catch (error) {
             try {
               await createEnhancedLogger(log, { schemaInfo: scopes[scopeName]?.vars?.schemaInfo }).error('Socket.IO unsubscribe error', {

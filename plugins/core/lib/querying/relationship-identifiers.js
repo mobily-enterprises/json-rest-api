@@ -117,7 +117,7 @@ export const loadRelationshipIdentifiers = async (records, scopeName, scopes, kn
   const capped = ({ query, columns, relDef, targetScopeName, parentColumn, orderColumn }) => {
     const limit = only === undefined && relDef.type !== 'hasOne' ? includeLimitFor(targetScopeName, scopes, relDef.include) : null
     // Several rows for a hasOne parent: the highest target id, read alone.
-    if (relDef.type === 'hasOne') return { query: highestRowPerParent(query, { db: knex, parentColumn, orderColumn, windowFunctions: capabilities?.windowFunctions }), limit }
+    if (relDef.type === 'hasOne') return { query: highestRowPerParent(query, { parentColumn, orderColumn }), limit }
     if (limit === null) return { query, limit, paged: true }
     return { query: limitRowsPerParent(query, { db: knex, columns, parentColumn, orderColumn, limit: limit + 1, windowFunctions: capabilities?.windowFunctions }), limit }
   }

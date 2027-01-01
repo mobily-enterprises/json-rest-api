@@ -160,11 +160,11 @@ export const filterResponseFields = (record, fieldsets = {}, { simplified = fals
  * sensitive data is never exposed in API responses.
  *
  * @param {Record<string, unknown>} attributes - The attributes object to filter
- * @param {{ structure?: Record<string, StorageFieldDefinition> }} schema - The schema object with structure property
+ * @param {{ structure?: Record<string, StorageFieldDefinition> }} schemaInstance - The schema object with structure property
  * @param {Fieldset} requestedFields - Fields explicitly requested (for normallyHidden)
  * @returns {Record<string, unknown>} Filtered attributes object
  */
-export const filterHiddenFields = (attributes, schema, requestedFields) => {
+export const filterHiddenFields = (attributes, schemaInstance, requestedFields) => {
   /** @type {Record<string, unknown>} */
   const filtered = {}
 
@@ -173,7 +173,7 @@ export const filterHiddenFields = (attributes, schema, requestedFields) => {
   const requested = parseFieldset(requestedFields)
 
   Object.entries(attributes).forEach(([field, value]) => {
-    const fieldDef = schema.structure?.[field]
+    const fieldDef = schemaInstance.structure?.[field]
 
     // Never include hidden fields - these are completely invisible
     // Example: password_hash with hidden:true is always filtered out

@@ -59,13 +59,15 @@ export const waitForLockWait = async (knex, id, waiter) => {
  * @param {import('knex').Knex} knex
  * @param {string} table
  * @param {string} message the failure when nothing waits within ten seconds
+ * @param {{ like?: string }} [options] on MySQL and MariaDB, the waiting statement's text
+ *   (LIKE pattern), for one that waits inside a trigger rather than in its own FOR UPDATE
  */
-export const waitForLockedStatement = async (knex, table, message) => {
+export const waitForLockedStatement = async (knex, table, message, { like = `%${table}%for update%` } = {}) => {
   const sql = isMysql
     ? "SELECT COUNT(*) AS waiting FROM information_schema.processlist WHERE id <> CONNECTION_ID() AND db = DATABASE() AND command = 'Query' AND info LIKE ?"
     : "SELECT COUNT(*) AS waiting FROM pg_stat_activity WHERE pid <> pg_backend_pid() AND datname = current_database() AND wait_event_type = 'Lock'"
   for (const deadline = Date.now() + 10000; Date.now() < deadline;) {
-    if (Number(rowsOf(await knex.raw(sql, isMysql ? [`%${table}%for update%`] : []))[0].waiting) > 0) return
+    if (Number(rowsOf(await knex.raw(sql, isMysql ? [like] : []))[0].waiting) > 0) return
     await new Promise(resolve => setTimeout(resolve, 10))
   }
   throw new Error(message)

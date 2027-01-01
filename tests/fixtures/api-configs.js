@@ -926,12 +926,14 @@ export async function createAnyApiFieldEvolutionApi (knex, {
   return api
 }
 
-// One `items` resource whose fields declare `unique`, on either storage.
-export async function createUniqueDeclarationApi (knex, { storage, fields = {} }) {
-  const api = new JsonRestApi({ name: 'unique-declaration' })
+// One `items` resource whose fields declare `unique`, on either storage; `options` adds resource options.
+// Without `declare`, an AnyAPI server loads the stored resource on demand.
+export async function createUniqueDeclarationApi (knex, { storage, fields = {}, options = {}, declare = true, logger }) {
+  const api = new JsonRestApi({ name: 'unique-declaration', logger })
   await api.use(RestApiPlugin, { format: 'jsonapi', returning: 'full' })
   await useStoragePlugin(api, knex, { storage, tenantId: 'unique_declaration' })
-  await api.addResource('items', { schema: { id: { type: 'id' }, name: { type: 'string' }, ...fields } })
+  if (!declare) return api
+  await api.addResource('items', { schema: { id: { type: 'id' }, name: { type: 'string' }, ...fields }, ...options })
   return api
 }
 
@@ -991,6 +993,7 @@ export async function createDeclaredUniqueApi (knex, { storage = storageMode.mod
     const { BulkOperationsPlugin } = await import('../../plugins/core/bulk-operations-plugin.js')
     await api.use(BulkOperationsPlugin)
   }
+  const anyapi = storage === 'anyapi'
   await api.addResource('badges', {
     schema: {
       id: { type: 'id' },
@@ -1015,12 +1018,12 @@ export async function createDeclaredUniqueApi (knex, { storage = storageMode.mod
       holder_id: { type: 'id', required: true, belongsTo: 'holders', as: 'holder' },
       badge_id: { type: 'id', required: true, belongsTo: 'badges', as: 'badge' }
     },
-    indexes: [{ columns: ['holder_id', 'badge_id'], unique: true }],
+    // The pair is unique on table storage only: AnyAPI refuses unique indexes.
+    ...(anyapi ? {} : { indexes: [{ columns: ['holder_id', 'badge_id'], unique: true }] }),
     tableName: DECLARED_UNIQUE_TABLES.badgeHolders
   })
   await api.resources.badge_holders.createKnexTable()
   mapTable(knex, api, DECLARED_UNIQUE_TABLES.badgeHolders, 'badge_holders')
-  const anyapi = storage === 'anyapi'
   await api.addResource('projects', {
     schema: {
       id: { type: 'id' },
@@ -1044,6 +1047,30 @@ export async function createDeclaredUniqueApi (knex, { storage = storageMode.mod
   await api.resources.holder_cards.createKnexTable()
   mapTable(knex, api, DECLARED_UNIQUE_TABLES.holderCards, 'holder_cards')
   if (app) api.http.express.mount(app)
+  return api
+}
+
+export const NULL_KEY_LABELS_TABLE = 'null_key_labels'
+
+// Labels whose (owner, name) key is unique with a null owner counting as one value: `indexes` declares it
+// with `nullsDistinct: false` (or the `indexes` given). The table is created when `createTable` is set.
+// `serverVersion` replaces the version the API observed, as another server would have answered it.
+export async function createNullKeyLabelsApi (knex, { storage = storageMode.mode, indexes, createTable = true, serverVersion } = {}) {
+  const api = new JsonRestApi({ name: 'null-key-labels' })
+  await api.use(RestApiPlugin, { format: 'jsonapi', returning: 'full' })
+  await useStoragePlugin(api, knex, { storage, tenantId: 'null_key_labels' })
+  if (serverVersion) api.knex.capabilities.dbInfo = { ...api.knex.capabilities.dbInfo, version: serverVersion }
+  await api.addResource('null_key_labels', {
+    schema: {
+      id: { type: 'id' },
+      owner: { type: 'string', nullable: true },
+      name: { type: 'string', required: true }
+    },
+    indexes: indexes ?? [{ columns: ['owner', 'name'], unique: true, nullsDistinct: false }],
+    tableName: NULL_KEY_LABELS_TABLE
+  })
+  if (createTable) await api.resources.null_key_labels.createKnexTable()
+  mapTable(knex, api, NULL_KEY_LABELS_TABLE, 'null_key_labels')
   return api
 }
 
@@ -1979,15 +2006,19 @@ export async function createCrossTableFilterApi (knex, { storage = storageMode.m
   await useStoragePlugin(api, knex, { storage, tenantId: 'cross_table_filters' })
   const definitions = {
     people: {
-      schema: { nickname: { type: 'string', nullable: true } },
+      // An object field: PostgreSQL has no equality for its json column, so a DISTINCT over the row fails.
+      schema: { nickname: { type: 'string', nullable: true }, profile: { type: 'object', nullable: true } },
       // The only route to remarks is the reverse of their polymorphic subject; memos keep theirs as a number.
       relationships: {
         remarks: { type: 'hasMany', target: 'remarks', via: 'subject' },
-        memos: { type: 'hasMany', target: 'memos', via: 'about' }
+        memos: { type: 'hasMany', target: 'memos', via: 'about' },
+        notes: { type: 'hasMany', target: 'notes', foreignKey: 'personId' }
       },
       searchSchema: {
         remarkName: { type: 'string', actualField: 'remarks.name' },
-        memoName: { type: 'string', actualField: 'memos.name' }
+        memoName: { type: 'string', actualField: 'memos.name' },
+        noteName: { type: 'string', actualField: 'notes.name' },
+        nameOrNote: { type: 'string', oneOf: ['name', 'notes.name'] }
       }
     },
     documents: {
@@ -3140,6 +3171,7 @@ async function buildProjectedFieldsApi (knex, pluginOptions, tenantId) {
   await api.use(QueryProjectionsPlugin)
 
   await useStoragePlugin(api, knex, { tenantId })
+  if (pluginOptions.includeExpress) await api.use(ExpressPlugin, { mountPath: '/api' })
 
   await api.addResource('authors', {
     schema: {
@@ -3815,6 +3847,9 @@ async function buildRowPolicyApi (knex, pluginOptions, tenantId) {
     },
     autofilter: 'workspace',
     rowPolicy: 'groupVisibility',
+    // appIndexes: what an application would declare for the reads it runs (a project's tasks in the caller's
+    // workspace and groups, by title); scripts/stress-resources.js sets it, so its numbers measure the library.
+    ...(pluginOptions.appIndexes ? { indexes: [{ columns: ['workspace_id', 'project_id', 'access_group', 'title'] }] } : {}),
     tableName: 'row_policy_tasks'
   })
   if (pluginOptions.createTables !== false) await api.resources.policy_tasks.createKnexTable()
@@ -3826,6 +3861,7 @@ async function buildRowPolicyApi (knex, pluginOptions, tenantId) {
       project_id: { type: 'number', required: true, belongsTo: 'policy_projects', as: 'project' },
       task_id: { type: 'number', required: true, belongsTo: 'policy_tasks', as: 'task' }
     },
+    ...(pluginOptions.appIndexes ? { indexes: [{ columns: ['project_id', 'task_id'] }, { columns: ['task_id'] }] } : {}),
     tableName: 'row_policy_project_tasks'
   })
   if (pluginOptions.createTables !== false) await api.resources.policy_project_tasks.createKnexTable()
@@ -4679,6 +4715,11 @@ export async function addRegistrationLatecomer (api) {
   await api.addResource('latecomers', { schema: { id: { type: 'id' }, name: { type: 'string' } } })
 }
 
+// A resource with a unique field, added to an AnyAPI API after its start.
+export async function addAnyApiUniqueBadges (api) {
+  await api.addResource('badges', { schema: { id: { type: 'id' }, code: { type: 'string', unique: true } } })
+}
+
 /**
  * Relationships registration accepts but a call cannot follow: a target never
  * registered (to-one and to-many, and on AnyAPI many-to-many) and, on table
@@ -4702,7 +4743,14 @@ export async function createMisconfiguredRelationshipApi (knex, { storage = stor
       : { mis_tagged: { relationships: { ghostTags: { type: 'manyToMany', target: 'mis_ghosts', through: 'mis_ghost_tags', foreignKey: 'taggedId', otherKey: 'ghostId' } } } }),
     mis_parents: { relationships: { notes: { type: 'hasMany', target: 'mis_notes', foreignKey: 'parentId' } } },
     mis_children: { schema: { parentId: { type: 'id', belongsTo: 'mis_parents', as: 'parent', nullable: true } } },
-    mis_notes: { schema: { parentId: { type: 'id', nullable: true } } }
+    mis_notes: { schema: { parentId: { type: 'id', nullable: true } } },
+    mis_posts: { schema: { writerId: { type: 'id', belongsTo: 'mis_parents', as: 'writer', nullable: true } } },
+    mis_videos: { schema: { writerId: { type: 'id', belongsTo: 'mis_ghosts', as: 'writer', nullable: true } } },
+    // A polymorphic path whose next step resolves on one target type (posts' writer) and not on the other.
+    mis_comments: {
+      schema: { subjectType: { type: 'string', nullable: true }, subjectId: { type: 'id', nullable: true } },
+      relationships: { subject: { belongsToPolymorphic: { types: ['mis_posts', 'mis_videos'], typeField: 'subjectType', idField: 'subjectId' } } }
+    }
   }
   for (const [name, definition] of Object.entries(definitions)) {
     await api.addResource(name, {
@@ -4754,10 +4802,10 @@ export async function emptyAnyApiTables (knex) {
 }
 
 // One AnyAPI `countries` resource whose fields take the first string slots.
-export async function createAnyApiCountriesApi (knex) {
+export async function createAnyApiCountriesApi (knex, { pluginOptions } = {}) {
   const api = new JsonRestApi({ name: 'anyapi-countries' })
   await api.use(RestApiPlugin, { format: 'jsonapi' })
-  await useStoragePlugin(api, knex, { storage: 'anyapi', tenantId: 'anyapi_countries' })
+  await useStoragePlugin(api, knex, { storage: 'anyapi', tenantId: 'anyapi_countries', pluginOptions })
   await api.addResource('countries', {
     schema: {
       id: { type: 'id' },
@@ -4845,5 +4893,86 @@ export async function createChainNodesApi (knex, { storage = storageMode.mode } 
   })
   await api.resources.chain_nodes.createKnexTable()
   mapTable(knex, api, 'chain_nodes', 'chain_nodes')
+  return api
+}
+
+/**
+ * `tags`, a resource that only another resource's many-to-many or hasMany links to, for refused registrations: see
+ * addResourceRefusedAfterCompile and addVersionedOwnerRefusedAfterCompile.
+ */
+export async function createRefusalIndexApi (knex, { storage = storageMode.mode } = {}) {
+  const api = new JsonRestApi({ name: 'refusal-indexes' })
+  await api.use(RestApiPlugin, { format: 'jsonapi', returning: 'full' })
+  await useStoragePlugin(api, knex, { storage, tenantId: 'refusal_indexes' })
+  await api.addResource('tags', {
+    schema: { id: { type: 'id' }, name: { type: 'string', required: true }, editionId: { type: 'id', nullable: true } },
+    tableName: 'refusal_tags'
+  })
+  await api.resources.tags.createKnexTable()
+  mapTable(knex, api, 'refusal_tags', 'tags')
+  return api
+}
+
+/**
+ * Registers `articles`, a many-to-many owner of `tags`, which a `resource:added` hook that runs after the schema is
+ * compiled refuses, once `during()` (for example a read of the relationship indexes, as a concurrent request makes)
+ * has run.
+ */
+export async function addResourceRefusedAfterCompile (api, during) {
+  await api.customize({
+    hooks: {
+      'resource:added': async ({ context }) => {
+        if (context.scopeName !== 'articles') return
+        await during()
+        throw new Error('articles refused after compile')
+      }
+    }
+  })
+  await api.addResource('articles', {
+    schema: { id: { type: 'id' }, name: { type: 'string', required: true } },
+    relationships: { tags: { type: 'manyToMany', target: 'tags', through: 'article_tags', foreignKey: 'articleId', otherKey: 'tagId' } },
+    tableName: 'refusal_articles'
+  })
+}
+
+/**
+ * Registers `editions`, a versioned resource with a hasMany of `tags` (so a write of a tag advances its edition's
+ * version), which a `resource:added` hook that runs after the schema is compiled refuses, once `during()` has run.
+ */
+export async function addVersionedOwnerRefusedAfterCompile (api, during) {
+  await api.customize({
+    hooks: {
+      'resource:added': async ({ context }) => {
+        if (context.scopeName !== 'editions') return
+        await during()
+        throw new Error('editions refused after compile')
+      }
+    }
+  })
+  await api.addResource('editions', {
+    schema: { id: { type: 'id' }, name: { type: 'string', required: true }, revision: { type: 'string', required: true } },
+    versionField: 'revision',
+    relationships: { tags: { type: 'hasMany', target: 'tags', foreignKey: 'editionId' } },
+    tableName: 'refusal_editions'
+  })
+}
+
+let autofilteredDeclarationCount = 0
+// Registers `labels` with `schema` on a fresh API over `knex` whose AutoFilterPlugin has the preset `workspace`
+// (owner field `workspace_id`), creating no table; `logger` receives the API's log.
+export async function registerAutofilteredDeclaration (knex, { schema, indexes, logger, storage = storageMode.mode }) {
+  const api = new JsonRestApi({ name: `autofiltered-declarations-${autofilteredDeclarationCount++}`, logger })
+  await api.use(RestApiPlugin, { format: 'jsonapi' })
+  await useStoragePlugin(api, knex, { storage, tenantId: 'autofiltered_declarations' })
+  await api.use(AutoFilterPlugin, {
+    resolvers: { workspace: ({ context }) => context.scopeValues?.workspaceId },
+    presets: { workspace: { filters: [{ field: 'workspace_id', resolver: 'workspace' }] } }
+  })
+  await api.addResource('labels', {
+    schema: { id: { type: 'id' }, workspace_id: { type: 'string', required: true }, ...schema },
+    ...(indexes ? { indexes } : {}),
+    autofilter: 'workspace',
+    tableName: 'autofiltered_labels'
+  })
   return api
 }

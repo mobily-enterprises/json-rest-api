@@ -81,6 +81,55 @@ one of `CASCADE`, `RESTRICT`, `SET NULL`, `SET DEFAULT` or `NO ACTION`; a field'
 are arrays, refused in any other shape when the resource is added. Other values
 are refused before any code or DDL is produced.
 
+On table storage, a field's `unique: true` and a unique `indexes` entry are
+enforced only by the unique index the database holds: `createKnexTable()` and
+generated migrations create it, and the library then reports a duplicate as a
+`RestApiUniqueViolationError`. The library does not check its own writes
+against them, and registration does not check that the index exists, so on a
+table created another way, or whose index was dropped, duplicates are stored.
+Create the index in a migration. (AnyAPI storage enforces `unique` itself; see
+[AnyAPI unique fields](#anyapi-unique-fields).)
+
+`indexes`, `foreignKeys` and `checkConstraints` are table DDL. AnyAPI storage
+keeps every resource in shared tables and would enforce none of them, so on AnyAPI
+`addResource` refuses a `unique: true` `indexes` entry, a non-empty `foreignKeys`
+and a non-empty `checkConstraints` with `RestApiConfigurationError`, naming the
+option and what to declare instead: `unique: { scope: [...] }` (or `unique: true`)
+on the key's field, a `belongsTo` field, or the field's own rules (`required`,
+`enum`, `min`, `max`, `minLength`, `maxLength`). Non-unique `indexes` entries are
+still taken; filters on AnyAPI read [indexed slots](#anyapi-indexed-fields). A
+definition an earlier release stored with them still loads from storage, without
+them and with a warning naming them.
+
+### NULLs in a unique key
+
+A unique index compares NULLs as distinct values, so rows `(owner: NULL, name:
+'gold')` can repeat however unique `(owner, name)` is. On PostgreSQL 15 and
+later, a unique `indexes` entry may count NULLs as one value instead:
+
+```js
+indexes: [{ columns: ['owner', 'name'], unique: true, nullsDistinct: false }]
+```
+
+`createKnexTable()` adds it as `alter table ... add constraint ... unique nulls
+not distinct (...)` after creating the table, once it has checked the server
+version; `generateKnexMigration()` writes the same statement as a `.raw(...)`
+chained after `createTable`, and `generateKnexMigrationDiff()` adds it the same
+way (with `online: true`, as `create unique index concurrently ... nulls not
+distinct` and then the constraint over it), after counting the existing rows
+that repeat a key, NULL members included. The PostgreSQL snapshot reads the
+setting back, so a table already holding the index diffs clean, and a changed
+`nullsDistinct` drops and recreates the index. A clash is the usual
+`RestApiUniqueViolationError` naming the key's fields.
+
+`nullsDistinct: true` is the default and is taken wherever the index is (AnyAPI
+refuses a unique `indexes` entry whatever it sets, as above). `nullsDistinct:
+false` is refused when the resource is added, naming the index, the option and
+why, on SQLite, MySQL and MariaDB (each counts every NULL as distinct in a
+unique index), on PostgreSQL before 15, on AnyAPI storage (which builds no
+index from `indexes` entries), and on an index without `unique: true`;
+`generateKnexMigration()` refuses it for another dialect or with none given.
+
 ## Default Column Naming
 
 Table-backed resources keep logical field names in the resource schema and map them to physical columns for Knex operations.
@@ -438,7 +487,8 @@ await api.anyapi.handleSchemaChange(change)
 
 `handleSchemaChange({ tenant, resource, version })` reloads the resource only when
 the version is newer than the published one, and returns whether it did.
-`api.anyapi.getSchemaVersion('items')` reads the stored version with one query.
+`api.anyapi.getSchemaVersion('items')` reads the stored version with one query;
+given `{ transaction }` (an `api.transaction`), it reads it there, uncommitted changes included.
 `api.resources.items.reloadSchema()` reloads unconditionally and resolves to the
 published version. Reloads are read-only: they combine the stored definition
 with this server's declaration and never re-register it.
@@ -450,6 +500,34 @@ A write whose transaction may have committed is never retried. Calls given a
 caller transaction skip both checks, because that transaction may hold
 uncommitted metadata. A rejected `onSchemaChanged` callback is logged; the
 committed change stands.
+
+Every AnyAPI write of a field also names, in `any_records.schema_version`, the
+schema version its server planned against, and the `any_records` trigger checks
+it against the resource's stored version, on SQLite, PostgreSQL and MySQL or
+MariaDB alike, within the write's own statement: no write sends a statement
+more for it. A write planned against an older version, by a server that has
+not reloaded yet or one that waited while another server's change held the
+resource, is refused before it writes anything, so no value lands in a slot
+the change moved or retired. The library then reloads the resource and repeats
+the call once (never a call whose write already committed, when the refusal
+comes from its `afterCommit` hooks); refused a second time, the call fails with
+`RestApiWriteConflictError` (`REST_API_WRITE_CONFLICT`, 409, `details.reason`
+`schema_changed`), which can be retried. A call given a caller transaction is
+not repeated: once that `api.transaction` has rolled back, and before it
+rejects, the resource reloads from committed metadata, so the caller's retry of
+its transaction, even one made at once, plans against the new schema.
+`ensureAnyApiSchema` adds the column to an existing `any_records` (nullable,
+without a default, so no database rewrites the table), and the plugin runs it at
+start-up unless `ensureSchema: false`, in which case a migration must run it
+before servers of this release write. Rows stored before the column, and writes
+that do not name it, such as those of a server of an earlier release, are not
+checked. A server of an earlier release that starts during the upgrade puts its
+own trigger back on PostgreSQL and MySQL, and while it is there no write is
+checked; the next start of a server of this release (or `ensureAnyApiSchema`)
+replaces it again and clears the versions written meanwhile, so they refuse no
+later write. So stop every server of an earlier release before a server of this
+release first writes. Reads are not checked: a server that has not reloaded reads the
+schema it has until it does.
 
 A server can serve resources it never declared. `await api.anyapi.loadResource('items')`
 loads a stored resource, with the resources it relates to, and resolves to it, or to
@@ -480,6 +558,15 @@ cached: each request to an allow-listed name that has not been created costs one
 query. Where that matters, keep the names still to be created apart: skip a name
 after `loadResource` returns `null`, and try it again once a schema-change
 notification for it arrives.
+
+Inside an `api.transaction` callback, resources added with `addResource` or loaded
+with `loadResource` and `loadResources`, and reloads (`reloadSchema`,
+`handleSchemaChange`), read and store their metadata in that transaction, on its
+connection, so a database with a single connection (an on-device PostgreSQL)
+serves them. What they publish lasts only if the transaction commits: on a rollback
+a resource added or loaded in it is unpublished again (add or load it again
+later), a reloaded one gets back the schema it had, and `onSchemaChanged` is told
+of a registration only after the commit.
 
 Without the allow-list, any stored resource of the tenant is served on request,
 with only the permission hooks that happen to match its name. Loading a resource
@@ -518,8 +605,10 @@ value it rejects names the record and rolls everything back. The new field must 
 a plain stored attribute: add fields with callbacks with `addKnexFields` and
 backfill them. Values are written directly, so setters, hooks and record versions
 do not run. Records are read 500 at a time in logical ID order, through the
-`(tenant_id, resource, logical_id)` unique index, and each batch is written with
-one `UPDATE`, so the statements grow with the batches, not the records.
+`(tenant_id, resource, logical_id)` unique index, then any records without a
+logical ID (rows from before that column, until the next start fills it in) in
+row order, and each batch is written with one `UPDATE`, so the statements grow
+with the batches, not the records.
 
 The whole copy is still one transaction, and it locks as one: the resource's
 configuration row is locked from the allocation to the commit, and every write
@@ -540,7 +629,11 @@ deep form of retirement.
 
 ### AnyAPI tenant instances
 
-One API instance per tenant stays cheap when the instances share their start-up work:
+One API instance per tenant stays cheap when the instances share their start-up work.
+Pass every instance its tenant's `tenantId`: an instance without one (or with an
+empty one) uses the tenant `'default'`, meant for a single-tenant application,
+so two instances that both leave it out read and write the same resources and
+records.
 
 ```js
 // In a migration:
@@ -697,11 +790,43 @@ keys recomputed); writes to other resources are not held up. On a 2-CPU test
 machine a move over 100,000 records took about 30 s on PostgreSQL and on
 MariaDB, and a write to the resource waited for all of it.
 
-**Stop every server that writes the resource before the move.** A server whose
-cached definition predates it still writes, and reads, the old slot, which the
-move has emptied: whatever it writes there is lost. So: stop those servers, run
-the migration with the move, then start servers whose declaration has the new
-`indexed` setting.
+A server whose cached definition predates the move cannot write the old slot:
+its write names the old schema version, the trigger refuses it, and the library
+repeats it against the reloaded definition, in the new slot (see
+[AnyAPI across several servers](#anyapi-across-several-servers)). Until it
+reloads, though, it reads the old slot, which the move emptied. **Stop every
+server of an earlier release that writes the resource before the move**: its
+writes name no version and still go to the old slot, where they are lost. Then
+run the migration with the move, and start servers whose declaration has the
+new `indexed` setting.
+
+To move a field on a big resource without holding its writes, pass
+`{ online: true }`:
+
+```js
+await moveAnyApiFieldSlot(knex, { tenant: 'default', resource: 'contacts', field: 'phone', indexed: true }, {
+  online: true,
+  batchSize: 1000, // records per statement, the default
+  onProgress: ({ phase, records }) => console.log(phase, records)
+})
+```
+
+A short transaction first records the move in the resource's stored
+definition, which reserves the target slot, and bumps the schema version: from
+then on every write of the field, a refused and repeated one included, fills
+both slots. The values are then copied `batchSize` records a statement, each
+committed alone, so writes go on between them (`onProgress` phase `copy`, with
+the records copied so far). A second short transaction points the field at the
+new slot and bumps the version again; under the resource's lock it first copies
+again any record whose two slots differ (phase `verify`, normally 0), a read of
+every record of the resource that the resource's writes wait for. The old slot
+is then cleared in batches (phase `clear`) and the reservation released. A move
+that stops (a crash, or `onProgress` throwing) leaves the reservation and keeps
+both slots in step; running the same call again finishes it, and until then any
+other move of the resource is refused (`slot_move`, naming the field), as is the
+same move without `online`. Servers of an earlier release still must be stopped:
+their writes name no schema version and fill only the old slot. The online form
+takes no `transaction`.
 
 To copy a field into a new one instead, for example to change its type, use
 `migrateField`:
@@ -944,10 +1069,12 @@ names are bound in catalog queries.
 
 A snapshot of a table that does not exist yet is refused with `Table "<name>"
 does not exist`, naming `createKnexTable()` and `generateKnexMigration()`; diff
-a resource only once its table is created. Snapshots read the current schema,
-so a schema-qualified `tableName` (`app.memberships`) is refused; change such a
-table with a hand-written migration. Each refusal of what a snapshot cannot
-represent names the table and that same way forward.
+a resource only once its table is created. On PostgreSQL a schema-qualified
+`tableName` (`app.memberships`) is snapshotted and diffed in that schema, never
+the current one. MySQL, MariaDB and SQLite snapshots read the current schema
+only, so there a schema-qualified `tableName` is refused; change such a table
+with a hand-written migration. Each refusal of what a snapshot cannot represent
+names the table and that same way forward.
 
 The snapshot requires a single, non-null integer or string primary key.
 Database allocation/default is optional: application-supplied IDs are supported,
@@ -1038,6 +1165,11 @@ The generated migration is intentionally additive-first:
 - add missing foreign keys, or drop and recreate a changed named foreign key
 - add supported check constraints
 
+A named check whose declared clause is unchanged produces no warning, even
+though the database stores it rewritten (PostgreSQL adds `::text` casts,
+MySQL and MariaDB escape a quote inside a literal as `\'`); a check whose clause
+did change is warned about and left for a reviewed migration.
+
 Columns, indexes and foreign keys omitted from the resource schema are preserved
 by default, with warnings. A resource may describe only part of an application's
 database contract. To remove omitted metadata deliberately, pass explicit booleans:
@@ -1054,7 +1186,7 @@ const diff = await api.resources.memberships.generateKnexMigrationDiff({
 
 The method takes only `options`, which takes `allowDropColumns`,
 `allowDropIndexes`, `allowDropForeignKeys`, `widenFloatColumns`, `online`,
-`autoIncrement` and `timestamps`: a flag passed beside `options`, or a
+`lockTimeout`, `autoIncrement` and `timestamps`: a flag passed beside `options`, or a
 misspelled one, is refused with a `TypeError` naming it, rather than left at
 its default.
 
@@ -1131,6 +1263,37 @@ finishes what that run began.
 `online: true` cannot replace an index or foreign key under the same name, and
 refuses such a plan: declare the new definition under a new name and drop the old
 one later. On other dialects it changes nothing and says so.
+
+#### Bounding the wait for a lock
+
+A schema change that waits for a lock another transaction holds makes every
+writer that comes after it wait too. `lockTimeout` (milliseconds, a positive
+whole number; there is none by default) makes such a statement fail instead,
+with the driver's lock timeout error (`55P03` on PostgreSQL,
+`ER_LOCK_WAIT_TIMEOUT` on MySQL and MariaDB), so the migration can be run again
+at a quieter moment:
+
+```js
+await api.resources.memberships.alterKnexFields({
+  fields: { role: { type: 'string', defaultTo: 'member' } },
+  options: { lockTimeout: 2000 }
+})
+const diff = await api.resources.memberships.generateKnexMigrationDiff({
+  options: { lockTimeout: 2000 }
+})
+```
+
+`alterKnexFields` and the migration the diff writes set the session's own
+setting for their statements and put it back afterwards, a caller's transaction
+included: PostgreSQL's `lock_timeout` (local to the transaction), MySQL's and
+MariaDB's `lock_wait_timeout` (whole seconds, rounded up) and SQLite's
+`busy_timeout`. Run outside a transaction, the PostgreSQL and MySQL migration
+runs itself in one, which keeps its statements on one connection. With
+`online: true` the short transaction and each foreign key added `NOT VALID` or
+unique constraint attached to its index are bounded, each in a transaction of its
+own; concurrent builds and validations never make writers wait and are not. The
+lower-level `generateKnexMigrationDiff` needs the target dialect (`dialect`, or a
+snapshot naming it) for `lockTimeout`.
 
 Tables made by versions before number fields became doubles keep a
 single-precision column: `float(8,2)` on MySQL and MariaDB, `real` on PostgreSQL.

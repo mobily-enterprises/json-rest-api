@@ -15,7 +15,7 @@ import { requireLockTransaction, resolveLockMode } from './many-row-common.js'
  * in the scope of a lock read (see dataLockAggregate): hooks see lock: true,
  * and row policies queryPurpose 'lock'.
  */
-export default async function aggregateMethod ({ params, context, vars, helpers, scope, runHooks, scopeName, api }) {
+export async function aggregateMethod ({ params, context, vars, helpers, scope, runHooks, scopeName, api }) {
   context.method = 'aggregate'
   context.scopeName = scopeName
   context.schemaInfo = scope.vars.schemaInfo

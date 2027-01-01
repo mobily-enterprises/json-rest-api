@@ -30,7 +30,7 @@ import {
  * the same contracts as POST/PUT; omitted fields remain unchanged.
  * @param {LifecycleArguments} args
  */
-export default async function patchMethod ({
+export async function patchMethod ({
   params,
   context: callerContext,
   vars,
@@ -199,6 +199,6 @@ export default async function patchMethod ({
 
     return response
   } catch (error) {
-    await handleWriteMethodError(error, callerContext, 'PATCH', scopeName, log)
+    await handleWriteMethodError(error, callerContext, 'PATCH', scopeName, log, { scope, params })
   }
 }

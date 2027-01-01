@@ -118,9 +118,9 @@ export async function compileSchemas (scope, deps) {
   }
 
   installFieldTypes()
-  const schemaObject = createSchema(schemaContext.fields)
-  assertKnownFieldTypes(schemaObject, `resource '${scopeName}'`)
-  assertFieldBounds(schemaObject, `resource '${scopeName}'`)
+  const schemaInstance = createSchema(schemaContext.fields)
+  assertKnownFieldTypes(schemaInstance, `resource '${scopeName}'`)
+  assertFieldBounds(schemaInstance, `resource '${scopeName}'`)
 
   // Generate searchSchema by merging explicit searchSchema with fields marked search:true.
   // This allows two ways to define searchable fields: either mark fields with search:true
@@ -143,9 +143,9 @@ export async function compileSchemas (scope, deps) {
   await runHooks('searchSchema:enrich', searchSchemaContext)
   assertFieldNameMap(searchSchemaContext.fields, `search schema in '${scopeName}'`)
   ensureSearchFieldsAreIndexed(searchSchemaContext.fields)
-  const searchSchemaObject = createSchema(searchSchemaContext.fields)
-  assertKnownFieldTypes(searchSchemaObject, `the search schema of '${scopeName}'`)
-  assertFieldBounds(searchSchemaObject, `the search schema of '${scopeName}'`)
+  const searchSchemaInstance = createSchema(searchSchemaContext.fields)
+  assertKnownFieldTypes(searchSchemaInstance, `the search schema of '${scopeName}'`)
+  assertFieldBounds(searchSchemaInstance, `the search schema of '${scopeName}'`)
 
   // Derived fields must be rebuilt from the current candidate before publication.
   const idProperty = scopeOptions.idProperty || scope.vars.idProperty || 'id'
@@ -153,8 +153,8 @@ export async function compileSchemas (scope, deps) {
   const computedSchemaContext = {
     fields: snapshotResourceConfiguration(Object.fromEntries(Object.entries(computedFields).map(([name, definition]) => [name, { ...definition }]))),
     originalFields: computedFields,
-    schemaStructure: schemaObject.structure,
-    searchSchemaStructure: searchSchemaObject.structure,
+    schemaStructure: schemaInstance.structure,
+    searchSchemaStructure: searchSchemaInstance.structure,
     schemaRelationships,
     idProperty,
     scopeName,
@@ -177,7 +177,7 @@ export async function compileSchemas (scope, deps) {
     if (fieldDef.compute !== undefined && typeof fieldDef.compute !== 'function') {
       throw new Error(`Computed field '${fieldName}' in scope '${scopeName}' has invalid compute function`)
     }
-    if (Object.hasOwn(schemaObject.structure, fieldName)) {
+    if (Object.hasOwn(schemaInstance.structure, fieldName)) {
       throw new Error(`Computed field '${fieldName}' in scope '${scopeName}' conflicts with an attribute field`)
     }
   }
@@ -206,7 +206,7 @@ export async function compileSchemas (scope, deps) {
 
   const queryFields = compileQueryFields(schemaContext.queryFields, {
     scopeName,
-    schemaStructure: schemaObject.structure,
+    schemaStructure: schemaInstance.structure,
     computed: computedSchemaContext.fields,
     schemaRelationships,
     idProperty
@@ -219,7 +219,7 @@ export async function compileSchemas (scope, deps) {
     }
   }
   const fieldDependencies = compileFieldDependencies({
-    schemaStructure: schemaObject.structure,
+    schemaStructure: schemaInstance.structure,
     computedFields: computedSchemaContext.fields,
     queryFields,
     schemaRelationships,
@@ -229,13 +229,13 @@ export async function compileSchemas (scope, deps) {
 
   const identityFields = new Set([...fieldDependencies.foreignKeyFields, 'id', idProperty])
   for (const fieldName of identityFields) {
-    if (schemaObject.structure[fieldName]?.storage?.serialize !== undefined) {
+    if (schemaInstance.structure[fieldName]?.storage?.serialize !== undefined) {
       throw new Error(`Field '${fieldName}' in scope '${scopeName}' cannot use storage.serialize: identity fields must preserve resource IDs and relationship types. Use normalizeId for resource ID canonicalization.`)
     }
   }
 
   // A polymorphic filter joins through one of the resource's own polymorphic relationships.
-  for (const [filterName, definition] of Object.entries(searchSchemaObject.structure)) {
+  for (const [filterName, definition] of Object.entries(searchSchemaInstance.structure)) {
     const polymorphicField = definition?.polymorphicField
     if (polymorphicField === undefined || schemaRelationships[polymorphicField]?.belongsToPolymorphic) continue
     const polymorphic = Object.entries(schemaRelationships).filter(([, relDef]) => relDef?.belongsToPolymorphic).map(([name]) => name)
@@ -243,11 +243,11 @@ export async function compileSchemas (scope, deps) {
       `(it has: ${polymorphic.join(', ') || 'none'}). Declare it under relationships or name an existing one.`)
   }
 
-  const querySchema = { schemaStructure: schemaObject.structure, searchSchemaStructure: searchSchemaObject.structure, queryFields }
-  for (const [filterName, definition] of Object.entries(searchSchemaObject.structure)) {
+  const querySchema = { schemaStructure: schemaInstance.structure, searchSchemaStructure: searchSchemaInstance.structure, queryFields }
+  for (const [filterName, definition] of Object.entries(searchSchemaInstance.structure)) {
     if (typeof definition.applyFilter === 'function' && !definition.oneOf) continue
     for (const target of definition.oneOf || [definition.actualField || filterName]) {
-      assertScalarQueryField(schemaObject.structure[target] || queryFields[target], target, 'filter')
+      assertScalarQueryField(schemaInstance.structure[target] || queryFields[target], target, 'filter')
     }
   }
   buildEffectiveSortList(scopeOptions.sortableFields, { schemaInfo: querySchema })
@@ -258,14 +258,14 @@ export async function compileSchemas (scope, deps) {
 
   const storage = normalizeStorageConfig(scopeOptions.storage)
   const storageInfo = buildStorageInfo({
-    schemaStructure: schemaObject.structure,
+    schemaStructure: schemaInstance.structure,
     idProperty,
     storage
   })
 
-  const outputFields = { ...schemaObject.structure, ...computedSchemaContext.fields, ...queryFields }
+  const outputFields = { ...schemaInstance.structure, ...computedSchemaContext.fields, ...queryFields }
   const outputRelationships = { ...schemaRelationships }
-  for (const definition of Object.values(schemaObject.structure)) {
+  for (const definition of Object.values(schemaInstance.structure)) {
     if (definition.as && definition.belongsTo) {
       outputRelationships[definition.as] = definition
     }
@@ -275,8 +275,8 @@ export async function compileSchemas (scope, deps) {
 
   const versionField = scopeOptions.versionField
   if (versionField !== undefined) {
-    const definition = typeof versionField === 'string' && Object.hasOwn(schemaObject.structure, versionField)
-      ? schemaObject.structure[versionField]
+    const definition = typeof versionField === 'string' && Object.hasOwn(schemaInstance.structure, versionField)
+      ? schemaInstance.structure[versionField]
       : undefined
     // A computed field lives outside the stored structure, so it is named as computed rather than missing.
     const computed = typeof versionField === 'string' && Object.hasOwn(computedSchemaContext.fields, versionField)
@@ -291,8 +291,8 @@ export async function compileSchemas (scope, deps) {
   // An integer every library update advances by one, for compare-and-set writes.
   const lockVersionField = scopeOptions.lockVersionField
   if (lockVersionField !== undefined) {
-    const definition = typeof lockVersionField === 'string' && Object.hasOwn(schemaObject.structure, lockVersionField)
-      ? schemaObject.structure[lockVersionField]
+    const definition = typeof lockVersionField === 'string' && Object.hasOwn(schemaInstance.structure, lockVersionField)
+      ? schemaInstance.structure[lockVersionField]
       : typeof lockVersionField === 'string' && Object.hasOwn(computedSchemaContext.fields, lockVersionField)
         ? computedSchemaContext.fields[lockVersionField]
         : undefined
@@ -305,11 +305,11 @@ export async function compileSchemas (scope, deps) {
   // Cache everything
   const schemaInfo = {
 
-    schemaInstance: schemaObject,
-    schemaStructure: schemaObject.structure,
+    schemaInstance,
+    schemaStructure: schemaInstance.structure,
 
-    searchSchemaInstance: searchSchemaObject,
-    searchSchemaStructure: searchSchemaObject.structure,
+    searchSchemaInstance,
+    searchSchemaStructure: searchSchemaInstance.structure,
 
     computed: computedSchemaContext.fields,
     queryFields,

@@ -353,7 +353,11 @@ not run target response GET hooks. See the [migration steps](33-migrating-to-v2.
 A long ID list in a collection, include or linkage read is bound in one
 statement rather than split: PostgreSQL uses an array predicate and SQLite a
 JSON1 ID subquery; their policies and projections still run before the original
-sort and limit. The batched reads above are the exception. A to-many
+sort and limit. MySQL and MariaDB send the list as a plain `IN (...)` written
+into the statement text, so the only bound on its length is the server's
+`max_allowed_packet` (64 MiB by default on MySQL 8, 16 MiB on MariaDB): a
+statement over it fails. Where requests can carry very long ID lists (the
+linkage of a write body, for one), bound them in the application. The batched reads above are the exception. A to-many
 `getRelationship` lists the whole membership in one response, without paging,
 however many statements read it.
 Apply predicates using the supplied query/context rather than assuming the
@@ -404,6 +408,8 @@ and arrays using this explicit JSON form.
 An existing row outside the policy behaves as not found for `get`, `patch`, and `delete`. Existing-record `put` authorization uses the same scoped minimal lookup.
 
 The policy does not stamp or validate new `POST` attributes. Use schema validation, write hooks, and `AutoFilterPlugin` for write ownership. A row policy also does not replace action permissions: being able to see a record does not necessarily mean the caller may edit or delete it.
+
+A caller may therefore create a record the policy then hides from them (a viewer of `group-a` creating a task with `access_group: 'group-b'`). With `returning: 'minimal'` the record is stored and the answer carries only its type and id; with `returning: 'none'` it is stored and nothing is returned. With `returning: 'full'` the write reads the record back through the policy, finds nothing and fails with a `not_found` `RestApiResourceError` (404 over HTTP), and the record is not stored. A write is stored exactly when it answers without an error.
 
 ### Includes and relationship data
 

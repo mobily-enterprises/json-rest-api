@@ -19,6 +19,7 @@ import { applyDatabaseReadOptions, databaseIdentityExpression } from '../queryin
 import { databaseFamily } from '../querying-writing/database-capabilities.js'
 import { lockConditionSubqueries, readByPrimaryKey } from './subquery-locks.js'
 import { splitLongInLists } from './in-lists.js'
+import { buildRelationshipUrl } from './url-helpers.js'
 
 const getScopeStorageAdapter = (scopes, scopeName) => scopes[scopeName]?.vars?.storageAdapter || null
 
@@ -129,13 +130,11 @@ export const prepareCollectionInclude = async ({ query, targetScope, parentColum
   return { ...limited, fieldSelectionInfo }
 }
 
-export const buildRelationshipLinks = (scopes, scopeName, record, relationshipName) => {
-  const urlPrefix = scopes[scopeName]?.vars?.returnBasePath || scopes[scopeName]?.vars?.mountPath || ''
-  const recordId = encodeURIComponent(getFieldValueForScope(scopes, scopeName, record, 'id'))
-
+export const buildRelationshipLinks = (requestContext, scopes, scopeName, record, relationshipName) => {
+  const recordId = getFieldValueForScope(scopes, scopeName, record, 'id')
   return {
-    self: `${urlPrefix}/${scopeName}/${recordId}/relationships/${relationshipName}`,
-    related: `${urlPrefix}/${scopeName}/${recordId}/${relationshipName}`
+    self: buildRelationshipUrl(requestContext, scopes[scopeName], scopeName, recordId, relationshipName, true),
+    related: buildRelationshipUrl(requestContext, scopes[scopeName], scopeName, recordId, relationshipName, false)
   }
 }
 

@@ -5,7 +5,7 @@ import { createSchemaEnrichmentApi } from './fixtures/api-configs.js'
 import { createJsonApiDocument } from './helpers/test-utils.js'
 import { findRelationshipDefinition } from '../plugins/core/lib/querying-writing/relationship-contracts.js'
 import { toJsonApiRecord } from '../plugins/core/lib/querying/knex-json-api-transformers-querying.js'
-import enrichAttributesMethod from '../plugins/core/rest-api-plugin-methods/enrich-attributes.js'
+import { enrichAttributesMethod } from '../plugins/core/rest-api-plugin-methods/enrich-attributes.js'
 import { storageMode } from './helpers/storage-mode.js'
 
 describe(`Compiled output definition indexes (${storageMode.mode})`, () => {

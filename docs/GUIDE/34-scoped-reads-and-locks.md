@@ -546,12 +546,19 @@ database would lock the joined rows too.
 | Database | `lockByIds` | `lockWhere` | `claim` |
 | --- | --- | --- | --- |
 | PostgreSQL | `FOR UPDATE` on the visible ids | `FOR UPDATE`, read again until no new row appears (or `limit` rows are held) | `FOR UPDATE SKIP LOCKED` |
-| MySQL 8, MariaDB 10.6+ | `FOR UPDATE` on the listed ids of the caller's owner through the ownership index, or, without one, on every listed id, hidden ones included (above) | `FOR UPDATE`, forced onto an index that starts with the ownership or a filtered column, without `ORDER BY` unless `sort` or `limit` asks one the index reads in | reads candidates, then locks windows of them by primary key on the bare table with `SKIP LOCKED` (InnoDB locks every row a locking read examines), and reads the held rows again under the lock, by primary key too, to drop any that stopped matching |
+| MySQL 8, MariaDB 10.6+ | `FOR UPDATE` on the listed ids of the caller's owner through the ownership index, or, without one, on every listed id, hidden ones included (above) | `FOR UPDATE`, forced onto an index that starts with the ownership or a filtered column, without `ORDER BY` unless `sort` or `limit` asks one the index reads in | with an index that fixes the ownership columns and every filter (each a one-value equality), then holds the sort, as in the example, and no row policy, one `FOR UPDATE SKIP LOCKED` read forced onto it with `LIMIT`; otherwise reads candidates, then locks windows of them by primary key on the bare table with `SKIP LOCKED` (InnoDB locks every row a locking read examines), and reads the held rows again under the lock, by primary key too, to drop any that stopped matching |
 | SQLite | the write lock, then a scoped read | the write lock, then a scoped read | the write lock, then a scoped read |
 
-On MySQL and MariaDB the candidate read of `claim` is a plain read, the only way
-to choose rows in sort order without locking every row the sort examines, so it
-starts the transaction's snapshot. `claim` never waits for a lock, so that
+InnoDB holds the lock of every row a locking read examines until commit,
+whether the row matches or not, and another worker's `SKIP LOCKED` then skips
+it. The single read examines only matching rows because its index fixes every
+condition; a filter on another column or a row policy would make it hold rows
+it turns away, so then `claim` reads candidates. A filtering hook of your own
+that adds conditions is outside the index too, and `claim` cannot see it:
+express such conditions as a row policy or as filters the index holds. Without
+the single read, the candidate read
+of `claim` is a plain read, the only way to choose rows in sort order without
+locking every row the sort examines, so it starts the transaction's snapshot. `claim` never waits for a lock, so that
 snapshot misses only what commits during the claim itself; with
 `innodb_snapshot_isolation=ON` a candidate that another transaction changes
 between the two reads makes the claim fail with `RestApiWriteConflictError`
@@ -559,8 +566,9 @@ between the two reads makes the claim fail with `RestApiWriteConflictError`
 caller retries.
 
 A claim's statements do not grow with the free rows that match it. On
-PostgreSQL they do not grow with the rows other workers hold either. On MySQL
-and MariaDB each window of candidates others hold costs one more lock statement,
+PostgreSQL, and on MySQL and MariaDB through the single read, they do not grow
+with the rows other workers hold either. Otherwise each window of candidates
+others hold costs one more lock statement,
 and each page of `max(2 × limit, 20)` candidates one more read, so a claim
 behind many held rows (a large `limit` held by slow workers) costs about
 `held / limit + held / page` extra statements; keep `limit` close to what one

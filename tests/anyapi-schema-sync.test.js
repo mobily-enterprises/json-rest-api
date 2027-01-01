@@ -307,6 +307,18 @@ syncCase('another server reloads a runtime field with its search schema', async 
   assert.equal(await versionOf(knex), version + 1)
 })
 
+// Every record write holds the resource's config row with a shared lock, so a start that changes nothing must not queue for it.
+syncCase('an unchanged registration locks nothing; a changed one locks the resource row', async (knex) => {
+  const unique = { code: { type: 'string', nullable: true, unique: true } }
+  await server(knex, { fields: unique })
+  const locks = /for update|lock in share mode|for share|for key share/i
+  assert.equal(await countQueries(knex, locks, () => server(knex, { fields: unique })), 0, 'an unchanged start locks nothing')
+  // SQLite has no row locks: its write lock serializes the change.
+  const changed = await countQueries(knex, /any_resource_configs.*for update/i, () => server(knex, { fields: { ...unique, note } }))
+  assert.equal(changed, databaseClient === 'better-sqlite3' ? 0 : 1, 'the change locks the row it changes')
+  assert.ok(Object.hasOwn(await slotsOf(knex), 'note'))
+})
+
 syncCase('each server keeps the fields the other added', async (knex) => {
   const first = await server(knex)
   const second = await server(knex)
@@ -336,6 +348,23 @@ syncCase('schema checks pick up changes without notifications', async (knex) => 
     document: createJsonApiDocument('items', { name: 'Inside', other: 'value' }), transaction
   })), refusesUnknownAttribute('other'), 'A caller transaction never reloads from metadata it may not have committed')
 })
+
+// A request that names no transaction runs outside the api.transaction whose callback makes it,
+// so its schema check reads and publishes committed metadata, whatever becomes of that transaction.
+syncCase('a request made in a transaction callback but outside the transaction checks the schema outside it', async (knex) => {
+  const first = await server(knex)
+  const eager = await server(knex, { pluginOptions: { schemaCheckInterval: 0 } })
+  await first.resources.items.addKnexFields({ fields: { note } })
+  const version = await versionOf(knex)
+  await assert.rejects(eager.transaction(async transaction => {
+    // PostgreSQL refuses every later statement of a transaction after a failed one.
+    await transaction.raw('select * from no_such_table').catch(() => {})
+    assert.equal((await post(eager, { name: 'Outside', note: 'checked' })).data.attributes.note, 'checked')
+    throw new Error('undone')
+  }), /undone/)
+  assert.equal(eager.resources.items.vars.schemaInfo.descriptor.schemaVersion, version, 'the rollback keeps the committed schema')
+  assert.ok(Object.hasOwn(eager.resources.items.vars.schemaInfo.schemaStructure, 'note'))
+}, { ownDatabase: { concurrent: true, maxConnections: 4 } })
 
 // Neither alias is a schema field or a filter, so the sort resolves it through the stored descriptor.
 syncCase('a listed sortable alias sorts by the slot of the field it names', async (knex) => {
@@ -381,7 +410,18 @@ syncCase('loading every stored resource takes as many statements for 30 resource
   assert.equal(await statementsFor(30), await statementsFor(3))
 })
 
-syncCase('an unchanged restart reads each resource\'s config row once, the one it locks, at 60 resources as at 5', async (knex) => {
+syncCase('reloading resources at once takes as many statements for 20 resources as for 2', async (knex) => {
+  const statementsFor = async extraResources => {
+    const api = await server(knex, { tenantId: `reload_${extraResources}`, extraResources })
+    const names = Array.from({ length: extraResources }, (_, index) => `extra_${index + 1}`)
+    const statements = await countQueries(knex, /./, () => Promise.all(names.map(name => api.resources[name].reloadSchema())))
+    assert.deepEqual(names.map(name => api.resources[name].vars.schemaInfo.descriptor.schemaVersion), names.map(() => 1))
+    return statements
+  }
+  assert.equal(await statementsFor(20), await statementsFor(2))
+})
+
+syncCase('an unchanged restart reads each resource\'s config row once, at 60 resources as at 5', async (knex) => {
   const configReads = /^\s*select\b[\s\S]*\bfrom\W+any_resource_configs\b/i
   const restartFor = async extraResources => {
     const tenantId = `restart_${extraResources}`
@@ -390,7 +430,7 @@ syncCase('an unchanged restart reads each resource\'s config row once, the one i
   }
   const few = await restartFor(5)
   const many = await restartFor(60)
-  // The start's own reads are the same at both sizes; each further resource adds its locked read alone.
+  // The start's own reads are the same at both sizes; each further resource adds its one unlocked read.
   assert.equal((many - few) / 55, 1, `config row reads: ${few} at 5 extra resources, ${many} at 60`)
 })
 
@@ -722,6 +762,74 @@ syncCase('servers that create the same new resource at once both get it', async 
   const rows = await knex('any_resource_configs').where({ tenant_id: tenant, resource: 'raced' })
   assert.deepEqual(rows.map(row => Number(row.schema_version)), [1])
 }, databaseClient === 'better-sqlite3' ? undefined : { concurrent: true, maxConnections: 4 })
+
+// A caller's transaction registers a resource another server creates at the
+// same moment: its insert meets the other's row, and the registration goes on
+// as an update of it, so the caller's own write still commits.
+const racedDefinition = { tenant, resource: 'raced', schema: { id: { type: 'id' }, name: { type: 'string' } } }
+// Pauses `registry`'s next registration after it read no stored row, until `rival` (started then) lets it go on.
+const pauseAfterRead = (registry, rival) => {
+  const readSlotPools = registry.getSlotPools
+  registry.getSlotPools = async function (options) {
+    registry.getSlotPools = readSlotPools
+    await rival()
+    return readSlotPools.call(registry, options)
+  }
+}
+const callerWrite = (api, transaction) => api.resources.items.post({ document: createJsonApiDocument('items', { name: 'Caller write' }), transaction })
+const assertOneRaced = async (knex, api, descriptors) => {
+  for (const descriptor of descriptors) assert.deepEqual(descriptor.fields, descriptors[0].fields)
+  const rows = await knex('any_resource_configs').where({ tenant_id: tenant, resource: 'raced' })
+  assert.deepEqual(rows.map(row => Number(row.schema_version)), [1])
+  assert.deepEqual((await api.resources.items.query()).data.map(item => item.attributes.name), ['Caller write'])
+}
+
+syncCase('a registration in a caller transaction goes on when the resource appears before its insert', async (knex) => {
+  const api = await server(knex)
+  const registry = api.anyapi.registry
+  let rival
+  const registered = await api.transaction(async transaction => {
+    // The row appears in the transaction itself, so the race is the same on every database and pool.
+    pauseAfterRead(registry, async () => { rival = await new AnyapiRegistry({ knex }).registerResource(racedDefinition, { transaction }) })
+    const descriptor = await registry.registerResource(racedDefinition, { transaction })
+    await callerWrite(api, transaction)
+    return descriptor
+  })
+  await assertOneRaced(knex, api, [registered, rival])
+})
+
+// Two servers, each on a connection of its own. PostgreSQL and MariaDB queue the second
+// insert of the row; SQLite refuses the transaction that read before the other wrote.
+syncCase('a caller transaction and another server that create the same new resource at once both get it', async (knex) => {
+  const api = await server(knex)
+  const registry = api.anyapi.registry
+  let rival
+  pauseAfterRead(registry, () => {
+    rival = new AnyapiRegistry({ knex }).registerResource(racedDefinition)
+    if (databaseClient === 'better-sqlite3') return rival
+    // On MariaDB the caller's locking read holds the other insert until the caller commits.
+    let sent
+    const inserting = new Promise(resolve => { sent = resolve })
+    const listener = ({ sql }) => { if (/insert into .any_resource_configs/i.test(sql)) sent() }
+    knex.on('query', listener)
+    return Promise.race([rival, inserting]).finally(() => knex.off('query', listener))
+  })
+  const register = () => api.transaction(async transaction => {
+    const descriptor = await registry.registerResource(racedDefinition, { transaction })
+    await callerWrite(api, transaction)
+    return descriptor
+  })
+  let registered
+  try {
+    registered = await register()
+  } catch (error) {
+    // The caller read before the other server wrote, so SQLite cannot let it write: the caller retries its transaction.
+    assert.equal(databaseClient, 'better-sqlite3', error.stack)
+    writeConflict(['SQLITE_BUSY', 'SQLITE_BUSY_SNAPSHOT'], 'busy')(error)
+    registered = await register()
+  }
+  await assertOneRaced(knex, api, [registered, await rival])
+}, { ownDatabase: { concurrent: true, maxConnections: 4 } })
 
 syncCase('a migration raises slot limits for every server', async (knex) => {
   const api = await server(knex)

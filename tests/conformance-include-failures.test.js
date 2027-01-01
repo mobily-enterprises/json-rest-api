@@ -5,6 +5,7 @@ import { createIdConformanceApi } from './fixtures/api-configs.js'
 import { createConformanceFixture } from './fixtures/conformance.js'
 import { storageMode } from './helpers/storage-mode.js'
 import { holdManagedTransaction } from './helpers/transaction-completion.js'
+import { rootCauseOf } from './helpers/test-utils.js'
 
 const relationships = [
   { name: 'belongsTo', source: 'items', target: 'groups', include: 'group' },
@@ -14,14 +15,6 @@ const relationships = [
   { name: 'polymorphic', source: 'items', target: 'groups', include: 'subject' },
   { name: 'reverse polymorphic', source: 'groups', target: 'items', include: 'mentions' }
 ]
-const originalCause = error => {
-  const seen = new Set()
-  while (error && typeof error === 'object' && Object.hasOwn(error, 'cause') && !seen.has(error)) {
-    seen.add(error)
-    error = error.cause
-  }
-  return error
-}
 
 describe(`Include projection failure boundaries (${storageMode.mode})`, () => {
   let fixture, records, probe
@@ -69,7 +62,7 @@ describe(`Include projection failure boundaries (${storageMode.mode})`, () => {
             id: records.groups.id,
             format,
             queryParams: { include: ['items.group'] }
-          }), error => originalCause(error) === null)
+          }), error => rootCauseOf(error) === null)
           assert.equal(probe.calls, 2)
         } finally { probe = undefined }
       })
@@ -84,7 +77,7 @@ describe(`Include projection failure boundaries (${storageMode.mode})`, () => {
           probe = { target: relationship.target, error, async, calls: 0 }
           try {
             await assert.rejects(fixture.api.resources[relationship.source].get({ id: records[relationship.source].id, format, queryParams }), caught => {
-              assert.equal(originalCause(caught), error)
+              assert.equal(rootCauseOf(caught), error)
               if (error === typed) assert.equal(caught, typed)
               return true
             })
@@ -98,7 +91,7 @@ describe(`Include projection failure boundaries (${storageMode.mode})`, () => {
       it(`${relationship.name} full query include ${format} rejects a null projection failure`, async () => {
         probe = { target: relationship.target, error: null, async: true, calls: 0 }
         try {
-          await assert.rejects(fixture.api.resources[relationship.source].query({ format, queryParams: { include: [relationship.include] } }), error => originalCause(error) === null)
+          await assert.rejects(fixture.api.resources[relationship.source].query({ format, queryParams: { include: [relationship.include] } }), error => rootCauseOf(error) === null)
           assert.equal(probe.calls, 1)
         } finally { probe = undefined }
       })
@@ -117,7 +110,7 @@ describe(`Include projection failure boundaries (${storageMode.mode})`, () => {
               returning: 'full',
               queryParams: borrowed ? queryParams : { include: [relationship.include] },
               transaction
-            }, context), error => originalCause(error) === null)
+            }, context), error => rootCauseOf(error) === null)
             assert.equal(probe.calls, 1)
             assert.equal(context.transactionCommitted, false)
             assert.equal(context.transaction.isCompleted(), !borrowed)

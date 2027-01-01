@@ -59,7 +59,7 @@ async function removableTargets (context, identifiers, api, hooks) {
  * returns no resource and completes only an owned transaction.
  * @param {RelationshipWriteArguments<Identifier[]>} args
  */
-export default async function deleteRelationshipMethod ({ params, context: callerContext, vars, helpers, scope, scopes, runHooks, hasHooks, hookNames, scopeOptions, scopeName, api, log }) {
+export async function deleteRelationshipMethod ({ params, context: callerContext, vars, helpers, scope, scopes, runHooks, hasHooks, hookNames, scopeOptions, scopeName, api, log }) {
   rejectRemovedOptions(params)
   rejectReturning(params, 'deleteRelationship')
   if (params.format !== undefined) resolveFormat(params.format)
@@ -162,6 +162,6 @@ export default async function deleteRelationshipMethod ({ params, context: calle
 
     await commitOwnedTransaction(context)
   } catch (error) {
-    await handleWriteMethodError(error, context, 'DELETE_RELATIONSHIP', scopeName, log)
+    await handleWriteMethodError(error, context, 'DELETE_RELATIONSHIP', scopeName, log, { scope, params })
   }
 }

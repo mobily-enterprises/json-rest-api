@@ -25,7 +25,7 @@ import {
  * Prepare the selected returning result before completing an owned transaction.
  * @param {LifecycleArguments} args
  */
-export default async function postMethod ({
+export async function postMethod ({
   params,
   context: callerContext,
   vars,
@@ -179,6 +179,6 @@ export default async function postMethod ({
 
     return response
   } catch (error) {
-    await handleWriteMethodError(error, callerContext, 'POST', scopeName, log)
+    await handleWriteMethodError(error, callerContext, 'POST', scopeName, log, { scope, params })
   }
 }

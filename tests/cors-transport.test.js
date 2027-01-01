@@ -244,7 +244,7 @@ for (const connector of ['express', 'fastify']) {
       assert.equal(result.headers['access-control-allow-origin'], undefined)
       assert.equal(result.headers['access-control-allow-credentials'], undefined)
       assert.equal(result.headers['content-type'], jsonapi)
-      assert.equal(result.body.errors[0].status, '403')
+      assert.deepEqual(result.body.errors, [{ status: '403', code: 'REST_API_CORS_ORIGIN', title: 'Forbidden', detail: 'CORS origin not allowed' }])
       assertVary(result)
     })
 

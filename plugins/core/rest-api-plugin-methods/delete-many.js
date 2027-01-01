@@ -1,10 +1,11 @@
 // Delete many records by id: one scoped read of the ids the caller may delete
 // per chunk (or, with missing: 'skip', the scope inside the DELETE), then one
 // DELETE per chunk and the pivot rows of the deleted records. deleteWhere
-// deletes the rows its selection finds and answers with those it deleted.
+// deletes the rows its selection finds and answers with those it deleted;
+// with a limit, it refuses a larger selection before deleting any.
 import { beginWriteTransaction } from '../../../lib/error-context.js'
 import { calledMethod } from '../../../lib/runtime/json-rest-api.js'
-import { RestApiRecordsNotFoundError } from '../../../lib/rest-api-errors.js'
+import { RestApiRecordsNotFoundError, RestApiValidationError } from '../../../lib/rest-api-errors.js'
 import { rejectRemovedOptions, resolveFormat } from '../lib/querying-writing/response-options.js'
 import { requireExistingResourceId } from '../lib/querying-writing/resource-id-normalization.js'
 import { databaseFamily } from '../lib/querying-writing/database-capabilities.js'
@@ -21,6 +22,7 @@ import {
   resolveChunkSize,
   resolveManyRowReturning,
   resolveMissing,
+  resolveRowLimit,
   unsupported,
   validateFilters
 } from './many-row-common.js'
@@ -40,9 +42,9 @@ async function setup ({ params, context, helpers, scope, scopes, scopeName }, me
 
 /**
  * @param {any} args
- * @param {{ operation: string, ids: unknown[], started?: boolean, selection?: { filters?: Record<string, unknown> } }} batch
+ * @param {{ operation: string, ids: unknown[], started?: boolean, selection?: { filters?: Record<string, unknown> }, limit?: number }} batch
  */
-async function runDeleteMany (args, { operation, ids, started = false, selection }) {
+async function runDeleteMany (args, { operation, ids, started = false, selection, limit }) {
   const { params, context, helpers, scope, runHooks, hasHooks, perRecordHooks, scopeName, api } = args
   const storageAdapter = helpers.getStorageAdapter(scopeName)
   const chunkSize = resolveChunkSize(params.chunkSize)
@@ -71,6 +73,11 @@ async function runDeleteMany (args, { operation, ids, started = false, selection
       const bulkIndex = positions.get(key)
       await scope.checkPermissions({ method: 'delete', originalContext: { ...context, method: 'delete', id, minimalRecord, originalMinimalRecord: minimalRecord, bulkIndex }, [calledMethod]: operation })
     }
+  }
+  // After the record checks: a caller refused a row meets that refusal, never the selection's size.
+  if (limit !== undefined && kept.length > limit) {
+    const message = `deleteWhere selects more than ${limit} rows (its limit); nothing was deleted. Narrow the filters or delete in smaller batches`
+    throw new RestApiValidationError(message, { fields: ['limit'], violations: [{ field: 'limit', rule: 'row_limit', message }] })
   }
 
   context.ids = kept.map(String)
@@ -102,7 +109,7 @@ export async function deleteManyMethod (args) {
     const ids = params.ids.map(id => requireExistingResourceId(id, { scopeOptions, vars, scopeName }))
     return await runDeleteMany(args, { operation: 'deleteMany', ids })
   } catch (error) {
-    await handleWriteMethodError(error, context, 'DELETE_MANY', scopeName, log)
+    await handleWriteMethodError(error, context, 'DELETE_MANY', scopeName, log, { scope: args.scope, params })
   }
 }
 
@@ -118,16 +125,18 @@ export async function deleteWhereMethod (args) {
     requireWhereScope({ filters, all: params.all, missing: params.missing, operation: 'deleteWhere' })
     // What does not depend on the rows is refused before the selection is read.
     resolveChunkSize(params.chunkSize)
+    const limit = resolveRowLimit(params.limit)
     refuseUnsupportedResource({ api: args.api, helpers, perRecordHooks: args.perRecordHooks, scopeName, schemaInfo: context.schemaInfo, operation: 'deleteWhere', kind: 'delete', storageHelper: 'dataDeleteByIds' })
     await beginWriteTransaction(context, params.transaction, helpers.newTransaction, args.runHooks)
     context.db = context.transaction
-    const ids = await visibleIdsByFilters(args, filters, 'update')
+    // One id past the limit is enough to know the selection is larger.
+    const ids = await visibleIdsByFilters(args, filters, 'update', { atMost: limit === undefined ? Infinity : limit + 1 })
     if (!ids.length) {
       await commitOwnedTransaction(context)
       return deleteResponse(context, scopeName, [])
     }
-    return await runDeleteMany(args, { operation: 'deleteWhere', ids, started: true, selection: { filters } })
+    return await runDeleteMany(args, { operation: 'deleteWhere', ids, started: true, selection: { filters }, limit })
   } catch (error) {
-    await handleWriteMethodError(error, context, 'DELETE_WHERE', scopeName, log)
+    await handleWriteMethodError(error, context, 'DELETE_WHERE', scopeName, log, { scope: args.scope, params })
   }
 }

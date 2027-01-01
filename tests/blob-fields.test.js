@@ -10,6 +10,7 @@ import { createBlobFieldsApi, registerBlobResource } from './fixtures/api-config
 import { storageMode } from './helpers/storage-mode.js'
 import { databaseClient } from './helpers/test-database.js'
 import { introspectKnexTableSnapshot } from '../plugins/core/lib/dbIntrospection.js'
+import { refusalOf } from './helpers/test-utils.js'
 
 // A blob holds bytes a process keeps whole: a write takes a Buffer or a
 // Uint8Array of at most maxBytes, a read answers it only where its fields name
@@ -21,7 +22,7 @@ const READ_BYTES = 16 * MiB
 const mysql = ['mysql2', 'mysql', 'mariadb'].includes(databaseClient)
 const tables = { albums: 'blob_albums', photos: 'blob_photos' }
 
-const validation = error => error instanceof RestApiValidationError ? error : error?.cause instanceof RestApiValidationError ? error.cause : null
+const validation = error => refusalOf(error, RestApiValidationError) ?? null
 const refused = (promise, rule, pattern = /./) => assert.rejects(promise, error => {
   const cause = validation(error)
   assert.ok(cause, error?.stack)

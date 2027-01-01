@@ -8,6 +8,7 @@ import { hasKnexTableIndex, introspectKnexTableSnapshot } from '../plugins/core/
 import { databaseClient } from './helpers/test-database.js'
 import { connectorClient, createConnectorApp } from './helpers/http.js'
 import { RestApiBulkWriteUnsupportedError, RestApiValidationError } from '../lib/rest-api-errors.js'
+import { causesOf, refusalOf } from './helpers/test-utils.js'
 
 describe(`Positioning configuration and storage boundaries (${storageMode.mode})`, () => {
   let fixture
@@ -27,8 +28,7 @@ describe(`Positioning configuration and storage boundaries (${storageMode.mode})
 
   it('refuses postMany on a positioned resource, writing nothing', async () => {
     await assert.rejects(fixture.api.resources.tasks.postMany({ data: [{ title: 'Batch' }] }), error => {
-      let refusal = error
-      while (refusal && !(refusal instanceof RestApiBulkWriteUnsupportedError)) refusal = refusal.cause
+      const refusal = refusalOf(error, RestApiBulkWriteUnsupportedError)
       assert.ok(refusal, String(error))
       assert.equal(refusal.details.reason, 'it is positioned; create and move positioned rows with single writes')
       return true
@@ -42,8 +42,7 @@ describe(`Positioning configuration and storage boundaries (${storageMode.mode})
   it('answers a patch of a missing task from its stored-row read, before reading any neighbour', async () => {
     await post({ title: 'Kept', category: null })
     const { sql } = await fixture.measure(() => assert.rejects(fixture.api.resources.tasks.patch({ id: '999999', data: { title: 'Moved' }, format: 'plain', returning: 'none' }), error => {
-      let refusal = error
-      while (refusal && refusal.subtype !== 'not_found') refusal = refusal.cause
+      const refusal = causesOf(error).find(reason => reason.subtype === 'not_found')
       assert.ok(refusal, String(error))
       return true
     }))
@@ -61,9 +60,7 @@ describe(`Positioning configuration and storage boundaries (${storageMode.mode})
         apiOptions: { positionFieldOptions, beforeResources: api => api.use(PositioningPlugin, { autoIndex: false, ...options }) },
         tables
       }), error => {
-        let current = error
-        while (current && current.message !== message) current = current.cause
-        assert.ok(current, `${message}: ${error.message}`)
+        assert.ok(causesOf(error).some(reason => reason.message === message), `${message}: ${error.message}`)
         return true
       })
     }
@@ -149,8 +146,7 @@ describe(`Positioning configuration and storage boundaries (${storageMode.mode})
       return builder
     })
     await assert.rejects(createPositioningApi(fixture.knex, { positionFieldOptions, beforeResources: api => api.use(PositioningPlugin, config) }), error => {
-      let refusal = error
-      while (refusal && !refusal.message?.startsWith('Positioning could not create')) refusal = refusal.cause
+      const refusal = causesOf(error).find(reason => reason.message?.startsWith('Positioning could not create'))
       assert.ok(refusal, String(error))
       assert.equal(refusal.message, 'Positioning could not create its json_rest_api_positioning_locks table (permission denied for schema public). ' +
         "Create it before start-up, in a deployment migration run by an account that may create tables: knex.schema.createTable('json_rest_api_positioning_locks', table => { table.string('resource', 64).primary() }); " +
@@ -192,16 +188,12 @@ describe(`Positioning configuration and storage boundaries (${storageMode.mode})
   it('refuses a late install whose earlier resource has an unusable position field', async () => {
     const api = await registeredFirst({ ...positionFieldOptions, setter: value => value })
     await assert.rejects(api.use(PositioningPlugin, config), error => {
-      let current = error
-      while (current && current.message !== "Positioning field 'position' cannot have a setter") current = current.cause
-      assert.ok(current, error.message)
+      assert.ok(causesOf(error).some(reason => reason.message === "Positioning field 'position' cannot have a setter"), error.message)
       return true
     })
     const unknownGroup = await registeredFirst()
     await assert.rejects(unknownGroup.use(PositioningPlugin, { ...config, excludeResources: ['categories', 'projects'] }), error => {
-      let current = error
-      while (current && current.message !== "Unknown positioning group field 'category'") current = current.cause
-      assert.ok(current, error.message)
+      assert.ok(causesOf(error).some(reason => reason.message === "Unknown positioning group field 'category'"), error.message)
       return true
     })
   })

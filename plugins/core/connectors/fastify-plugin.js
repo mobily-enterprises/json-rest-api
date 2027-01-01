@@ -23,6 +23,7 @@ import {
   logHttpRequestError,
   handleConnectorError
 } from './lib/connector-core.js'
+import { discardUnreadBody } from './lib/multipart-helpers.js'
 
 function applyHeaders (reply, headers = {}) {
   const merged = mergeResponseHeaders({ vary: reply.getHeader('vary') }, headers, { vary: 'Accept' })
@@ -34,6 +35,8 @@ function applyHeaders (reply, headers = {}) {
 async function setJsonApiResponseType (request, reply, payload) {
   // Fastify adds a charset during serialization; normalize after that step.
   reply.header('Content-Type', 'application/vnd.api+json')
+  // A refusal sent before anything read the body reads at most a bounded part of it.
+  if (reply.statusCode >= 400) discardUnreadBody(request.raw, reply.raw)
   return payload
 }
 

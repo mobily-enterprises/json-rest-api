@@ -253,7 +253,7 @@ async function mergeRows ({ context, helpers, scope, scopes, runHooks, scopeName
 }
 
 /** @param {any} args */
-export default async function postManyMethod ({
+export async function postManyMethod ({
   params, context, vars, helpers, scope, scopes, runHooks, hasHooks, hookNames, perRecordHooks, scopeOptions, scopeName, api, log
 }) {
   try {
@@ -415,6 +415,6 @@ export default async function postManyMethod ({
     await commitOwnedTransaction(context)
     return response
   } catch (error) {
-    await handleWriteMethodError(error, context, 'POST_MANY', scopeName, log)
+    await handleWriteMethodError(error, context, 'POST_MANY', scopeName, log, { scope, params })
   }
 }

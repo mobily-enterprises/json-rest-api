@@ -107,18 +107,21 @@ export function blobRowsPerStatement (db, schemaInfo, translateColumn, columns, 
 
 /**
  * The columns of a read of several records, which reads no blob: `table.*`,
- * or, when the resource has blobs, each stored column but them.
+ * or, when the resource has blobs (or hidden fields left out), each stored
+ * column but them.
  * @param {{ schemaStructure?: Record<string, any> }} schemaInfo
  * @param {{ getIdColumn: () => string, translateColumn: (field: string) => string }} storageAdapter
  * @param {string} tableName
+ * @param {{ hidden?: boolean }} [options] `hidden: false` leaves out `hidden: true` fields
  * @returns {string[]}
  */
-export function columnsWithoutBlobs (schemaInfo, storageAdapter, tableName) {
+export function columnsWithoutBlobs (schemaInfo, storageAdapter, tableName, { hidden = true } = {}) {
   const fields = Object.entries(schemaInfo.schemaStructure || {})
-  if (!fields.some(([, definition]) => definition?.type === 'blob')) return [`${tableName}.*`]
+  const left = (/** @type {any} */ definition) => definition?.type === 'blob' || (!hidden && definition?.hidden === true)
+  if (!fields.some(([, definition]) => left(definition))) return [`${tableName}.*`]
   const columns = new Set([`${tableName}.${storageAdapter.getIdColumn()}`])
   for (const [name, definition] of fields) {
-    if (definition.type === 'blob' || definition.virtual || definition.computed || definition.belongsToPolymorphic) continue
+    if (left(definition) || definition.virtual || definition.computed || definition.belongsToPolymorphic) continue
     columns.add(`${tableName}.${storageAdapter.translateColumn(name)}`)
   }
   return [...columns]

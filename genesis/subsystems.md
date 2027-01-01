@@ -140,8 +140,14 @@ which creates the store's tables and their indexes, building a missing index
 of an existing table online. It also owns unique fields: the declaration rules, the
 `any_unique_keys` mapping it keeps in step with each resource's definition,
 and the database trigger that fills `any_records`' key columns on every write,
-whoever writes. The AnyAPI storage plugin in `resource-api` reads and writes
-through it, and turns a broken key into the library's unique-violation error.
+whoever writes. The same trigger fences schema changes: each write of a field
+names the resource's schema version in the nullable `any_records.schema_version`
+column, and the trigger refuses a write naming a version the resource's
+`any_resource_configs` row has moved past. An online slot move keeps its state
+(`slotMove`) in that row's stored definition until it finishes. The AnyAPI
+storage plugin in `resource-api` reads and writes through it, turns a broken
+key into the library's unique-violation error and a refused version into a
+`schema_changed` write conflict it reloads and repeats once.
 These tables live in the application's database, which the Stack declares no
 resource for, so they are recorded here rather than as owned data.
 

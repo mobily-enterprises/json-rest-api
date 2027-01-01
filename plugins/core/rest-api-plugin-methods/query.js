@@ -34,7 +34,7 @@ const validatePageSizeLimit = value => {
  * Pagination metadata belongs to the result; this method sends no HTTP request.
  * @param {LifecycleArguments<Resource[]>} args
  */
-export default async function queryMethod ({
+export async function queryMethod ({
   params,
   context: callerContext,
   vars,

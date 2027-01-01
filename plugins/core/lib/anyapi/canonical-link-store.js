@@ -7,6 +7,7 @@ import {
   hasVersionedInverse,
   invalidateManyToManyVersions,
   manyToManyLinksOf,
+  versionedOwnerInverse,
 } from '../writing/resource-version.js'
 import { LINK_VISIBILITY_BATCH_SIZE, LINKAGE_READ_PAGE_SIZE, RELATIONSHIP_WRITE_BATCH_SIZE, RELATIONSHIP_READ_BATCH_SIZE } from '../querying-writing/knex-constants.js'
 import { normalizeId } from './utils/descriptor-helpers.js'
@@ -481,9 +482,9 @@ export function createCanonicalLinkStore ({ api, getDescriptor, getScopeStorageA
   // When there are such parents, `lockRow` first locks the record's row against
   // link writers, and answers not found when it has gone.
   const invalidateDeletedLinkTargets = async (scopeName, context, lockRow) => {
-    const relationships = manyToManyLinksOf(api, scopeName).versionedOwners.map(({ ownerType, relName, relationship }) => ({
-      inverse: { target: ownerType, through: relationship.through, foreignKey: relationship.otherKey, otherKey: relationship.foreignKey },
-      info: getManyToManyInfo(ownerType, relName)
+    const relationships = manyToManyLinksOf(api, scopeName).versionedOwners.map(link => ({
+      inverse: versionedOwnerInverse(link),
+      info: getManyToManyInfo(link.ownerType, link.relName)
     }))
     if (!relationships.length) return
     assertVersionedRelationshipTransaction(api, relationships[0].inverse, context.transaction)

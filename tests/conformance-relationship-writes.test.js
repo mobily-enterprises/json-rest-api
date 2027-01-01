@@ -346,6 +346,15 @@ describe(`Relationships a call cannot follow (${storageMode.mode})`, () => {
     await answersConfiguration('POST', `/api/mis_haunted/${records.mis_haunted.id}/relationships/ghosts`, { data: [{ type: 'mis_ghosts', id: '1' }] }, ghosts)
     await answersConfiguration('GET', `/api/mis_haunted/${records.mis_haunted.id}?include=ghosts`, undefined, ghosts)
     // A relationship the resource does not declare stays the caller's refusal.
+    // On a polymorphic path the other target type declares writer too, so the path is valid; a comment on a video
+    // still reaches the relationship whose target was never registered.
+    const onVideo = (await api.resources.mis_comments.post({
+      document: { data: { type: 'mis_comments', attributes: { name: 'on a video' }, relationships: { subject: { data: { type: 'mis_videos', id: records.mis_videos.id } } } } },
+      returning: 'minimal'
+    })).data
+    const writer = "Relationship 'mis_videos.writer' names 'mis_ghosts' as its belongsTo, but no resource 'mis_ghosts' is registered. Add resource 'mis_ghosts' or correct belongsTo."
+    await assert.rejects(api.resources.mis_comments.get({ id: onVideo.id, queryParams: { include: ['subject.writer'] } }), refused('related_type_not_found', writer))
+    await answersConfiguration('GET', `/api/mis_comments/${onVideo.id}?include=subject.writer`, undefined, writer)
     await assert.rejects(api.resources.mis_haunted.get({ id: records.mis_haunted.id, queryParams: { include: ['phantoms'] } }),
       { code: 'REST_API_INCLUDE_INVALID', message: "Unsupported include path 'phantoms' requested for 'mis_haunted'" })
   })

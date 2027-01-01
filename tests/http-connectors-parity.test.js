@@ -6,13 +6,13 @@ import knexLib from 'knex'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
 import { createConnectorParityApi, createIdConformanceApi, createRouteDispatchApi } from './fixtures/api-configs.js'
-import { cleanTables, createJsonApiDocument, validateJsonApiStructure } from './helpers/test-utils.js'
+import { causesOf, cleanTables, createJsonApiDocument, validateJsonApiStructure } from './helpers/test-utils.js'
 import { storageMode } from './helpers/storage-mode.js'
 import { CorsPlugin } from '../plugins/core/rest-api-cors-plugin.js'
 import { FileHandlingPlugin } from '../plugins/core/file-handling-plugin.js'
 import { connectorClient, createConnectorApp } from './helpers/http.js'
 import {
-  RestApiConfigurationError, RestApiPayloadError, RestApiPreconditionFailedError, RestApiReferencedError, RestApiRecordsNotFoundError,
+  RestApiBulkInsertIdsError, RestApiConfigurationError, RestApiDatabaseUnavailableError, RestApiPayloadError, RestApiPreconditionFailedError, RestApiReferencedError, RestApiRecordsNotFoundError,
   RestApiResourceError, RestApiUniqueViolationError, RestApiVersionConflictError
 } from '../lib/rest-api-errors.js'
 
@@ -81,9 +81,18 @@ for (const connector of ['express', 'fastify']) {
                   referenced: () => new RestApiReferencedError({ resourceType: 'countries' }),
                   configuration: () => new RestApiConfigurationError('Countries are misdeclared', { resourceType: 'countries' }),
                   precondition: () => new RestApiPreconditionFailedError({ resourceType: 'countries' }),
-                  missing: () => new RestApiRecordsNotFoundError({ resourceType: 'countries', missing: 2 })
+                  missing: () => new RestApiRecordsNotFoundError({ resourceType: 'countries', missing: 2 }),
+                  // A many-row insert whose new ids MySQL could not confirm; it was rolled back.
+                  'bulk-ids': () => new RestApiBulkInsertIdsError({ resourceType: 'countries', expected: 3, verified: 2 })
                 }[context.request?.headers?.['x-refuse-with']]
                 if (subclass) throw subclass()
+              }
+            },
+            // Stands for a database the read cannot reach.
+            beforeDataQuery: {
+              functionName: 'refuse-marked-reads',
+              handler: ({ context }) => {
+                if (context.request?.headers?.['x-refuse-with'] === 'unavailable') throw new RestApiDatabaseUnavailableError({ reason: 'unreachable' })
               }
             },
             beforeDataCall: {
@@ -136,6 +145,26 @@ for (const connector of ['express', 'fastify']) {
         assert.equal(deleted.status, 204)
         assert.equal(deleted.body, undefined)
         assert.equal((await send('GET', `/api/countries/${id}`)).status, 404)
+      })
+
+      it('builds the links of included relationships under the API prefix', async () => {
+        const country = await seed('countries', { name: 'Linked' })
+        const city = await seed('cities', { name: 'Linked city' }, { country: { data: { type: 'countries', id: country.id } } })
+        const links = (type, id, name) => ({
+          self: `${prefix}/${type}/${id}/relationships/${name}`,
+          related: `${prefix}/${type}/${id}/${name}`
+        })
+        const toOne = await send('GET', `/api/cities/${city.id}?include=country`)
+        assertDocument(toOne)
+        assert.deepEqual(toOne.body.data.relationships.country.links, links('cities', city.id, 'country'))
+        const toMany = await send('GET', `/api/countries/${country.id}?include=cities`)
+        assertDocument(toMany)
+        assert.deepEqual(toMany.body.data.relationships.cities.links, links('countries', country.id, 'cities'))
+        const nested = await send('GET', '/api/cities?include=country.cities')
+        assertDocument(nested)
+        assert.deepEqual(nested.body.data[0].relationships.country.links, links('cities', city.id, 'country'))
+        assert.deepEqual(nested.body.included.find(record => record.type === 'countries').relationships.cities.links,
+          links('countries', country.id, 'cities'))
       })
 
       // Only the programmatic default and the public base URL vary with the variant; the HTTP behavior is the
@@ -198,7 +227,7 @@ for (const connector of ['express', 'fastify']) {
           ])
           // A programmatic call with the same document gets the same refusal.
           await assert.rejects(api.resources.countries.post({ document: { name: 'Plain application data' } }), error => {
-            const failure = error.cause ?? error
+            const failure = causesOf(error).find(reason => reason.code === 'REST_API_VALIDATION')
             assert.equal(failure.message, notADocument('name'))
             assert.deepEqual(failure.details.violations, [{ field: 'data', rule: 'not_a_document', message: notADocument('name') }])
             return true
@@ -276,6 +305,21 @@ for (const connector of ['express', 'fastify']) {
             [404, [{ code: 'REST_API_RESOURCE', rule: undefined, subtype: 'not_found' }]]
           ])
           assert.deepEqual((await api.resources.countries.query()).data, [])
+        })
+
+        it('tells a client to retry a 503 (an unreachable database, unconfirmed insert ids) after one second, and no other refusal', async () => {
+          const answers = []
+          for (const [method, kind] of [['GET', 'unavailable'], ['POST', 'bulk-ids'], ['POST', 'version'], ['POST', 'unique']]) {
+            const body = method === 'POST' ? createJsonApiDocument('countries', { name: 'Refused' }) : undefined
+            const response = await send(method, '/api/countries', body, { 'x-refuse-with': kind })
+            answers.push([method, response.status, response.body.errors[0].code, response.headers['retry-after']])
+          }
+          assert.deepEqual(answers, [
+            ['GET', 503, 'REST_API_DATABASE_UNAVAILABLE', '1'],
+            ['POST', 503, 'REST_API_BULK_INSERT_IDS', '1'],
+            ['POST', 409, 'REST_API_VERSION_CONFLICT', undefined],
+            ['POST', 409, 'REST_API_UNIQUE_VIOLATION', undefined]
+          ])
         })
 
         it('answers a payload refusal with the 4xx status the library error names', async () => {
@@ -420,6 +464,7 @@ for (const connector of ['express', 'fastify']) {
         it('rejects unsupported write content types without writing', async () => {
           const response = await send('POST', '/api/countries', 'unsupported', { 'content-type': 'text/plain' })
           assert.equal(response.status, 415)
+          assert.equal(response.body.errors[0].code, 'REST_API_UNSUPPORTED_MEDIA_TYPE')
           assert.match(response.body.errors[0].detail, /Content-Type must be/)
           assert.deepEqual((await api.resources.countries.query()).data, [])
         })
@@ -431,7 +476,7 @@ for (const connector of ['express', 'fastify']) {
           ]) {
             const response = await send('POST', '/api/countries', JSON.stringify(createJsonApiDocument('countries', { name: 'Rejected' })), { 'content-type': contentType })
             assert.equal(response.status, 415, `${contentType}: ${JSON.stringify(response.body)}`)
-            assert.equal(response.body.errors[0].status, '415')
+            assert.deepEqual([response.body.errors[0].status, response.body.errors[0].code], ['415', 'REST_API_UNSUPPORTED_MEDIA_TYPE'])
             assert.equal((await send('POST', '/api/countries', '{', { 'content-type': contentType })).status, 415)
           }
           const parameterRefusals = []
@@ -454,6 +499,7 @@ for (const connector of ['express', 'fastify']) {
             { 'content-type': `multipart/form-data; boundary=${boundary}` })
           assert.equal(response.status, 415, JSON.stringify(response.body))
           assert.equal(response.body.errors[0].detail, `multipart/form-data is not accepted: this API takes no file uploads; send ${jsonapi} or application/json`)
+          assert.equal(response.body.errors[0].code, 'REST_API_UNSUPPORTED_MEDIA_TYPE')
           assert.deepEqual((await api.resources.countries.query()).data, [])
         })
 
@@ -464,7 +510,7 @@ for (const connector of ['express', 'fastify']) {
           ]) {
             const response = await send('POST', '/api/countries', createJsonApiDocument('countries', { name: 'Rejected' }), { accept })
             assert.equal(response.status, 406, `${accept}: ${JSON.stringify(response.body)}`)
-            assert.equal(response.body.errors[0].status, '406')
+            assert.deepEqual([response.body.errors[0].status, response.body.errors[0].code], ['406', 'REST_API_NOT_ACCEPTABLE'])
           }
           assert.deepEqual((await api.resources.countries.query()).data, [])
           for (const accept of ['*/*', 'application/*', `${jsonapi}; profile="https://unknown.example/profile"`, `${jsonapi}; ext="https://unsupported.example/extension", ${jsonapi};q=0.5`]) {
@@ -654,7 +700,9 @@ for (const connector of ['express', 'fastify']) {
           const response = await send('GET', '/api/unknown/deep')
           assert.equal(response.status, 404)
           assert.equal(response.headers['content-type'], jsonapi)
-          assert.equal(response.body.errors[0].status, '404')
+          assert.deepEqual(response.body.errors, [{
+            status: '404', code: 'REST_API_ROUTE_NOT_FOUND', title: 'Not Found', detail: 'The requested endpoint GET /api/unknown/deep does not exist'
+          }])
           assert.equal(response.headers['x-connector-test'], 'enabled')
         })
 
@@ -1068,6 +1116,43 @@ for (const connector of ['express', 'fastify']) {
         assert.deepEqual(calls, ['GET /api/countries'])
         assert.equal((await send('GET', '/outside')).status, 404)
         assert.deepEqual(calls, ['GET /api/countries'])
+      })
+
+      it('keeps a JSON body a host parser already read, whatever its declared length', async () => {
+        // The host's own parser, before the connector's, takes bodies up to 5mb; the connector's limit is 1024 bytes.
+        const hostParser = express.json({ limit: '5mb', type: [jsonapi, 'application/json'] })
+        const { api, send } = await build({ middleware: { beforeAll: [hostParser] } })
+        const padded = JSON.stringify(createJsonApiDocument('countries', { name: 'Hosted' })) + ' '.repeat(4096)
+        const response = await send('POST', '/api/countries', padded)
+        assert.equal(response.status, 201, JSON.stringify(response.body))
+        assert.deepEqual((await api.resources.countries.query({ format: 'jsonapi' })).data.map(record => record.attributes.name), ['Hosted'])
+      })
+
+      it('answers a JSON body of a charset it does not read with 415, at any declared length', async () => {
+        const { api, send } = await build()
+        const answers = []
+        for (const size of [16, 4096]) {
+          const body = JSON.stringify(createJsonApiDocument('countries', { name: 'Latin' })) + ' '.repeat(size)
+          const response = await send('POST', '/api/countries', body, { 'content-type': 'application/json; charset=latin1' })
+          answers.push([size, response.status, response.body.errors[0].detail])
+        }
+        assert.deepEqual(answers, [[16, 415, 'unsupported charset "LATIN1"'], [4096, 415, 'unsupported charset "LATIN1"']])
+        assert.deepEqual((await api.resources.countries.query()).data, [])
+      })
+
+      it('names in its 413 the limit body-parser applies, however the limit is spelled', async () => {
+        // body-parser reads a size it cannot match with its unit as the leading digits in bytes: '2kb ' is 2 bytes.
+        for (const [requestSizeLimit, limit] of [['2kb', 2048], ['2 kb', 2048], ['2kb ', 2], [' 2kb', 2]]) {
+          const { send } = await build({ requestSizeLimit })
+          const details = []
+          for (const size of [limit + 1, 4096]) {
+            const body = '"' + 'x'.repeat(size) + '"'
+            const response = await send('POST', '/api/countries', body)
+            details.push([size, response.status, response.body.errors[0].detail])
+          }
+          const refusal = `The request body is larger than this API accepts (${limit} bytes); send a smaller body`
+          assert.deepEqual(details, [[limit + 1, 413, refusal], [4096, 413, refusal]], `requestSizeLimit '${requestSizeLimit}'`)
+        }
       })
 
       it('does not turn an unparsed multipart body into an empty write when uploads are off', async () => {

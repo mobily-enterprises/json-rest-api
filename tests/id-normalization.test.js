@@ -1,12 +1,7 @@
 import { describe, it, before, after, beforeEach } from 'node:test'
 import assert from 'node:assert/strict'
 
-import {
-  anyApiLinkRows,
-  cleanTables,
-  createJsonApiDocument,
-  validateJsonApiStructure
-} from './helpers/test-utils.js'
+import { anyApiLinkRows, causesOf, cleanTables, createJsonApiDocument, validateJsonApiStructure } from './helpers/test-utils.js'
 import { storageMode } from './helpers/storage-mode.js'
 import { createIdNormalizationApi } from './fixtures/api-configs.js'
 
@@ -357,7 +352,7 @@ describe('Resource ID normalization', () => {
       }),
       (error) => {
         // A malformed identifier, as a blank document id is, not a missing publisher or tag.
-        const failure = error.cause ?? error
+        const failure = causesOf(error).find(reason => reason.code === 'REST_API_VALIDATION')
         assert.equal(failure.code, 'REST_API_VALIDATION')
         assert.deepEqual(failure.details.violations, [{ field: 'data.0.id', rule: 'invalid_resource_id', message: "A 'tags' identifier's id must normalize to a non-empty value." }])
         return true
@@ -369,7 +364,7 @@ describe('Resource ID normalization', () => {
       document: { data: { type: 'publishers', id: 'publisher-invalid-relationship', relationships: { tags: { data: [{ type: 'tags', id: '  ' }] } } } },
       format: 'jsonapi'
     }), error => {
-      const failure = error.cause ?? error
+      const failure = causesOf(error).find(reason => reason.code === 'REST_API_VALIDATION')
       assert.equal(failure.code, 'REST_API_VALIDATION')
       assert.deepEqual(failure.details.fields, ['data.relationships.tags.data.0.id'])
       return true

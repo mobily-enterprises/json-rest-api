@@ -114,24 +114,28 @@ export function acceptsJsonApi (accept) {
 }
 
 export function getNotAcceptableErrorBody () {
-  return { errors: [{ status: '406', title: 'Not Acceptable', detail: 'Accept must allow application/vnd.api+json without unsupported parameters or extensions' }] }
+  return { errors: [{ status: '406', code: 'REST_API_NOT_ACCEPTABLE', title: 'Not Acceptable', detail: 'Accept must allow application/vnd.api+json without unsupported parameters or extensions' }] }
 }
 
 export function getNotFoundErrorBody (method, url) {
-  return { errors: [{ status: '404', title: 'Not Found', detail: `The requested endpoint ${method} ${url} does not exist` }] }
+  return { errors: [{ status: '404', code: 'REST_API_ROUTE_NOT_FOUND', title: 'Not Found', detail: `The requested endpoint ${method} ${url} does not exist` }] }
 }
 
 /**
  * Why `contentType` is refused: a JSON:API type with a refused parameter, multipart without uploads
- * (by the API, or by `resourceType`, which has no file fields), or another type.
+ * (by the API, by `resourceType`, which has no file fields, or by a route of a resource whose uploads go to
+ * `uploadPath`), or another type.
  */
-function unsupportedMediaTypeDetail (contentType, allowMultipart, resourceType) {
+function unsupportedMediaTypeDetail (contentType, allowMultipart, resourceType, uploadPath) {
   const acceptedTypes = getAllowedWriteContentTypes({ allowMultipart }).join(' or ')
   let media
   try { media = parseContentType(contentType) } catch { return `Content-Type must be ${acceptedTypes}` }
   if (media.type === JSON_API_WRITE_CONTENT_TYPES[0]) {
     const refused = Object.keys(media.parameters).filter(key => key !== 'profile')
     return `Content-Type ${media.type} takes no media type parameter other than profile (got ${refused.join(', ')}); remove it, or send application/json`
+  }
+  if (media.type === 'multipart/form-data' && uploadPath !== undefined) {
+    return `multipart/form-data is not accepted: this route takes no file uploads; upload through POST ${uploadPath} or PUT/PATCH ${uploadPath}/{id}, and send this route ${JSON_API_WRITE_CONTENT_TYPES.join(' or ')}`
   }
   if (media.type === 'multipart/form-data' && resourceType !== undefined) {
     return `multipart/form-data is not accepted: '${resourceType}' has no file fields; send ${JSON_API_WRITE_CONTENT_TYPES.join(' or ')}`
@@ -142,12 +146,13 @@ function unsupportedMediaTypeDetail (contentType, allowMultipart, resourceType) 
   return `Content-Type must be ${acceptedTypes}`
 }
 
-export function getUnsupportedMediaTypeErrorBody ({ allowMultipart = false, contentType, resourceType } = {}) {
+export function getUnsupportedMediaTypeErrorBody ({ allowMultipart = false, contentType, resourceType, uploadPath } = {}) {
   return {
     errors: [{
       status: '415',
+      code: 'REST_API_UNSUPPORTED_MEDIA_TYPE',
       title: 'Unsupported Media Type',
-      detail: unsupportedMediaTypeDetail(contentType, allowMultipart, resourceType)
+      detail: unsupportedMediaTypeDetail(contentType, allowMultipart, resourceType, uploadPath)
     }]
   }
 }
@@ -202,6 +207,19 @@ function libraryIdentity (origin) {
   return { identity: code ? { code } : {}, meta: subtype ? { subtype } : {} }
 }
 const withMeta = (item, meta) => Object.keys(meta).length ? { ...item, meta: { ...item.meta, ...meta } } : item
+
+/**
+ * The level a failure is logged at: `info` for the library's own refusal of a request, an error the
+ * mapping below answers with a 4xx (validation, not found, conflict, forbidden, unique violation,
+ * referenced, precondition); `error` for anything else, a 500 or 503, a driver's or another library's error.
+ * @param {unknown} error
+ * @returns {'info' | 'error'}
+ */
+export function failureLogLevel (error) {
+  if (!isRestApiError(writeErrorOrigin(error))) return 'error'
+  const { status } = mapRestApiErrorToHttp(error)
+  return status >= 400 && status < 500 ? 'info' : 'error'
+}
 
 /**
  * @param {unknown} error
@@ -309,7 +327,8 @@ export function mapRestApiErrorToHttp (error, { bodyLimit } = {}) {
   } else if (error.code === 'REST_API_POSITION_MAINTENANCE') {
     status = 409
     errors = [{ status: '409', code: error.code, title: 'Positions Need Maintenance', detail: error.message }]
-  } else if (error.code === 'REST_API_DATABASE_UNAVAILABLE') {
+  } else if (error.code === 'REST_API_DATABASE_UNAVAILABLE' || error.code === 'REST_API_BULK_INSERT_IDS') {
+    // Both passed with the write rolled back: the same request can succeed when retried.
     status = 503
     errors = [{ status: '503', code: error.code, title: 'Service Unavailable', detail: error.message }]
   } else if (error.code === 'REST_API_CONFIGURATION') {
@@ -355,8 +374,8 @@ export function mapRestApiErrorToHttp (error, { bodyLimit } = {}) {
     errors = errors.map(item => ({ ...item, meta: { ...item.meta, transactionOutcome: error.transactionOutcome } }))
   }
 
-  return {
-    status,
-    body: { errors }
-  }
+  // A 503 is a passing condition: tell the client when to try again.
+  return status === 503
+    ? { status, body: { errors }, headers: { 'retry-after': '1' } }
+    : { status, body: { errors } }
 }

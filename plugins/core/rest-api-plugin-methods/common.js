@@ -28,10 +28,11 @@ import { filterVisibleIdentifiers, resolveScopeStorageAdapter } from '../lib/que
 import { databaseFamily } from '../lib/querying-writing/database-capabilities.js'
 import { isSystemContext } from '../../../lib/system-context.js'
 import { findRelationshipDefinition } from '../lib/querying-writing/relationship-contracts.js'
-import { belongsToFields, polymorphicLinkFields } from '../lib/querying-writing/schema-link-facts.js'
+import { belongsToFieldsByAlias, polymorphicLinkFields } from '../lib/querying-writing/schema-link-facts.js'
 import { getResourceFieldset, parseFieldset } from '../lib/querying-writing/field-utils.js'
 import { lockRelationshipTargets, sharedTargetChecks, storedTargetIds, targetKey } from '../lib/writing/relationship-processor.js'
 import { queryConstraint } from '../lib/querying/query-constraint.js'
+import { failureLogLevel } from '../connectors/lib/transport-http-helpers.js'
 
 // A trusted connector callback, evaluated after normal write validation and authorization.
 export const writePrecondition = Symbol('writePrecondition')
@@ -111,6 +112,19 @@ export async function setupCommonRequest ({ params, context, vars, scope, scopes
   return { context: preparedContext, schema, schemaStructure, schemaRelationships, versionState }
 }
 
+// How each resource's storage words a write failure as the refusal a client receives (a driver's
+// duplicate key as a unique violation), keyed by the resource.
+const writeFailureRefusals = new WeakMap()
+
+/**
+ * Registers how `scope`'s storage words a failed write: `refusal` returns the
+ * error the write fails with instead, or the error it was given; `method` names
+ * the write as handleWriteMethodError's callers do (POST, DELETE_MANY, ...).
+ * @param {object} scope
+ * @param {(error: unknown, params: any, method: string) => unknown} refusal
+ */
+export const setWriteFailureRefusal = (scope, refusal) => { writeFailureRefusals.set(scope, refusal) }
+
 /**
  * Handles error cleanup and logging for write methods (POST, PUT, PATCH)
  *
@@ -119,10 +133,13 @@ export async function setupCommonRequest ({ params, context, vars, scope, scopes
  * @param {string} method - The HTTP method name (POST, PUT, PATCH)
  * @param {string} scopeName - The name of the resource scope
  * @param {RuntimeLogger} log - The logger instance
- * @throws {unknown} Re-throws the original value after cleanup
+ * @param {{ scope?: object, params?: unknown }} [write] - The resource and the params of the write
+ * @throws {unknown} The failure as the storage words it, after cleanup
  */
-export const handleWriteMethodError = async (error, context, method, scopeName, log) => {
+export const handleWriteMethodError = async (error, context, method, scopeName, log, { scope, params } = {}) => {
   await rollbackAfterError(error, context, context.transaction)
+  const refusal = scope && writeFailureRefusals.get(scope)
+  const failure = refusal ? await refusal(error, params, method) : error
   const cleanupErrors = context.cleanupErrors || (context.cleanupErrors = [])
 
   // The resource, the operation and error codes only: input, error messages and
@@ -133,16 +150,17 @@ export const handleWriteMethodError = async (error, context, method, scopeName, 
     return typeof code === 'string' || typeof code === 'number' ? code : typeof name === 'string' ? name : null
   }
   try {
-    await log.error(`Error in ${method} method`, {
+    // A client's refusal is the client's to correct; only what the server failed at is an error.
+    await log[failureLogLevel(failure)](`Error in ${method} method`, {
       ...getOperationDiagnosticContext(context, { phase: 'writeFailure', scopeName, method: context.method ?? method.toLowerCase() }),
-      code: codeOf(error),
+      code: codeOf(failure),
       cleanupErrors: cleanupErrors.map(({ phase, error }) => ({ phase, code: codeOf(error) }))
     })
   } catch (error) {
     cleanupErrors.push({ phase: 'logging', error })
   }
 
-  throw error
+  throw failure
 }
 
 /** @param {LifecycleContext} context */
@@ -290,11 +308,13 @@ export const validateCompleteReplacePayload = ({
   }
 }
 
-// Why an attribute the schema does not take is refused: output-only, or not the resource's.
+// Why an attribute the schema does not take is refused: output-only (a computed
+// field or a query projection), or not the resource's.
 /** @param {LifecycleContext} context @param {string} field */
 const fieldNotAllowedMessage = (context, field) => {
   const resource = context.scopeName || 'This resource'
-  return Object.hasOwn(context.schemaInfo?.computed || {}, field)
+  const outputOnly = Object.hasOwn(context.schemaInfo?.computed || {}, field) || Object.hasOwn(context.schemaInfo?.queryFields || {}, field)
+  return outputOnly
     ? `'${field}' is computed by ${resource} and cannot be written; leave it out`
     : `${resource} has no attribute '${field}'`
 }
@@ -633,7 +653,8 @@ export const validateRelationshipTargets = async (context, targets, helpers, api
   }
   // A database collation can equate IDs with different spellings: a target
   // found under no record as written is another spelling of a found record, or
-  // missing. The database matches them in one statement per type.
+  // missing. The database matches them per type, one statement per 200 IDs
+  // (storedSpellings).
   const respelled = new Map()
   for (const [type, items] of byType) {
     const { found } = lookups.get(type)
@@ -993,9 +1014,9 @@ function linkNeedsNoRead ({ context, scopes, hookNames, sourceType, relationship
   const targetAdapter = resolveScopeStorageAdapter(scopes, targetType, context.db)
   if (!sourceAdapter || !targetAdapter || sourceAdapter.isCanonical() || targetAdapter.isCanonical()) return false
   const schemaInfo = scopes[sourceType]?.vars.schemaInfo
-  if (!schemaInfo) return false
-  const field = belongsToFields(schemaInfo.schemaStructure)
-    .find(([, definition]) => definition.as === relationshipName && definition.belongsTo === targetType)?.[0]
+  if (!schemaInfo?.schemaStructure) return false
+  const link = belongsToFieldsByAlias(schemaInfo.schemaStructure).get(relationshipName)
+  const field = link?.belongsTo === targetType ? link.fieldName : undefined
   return field !== undefined && foreignKeyProtects(schemaInfo, field, sourceAdapter.translateColumn(field), { tableName: targetAdapter.getTableName() }, targetAdapter.getIdColumn())
 }
 

@@ -15,10 +15,10 @@ import { assertTableUniqueOptions } from './lib/anyapi/unique-declaration.js'
 import { asUniqueViolationError, givenValues, uniqueViolationOf, violatedUniqueKey } from './lib/storage/unique-violation.js'
 import { foreignKeyRefusal, violatedForeignKey } from './lib/storage/foreign-key-violation.js'
 import { keepWriteOutcome } from '../../lib/error-context.js'
+import { setWriteFailureRefusal } from './rest-api-plugin-methods/common.js'
 
-const UNIQUE_WRITE_METHODS = ['post', 'put', 'patch', 'postMany', 'patchMany', 'patchWhereIds', 'patchWhere']
-const DELETE_METHODS = ['delete', 'deleteMany', 'deleteWhere']
-const RELATIONSHIP_WRITE_METHODS = ['postRelationship', 'patchRelationship', 'deleteRelationship']
+// The write failures (named as handleWriteMethodError names them) that delete records.
+const RECORD_DELETES = ['DELETE', 'DELETE_MANY', 'DELETE_WHERE']
 
 export const RestApiKnexPlugin = {
   name: 'rest-api-knex',
@@ -83,32 +83,22 @@ export const RestApiKnexPlugin = {
     // naming its field (`id` for the primary key), or its fields when it has
     // several, as on AnyAPI storage, and the row of a many-row write that gave
     // them; another unique index of the table names none. A write that broke a foreign key fails as a reference or link refusal.
-    const reportConstraintViolations = scope => {
-      for (const name of [...UNIQUE_WRITE_METHODS, ...DELETE_METHODS, ...RELATIONSHIP_WRITE_METHODS]) {
-        const method = scope[name]
-        if (typeof method !== 'function') continue
-        scope[name] = async function (params = {}, context = {}) {
-          try {
-            return await method.call(this, params, context)
-          } catch (error) {
-            const fields = violatedUniqueKey(error, scope.vars.schemaInfo, getScopeStorageAdapter(scope.name))
-            if (fields !== undefined) {
-              throw asUniqueViolationError(error, uniqueViolationOf(params, fields, { resourceType: scope.name, schemaInfo: scope.vars.schemaInfo }))
-            }
-            const foreignKey = violatedForeignKey(error)
-            if (foreignKey === undefined) throw error
-            throw keepWriteOutcome(error, foreignKeyRefusal(foreignKey, {
-              resourceType: scope.name,
-              resourceId: params?.id,
-              deletes: DELETE_METHODS.includes(name),
-              resourceOfTable,
-              link: (column, value) => linkOf(scope, params, column, value),
-              batch: Array.isArray(params?.document?.data ?? params?.data)
-            }))
-          }
-        }
+    const reportConstraintViolations = scope => setWriteFailureRefusal(scope, (error, params, method) => {
+      const fields = violatedUniqueKey(error, scope.vars.schemaInfo, getScopeStorageAdapter(scope.name))
+      if (fields !== undefined) {
+        return asUniqueViolationError(error, uniqueViolationOf(params, fields, { resourceType: scope.name, schemaInfo: scope.vars.schemaInfo }))
       }
-    }
+      const foreignKey = violatedForeignKey(error)
+      if (foreignKey === undefined) return error
+      return keepWriteOutcome(error, foreignKeyRefusal(foreignKey, {
+        resourceType: scope.name,
+        resourceId: params?.id,
+        deletes: RECORD_DELETES.includes(method),
+        resourceOfTable,
+        link: (column, value) => linkOf(scope, params, column, value),
+        batch: Array.isArray(params?.document?.data ?? params?.data)
+      }))
+    })
 
     addHook('resource:added', 'validate-knex-storage-columns', { afterFunction: 'compileResourceSchemas' }, ({ context }) => {
       assertWritableKnexColumns(context.vars.schemaInfo.storageInfo)

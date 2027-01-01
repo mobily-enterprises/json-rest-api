@@ -3,7 +3,7 @@
  */
 
 import { assertWritableKnexColumns, buildStorageInfo } from './storage/storage-mapping.js'
-import { introspectKnexColumnConstraints, missingTableError } from './dbIntrospection.js'
+import { introspectKnexColumnConstraints, missingTableError, normalizeRows } from './dbIntrospection.js'
 import { createKnexTransaction } from '../../../lib/knex-transaction.js'
 import { transactionMethod, withWriteOutcome } from '../../../lib/error-context.js'
 import { assertFieldNameMap, assertTableMetadataLists } from './querying-writing/field-utils.js'
@@ -172,6 +172,44 @@ function getColumnNameForDefinition (tableContext, fieldName) {
   return resolveFieldOrColumnName(tableContext, fieldName)
 }
 
+const NULLS_NOT_DISTINCT_SQL = columns => `alter table ?? add constraint ?? unique nulls not distinct (${columns.map(() => '??').join(', ')})`
+
+function nullsNotDistinctRefusal ({ anyapi, dialect, version }) {
+  if (anyapi) return 'AnyAPI storage builds no index from indexes entries'
+  if (!dialect) return "a migration generated without a dialect cannot tell its database; generate the migration with dialect: 'pg'"
+  if (isSqliteDialectName(dialect)) return 'SQLite counts every NULL as distinct in a unique index'
+  if (isMysqlDialect(dialect)) return 'MySQL and MariaDB count every NULL as distinct in a unique index'
+  if (!['pg', 'postgresql'].includes(dialect)) return `'${dialect}' has no such index`
+  const major = Number(/PostgreSQL (\d+)/.exec(String(version ?? ''))?.[1])
+  return major < 15 ? `this server is PostgreSQL ${major}` : null
+}
+
+/**
+ * Refuses an `indexes` entry's `nullsDistinct` where it cannot hold: a value
+ * other than a boolean, `false` on a non-unique index, and `false` anywhere but
+ * table storage on PostgreSQL 15 and later. An unknown PostgreSQL version (the
+ * server has not answered yet) is not refused.
+ * @param {unknown} indexes
+ * @param {string} location
+ * @param {{ anyapi?: boolean, dialect?: string, version?: string }} target
+ */
+export function assertNullsDistinctSupport (indexes, location, target) {
+  for (const entry of Array.isArray(indexes) ? indexes : []) {
+    if (entry?.nullsDistinct === undefined) continue
+    const columns = Array.isArray(entry.columns) ? entry.columns : [entry.columns]
+    const label = `Index ${entry.name ? `'${entry.name}'` : `(${columns.join(', ')})`} ${location}`
+    if (typeof entry.nullsDistinct !== 'boolean') {
+      throw new Error(`${label} sets nullsDistinct to ${JSON.stringify(entry.nullsDistinct)}; it takes true or false.`)
+    }
+    if (entry.nullsDistinct) continue
+    if (entry.unique !== true) {
+      throw new Error(`${label} sets nullsDistinct: false without unique: true; only a unique index compares NULLs.`)
+    }
+    const refusal = nullsNotDistinctRefusal({ ...target, dialect: normalizeText(target.dialect).toLowerCase() })
+    if (refusal) throw new Error(`${label} sets nullsDistinct: false, which only table storage on PostgreSQL 15 and later holds (NULLS NOT DISTINCT); ${refusal}.`)
+  }
+}
+
 function normalizeTopLevelIndexes (schemaLike, tableName, tableContext) {
   const indexes = Array.isArray(schemaLike?.indexes) ? schemaLike.indexes : []
 
@@ -198,7 +236,8 @@ function normalizeTopLevelIndexes (schemaLike, tableName, tableContext) {
       name,
       unique,
       columns,
-      indexType
+      indexType,
+      ...(indexDef.nullsDistinct === false ? { nullsDistinct: false } : {})
     }
   })
 }
@@ -610,13 +649,14 @@ function resolveTableSchemaContext (schemaLike, options = {}) {
   }
 
   const implicitIndexes = normalizeFieldIndexes(schemaStructure, options.tableName || 'table', tableContext)
+  assertNullsDistinctSupport(schemaLike.indexes, `of table '${options.tableName || 'table'}'`, { dialect })
   const explicitIndexes = normalizeTopLevelIndexes(schemaLike, options.tableName || 'table', tableContext)
   const implicitForeignKeys = normalizeFieldForeignKeys(schemaStructure, options.tableName || 'table', tableContext)
   const explicitForeignKeys = normalizeTopLevelForeignKeys(schemaLike, options.tableName || 'table', tableContext)
   const checkConstraints = normalizeCheckConstraints(schemaLike, options.tableName || 'table')
   const declaredIndexes = dedupeBySignature(
     [...implicitIndexes, ...explicitIndexes],
-    (entry) => `${entry.name}|${entry.unique ? 'unique' : 'index'}|${entry.columns.join(',')}`,
+    (entry) => `${entry.name}|${entry.unique ? 'unique' : 'index'}|${entry.columns.join(',')}|${entry.nullsDistinct ?? true}`,
     compareByName
   )
   const foreignKeys = dedupeBySignature(
@@ -755,6 +795,8 @@ function applyColumnConstraints (column, definition, knex, dialect) {
 
 function applyTableMetadata (table, tableSchemaContext, knex) {
   for (const index of tableSchemaContext.indexes) {
+    // Knex has no NULLS NOT DISTINCT: the table's creation adds it after (nullsNotDistinctStatements).
+    if (index.nullsDistinct === false) continue
     if (index.unique) {
       table.unique(index.columns, index.name)
       continue
@@ -917,6 +959,15 @@ function buildColumnBuilderCode (columnName, definition, options = {}) {
   return line
 }
 
+function nullsNotDistinctStatement (tableName, index) {
+  return [NULLS_NOT_DISTINCT_SQL(index.columns), [tableName, index.name, ...index.columns]]
+}
+
+function buildNullsNotDistinctCall (tableName, index) {
+  const [sql, bindings] = nullsNotDistinctStatement(tableName, index)
+  return `raw(${quoteJsString(sql)}, ${formatCodeLiteral(bindings)})`
+}
+
 function buildIndexLine (index) {
   if (index.unique) {
     return `table.unique(${formatCodeLiteral(index.columns)}, ${quoteJsString(index.name)})`
@@ -1063,7 +1114,8 @@ function buildBreakingRowCount (plan, tableName, checkedFirst) {
   for (const index of plan.addIndexes) {
     if (!index.unique || !checkedFirst.has(index.name)) continue
     const columns = formatArrayLiteral(index.columns)
-    const present = index.columns.map(column => `.whereNotNull(${quoteJsString(column)})`).join('')
+    // A key with a null part repeats only when its NULLs count as one value.
+    const present = index.nullsDistinct === false ? '' : index.columns.map(column => `.whereNotNull(${quoteJsString(column)})`).join('')
     lines.push(`  found = await count(knex.count({ n: '*' }).from(knex(${quoteJsString(tableName)}).select(${columns})${present}.groupBy(${columns}).havingRaw('count(*) > 1').as('duplicates')));`)
     lines.push(`  if (found) breaking.push(${quoteJsString(`unique index '${index.name}': `)} + found + (found === 1 ? ' value' : ' values') + ${quoteJsString(` of (${index.columns.join(', ')}) held by more than one row`)});`)
   }
@@ -1085,11 +1137,35 @@ ${lines.join('\n')}
 `
 }
 
+const lockWaitLiteral = timeout => typeof timeout === 'number' ? String(timeout) : quoteJsString(timeout)
+
+// A migration's steps with each lock wait bounded by lockTimeout. Outside a transaction PostgreSQL and MySQL run it
+// in one, which holds PostgreSQL's local setting and keeps MySQL's session setting on one connection; SQLite has one.
+// A failure puts the setting back too, for a caller's transaction that goes on after it; one a PostgreSQL error
+// aborted refuses that statement, and its rollback undoes the setting.
+function boundLockWaits (steps, { code, timeout, oneConnection, lockTimeout }) {
+  return `  // lockTimeout: a statement waiting more than ${lockTimeout} ms for a lock fails, instead of queueing writers behind it.
+${oneConnection ? '  if (!knex.isTransaction) return knex.transaction((trx) => exports.up(trx));\n' : ''}  const previousLockWait = ${code.read};
+  await ${code.write(lockWaitLiteral(timeout))};
+  try {
+${steps.replace(/^(?=.)/gm, '  ')}  } catch (error) {
+    await ${code.write('previousLockWait')}.catch(() => {});
+    throw error;
+  }
+  await ${code.write('previousLockWait')};
+`
+}
+
 // PostgreSQL's online migration. Drops, column changes and checks added NOT VALID share one short transaction; then
 // each index is built concurrently, each foreign key added NOT VALID, and every new constraint validated while writes
 // continue. A rerun after a later step failed (an interrupted build, rows a validation found) finds that transaction
 // committed, so each step first checks that it is still needed, and an invalid leftover index is built again.
-function buildPostgresOnlineMigration (plan, tableName, { addColumnLines, alterColumnLines }) {
+// With lockTimeout, the short transaction and each statement that makes writers wait (a foreign key added NOT VALID,
+// a unique constraint over its built index) bound their lock waits; concurrent builds and validations never make
+// writers wait.
+function buildPostgresOnlineMigration (plan, tableName, { addColumnLines, alterColumnLines, lockWait }) {
+  const setLockWait = db => lockWait ? `await ${lockWait.code.write(lockWaitLiteral(lockWait.timeout)).replace(/^knex\./, `${db}.`)}; ` : ''
+  const bounded = statement => lockWait ? `knex.transaction(async (trx) => { ${setLockWait('trx')}await trx.raw(${statement}); })` : `knex.raw(${statement})`
   const parts = tableName.split('.')
   const schema = parts.length === 2 ? quoteJsString(parts[0]) : 'null'
   const bareTable = quoteJsString(parts.at(-1))
@@ -1125,17 +1201,18 @@ function buildPostgresOnlineMigration (plan, tableName, { addColumnLines, alterC
     steps.push(`if (!(await pgConstraint(trx, ${quoteJsString(check.name)}))) await trx.raw(${quoteJsString(`alter table ?? add constraint ?? check (${check.clause}) not valid`)}, [${table}, ${quoteJsString(check.name)}]);`)
   }
   if (steps.length > 0) {
+    if (lockWait) steps.unshift(setLockWait('trx').trim())
     lines.push(`  await knex.transaction(async (trx) => {\n${steps.join('\n').replace(/^(?=.)/gm, '    ')}\n  });`)
   }
 
   for (const index of plan.addIndexes) {
     const using = index.indexType ? ` using ${index.indexType.toLowerCase()}` : ''
-    const create = `create ${index.unique ? 'unique ' : ''}index concurrently ?? on ??${using} (${placeholders(index.columns)})`
+    const create = `create ${index.unique ? 'unique ' : ''}index concurrently ?? on ??${using} (${placeholders(index.columns)})${index.nullsDistinct === false ? ' nulls not distinct' : ''}`
     lines.push(`  {
     const state = await pgIndex(knex, ${quoteJsString(index.name)});
     if (state && !state.valid) await knex.raw('drop index concurrently ??', [${qualified(index.name)}]);
     if (!state?.valid) await knex.raw(${quoteJsString(create)}, [${quoteJsString(index.name)}, ${table}, ${index.columns.map(quoteJsString).join(', ')}]);${index.unique
-      ? `\n    if (!state?.constrained) await knex.raw('alter table ?? add constraint ?? unique using index ??', [${table}, ${quoteJsString(index.name)}, ${quoteJsString(index.name)}]);`
+      ? `\n    if (!state?.constrained) await ${bounded(`'alter table ?? add constraint ?? unique using index ??', [${table}, ${quoteJsString(index.name)}, ${quoteJsString(index.name)}]`)};`
       : ''}
   }`)
   }
@@ -1147,7 +1224,7 @@ function buildPostgresOnlineMigration (plan, tableName, { addColumnLines, alterC
     }
     const add = `alter table ?? add constraint ?? foreign key (${placeholders(foreignKey.columns)}) references ?? (${placeholders(foreignKey.referencedColumns)})${actions} not valid`
     const bindings = [table, quoteJsString(foreignKey.name), ...foreignKey.columns.map(quoteJsString), quoteJsString(foreignKey.referencedTableName), ...foreignKey.referencedColumns.map(quoteJsString)]
-    lines.push(`  if (!(await pgConstraint(knex, ${quoteJsString(foreignKey.name)}))) await knex.raw(${quoteJsString(add)}, [${bindings.join(', ')}]);`)
+    lines.push(`  if (!(await pgConstraint(knex, ${quoteJsString(foreignKey.name)}))) await ${bounded(`${quoteJsString(add)}, [${bindings.join(', ')}]`)};`)
   }
   for (const constraint of [...plan.addForeignKeys, ...plan.addCheckConstraints]) {
     lines.push(`  await knex.raw('alter table ?? validate constraint ??', [${table}, ${quoteJsString(constraint.name)}]);`)
@@ -1292,8 +1369,44 @@ function isSqliteDialectName (dialect = '') {
   return String(dialect || '').toLowerCase().includes('sqlite')
 }
 
-function normalizeConstraintClause (clause = '') {
-  const tokens = normalizeText(clause).match(/'(?:''|[^'])*'|`(?:``|[^`])*`|"(?:""|[^"])*"|[\w.]+|<>|!=|>=|<=|[^\s]/g) || []
+const STRING_CAST_WORDS = new Set(['text', 'varchar', 'bpchar', 'char', 'character', 'varying'])
+const MYSQL_STRING_ESCAPES = { 0: '\0', b: '\b', n: '\n', r: '\r', t: '\t', Z: '\x1a' }
+
+// Drops what the database adds when it stores a check: PostgreSQL's string casts on operands
+// (`(note)::text <> 'x'::text`) and MySQL/MariaDB's backslash escapes inside literals (`'it\'s'`).
+function stripStoredClauseRewrites (tokens, dialect) {
+  const mysql = isMysqlDialect(dialect)
+  const stripped = []
+  for (let index = 0; index < tokens.length; index++) {
+    const token = tokens[index]
+    if (token === ':' && tokens[index + 1] === ':' && STRING_CAST_WORDS.has(tokens[index + 2]?.toLowerCase())) {
+      index += 2
+      while (STRING_CAST_WORDS.has(tokens[index + 1]?.toLowerCase())) index++
+      if (tokens[index + 1] === '(' && /^\d+$/.test(tokens[index + 2]) && tokens[index + 3] === ')') index += 3
+      continue
+    }
+    stripped.push(mysql && token.startsWith("'")
+      ? `'${token.slice(1, -1).replace(/''|\\(.)/gs, (_match, escaped) => escaped === undefined ? "'" : MYSQL_STRING_ESCAPES[escaped] ?? escaped).replace(/'/g, "''")}'`
+      : token)
+  }
+  // A lone operand the cast left parenthesised, but never a function's argument list.
+  const unwrapped = []
+  for (let index = 0; index < stripped.length; index++) {
+    const previous = unwrapped.at(-1)
+    if (stripped[index] === '(' && stripped[index + 2] === ')' && stripped[index + 1] !== '(' && !(previous && /^[\w.]+$/.test(previous))) {
+      unwrapped.push(stripped[index + 1])
+      index += 2
+      continue
+    }
+    unwrapped.push(stripped[index])
+  }
+  return unwrapped
+}
+
+function normalizeConstraintClause (clause = '', dialect = '') {
+  const literal = isMysqlDialect(dialect) ? "'(?:''|\\\\.|[^'\\\\])*'" : "'(?:''|[^'])*'"
+  const pattern = new RegExp(`${literal}|\`(?:\`\`|[^\`])*\`|"(?:""|[^"])*"|[\\w.]+|<>|!=|>=|<=|[^\\s]`, 'g')
+  const tokens = stripStoredClauseRewrites(normalizeText(clause).match(pattern) || [], dialect)
   while (tokens[0] === '(' && tokens.at(-1) === ')') {
     let depth = 0
     if (tokens.some((token, index) => {
@@ -1368,8 +1481,13 @@ export async function createKnexTable (knex, schemaInfo, tableSchemaInstance, op
     dialect
   })
   assertNativeSetSupport(tableSchemaContext, dialect)
+  const nullsNotDistinct = tableSchemaContext.indexes.filter(index => index.nullsDistinct === false)
+  if (nullsNotDistinct.length > 0) {
+    const version = normalizeRows(await knex.raw('select version() as version'))[0]?.version
+    assertNullsDistinctSupport(nullsNotDistinct, `of table '${tableName}'`, { dialect, version })
+  }
 
-  return knex.schema.createTable(tableName, (table) => {
+  const creation = knex.schema.createTable(tableName, (table) => {
     if (!tableSchemaContext.hasPrimaryIdField && autoIncrement) {
       table.increments(tableSchemaContext.idColumn).primary()
     }
@@ -1390,6 +1508,8 @@ export async function createKnexTable (knex, schemaInfo, tableSchemaInstance, op
       table.timestamps(true, true)
     }
   })
+  for (const index of nullsNotDistinct) creation.raw(...nullsNotDistinctStatement(tableName, index))
+  return creation
 }
 
 export async function addKnexFields (knex, tableName, schema, options = {}) {
@@ -1412,13 +1532,18 @@ export async function addKnexFields (knex, tableName, schema, options = {}) {
   })
 }
 
+// A Knex-like handle whose queries, raw statements and schema builders all run on `connection`.
+function boundToConnection (knex, connection) {
+  const db = (...args) => knex(...args).connection(connection)
+  db.client = knex.client
+  db.raw = (...args) => knex.raw(...args).connection(connection)
+  Object.defineProperty(db, 'schema', { get: () => knex.schema.connection(connection) })
+  return db
+}
+
 async function runSqliteAlteration (knex, execute) {
   const connection = await knex.client.acquireConnection()
-  const db = {
-    client: knex.client,
-    raw: (...args) => knex.raw(...args).connection(connection),
-    get schema () { return knex.schema.connection(connection) }
-  }
+  const db = boundToConnection(knex, connection)
   let foreignKeys
   let result
   const errors = []
@@ -1461,9 +1586,81 @@ function refusedStoredColumn (error, dialect) {
   return undefined
 }
 
+function requireLockTimeout (lockTimeout) {
+  if (lockTimeout !== undefined && !(Number.isSafeInteger(lockTimeout) && lockTimeout > 0)) {
+    throw new TypeError('lockTimeout must be a positive whole number of milliseconds.')
+  }
+  return lockTimeout
+}
+
+// The session setting that bounds each statement's wait for a lock: PostgreSQL's lock_timeout (local to the
+// transaction), MySQL's and MariaDB's lock_wait_timeout (whole seconds, the metadata lock an ALTER waits for) and
+// SQLite's busy_timeout. `code` builds the same statements for a generated migration.
+function lockWaitSetting (dialect, lockTimeout) {
+  if (['pg', 'postgresql'].includes(dialect)) {
+    const write = "select set_config('lock_timeout', ?, true)"
+    return {
+      oneConnection: true,
+      timeout: `${lockTimeout}ms`,
+      read: "select current_setting('lock_timeout') as value",
+      write: value => [write, [value]],
+      code: { read: "(await knex.raw(\"select current_setting('lock_timeout') as value\")).rows[0].value", write: value => `knex.raw(${quoteJsString(write)}, [${value}])` }
+    }
+  }
+  if (isMysqlDialect(dialect)) {
+    return {
+      oneConnection: true,
+      timeout: Math.ceil(lockTimeout / 1000),
+      read: 'select @@session.lock_wait_timeout as value',
+      write: value => ['set session lock_wait_timeout = ?', [value]],
+      code: { read: "(await knex.raw('select @@session.lock_wait_timeout as value'))[0][0].value", write: value => `knex.raw('set session lock_wait_timeout = ?', [${value}])` }
+    }
+  }
+  if (isSqliteDialectName(dialect)) {
+    // PRAGMA takes no bound values; both values are whole numbers.
+    return {
+      oneConnection: false,
+      timeout: lockTimeout,
+      read: 'PRAGMA busy_timeout',
+      write: value => [`PRAGMA busy_timeout = ${Number(value)}`, []],
+      code: { read: "(await knex.raw('PRAGMA busy_timeout'))[0].timeout", write: value => /^\d+$/.test(value) ? `knex.raw('PRAGMA busy_timeout = ${value}')` : `knex.raw('PRAGMA busy_timeout = ' + Number(${value}))` }
+    }
+  }
+  throw new TypeError('lockTimeout needs the target dialect: pass dialect, or diff a snapshot that names it.')
+}
+
+// Runs `run` on `db`, one connection, with its lock waits bounded, and puts the session's setting back after it.
+async function withLockTimeout (db, dialect, lockTimeout, run) {
+  if (lockTimeout === undefined) return run(db)
+  const setting = lockWaitSetting(dialect, lockTimeout)
+  const previous = Object.values(normalizeRows(await db.raw(setting.read))[0])[0]
+  await db.raw(...setting.write(setting.timeout))
+  let result
+  try {
+    result = await run(db)
+  } catch (error) {
+    // As in boundLockWaits; a pooled MySQL or SQLite connection would keep it otherwise.
+    await db.raw(...setting.write(previous)).catch(() => {})
+    throw error
+  }
+  await db.raw(...setting.write(previous))
+  return result
+}
+
+// One pooled connection for every statement of `run`, as a session setting needs.
+async function onOneConnection (knex, run) {
+  const connection = await knex.client.acquireConnection()
+  try {
+    return await run(boundToConnection(knex, connection))
+  } finally {
+    await knex.client.releaseConnection(connection)
+  }
+}
+
 // Helper function to alter multiple fields in an existing table
 export async function alterKnexFields (knex, tableName, fields, options = {}) {
   assertNoTopLevelTableMetadata(fields, 'alterKnexFields')
+  const lockTimeout = requireLockTimeout(options.lockTimeout)
   const dialect = detectKnexDialect(knex)
   const capabilities = getSchemaCapabilities(dialect)
   const tableSchemaContext = resolveTableSchemaContext(fields, {
@@ -1477,7 +1674,7 @@ export async function alterKnexFields (knex, tableName, fields, options = {}) {
   const missingColumn = name => new Error(`Cannot alter missing column '${name}' in '${tableName}'; add it with addKnexFields.`)
   // A stored value the new definition refuses fails the statement; the driver's error stays the cause.
   const storedRowsRefused = (column, cause) => new Error(`Stored rows of '${tableName}' hold values of '${column}' that its new definition refuses; update those rows first, then alter the field.`, { cause })
-  const execute = async db => {
+  const alter = async db => {
     const plan = createEmptyDiffPlan()
     const alterOptionsByColumn = new Map()
     const enumColumnByCheck = new Map()
@@ -1535,9 +1732,10 @@ export async function alterKnexFields (knex, tableName, fields, options = {}) {
       }
     }
   }
+  const execute = db => withLockTimeout(db, dialect, lockTimeout, alter)
   if (capabilities.fieldAlteration === 'standalone') {
     if (knex.isTransaction) throw new Error('MySQL field alterations cannot run in a caller transaction because DDL implicitly commits it.')
-    return execute(knex)
+    return lockTimeout === undefined ? execute(knex) : onOneConnection(knex, execute)
   }
   if (capabilities.fieldAlteration === 'sqlite-rebuild') {
     if (knex.isTransaction && (await knex.raw('PRAGMA foreign_keys'))[0].foreign_keys === 1) {
@@ -1588,7 +1786,7 @@ export function generateKnexMigration (tableName, schema, options = {}) {
   }
 
   for (const index of tableSchemaContext.indexes) {
-    lines.push(buildIndexLine(index))
+    if (index.nullsDistinct !== false) lines.push(buildIndexLine(index))
   }
 
   for (const foreignKey of tableSchemaContext.foreignKeys) {
@@ -1606,7 +1804,7 @@ export function generateKnexMigration (tableName, schema, options = {}) {
   return `exports.up = function(knex) {
   return knex.schema.createTable(${quoteJsString(tableName)}, (table) => {
 ${lines.map((line) => `    ${line};`).join('\n')}
-  });
+  })${tableSchemaContext.indexes.filter(index => index.nullsDistinct === false).map(index => `.${buildNullsNotDistinctCall(tableName, index)}`).join('')};
 };
 
 exports.down = function(knex) {
@@ -1614,7 +1812,7 @@ exports.down = function(knex) {
 };`
 }
 
-export const MIGRATION_DIFF_OPTIONS = ['autoIncrement', 'timestamps', 'allowDropColumns', 'allowDropIndexes', 'allowDropForeignKeys', 'widenFloatColumns', 'online', 'dialect', 'idProperty', 'storage']
+export const MIGRATION_DIFF_OPTIONS = ['autoIncrement', 'timestamps', 'allowDropColumns', 'allowDropIndexes', 'allowDropForeignKeys', 'widenFloatColumns', 'online', 'lockTimeout', 'dialect', 'idProperty', 'storage']
 
 /**
  * Generates a deterministic Knex alter migration by diffing a live table snapshot against a desired schema.
@@ -1629,6 +1827,7 @@ export const MIGRATION_DIFF_OPTIONS = ['autoIncrement', 'timestamps', 'allowDrop
  * @param {boolean} [options.allowDropForeignKeys=false] - Whether undeclared foreign keys should be dropped
  * @param {boolean} [options.widenFloatColumns=false] - Whether single-precision float columns behind number fields become double precision
  * @param {boolean} [options.online=false] - On PostgreSQL, build indexes concurrently and validate foreign keys and checks while writes continue
+ * @param {number} [options.lockTimeout] - Milliseconds a statement of the migration waits for a lock before it fails; none by default
  * @param {string} [options.dialect=''] - Optional target dialect override
  * @returns {{ migration: string, warnings: string[], plan: object }} Diff result
  */
@@ -1641,6 +1840,7 @@ export function generateKnexMigrationDiff (tableName, currentSnapshot, schema, o
     allowDropForeignKeys = false,
     widenFloatColumns = false,
     online = false,
+    lockTimeout,
     dialect = ''
   } = options
   // A misspelled flag would otherwise leave its default in force, which reads as honoured until a warning is read.
@@ -1654,7 +1854,9 @@ export function generateKnexMigrationDiff (tableName, currentSnapshot, schema, o
       throw new TypeError(`${name} must be a boolean.`)
     }
   }
+  requireLockTimeout(lockTimeout)
   const resolvedDialect = normalizeText(dialect || currentSnapshot?.dialect).toLowerCase()
+  const lockWait = lockTimeout === undefined ? undefined : { ...lockWaitSetting(resolvedDialect, lockTimeout), lockTimeout }
   const tableSchemaContext = resolveTableSchemaContext(schema, {
     ...options,
     storage: options.storage,
@@ -1754,6 +1956,7 @@ export function generateKnexMigrationDiff (tableName, currentSnapshot, schema, o
     const indexChanged = Boolean(currentIndex) && (
       !valuesEqual(currentIndex.columns, desiredIndex.columns) ||
       Boolean(currentIndex.unique) !== Boolean(desiredIndex.unique) ||
+      (currentIndex.nullsDistinct ?? true) !== (desiredIndex.nullsDistinct ?? true) ||
       !sameIndexType
     )
 
@@ -1873,7 +2076,7 @@ export function generateKnexMigrationDiff (tableName, currentSnapshot, schema, o
 
   for (const desiredCheck of desiredChecks.values()) {
     const currentCheck = currentChecks.get(desiredCheck.name)
-    if (currentCheck && normalizeConstraintClause(currentCheck.clause) === normalizeConstraintClause(desiredCheck.clause)) {
+    if (currentCheck && normalizeConstraintClause(currentCheck.clause, resolvedDialect) === normalizeConstraintClause(desiredCheck.clause, resolvedDialect)) {
       continue
     }
 
@@ -1901,7 +2104,7 @@ export function generateKnexMigrationDiff (tableName, currentSnapshot, schema, o
       continue
     }
 
-    if (normalizeConstraintClause(desiredChecks.get(currentCheck.name)?.clause) !== normalizeConstraintClause(currentCheck.clause)) {
+    if (normalizeConstraintClause(desiredChecks.get(currentCheck.name)?.clause, resolvedDialect) !== normalizeConstraintClause(currentCheck.clause, resolvedDialect)) {
       plan.warnings.push(CHECK_CONSTRAINT_WARNINGS.alteration(currentCheck.name))
     }
   }
@@ -2000,8 +2203,12 @@ ${addOrAlterColumnLines.map((line) => `    ${line};`).join('\n')}
     blocks.push(`  await knex.raw(${quoteJsString(sql)}, [${[tableName, index.name, index.name, ...index.columns].map(quoteJsString).join(', ')}]);`)
   }
 
+  for (const index of addedIndexes.filter(entry => entry.nullsDistinct === false)) {
+    blocks.push(`  await knex.${buildNullsNotDistinctCall(tableName, index)};`)
+  }
+
   const addConstraintLines = [
-    ...addedIndexes.map((index) => buildIndexLine(index)),
+    ...addedIndexes.filter(index => index.nullsDistinct !== false).map((index) => buildIndexLine(index)),
     ...plan.addForeignKeys.map((foreignKey) => buildForeignKeyLine(foreignKey)),
     ...plan.addCheckConstraints.map((constraint) => buildCheckConstraintLine(constraint))
   ]
@@ -2016,13 +2223,14 @@ ${addConstraintLines.map((line) => `    ${line};`).join('\n')}
     ? `  // Warnings:\n${plan.warnings.flatMap(warning => warning.split(/\r\n|[\r\n\u2028\u2029]/).map(line => `  // - ${line}`)).join('\n')}\n`
     : ''
   const body = onlineSteps
-    ? buildPostgresOnlineMigration(plan, tableName, { addColumnLines, alterColumnLines })
+    ? buildPostgresOnlineMigration(plan, tableName, { addColumnLines, alterColumnLines, lockWait })
     : blocks.length > 0 ? `${blocks.join('\n\n')}\n` : ''
   const breakingRowCount = buildBreakingRowCount(plan, tableName, checkedFirst)
+  const steps = `${breakingRowCount}${body}`
 
   return {
     migration: `${onlineSteps ? '// CREATE INDEX CONCURRENTLY cannot run inside a transaction.\nexports.config = { transaction: false };\n\n' : ''}exports.up = async function(knex) {
-${warningComment}${breakingRowCount}${body || (breakingRowCount ? '' : '  return Promise.resolve();\n')}};
+${warningComment}${steps && lockWait && !onlineSteps ? boundLockWaits(steps, lockWait) : steps || '  return Promise.resolve();\n'}};
 
 exports.down = async function() {
   throw new Error(${quoteJsString(`Down migration was not generated automatically for table '${tableName}'.`)});

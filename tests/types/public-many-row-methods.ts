@@ -20,6 +20,8 @@ await items.patchWhere({ filters: { name: 'First' }, data: { rank: 4 } })
 const deleted = await items.deleteMany({ ids: [1], returning: 'minimal' })
 const deletedId: string | undefined = deleted.data[0]?.id
 await items.deleteWhere({ filters: { name: 'Old' } })
+const swept = await items.deleteWhere({ filters: { name: 'Old' }, limit: 500, returning: 'count' })
+const sweptCount: number = swept.meta.count
 const { query } = await items.scopedQuery({ alias: 'i', purpose: 'report' })
 const { query: named } = await items.scopedQuery({ alias: 'i', columns: ['id', 'name'] })
 const distinct = await items.distinctValues({ field: 'name', after: 'First', limit: 100, filters: { rank: 1 }, transaction: raw })

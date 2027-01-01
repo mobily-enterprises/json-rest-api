@@ -65,7 +65,9 @@ const restocked = await api.resources.books.postMany({
 console.log(created.data, restocked.data)
 ```
 
-Rows come back in input order. Many-row writes return nothing unless you ask:
+Rows come back in input order, and `postMany`'s generated ids follow it
+whatever fields each row carries (a field a row leaves out gets its column's
+default). Many-row writes return nothing unless you ask:
 `returning: 'minimal'` gives identifiers, `returning: 'full'` the records,
 read back in the write's transaction (on MySQL and MariaDB a patch's with a
 locking read, so a row whose stored values it repeated reads as stored, not as
@@ -172,6 +174,7 @@ does not declare with `defaultTo` does not apply to them.
 | `missing` | `patchMany`, `patchWhereIds`, `deleteMany` | `'throw'` | `'skip'` ignores ids the caller cannot see |
 | `onlyIf` | patches | | Compare-and-set: change only rows whose stored values equal these |
 | `all` | `patchWhere`, `deleteWhere` | | `true` acts on every row the caller can see; needed when there are no `filters` |
+| `limit` | `deleteWhere` | | The most rows the selection may hold; a larger one is refused before anything is deleted, below |
 | `onConflict` | `postMany` | | Upsert, below |
 
 Any other option is refused with `RestApiValidationError` (rule
@@ -212,6 +215,35 @@ transaction deletes, moves out of the caller's scope or changes so that it no
 longer matches in the meantime is left out. The result lists the rows actually
 written, and the methods never throw `RestApiRecordsNotFoundError`; they take no
 `missing` option.
+
+One call is one transaction over its whole selection, which is its
+all-or-nothing contract: it holds the row lock of every row it writes (on MySQL
+and MariaDB also of every row its selection examines) and the undo of every
+change until commit, and it keeps every selected id in memory. A call over a
+large selection, such as `all: true` on a large table, therefore blocks other
+writers of those rows for its whole run. No option splits it; to bound one,
+page the ids yourself and write each page with `patchWhereIds` or `deleteMany`
+in its own transaction, giving up the single outcome.
+
+`deleteWhere` takes a `limit` that bounds what one call may hold. A selection
+of more rows than `limit` is refused with `RestApiValidationError` (rule
+`row_limit`, naming the limit) before any row is deleted, and to know it the
+selection reads at most `limit + 1` ids, whatever the filters match. The
+permission checks of the rows it read come first, so a caller refused one of
+them gets that refusal, never the size of the selection. Within the
+limit the call deletes as it would without one. A job that deletes on a schedule
+can pass the largest batch it is willing to hold locked, and on a refusal
+narrow its filters (an older cut-off, say) and try again:
+
+```js
+await api.resources.sessions.deleteWhere(
+  { filters: { expiresBefore: cutoff }, limit: 5000, returning: 'count' },
+  createSystemContext('expire sessions')
+)
+```
+
+`limit` is not a page size: the call deletes every row of a selection within
+it, or none.
 
 On MySQL and MariaDB the selection itself is a locking read, in the write's
 lock mode, as `UPDATE … WHERE` is there: a plain read would come from the

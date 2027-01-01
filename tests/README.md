@@ -80,8 +80,8 @@ resources on purpose and are exempt. Instantiate once
 in `before`, reset data in `beforeEach`, and close resources in `after`. Data a
 describe only reads is seeded once: `const seeding = fixture.seedOnce(seedFn)`
 and `await seeding.ensure()` first in each test, which resets and reseeds only after
-a change; the fixture's `seed()` and `reset()` mark it changed, and a test that
-writes another way calls `seeding.changed()`. Declarations a test expects to be
+a change: any statement that may write, sent on the fixture's connection by the
+API, a raw query or the fixture itself, marks it changed. Declarations a test expects to be
 refused share one database per describe: `const database = useRefusalDatabase()`
 ([helpers/test-database.js](helpers/test-database.js)) at the describe's top level,
 then the API factory on `database.knex` inside `assert.rejects`.

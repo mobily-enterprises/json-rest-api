@@ -45,15 +45,14 @@ for (const direction of ['unpaired', 'forward', 'inverse']) {
       id: '100000', relationshipName, relationshipData: ids.map(identifier), transaction
     }, context)
     const rows = (transaction = fixture.knex) => transaction('any_links').orderBy('id')
-    // The tests share one seed; ensure() reseeds after a test that changed it, and a
-    // write the fixture does not see calls seeding.changed().
+    // The tests share one seed; ensure() reseeds after any write since it was made.
     let seeding
     before(() => {
       seeding = fixture.seedOnce(async () => {
         await seed(ownerType, [{ id: '100000', name: 'Owner' }, { id: '100001', name: 'Other owner' }])
         await seed(targetType, Array.from({ length: 206 }, (_, i) => ({ id: String(i + 1), name: `Target ${i + 1}` })))
         await add(['1'])
-        const { id, ...row } = await fixture.knex('any_links').first()
+        const { id, ...row } = await fixture.knex('any_links').orderBy('id').first()
         template = row
         targetColumn = row.left_resource === targetType ? 'left_id' : 'right_id'
         await seedCanonicalLinkRows(fixture.knex, Array.from({ length: 500 }, (_, i) => ({ ...copy('1', i % 2 === 0), payload: JSON.stringify({ retained: i }) })))
@@ -124,7 +123,6 @@ for (const direction of ['unpaired', 'forward', 'inverse']) {
     }
 
     it('finds a retained target after duplicate pages and inserts only the missing target', async () => {
-      seeding.changed()
       const other = { ...copy('1'), [targetColumn === 'left_id' ? 'right_id' : 'left_id']: '100001' }
       await seedCanonicalLinkRows(fixture.knex, [{ ...copy('206', true), payload: '{"last":true}' }, other])
       const before = await rows()
@@ -136,7 +134,6 @@ for (const direction of ['unpaired', 'forward', 'inverse']) {
     })
 
     it('handles physical pages inside several requested-ID batches', async () => {
-      seeding.changed()
       await seedCanonicalLinkRows(fixture.knex, Array.from({ length: 204 }, (_, i) => copy(String(i + 2), i % 2 === 0)))
       const before = await rows()
       await measure(() => add([...Array.from({ length: 205 }, (_, i) => String(i + 1)), '1', '205']))
@@ -145,8 +142,7 @@ for (const direction of ['unpaired', 'forward', 'inverse']) {
 
     if (direction !== 'unpaired') {
       it('repairs the first retained inverse marker without changing duplicate payloads', async () => {
-        seeding.changed()
-        const first = await fixture.knex('any_links').first()
+        const first = await fixture.knex('any_links').orderBy('id').first()
         await fixture.knex('any_links').where('id', first.id).update({ inverse_relationship: null })
         const before = await rows()
         await measure(() => add(['1']))
@@ -159,9 +155,7 @@ for (const direction of ['unpaired', 'forward', 'inverse']) {
       it('repairs a batch of legacy inverse markers in as many statements for 100 links as for 10', async () => {
         // Links stored before the inverse was declared carry no marker, either way round.
         const statementsFor = async count => {
-          seeding.changed()
           await seeding.ensure()
-          seeding.changed()
           const ids = Array.from({ length: count }, (_, i) => String(i + 2))
           await seedCanonicalLinkRows(fixture.knex, ids.map((id, i) => ({ ...copy(id, i % 2 === 0), inverse_relationship: null })))
           const before = (await rows()).length
@@ -186,9 +180,7 @@ for (const direction of ['unpaired', 'forward', 'inverse']) {
       it('pairs a respelled stored link with its requested ID in as many statements for 99 new targets as for 10', async () => {
         await caseInsensitiveIds()
         const statementsFor = async count => {
-          seeding.changed()
           await seeding.ensure()
-          seeding.changed()
           await seed(targetType, [{ id: 'Alpha', name: 'Alphabetic target' }])
           await seedCanonicalLinkRows(fixture.knex, [copy('ALPHA')])
           const before = (await rows()).length
@@ -200,7 +192,6 @@ for (const direction of ['unpaired', 'forward', 'inverse']) {
       })
 
       it('resolves different stored spellings through database equality after paging', async () => {
-        seeding.changed()
         await caseInsensitiveIds()
         await seed(targetType, [{ id: 'Alpha', name: 'Alphabetic target' }])
         assert.ok(await fixture.knex('any_records').where({ resource: targetType, logical_id: 'alpha' }).first())

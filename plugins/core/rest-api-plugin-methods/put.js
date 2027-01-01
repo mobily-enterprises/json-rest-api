@@ -30,7 +30,7 @@ import {
  * links existing related resources rather than creating an included graph.
  * @param {LifecycleArguments} args
  */
-export default async function putMethod ({
+export async function putMethod ({
   params,
   context: callerContext,
   vars,
@@ -237,6 +237,6 @@ export default async function putMethod ({
 
     return response
   } catch (error) {
-    await handleWriteMethodError(error, callerContext, 'PUT', scopeName, log)
+    await handleWriteMethodError(error, callerContext, 'PUT', scopeName, log, { scope, params })
   }
 }

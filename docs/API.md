@@ -21,7 +21,11 @@ belongs inside the `data` argument and does not select JSON:API input.
 
 `format: 'plain' | 'jsonapi'` selects only the output representation.
 Programmatic calls default to `plain`. POST/PUT/PATCH use
-`returning: 'none' | 'minimal' | 'full'`, defaulting to `full`. Per-call options
+`returning: 'none' | 'minimal' | 'full'`, defaulting to `full`. `full` adds a
+GET of the written record after the write, inside its transaction, with that
+GET's hooks, permission checks and statements (see
+[the hook order](#complete-hook-execution-order)); `minimal` and `none` skip
+that GET, so choose one of them where the caller does not read the answer. Per-call options
 override configured resource/plugin defaults. The built-in HTTP connectors
 select JSON:API with full write responses independently of these defaults;
 resource deletion and relationship mutations return no content.
@@ -127,7 +131,13 @@ await api.addResource('books', bookOptions)
 The [quickstart](QUICKSTART.md) supplies a complete setup with imports and schemas.
 `name` and `logger` are optional. The logger accepts `trace`, `debug`, `info`,
 `warn`, `error` and `fatal` methods; omitted methods are silent. Configure log
-formatting and filtering in your logger. Old `log` and `logging` options reject,
+formatting and filtering in your logger. A failed write (`Error in <METHOD> method`)
+and a connector's failed request (`HTTP request error`, `Fastify request error`)
+are logged at `info` when the library refused the caller, a `RestApi…Error`
+answered with a 4xx (validation, not found, forbidden, a conflict, a unique
+violation, a record still referenced, a failed precondition); anything else, a
+500 or 503, a database or other foreign error (even one carrying a 4xx status),
+is logged at `error`. A logger without `info` drops the refusals. Old `log` and `logging` options reject,
 and so does any other option, with a `TypeError` naming it.
 
 Install `RestApiPlugin` and the storage plugin before the first `addResource`:
@@ -136,12 +146,13 @@ so installing either plugin after it throws, naming the resources already added.
 
 | Member | Contract |
 | --- | --- |
-| `api.use(plugin, options?)` | Installs a named plugin after checking dependencies; resolves to the API |
+| `api.use(plugin, options?)` | Installs a named plugin after checking dependencies; resolves to the API. `options` must be an object when given: `null`, a string or an array is refused with `RestApiValidationError` (`RestApiPlugin: options must be an object (got null)`) |
 | `api.addResource(name, options?)` | Registers a unique resource, runs setup hooks and resolves to that resource |
 | `api.resources[name]` | The registered resource object and its methods |
 | `api.customize({ hooks, methods, vars, helpers })` | Adds global hooks, shared resource methods and API defaults; resolves to the API |
 | `api.runHooks(event, context?)` | Runs global handlers sequentially; resolves to `false` if one stops the list, otherwise `true`. A handler registered with `guard: true` runs even after an earlier one stopped the list. For security lists `false` never stops the list: `knexQueryFiltering` and `subscriptionFilters` run every handler, and permission and `transport:request` lists refuse with a forbidden `RestApiResourceError` ([return values](GUIDE/13-hooks-and-lifecycle.md#return-values)) |
 | `api.vars`, `api.helpers` | Defaults inherited by resource vars and helpers |
+| `api.release()` | Available after `RestApiPlugin`. Runs the `release` hook, in which the storage plugin destroys its Knex instance, and resolves to nothing. With `RestApiAnyapiKnexPlugin`'s `ownsKnex: false` (default `true`) the Knex instance is left open for the host to close |
 
 Resource options include schemas and plugin configuration, plus local `hooks`,
 `methods`, `vars` and `helpers`. Resource methods receive the runtime argument
@@ -166,7 +177,10 @@ known option with a wrong type or range is refused naming the option and what
 it takes. The storage plugins check the `knex` instance (and on AnyAPI
 `tenantId`, `registry`, `onSchemaChanged` and `schemaCheckInterval`), and
 `AutoFilterPlugin` and `RowPolicyPlugin` that their resolvers and policies are
-functions; these four do not refuse other names. In TypeScript, `api.use` takes
+functions; these four do not refuse other names. AnyAPI's `tenantId` defaults to
+`'default'` (an empty one too), which is for a single-tenant application: every
+API on the same canonical tables that leaves it out shares that tenant's
+resources and records, so give each tenant's API its own `tenantId`. In TypeScript, `api.use` takes
 the options type of the eight plugins above and of the two storage plugins by
 the plugin's name, so a misspelt or wrongly typed option of theirs is a compile
 error. A missing dependency names the plugin to install first, for example
@@ -1415,7 +1429,9 @@ shared rows), `'bulk-write'`, `'lock'` or `'claim'`; row policies receive it as
 `queryPurpose`. The derived table carries every column but the blobs, or only
 the fields `columns` names (`id` and stored fields, each once): a name that is
 no stored field, a field named twice, a blob or an empty list is a
-`RestApiValidationError` before any statement. The caller needs `query`
+`RestApiValidationError` before any statement. Outside a system context the
+derived table also leaves out `hidden: true` fields, and naming one in
+`columns` is refused the same way. The caller needs `query`
 permission. The builder refuses
 writes, locking reads, table changes, clearing predicates, set operations,
 common table expressions and access to its Knex client, on clones too
@@ -1525,7 +1541,7 @@ await resource.patchMany({ data | document, onlyIf, missing, returning, format, 
 await resource.patchWhereIds({ ids, data | document, onlyIf, missing, returning, format, queryParams, chunkSize, transaction }, context)
 await resource.patchWhere({ filters | all: true, data | document, onlyIf, lockMode, returning, format, queryParams, chunkSize, transaction }, context)
 await resource.deleteMany({ ids, missing, returning, chunkSize, transaction }, context)
-await resource.deleteWhere({ filters | all: true, returning, chunkSize, transaction }, context)
+await resource.deleteWhere({ filters | all: true, limit, returning, chunkSize, transaction }, context)
 ```
 
 | Parameter | Description |
@@ -1538,6 +1554,7 @@ await resource.deleteWhere({ filters | all: true, returning, chunkSize, transact
 | `onlyIf` | Compare-and-set: only rows whose stored values equal these change and are returned. |
 | `missing` | Id lists only: `'throw'` (default; `RestApiRecordsNotFoundError`, 404) or `'skip'` for ids the caller cannot see. `patchWhere` and `deleteWhere` refuse it: they write the rows their selection finds, with the scope and filters inside each write, and return only the rows written. |
 | `chunkSize` | Rows per statement (default 500), lowered to the database's parameter limit. |
+| `limit` | `deleteWhere` only, opt-in: the most rows its selection may hold, a positive integer. A larger selection is refused with `RestApiValidationError` (422, rule `row_limit`, "deleteWhere selects more than N rows (its limit); nothing was deleted...") before any row is deleted, and after the permission checks of the rows it read, so a caller refused a row gets that refusal; the selection then reads at most `limit + 1` ids. Within the limit it deletes as without it. Any other value is refused (rule `many_row_input`) before any statement. |
 | `lockMode` | `patchWhere` only: the row lock its selection takes before the write, as for the lock reads below. On MySQL and MariaDB the selection of `patchWhere` and `deleteWhere` is itself a locking read in that mode (`deleteWhere`: `FOR UPDATE`), which sees the rows committed since the transaction's first plain read, as `UPDATE … WHERE` does. |
 | `transaction` | A transaction from `api.transaction` to join; otherwise the call owns one. |
 
@@ -1614,7 +1631,11 @@ index must read the rows in that order, and throws
 `RestApiBulkWriteUnsupportedError` when the table has no such index.
 `claim` takes up to `limit` (default 1, at most 1,000) matching rows that no
 other transaction holds (`SKIP LOCKED`), in `sort` order (stored fields, default
-`['id']`). A row policy that joins tables is refused for all three. In
+`['id']`). On MySQL and MariaDB it is one locking read forced onto an index that
+fixes the ownership and every filter (each a one-value equality) and then reads
+that order, when the table has one and the resource no row policy; otherwise it
+locks candidates in windows by primary key, so it never holds a row it does not
+claim. A row policy that joins tables is refused for all three. In
 `lockByIds` and `lockWhere`, every SELECT nested in the read's conditions (a
 row policy's `whereExists` or `whereIn`, a filter's, and those in a joining
 subquery's join conditions) takes a shared lock,
@@ -2358,7 +2379,12 @@ const firstPage = await api.resources.articles.query({
 ```
 
 Cursor pages use an extra row for `hasMore`; they never issue an offset count
-query. See [pagination and ordering](GUIDE/09-pagination-and-sorting.md)
+query. A numbered page (`page[number]`) with `enablePaginationCounts` (the
+default) also sends a count of every row the filters and policies
+match, with each page request: its cost grows with the matching rows, not the
+page size, so a page of 20 over a million matching rows counts the million. On
+large or often-paged collections set `enablePaginationCounts: false` (the page
+then reads one extra row for `hasMore`) or use cursor pages. See [pagination and ordering](GUIDE/09-pagination-and-sorting.md)
 for cursor metadata, link traversal and ordering guarantees.
 
 #### Pagination Configuration
@@ -2557,7 +2583,19 @@ await api.use(ExpressPlugin, { mountPath: '/api', httpValidators: true });
 | 422 | `source.header` `If-Match`: the header is malformed, or sent to a route that does not take it (collection POST, relationship routes, bulk routes) |
 
 Validation and permission refusals come before the comparison; a stored
-`expectedVersion` conflict stays a 409. For cross-origin clients, allow
+`expectedVersion` conflict stays a 409.
+
+A conditional write costs more than a plain one. With a strong tag it sends
+every statement of the GET it compares (the same query, so each include,
+computed field and response hook of the selected representation runs again)
+and one statement locking the record, on top of the plain write's own, in a
+SERIALIZABLE transaction on PostgreSQL and MySQL (SQLite runs one writer at a
+time). `If-Match: *` reads the record without the request's query instead.
+Under SERIALIZABLE, concurrent writes to the same rows fail more often; a
+strong-tag write that loses answers 412 and is not retried, and an `If-Match: *`
+write is started once more only when SQLite refuses its stale snapshot. Keep
+conditional requests to the representation the client edits, without includes
+it does not compare. For cross-origin clients, allow
 `If-Match` and expose `ETag` in `CorsPlugin`. The full contract, a client
 example and the speculative read a conditional write performs are in
 [opt-in HTTP representation conditions](GUIDE/33-migrating-to-v2.md#opt-in-http-representation-conditions).
@@ -2760,7 +2798,8 @@ is not the resource declaration contract. See [virtual-field behavior](GUIDE/12-
 
 `type: 'email'` and `type: 'uuid'` store trimmed strings and reject values that
 are not an email address or a UUID. An email has at most 254 characters, RFC
-5321's limit, checked before its pattern. Filters with a text operator (`like`,
+5321's limit, checked before its pattern, and a domain of two or more labels,
+none empty: `a@.b.c`, `a@b..c` and `a@b.c.` are refused. Filters with a text operator (`like`,
 `contains`, `startsWith`, `endsWith`) accept fragments. Registration rejects any
 type json-rest-schema cannot cast, so a misspelt type fails at `addResource`
 rather than on the first write.
@@ -2819,7 +2858,9 @@ On table storage `unique: true` gives the column a one-column unique index; use
 storage `unique: true` refuses a value another live record of the tenant's
 resource holds, and the object form `unique: { scope, ignoreCase, liveWhenNull }`
 narrows it to records sharing up to 3 `scope` fields, compares text case-folded,
-or frees the value while the `liveWhenNull` field is set. Empty strings and nulls
+or frees the value while the `liveWhenNull` field is set. AnyAPI refuses a `unique: true`
+`indexes` entry (and `foreignKeys` and `checkConstraints`), which it would not
+enforce, naming the field form to declare. Empty strings and nulls
 never count; a resource has at most 5 unique fields. In both storage modes a
 clash on a declared unique field fails with `RestApiUniqueViolationError` (409,
 code `REST_API_UNIQUE_VIOLATION`, `details.field` naming the field). On table
@@ -2851,6 +2892,21 @@ record`, with no `source.pointer`. A
 bare `unique: true` spans every owner of an autofiltered resource; see
 [unique values within an owner](GUIDE/16-autofiltering.md#unique-values-within-an-owner). See
 [AnyAPI unique fields](GUIDE/21-schema-and-migrations.md#anyapi-unique-fields).
+
+A unique index lets any number of rows share a key with a NULL member, since
+each NULL counts as distinct. On table storage on PostgreSQL 15 and later, an
+`indexes` entry with `unique: true` may set `nullsDistinct: false` to count NULLs as
+one value (`NULLS NOT DISTINCT`), so a second label with `owner` NULL and the
+same name clashes like any duplicate:
+
+```javascript
+indexes: [{ columns: ['owner', 'name'], unique: true, nullsDistinct: false }]
+```
+
+`addResource` refuses `nullsDistinct: false` on SQLite, MySQL, MariaDB,
+PostgreSQL before 15 and AnyAPI storage, none of which can hold it, and on an
+index without `unique: true`, naming the index, the option and why; see
+[NULLs in a unique key](GUIDE/21-schema-and-migrations.md#nulls-in-a-unique-key).
 
 #### Field Transformations
 
@@ -2893,7 +2949,13 @@ violation also carries its rule as `meta.rule` (`REQUIRED`, `MAX_LENGTH`,
 violation `conflict`, a precondition failure `precondition_failed`, a
 configuration error `related_type_not_found`, for example). Errors that are not
 the library's (a database driver's, a framework's, a plain `Error`) carry no
-`code`. For example, `GET /api/articles/999` for a missing article answers:
+`code`. The refusals the connectors and CORS answer before any resource method
+runs carry codes of their own (the type `RestApiTransportErrorCode`):
+`REST_API_NOT_ACCEPTABLE` (406, an `Accept` without the JSON:API media type),
+`REST_API_ROUTE_NOT_FOUND` (404, no route at that method and path under
+`mountPath`), `REST_API_UNSUPPORTED_MEDIA_TYPE` (415, a `Content-Type` the
+route does not take) and `REST_API_CORS_ORIGIN` (403, a preflight from an origin
+CORS does not allow). For example, `GET /api/articles/999` for a missing article answers:
 
 ```javascript
 {
@@ -2915,9 +2977,9 @@ the library's (a database driver's, a framework's, a plain `Error`) carry no
 | `REST_API_FIELDSET_INVALID`, `REST_API_INCLUDE_INVALID` | 400 |
 | `REST_API_VERSION_CONFLICT` | 409 |
 | `RestApiReferencedError` / `REST_API_REFERENCED` (subtype `conflict`): a delete of a record a foreign key still references, or a write that removes rows (a relationship's links) other rows still reference | 409, title `Still Referenced` |
-| `RestApiWriteConflictError` / `REST_API_WRITE_CONFLICT`: a serialization failure, deadlock, lock timeout or busy SQLite database | 409, title `Write Conflict` |
+| `RestApiWriteConflictError` / `REST_API_WRITE_CONFLICT`: a serialization failure, deadlock, lock timeout, busy SQLite database, or an AnyAPI write planned against a resource schema that changed (`details.reason` `schema_changed`) | 409, title `Write Conflict` |
 | `RestApiPositionMaintenanceError` / `REST_API_POSITION_MAINTENANCE`: a positioned write found a new key longer than the position field's `maxLength` (`details.reason` `key_too_long`) or a neighbour's stored key invalid (`invalid_key`); the detail tells the caller to try again later, and the plugin logs the offline repair at error level | 409, title `Positions Need Maintenance`, no `source` |
-| `RestApiDatabaseUnavailableError` / `REST_API_DATABASE_UNAVAILABLE`: the database refused or dropped the connection, or the pool or a statement timed out (a connection lost during COMMIT stays the driver's error, `transactionOutcome` `unknown`: the write may have been saved) | 503 |
+| `RestApiDatabaseUnavailableError` / `REST_API_DATABASE_UNAVAILABLE`: the database refused or dropped the connection, or the pool or a statement timed out (a connection lost during COMMIT stays the driver's error, `transactionOutcome` `unknown`: the write may have been saved) | 503, with `Retry-After: 1` |
 | `RestApiTransactionRolledBackError` / `REST_API_TRANSACTION_ROLLED_BACK`: PostgreSQL answered COMMIT with ROLLBACK | 500 |
 | `RestApiUniqueViolationError` / `REST_API_UNIQUE_VIOLATION` (subtype `conflict`) | 409, title `Already Used`, `source.pointer` at `details.path` (see [Unique Fields](#unique-fields)) |
 | `REST_API_PRECONDITION_FAILED` | 412, `source.header` `If-Match` |
@@ -2925,7 +2987,7 @@ the library's (a database driver's, a framework's, a plain `Error`) carry no
 | `RestApiBulkWriteUnsupportedError` / `REST_API_BULK_WRITE_UNSUPPORTED` | 422 |
 | `RestApiConfigurationError` / `REST_API_CONFIGURATION` (a `RestApiResourceError` whose declaration the library cannot follow: a relationship naming a resource that is not registered, a pivot never registered on table storage, a window include on a database without window functions, a search path no request can follow) | 500, title `Server Configuration Error`, `code` and the message naming the declaration |
 | `RestApiLockOutsideTransactionError` (a validation error) | 422 |
-| `RestApiBulkInsertIdsError` / `REST_API_BULK_INSERT_IDS` | 500 |
+| `RestApiBulkInsertIdsError` / `REST_API_BULK_INSERT_IDS`: MySQL could not confirm a many-row insert's new ids; the write was rolled back | 503, with `Retry-After: 1` |
 | `RestApiScopedQueryReadOnlyError` / `REST_API_SCOPED_QUERY_READ_ONLY` | programmatic only |
 | `RestApiRowLimitError` / `REST_API_ROW_LIMIT` | 500 |
 | `REST_API_SYSTEM_CONTEXT_FORGED` | 500 |
@@ -2956,6 +3018,12 @@ message. The library's own errors and the HTTP framework's refusals of a
 request body (Express body-parser's, Fastify's `FST_ERR_…`) keep their message,
 except a body over the size limit: both connectors answer it 413 with
 `The request body is larger than this API accepts (<limit> bytes); send a smaller body`.
+A refusal sent before the body was read (a request hook's or permission
+refusal, a 415, a 413 for a declared length over the limit), or after a parser
+gave up on it, reads at most 64 KiB more of the body. A declared
+`Content-Length` past 64 KiB gets `Connection: close` on the refusal; a body
+that passes 64 KiB as it streams in closes the connection once the refusal is
+sent. A smaller body is read to its end and the connection stays open.
 A 415 says why the media type was refused: a JSON:API media type with a
 parameter other than `profile` (`charset`, `ext`) names the parameter, and a
 `multipart/form-data` body sent where no file uploads are accepted (the Fastify
@@ -3071,6 +3139,11 @@ error classification, original causes and write outcomes when customizing output
 awaits completion hooks before returning the callback value unchanged. The
 callback receives a real Knex transaction for library operations and raw SQL.
 Await every operation and use a separate context object per enlisted operation.
+With AnyAPI storage, a resource added, loaded or reloaded while the callback runs
+(`addResource`, `loadResource`, `loadResources`, `reloadSchema`,
+`handleSchemaChange`, `createKnexTable`) stores and reads its metadata in this
+transaction, on its connection, and is forgotten again (unpublished, or its earlier
+schema restored) unless the transaction commits.
 
 ```javascript
 // Automatic transaction (recommended)
@@ -3162,7 +3235,12 @@ Each step that checks the existing rows or makes writers wait is named in
 `warnings`. Before changing anything, the migration counts the existing rows that
 break a new unique index or foreign key, and refuses if there are any.
 `online: true` writes PostgreSQL's online forms: indexes built concurrently, and
-foreign keys and checks added `NOT VALID` and then validated. Single-precision
+foreign keys and checks added `NOT VALID` and then validated. `lockTimeout`
+(milliseconds, no default), under `options` of both `alterKnexFields()` and
+`generateKnexMigrationDiff()`, makes a statement that waits longer for a lock
+fail instead of making later writers queue behind it (PostgreSQL `lock_timeout`,
+MySQL and MariaDB `lock_wait_timeout` in whole seconds, SQLite `busy_timeout`);
+the session's setting is put back afterwards. Single-precision
 float columns behind number fields are reported, and widened to double precision
 only with `widenFloatColumns: true` (on MySQL and MariaDB also when another change
 to the column restates it). Changing an

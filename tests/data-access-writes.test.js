@@ -7,6 +7,7 @@ import {
   RestApiBulkInsertIdsError,
   RestApiBulkWriteUnsupportedError,
   RestApiRecordsNotFoundError,
+  RestApiReferencedError,
   RestApiResourceError,
   RestApiUniqueViolationError,
   RestApiValidationError,
@@ -17,9 +18,10 @@ import { storageMode } from './helpers/storage-mode.js'
 import { createTestDatabase, databaseClient } from './helpers/test-database.js'
 import { holdManagedTransaction } from './helpers/transaction-completion.js'
 import { connectionId, waitForLockWait } from './helpers/lock-wait.js'
-import { causesOf, refusalOf, refusedAt } from './helpers/test-utils.js'
+import { causesOf, isA, refusalOf, refusedAt } from './helpers/test-utils.js'
 import {
   addCounterResource,
+  addLedgerResources,
   addPerRecordHookedResource,
   addSignInsResource,
   addTasksResource,
@@ -34,8 +36,6 @@ import {
 import { createLockVersionDeclarationApi } from './fixtures/api-configs.js'
 import { PositioningPlugin } from '../plugins/core/rest-api-positioning-plugin.js'
 
-const cause = error => error?.cause ?? error
-const isA = Class => error => Boolean(refusalOf(error, Class))
 // A related record the caller may not use, refused as not found, naming its type and id.
 const relatedNotFound = (type, id) => error => {
   const refusal = refusalOf(error, RestApiResourceError)
@@ -131,6 +131,32 @@ describe(`Many-row writes (${storageMode.mode})`, () => {
       assert.deepEqual(rows.map(row => row.status), ['open', 'open'])
     })
 
+    it('stores rows with different fields in request order and answers in that order, with the same statements at 6 and 60 rows', async () => {
+      const entries = fixture.api.resources.da_entries
+      // Some rows alone carry posted_at or status, so the rows have different columns.
+      const mixed = count => newEntries(count).map((entry, index) => ({
+        ...entry,
+        ...(index % 2 ? { posted_at: '2026-01-02T03:04:05.000Z' } : {}),
+        ...(index % 3 === 0 ? { status: 'closed' } : {})
+      }))
+      const write = async (count, returning) => {
+        await seedLedger(fixture)
+        const measured = await fixture.measure(() => entries.postMany({ data: mixed(count), returning }, workspaceA()))
+        const ids = measured.result.data.map(item => Number(item.id))
+        assert.deepEqual(ids, [...ids].sort((left, right) => left - right), `ids follow request order: ${ids}`)
+        const rows = (await rowsById(fixture, 'da_entries', ids)).sort((left, right) => Number(left.id) - Number(right.id))
+        assert.deepEqual(rows.map(row => [row.code, row.status, row.posted_at !== null]),
+          mixed(count).map((entry, index) => [entry.code, entry.status ?? 'open', index % 2 === 1]), 'a row without status still gets its default')
+        return measured
+      }
+      const small = await write(6, 'minimal')
+      const large = await write(60, 'minimal')
+      assert.equal(large.statements, small.statements, `6 rows: ${small.sql.join(' | ')}\n60 rows: ${large.sql.join(' | ')}`)
+
+      const full = await write(3, 'full')
+      assert.deepEqual(full.result.data.map(record => record.code), ['N100', 'N101', 'N102'])
+    })
+
     it('runs one INSERT per chunk: 10 and 200 rows cost the same statements', async () => {
       const entries = fixture.api.resources.da_entries
       await seedLedger(fixture)
@@ -174,9 +200,10 @@ describe(`Many-row writes (${storageMode.mode})`, () => {
       const rows = newEntries(6)
       delete rows[4].amount
       await assert.rejects(entries.postMany({ data: rows }, workspaceA()), error => {
-        const failure = cause(error)
+        const failure = refusalOf(error, RestApiValidationError)
+        assert.ok(failure, String(error))
         assert.equal(failure.details.index, 4, 'the refusal names the bad row by its index')
-        return failure instanceof RestApiValidationError && JSON.stringify(failure.details).includes('data.4.')
+        return JSON.stringify(failure.details).includes('data.4.')
       })
       assert.equal((await fixture.rows('da_entries')).length, 9, 'nothing was inserted')
     })
@@ -193,7 +220,7 @@ describe(`Many-row writes (${storageMode.mode})`, () => {
 
       await assert.rejects(
         entries.postMany({ data: newEntries(1) }, createSystemContext('import')),
-        error => JSON.stringify(cause(error).details || {}).includes('system_ownership_required')
+        error => causesOf(error).some(reason => JSON.stringify(reason.details || {}).includes('system_ownership_required'))
       )
       const imported = await entries.postMany({ data: [{ ...newEntries(1, { account: 3 })[0], workspace_id: 'ws-b' }], returning: 'full' }, createSystemContext('import'))
       assert.equal(imported.data[0].workspace_id, 'ws-b')
@@ -442,7 +469,7 @@ describe(`Many-row writes (${storageMode.mode})`, () => {
       for (const id of ['4', '7', '99']) {
         await assert.rejects(
           entries.patchMany({ data: [{ id: '1', amount: 1 }, { id, amount: 1 }] }, workspaceA()),
-          error => cause(error) instanceof RestApiRecordsNotFoundError && cause(error).details.missing === 1 && !JSON.stringify(cause(error).details).includes(`"${id}"`)
+          isA(RestApiRecordsNotFoundError, reason => reason.details.missing === 1 && !JSON.stringify(reason.details).includes(`"${id}"`))
         )
       }
       assert.equal(Number((await rowsById(fixture, 'da_entries', [1]))[0].amount), 10, 'refusals roll back')
@@ -648,6 +675,48 @@ describe(`Many-row writes (${storageMode.mode})`, () => {
       const system = await entries.deleteWhere({ filters: { access_group: 'g2' }, returning: 'minimal' }, createSystemContext('purge hidden group'))
       assert.deepEqual(system.data.map(item => item.id), ['4', '5', '6'])
     })
+
+    it('deleteWhere with a limit refuses a larger selection before deleting and deletes one within it, at the same statements at 10 and 200 rows', async () => {
+      const entries = fixture.api.resources.da_entries
+      const select = { filters: { status: 'open' } }
+      const measured = async selected => {
+        await seedLedger(fixture, { entriesPerAccount: selected })
+        const bindings = []
+        const record = query => { if (/^\s*select/i.test(query.sql)) bindings.push(...(query.bindings || [])) }
+        fixture.knex.on('query', record)
+        const refused = await fixture.measure(() => entries.deleteWhere({ ...select, limit: selected - 1 }, workspaceA()).then(() => undefined, error => error))
+        fixture.knex.removeListener('query', record)
+        assert.ok(refusedAt('limit', { rule: 'row_limit', message: new RegExp(`more than ${selected - 1} rows`) })(refused.result))
+        assert.ok(!kinds(refused.sql).includes('delete'), refused.sql.join(' | '))
+        // The selection reads at most limit + 1 ids, whatever it holds.
+        assert.ok(bindings.includes(selected), `a read bounded at ${selected} ids: ${JSON.stringify(bindings)}`)
+        assert.equal((await fixture.rows('da_entries')).length, selected * 3)
+        const within = await fixture.measure(() => entries.deleteWhere({ ...select, limit: selected, returning: 'count' }, workspaceA()))
+        assert.deepEqual(within.result, { meta: { count: selected } })
+        assert.equal((await fixture.rows('da_entries')).length, selected * 2)
+        await seedLedger(fixture, { entriesPerAccount: selected })
+        const unlimited = await fixture.measure(() => entries.deleteWhere({ ...select, returning: 'count' }, workspaceA()))
+        assert.equal(within.statements, unlimited.statements, `limit: ${within.sql.join(' | ')}\nno limit: ${unlimited.sql.join(' | ')}`)
+        return { refused, within }
+      }
+      const small = await measured(10)
+      const large = await measured(200)
+      for (const outcome of ['refused', 'within']) {
+        assert.equal(large[outcome].statements, small[outcome].statements, `${outcome} 10 rows: ${small[outcome].sql.join(' | ')}\n200 rows: ${large[outcome].sql.join(' | ')}`)
+      }
+    })
+
+    it('refuses a deleteWhere limit that is not a positive safe integer before reading, and a limit on deleteMany', async () => {
+      await seedLedger(fixture)
+      const entries = fixture.api.resources.da_entries
+      for (const limit of [0, -1, 1.5, '3', null, Number.MAX_SAFE_INTEGER + 1, Infinity]) {
+        const refused = await fixture.measure(() => entries.deleteWhere({ filters: { status: 'open' }, limit }, workspaceA()).then(() => undefined, error => error))
+        assert.ok(refusedAt('limit', { rule: 'many_row_input', message: /limit must be a positive integer/ })(refused.result), String(limit))
+        assert.equal(refused.statements, 0, `${limit}: ${refused.sql.join(' | ')}`)
+      }
+      await assert.rejects(entries.deleteMany({ ids: ['1'], limit: 1 }, workspaceA()), refusedAt('limit', { rule: 'unknown_option' }))
+      assert.equal((await fixture.rows('da_entries')).length, 9)
+    })
   })
 
   describe('batch hooks', () => {
@@ -656,9 +725,8 @@ describe(`Many-row writes (${storageMode.mode})`, () => {
       const hooked = await addPerRecordHookedResource(fixture.api)
       await hooked.post({ data: { name: 'one' } })
       // The hook names reach server code through details, not the message HTTP clients see.
-      await assert.rejects(hooked.patchMany({ data: [{ id: '1', name: 'x' }] }), error =>
-        cause(error) instanceof RestApiBulkWriteUnsupportedError && !cause(error).message.includes('per-record-only') &&
-        cause(error).details.hooks.includes('beforeDataCallPatch:per-record-only'))
+      await assert.rejects(hooked.patchMany({ data: [{ id: '1', name: 'x' }] }), isA(RestApiBulkWriteUnsupportedError, reason =>
+        !reason.message.includes('per-record-only') && reason.details.hooks.includes('beforeDataCallPatch:per-record-only')))
       // A hook marked batch: true does not block, and other resources are unaffected.
       const created = await hooked.postMany({ data: [{ name: 'two' }, { name: 'three' }], returning: 'minimal' })
       assert.equal(created.data.length, 2)
@@ -738,7 +806,7 @@ describe(`Many-row writes that skip missing rows (${storageMode.mode})`, () => {
 
 // Each statement's first word: begin, select, insert, update, delete, commit or rollback.
 const kinds = sql => sql.map(statement => statement.trim().split(/\s/)[0].replace(';', '').toLowerCase())
-const notFound = error => cause(error) instanceof RestApiResourceError && cause(error).subtype === 'not_found'
+const notFound = isA(RestApiResourceError, reason => reason.subtype === 'not_found')
 // A SELECT's columns, between its first select and from.
 const selectList = sql => /^\s*select\s+([\s\S]*?)\s+from\s/i.exec(sql)?.[1] ?? ''
 // A read of a row's own columns: every column, or one of the ledger's fields; a read of the id alone names none.
@@ -746,7 +814,7 @@ const readsColumns = sql => kinds([sql])[0] === 'select' && /\*|\b(code|amount|s
 // The error of a single patch or delete whose row the caller cannot change: the
 // not-found refusal get answers, naming the type and id.
 const writeNotFound = (scopeName, id) => error => {
-  const { code, subtype, message, details } = cause(error)
+  const { code, subtype, message, details } = refusalOf(error, RestApiResourceError) ?? error
   assert.deepEqual({ code, subtype, message, resourceType: details?.resourceType, resourceId: String(details?.resourceId) }, { code: 'REST_API_RESOURCE', subtype: 'not_found', message: `${scopeName} '${id}' not found`, resourceType: scopeName, resourceId: id })
   return true
 }
@@ -800,10 +868,10 @@ describe(`One-record write statements (${storageMode.mode})`, () => {
     }
     // An invalid value answers its validation error first, a missing owner its own error, before any write.
     await assert.rejects(entries.patch({ id: '99', data: { amount: 'many' }, returning: 'none' }, workspaceA()), isA(RestApiValidationError))
-    await assert.rejects(entries.patch({ id: '1', data: { amount: 1 }, returning: 'none' }, { visibility: { groups: ['g1'] } }), error => cause(error).code === 'REST_API_AUTOFILTER_CONTEXT')
+    await assert.rejects(entries.patch({ id: '1', data: { amount: 1 }, returning: 'none' }, { visibility: { groups: ['g1'] } }), error => causesOf(error).some(reason => reason.code === 'REST_API_AUTOFILTER_CONTEXT'))
     // A caller without its owner gets that refusal, not the field errors a malformed body would answer.
     const ownerless = { visibility: { groups: ['g1'] } }
-    const ownerRefusal = error => cause(error).code === 'REST_API_AUTOFILTER_CONTEXT' && cause(error).details?.violations === undefined
+    const ownerRefusal = error => causesOf(error).some(reason => reason.code === 'REST_API_AUTOFILTER_CONTEXT' && reason.details?.violations === undefined)
     await assert.rejects(entries.patch({ id: '1', data: { amount: 'many', bogus: 1 }, returning: 'none' }, ownerless), ownerRefusal)
     await assert.rejects(entries.post({ data: { amount: 'many', bogus: 1 }, returning: 'none' }, ownerless), ownerRefusal)
     await assert.rejects(entries.put({ id: '1', data: { amount: 'many', bogus: 1 }, returning: 'none' }, ownerless), ownerRefusal)
@@ -818,7 +886,7 @@ describe(`One-record write statements (${storageMode.mode})`, () => {
     const labels = fixture.api.resources.da_labels
     const own = await fixture.measure(() => labels.patch({ id: '2', data: { name: 'still mine' }, returning: 'none' }, workspaceA()))
     assert.deepEqual(kinds(own.sql), ['begin', 'select', 'update', 'commit'], own.sql.join(' | '))
-    await assert.rejects(labels.patch({ id: '1', data: { name: 'taken' }, returning: 'none' }, workspaceA()), error => cause(error).subtype === 'forbidden')
+    await assert.rejects(labels.patch({ id: '1', data: { name: 'taken' }, returning: 'none' }, workspaceA()), isA(RestApiResourceError, reason => reason.subtype === 'forbidden'))
     const shared = await fixture.measure(() => labels.patch({ id: '1', data: { name: 'shared, renamed' }, returning: 'none' }, createSystemContext('label maintenance')))
     assert.deepEqual(kinds(shared.sql), write, shared.sql.join(' | '))
     assert.deepEqual(await stored(fixture, 'da_labels').values('name'), { 1: 'shared, renamed', 2: 'still mine' })
@@ -888,7 +956,7 @@ describe(`One-record write statements (${storageMode.mode})`, () => {
       const missing = await fixture.measure(() => assert.rejects(entries.delete({ id }, workspaceA()), writeNotFound('da_entries', id)))
       assert.deepEqual(kinds(missing.sql), mysql ? ['begin', 'select', 'rollback'] : ['begin', 'delete', 'rollback'], missing.sql.join(' | '))
     }
-    await assert.rejects(entries.delete({ id: '2' }, { visibility: { groups: ['g1'] } }), error => cause(error).code === 'REST_API_AUTOFILTER_CONTEXT')
+    await assert.rejects(entries.delete({ id: '2' }, { visibility: { groups: ['g1'] } }), error => causesOf(error).some(reason => reason.code === 'REST_API_AUTOFILTER_CONTEXT'))
     assert.deepEqual(Object.keys(await stored(fixture, 'da_entries').values('code')), ['2', '3', '4', '5', '6', '7', '8', '9'])
 
     // A many-row write's visibility read names the ids alone.
@@ -898,6 +966,34 @@ describe(`One-record write statements (${storageMode.mode})`, () => {
     })
     assert.ok(kinds(many.sql).includes('select'), many.sql.join(' | '))
     assert.deepEqual(many.sql.filter(readsColumns), [], many.sql.join(' | '))
+  })
+
+  it('creates a row whose INSERT writes its generated id, at 3 and 300 rows per account', async () => {
+    const accounts = fixture.api.resources.da_accounts
+    // AnyAPI gives a row its row number as its id. On SQLite, MySQL and MariaDB an UPDATE copies it after the
+    // insert; PostgreSQL draws it from the sequence first, so the INSERT writes it.
+    const write = !storageMode.isAnyApi()
+      ? ['begin', 'insert', 'commit']
+      : databaseClient === 'pg' ? ['begin', 'select', 'insert', 'commit'] : ['begin', 'insert', 'update', 'commit']
+    const create = name => fixture.measure(() => accounts.post({ data: { name, access_group: 'g1' }, returning: 'minimal' }, workspaceA()))
+    for (const size of [3, 300]) {
+      await seedLedger(fixture, { entriesPerAccount: size })
+      const first = await create(`first at ${size}`)
+      const second = await create(`second at ${size}`)
+      for (const created of [first, second]) assert.deepEqual(kinds(created.sql), write, created.sql.join(' | '))
+      const ids = [first, second].map(created => String(created.result.id))
+      assert.equal(new Set(ids).size, 2)
+      const names = await stored(fixture, 'da_accounts').values('name')
+      assert.deepEqual(ids.map(id => names[id]), [`first at ${size}`, `second at ${size}`])
+    }
+    // On AnyAPI, an id a client chose that the next row number would give: the create takes another id instead.
+    if (!storageMode.isAnyApi()) return
+    const taken = String(Number(String((await create('probe')).result.id)) + 1)
+    await accounts.post({ data: { id: taken, name: 'chosen', access_group: 'g1' }, returning: 'none' }, workspaceA())
+    const after = await create('after the chosen id')
+    assert.notEqual(String(after.result.id), taken)
+    const names = await stored(fixture, 'da_accounts').values('name')
+    assert.deepEqual([names[taken], names[String(after.result.id)]], ['chosen', 'after the chosen id'])
   })
 
   // Registers a hook, so it runs last.
@@ -1096,7 +1192,7 @@ describe(`One-record writes beside a concurrent writer (${storageMode.mode})`, (
       await fixture.seed('da_notes', [{ id: '1', name: 'one' }, { id: '2', name: 'two' }])
     }
     const rows = [{ id: '1', name: 'x' }, { id: '2', name: 'y' }]
-    const oneMissing = error => isA(RestApiRecordsNotFoundError)(error) && cause(error).details.missing === 1
+    const oneMissing = isA(RestApiRecordsNotFoundError, reason => reason.details.missing === 1)
     const vanishTwo = { vanishMany: ['2'] }
     await reseed()
     await assert.rejects(notes.patchMany({ data: rows, returning: 'minimal' }, vanishTwo), oneMissing)
@@ -1340,9 +1436,9 @@ describe(`Polymorphic links and merge upserts (${storageMode.mode})`, () => {
   it('refuses the type and id fields of a polymorphic link in attributes, as it refuses foreign keys', async () => {
     await seedTasks({ owner_type: 'da_labels', owner_id: 1 })
     const tasks = fixture.api.resources.da_tasks
-    const refused = error => cause(error)?.details?.violations?.some(violation => violation.rule === 'foreign_key_in_attributes' &&
+    const refused = error => causesOf(error).some(reason => reason.details?.violations?.some(violation => violation.rule === 'foreign_key_in_attributes' &&
       // Plain input names the plain relationship member, a document its relationships member.
-      (violation.message.includes("'data.relationships.owner'") || violation.message.endsWith("Use the relationship name 'owner' instead: { owner: { _type, id } }")))
+      (violation.message.includes("'data.relationships.owner'") || violation.message.endsWith("Use the relationship name 'owner' instead: { owner: { _type, id } }"))))
     const attempts = {
       'patch (plain)': () => tasks.patch({ id: '1', data: { owner_type: 'da_labels', owner_id: '2' }, returning: 'none' }, workspaceA()),
       'patch, id only': () => tasks.patch({ id: '1', data: { owner_id: null }, returning: 'none' }, workspaceA()),
@@ -1965,6 +2061,103 @@ describe(`Server reads and the caller's query parameters (${storageMode.mode})`,
     const write = {}
     await entries.post({ data: newEntries(1, { start: 300 })[0], queryParams: write }, workspaceA())
     assert.deepEqual(write, {})
+  })
+})
+
+// A fixture of its own: children reference their parent through a real foreign key, which table storage words.
+describe(`Many-row deletes of a row others reference (${storageMode.mode})`, storageMode.only('knex', 'a foreign key between two tables'), () => {
+  let fixture
+  before(async () => {
+    fixture = await createDataAccessFixture()
+    await addLedgerResources(fixture, ['da_lm_parents', 'da_lm_children'])
+  })
+  after(async () => { await fixture?.close() })
+
+  it('refuses deleteMany and deleteWhere of a referenced parent as still referenced, deleting nothing', async () => {
+    await fixture.reset()
+    await fixture.knex('da_lm_parents').insert([{ id: 1, name: 'p1' }, { id: 2, name: 'p2' }])
+    await fixture.knex('da_lm_children').insert({ id: 1, parent_id: 1 })
+    const parents = fixture.api.resources.da_lm_parents
+    for (const [method, write] of [['deleteMany', () => parents.deleteMany({ ids: ['1', '2'] }, {})], ['deleteWhere', () => parents.deleteWhere({ all: true }, {})]]) {
+      await assert.rejects(write(), error => {
+        const refusal = refusalOf(error, RestApiReferencedError)
+        assert.ok(refusal, `${method}: ${error?.name} ${error?.code}: ${error?.message}`)
+        assert.equal(refusal.details.resourceType, 'da_lm_parents', method)
+        return true
+      })
+    }
+    assert.equal((await fixture.rows('da_lm_parents')).length, 2)
+  })
+})
+
+// A fixture of its own: a registered checkPermissions hook makes every many-row write read its rows first.
+describe(`A deleteWhere limit under a record-stage permission refusal (${storageMode.mode})`, () => {
+  const denied = 'This caller may not delete entries'
+  let fixture
+  before(async () => {
+    fixture = await createDataAccessFixture()
+    await fixture.api.customize({
+      hooks: {
+        checkPermissions: {
+          functionName: 'data-access-refuse-record-deletes',
+          handler: ({ context: { originalContext, stage } }) => {
+            if (!originalContext?.refuseDeletes || stage !== 'record' || originalContext.method !== 'delete') return
+            throw new RestApiResourceError(denied, { subtype: 'forbidden', resourceType: 'da_entries' })
+          }
+        }
+      }
+    })
+  })
+  after(async () => { await fixture?.close() })
+
+  it('answers the refusal it gives without a limit, not the size of the selection', async () => {
+    await seedLedger(fixture)
+    const entries = fixture.api.resources.da_entries
+    const caller = { ...workspaceA(), refuseDeletes: true }
+    const answer = params => entries.deleteWhere({ filters: { status: 'open' }, ...params }, caller).then(() => 'deleted', error => {
+      const refusal = refusalOf(error, RestApiResourceError) ?? refusalOf(error, RestApiValidationError)
+      return refusal ? [refusal.name, refusal.subtype, refusal.message] : `${error?.name}: ${error?.message}`
+    })
+    const unlimited = await answer({})
+    assert.deepEqual(unlimited, ['RestApiResourceError', 'forbidden', denied])
+    // Six open entries in workspace A: a limit of one is passed, and the answer must not say so.
+    assert.deepEqual(await answer({ limit: 1 }), unlimited)
+    assert.equal((await fixture.rows('da_entries')).length, 9)
+  })
+})
+
+// A fixture of its own: its entries' id normalizer refuses every id without naming a field.
+describe(`A patchWhere under an id normalizer that refuses every id (${storageMode.mode})`, () => {
+  const closed = 'Entry ids are closed for renumbering'
+  let fixture
+  let thrown
+  before(async () => {
+    fixture = await createDataAccessFixture({ entryOptions: { normalizeId: () => { throw thrown ?? new RestApiValidationError(closed) } } })
+  })
+  after(async () => { await fixture?.close() })
+
+  it('refuses a selection that matches no rows as it refuses one that matches', async () => {
+    await seedLedger(fixture)
+    const entries = fixture.api.resources.da_entries
+    const refusal = work => work().then(() => 'accepted', error => {
+      const failure = refusalOf(error, RestApiValidationError)
+      return failure ? [failure.details.fields, failure.message] : `${error?.name}: ${error?.message}`
+    })
+    const matching = await refusal(() => entries.patchWhere({ filters: { status: 'open' }, data: { amount: 1 } }, workspaceA()))
+    assert.deepEqual(matching, [[], closed])
+    assert.deepEqual(await refusal(() => entries.patchWhere({ filters: { status: 'nobody' }, data: { amount: 1 } }, workspaceA())), matching)
+  })
+
+  it('keeps a thrown value whose prototype cannot be read as the failure', async () => {
+    thrown = new Proxy({}, { getPrototypeOf: () => { throw new Error('Prototype inspection failed') } })
+    try {
+      await assert.rejects(fixture.api.resources.da_entries.patchWhere({ filters: { status: 'nobody' }, data: { amount: 1 } }, workspaceA()), error => {
+        let cause = error
+        while (cause !== thrown && cause && typeof cause === 'object' && Object.hasOwn(cause, 'cause')) cause = cause.cause
+        assert.equal(cause, thrown)
+        return true
+      })
+    } finally { thrown = undefined }
   })
 })
 

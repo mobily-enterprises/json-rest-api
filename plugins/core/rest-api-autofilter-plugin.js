@@ -411,7 +411,27 @@ export const AutoFilterPlugin = {
       // Many-row writes refuse these fields and require them in upsert conflict keys.
       schemaInfo.ownershipFields = (schemaInfo.autofilter?.filters || []).map(filter => filter.field)
       refuseOwnedPivots({ scopeName, schemaInfo, scopes, canonical: Boolean(api.anyapi) })
+      warnUnscopedUniqueFields({ scopeName, schemaInfo })
     })
+
+    // A bare unique: true compares every owner's rows, which an owned resource rarely means; warned once per field,
+    // as a schema may be compiled again.
+    const warnedUnique = new Set()
+    const warnUnscopedUniqueFields = ({ scopeName, schemaInfo }) => {
+      const owners = schemaInfo.ownershipFields
+      if (!owners.length) return
+      for (const [field, definition] of Object.entries(schemaInfo.schemaStructure || {})) {
+        if (definition?.unique !== true || field === 'id' || owners.includes(field) || warnedUnique.has(`${scopeName}.${field}`)) continue
+        warnedUnique.add(`${scopeName}.${field}`)
+        const list = names => names.map(name => `'${name}'`).join(', ')
+        const message = `'${scopeName}.${field}' declares unique: true on a resource autofiltered by ${owners.join(', ')}: ` +
+          "the value is unique across every owner's rows, so one owner is refused a value another holds. For a value unique within each owner, " +
+          `declare indexes: [{ columns: [${list([...owners, field])}], unique: true }] (table storage) or unique: { scope: [${list(owners)}] } (AnyAPI)`
+        try {
+          Promise.resolve(log.warn(message, { scopeName, field, ownershipFields: owners })).catch(() => {})
+        } catch { /* A failed log writer must not refuse the registration. */ }
+      }
+    }
 
     addHook('knexQueryFiltering', 'autofilter-scope', {}, async ({ context }) => {
       const { query, tableName, scopeName, queryPurpose } = context.knexQuery || {}

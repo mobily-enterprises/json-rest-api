@@ -1,10 +1,10 @@
 import { Buffer } from 'node:buffer'
 import { addType, addValidator } from 'json-rest-schema'
 
-// A domain with a dot that is neither its first nor its last character. The
-// first dot after the domain's first character is the only split tried, so a
-// failing value costs one pass, where /@[^\s@]+\.[^\s@]+$/ tries every dot.
-const EMAIL_PATTERN = /^[^\s@]+@[^\s@][^\s@.]*\.[^\s@]+$/
+// A domain of two or more labels, none empty. Each label stops only at a dot,
+// which no label holds, so a failing value costs one pass, where
+// /@[^\s@]+\.[^\s@]+$/ tries every dot.
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@.]+(?:\.[^\s@.]+)+$/
 // RFC 5321's longest path, checked before the pattern runs.
 const EMAIL_MAX_LENGTH = 254
 const UUID_PATTERN = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/
@@ -134,13 +134,13 @@ export function assertXid8Fields (schemaInfo, scopeName, postgres) {
 
 /**
  * Reject field types no casting function exists for, at registration rather than on the first write.
- * @param {{ structure: Record<string, any>, types: Record<string, unknown> }} schema
+ * @param {{ structure: Record<string, any>, types: Record<string, unknown> }} schemaInstance
  * @param {string} label
  */
-export function assertKnownFieldTypes (schema, label) {
-  for (const [fieldName, definition] of Object.entries(schema.structure)) {
+export function assertKnownFieldTypes (schemaInstance, label) {
+  for (const [fieldName, definition] of Object.entries(schemaInstance.structure)) {
     const type = definition?.type
-    if (typeof type === 'string' && !Object.hasOwn(schema.types, type)) {
+    if (typeof type === 'string' && !Object.hasOwn(schemaInstance.types, type)) {
       throw new Error(`Field '${fieldName}' in ${label} has unknown type '${type}'`)
     }
   }
@@ -179,11 +179,11 @@ export const refusedFileRuleMessage = (fieldName, label, option) =>
 /**
  * Reject a min, max, minLength or maxLength the field's type never checks, as
  * `max: 100` on a string, which would accept any length.
- * @param {{ structure: Record<string, any> }} schema
+ * @param {{ structure: Record<string, any> }} schemaInstance
  * @param {string} label
  */
-export function assertFieldBounds (schema, label) {
-  for (const [fieldName, definition] of Object.entries(schema.structure)) {
+export function assertFieldBounds (schemaInstance, label) {
+  for (const [fieldName, definition] of Object.entries(schemaInstance.structure)) {
     const type = definition?.type
     const [option] = uncheckedBounds(definition)
     if (option === undefined) continue

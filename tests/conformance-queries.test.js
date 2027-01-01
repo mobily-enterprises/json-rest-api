@@ -64,10 +64,9 @@ describe(`Shared query conformance (${storageMode.mode})`, () => {
       }
     })
   })
-  // Most tests only read, so they share one seeding (fixture.seedOnce); a test that writes other than
-  // through the fixture calls changesSeed() first.
+  // Most tests only read, so they share one seeding (fixture.seedOnce), which any write marks for
+  // reseeding.
   let seeding
-  const changesSeed = () => seeding?.changed()
   beforeEach(async () => {
     nestedIds = undefined
     seeding ??= fixture.seedOnce(async () => {
@@ -155,7 +154,6 @@ describe(`Shared query conformance (${storageMode.mode})`, () => {
 
     for (const sort of ['sortLabel', '-sortLabel']) {
       it(`orders distinct parents by bound nullable projection ${sort} with sparse pages (${format})`, async () => {
-        changesSeed()
         const groups = fixture.api.resources.groups
         await groups.patch({ id: '3', format: 'plain', data: { name: 'Other' } })
         await items.patch({ id: '6', format: 'plain', data: { name: 'Alpha', group: '3' } })
@@ -236,13 +234,19 @@ describe(`Shared query conformance (${storageMode.mode})`, () => {
       }
     }
 
-    it(`keeps projection input out of storage and rejects invalid query fields (${format})`, async () => {
-      changesSeed()
-      const attributes = { name: 'Created', rank: 3, displayName: 'Injected' }
-      const result = await items.post({
+    it(`refuses projection input, storing nothing, and rejects invalid query fields (${format})`, async () => {
+      const create = attributes => items.post({
         format,
         [format === 'plain' ? 'data' : 'document']: format === 'plain' ? { id: '100', ...attributes } : { data: { ...createJsonApiDocument('items', attributes).data, id: '100' } }
       })
+      await assert.rejects(create({ name: 'Created', rank: 3, displayName: 'Injected' }), error => {
+        assert.equal(error.code, 'REST_API_VALIDATION')
+        assert.deepEqual(error.details.violations.map(({ field, rule, message }) => [field, rule, message]),
+          [['data.attributes.displayName', 'FIELD_NOT_ALLOWED', "'displayName' is computed by items and cannot be written; leave it out"]])
+        return true
+      })
+      // The same id is free: the refused write stored nothing.
+      const result = await create({ name: 'Created', rank: 3 })
       assert.equal(format === 'plain' ? result.displayName : result.data.attributes.displayName, 'created ·')
       for (const [queryParams, code] of [
         [{ filters: { range: [] } }, 'REST_API_VALIDATION'],
@@ -333,7 +337,6 @@ describe(`Shared query conformance (${storageMode.mode})`, () => {
     }
 
     it(`reads both orientations of many-to-many links and empty parents (${format})`, async () => {
-      changesSeed()
       await items.postRelationship({ id: '1', relationshipName: 'collections', relationshipData: [{ type: 'groups', id: '2' }] })
       const parents = await items.getRelated({ id: '2', relationshipName: 'collections', format })
       assert.deepEqual(ids(parents), ['1'])
@@ -361,7 +364,6 @@ describe(`Shared query conformance (${storageMode.mode})`, () => {
     })
 
     it(`reads uncommitted many-to-many changes and leaves rollback to the caller (${format})`, async () => {
-      changesSeed()
       const unit = await holdManagedTransaction(fixture.api)
       const transaction = unit.transaction
       const params = { id: '1', relationshipName: 'members' }
@@ -396,7 +398,6 @@ describe(`Shared query conformance (${storageMode.mode})`, () => {
       } finally { fixture.knex.off('query', capture) }
 
       // At 205 members, past the 100-row relationship batches, the first and the last page cost the same.
-      changesSeed()
       const added = []
       for (let index = 0; index < 201; index++) added.push(await fixture.seed('items', { name: `Member ${index}`, rank: index, note: null, active: true }))
       await fixture.api.resources.groups.postRelationship({ id: '1', relationshipName: 'members', relationshipData: added.map(({ id }) => ({ type: 'items', id })) })
@@ -419,7 +420,6 @@ describe(`Shared query conformance (${storageMode.mode})`, () => {
     })
 
     it(`returns many-to-many members once despite duplicate physical links (${format})`, async () => {
-      changesSeed()
       const { knex, api } = fixture
       if (api.anyapi) {
         const row = await knex('any_links').where({ tenant_id: api.anyapi.tenantId }).first()

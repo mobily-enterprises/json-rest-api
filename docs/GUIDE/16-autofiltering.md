@@ -316,8 +316,11 @@ await api.addResource('categories', {
 
 A bare `unique: true` compares the rows of every owner. On table storage it is a
 one-column index, so a workspace creating a name another workspace holds is
-refused, and the refusal tells it that another record holds the value. For a
-value unique within each owner, put the ownership field in the key:
+refused, and the refusal tells it that another record holds the value. As this
+is rarely what an owned resource means, `addResource` logs a warning for each
+such field (never for the ownership field itself), naming both owner-scoped
+forms, and registers the resource as declared. For a value unique within each
+owner, put the ownership field in the key:
 
 ```js
 // Table storage: a unique index on the owner and the value.
@@ -346,8 +349,10 @@ A second `Roadmap` in one workspace fails with `RestApiUniqueViolationError`
 
 Shared rows hold NULL in the ownership field. SQLite, PostgreSQL, MySQL and
 MariaDB treat NULLs in a unique index as distinct, so on table storage such an
-index constrains owned rows only: two shared rows may hold one name. On AnyAPI a
-NULL scope value is a scope of its own, so shared rows are unique among
+index constrains owned rows only: two shared rows may hold one name, unless,
+on PostgreSQL 15 and later, the index sets `nullsDistinct: false` (see
+[NULLs in a unique key](21-schema-and-migrations.md#nulls-in-a-unique-key)). On
+AnyAPI a NULL scope value is a scope of its own, so shared rows are unique among
 themselves.
 
 ## System Contexts

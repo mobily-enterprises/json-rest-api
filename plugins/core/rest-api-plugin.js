@@ -2,43 +2,41 @@ import { validateRelationships } from './lib/querying-writing/scope-validations.
 import { transactionMethod, withAvailableContext, withWriteOutcome } from '../../lib/error-context.js'
 import { RestApiConfigurationError, RestApiValidationError } from '../../lib/rest-api-errors.js'
 
-// Import hook functions
-import compileResourceSchemas from './rest-api-plugin-hooks/compile-resource-schemas.js'
+import { compileResourceSchemas } from './rest-api-plugin-hooks/compile-resource-schemas.js'
 import { checkIncludeOrder, validateIncludeConfigurations } from './rest-api-plugin-hooks/validate-include-configurations.js'
 import { validateRelationshipReferences } from './lib/querying-writing/relationship-declarations.js'
 import { validateSearchPaths } from './lib/querying/knex-cross-table-search.js'
-import turnScopeInitIntoVars from './rest-api-plugin-hooks/turn-scope-init-into-vars.js'
-import registerScopeRoutes from './rest-api-plugin-hooks/register-scope-routes.js'
-import registerRelationshipRoutes from './rest-api-plugin-hooks/register-relationship-routes.js'
+import { turnScopeInitIntoVars } from './rest-api-plugin-hooks/turn-scope-init-into-vars.js'
+import { registerScopeRoutes } from './rest-api-plugin-hooks/register-scope-routes.js'
+import { registerRelationshipRoutes } from './rest-api-plugin-hooks/register-relationship-routes.js'
 
-// Import method functions
-import queryMethod from './rest-api-plugin-methods/query.js'
-import aggregateMethod from './rest-api-plugin-methods/aggregate.js'
-import getMethod from './rest-api-plugin-methods/get.js'
-import postMethod from './rest-api-plugin-methods/post.js'
-import putMethod from './rest-api-plugin-methods/put.js'
-import patchMethod from './rest-api-plugin-methods/patch.js'
-import deleteMethod from './rest-api-plugin-methods/delete.js'
-import postManyMethod from './rest-api-plugin-methods/post-many.js'
+import { queryMethod } from './rest-api-plugin-methods/query.js'
+import { aggregateMethod } from './rest-api-plugin-methods/aggregate.js'
+import { getMethod } from './rest-api-plugin-methods/get.js'
+import { postMethod } from './rest-api-plugin-methods/post.js'
+import { putMethod } from './rest-api-plugin-methods/put.js'
+import { patchMethod } from './rest-api-plugin-methods/patch.js'
+import { deleteMethod } from './rest-api-plugin-methods/delete.js'
+import { postManyMethod } from './rest-api-plugin-methods/post-many.js'
 import { patchManyMethod, patchWhereIdsMethod, patchWhereMethod } from './rest-api-plugin-methods/patch-many.js'
 import { deleteManyMethod, deleteWhereMethod } from './rest-api-plugin-methods/delete-many.js'
 import { claimMethod, distinctValuesMethod, lockByIdsMethod, lockWhereMethod, queryAllMethod, scopedQueryMethod } from './rest-api-plugin-methods/scoped-reads.js'
-import enrichAttributesMethod from './rest-api-plugin-methods/enrich-attributes.js'
-import checkPermissionsMethod from './rest-api-plugin-methods/check-permissions.js'
-import applyQueryFiltersMethod from './rest-api-plugin-methods/apply-query-filters.js'
-import addRouteMethod from './rest-api-plugin-methods/add-route.js'
-import releaseMethod from './rest-api-plugin-methods/release.js'
+import { enrichAttributesMethod } from './rest-api-plugin-methods/enrich-attributes.js'
+import { checkPermissionsMethod } from './rest-api-plugin-methods/check-permissions.js'
+import { applyQueryFiltersMethod } from './rest-api-plugin-methods/apply-query-filters.js'
+import { addRouteMethod } from './rest-api-plugin-methods/add-route.js'
+import { releaseMethod } from './rest-api-plugin-methods/release.js'
 import { defaultDataHelpers } from './lib/querying-writing/default-data-helpers.js'
 import { DEFAULT_QUERY_LIMIT, DEFAULT_MAX_QUERY_LIMIT, DEFAULT_INCLUDE_DEPTH_LIMIT } from './lib/querying-writing/knex-constants.js'
 import { rejectRemovedOptions, resolveFormat, resolveReturning } from './lib/querying-writing/response-options.js'
 import { assertIncludeDepthLimit, checkQueryOptions } from './lib/querying-writing/request-contracts.js'
 import { checkOption, isFunction, isNonEmptyString, rejectUnknownOptions } from '../../lib/plugin-options.js'
 
-import getRelatedMethod from './rest-api-plugin-methods/get-related.js'
-import postRelationshipMethod from './rest-api-plugin-methods/post-relationship.js'
-import getRelationshipMethod from './rest-api-plugin-methods/get-relationship.js'
-import patchRelationshipMethod from './rest-api-plugin-methods/patch-relationship.js'
-import deleteRelationshipMethod from './rest-api-plugin-methods/delete-relationship.js'
+import { getRelatedMethod } from './rest-api-plugin-methods/get-related.js'
+import { postRelationshipMethod } from './rest-api-plugin-methods/post-relationship.js'
+import { getRelationshipMethod } from './rest-api-plugin-methods/get-relationship.js'
+import { patchRelationshipMethod } from './rest-api-plugin-methods/patch-relationship.js'
+import { deleteRelationshipMethod } from './rest-api-plugin-methods/delete-relationship.js'
 import { defaultNormalizeResourceId } from './lib/querying-writing/resource-id-normalization.js'
 import { buildResourceUrl } from './lib/querying/url-helpers.js'
 
@@ -54,18 +52,8 @@ export const RestApiPlugin = {
       throw new Error(`RestApiPlugin must be installed before resources: ${added.join(', ')}; install RestApiPlugin and a storage plugin, then call addResource`)
     }
 
-    // **************
-    // Initial setup
-    // **************
-
-    // Initialize the rest namespace for REST API functionality
     api.rest = {}
 
-    // **********
-    // Variables
-    // **********
-
-    // Initialize default vars for the plugin from pluginOptions
     const restApiOptions = pluginOptions || {}
     rejectRemovedOptions(restApiOptions)
     rejectUnknownOptions('RestApiPlugin', restApiOptions, REST_API_PLUGIN_OPTIONS)
@@ -73,8 +61,7 @@ export const RestApiPlugin = {
     checkOption('RestApiPlugin', 'idProperty', restApiOptions.idProperty, isNonEmptyString, 'a non-empty string')
     checkOption('RestApiPlugin', 'normalizeId', restApiOptions.normalizeId, isFunction, 'a function')
 
-    // These will be used as default fallbacks by resource vars if
-    // they are not set in the scope options
+    // Fallbacks for resources that set none of their own
     vars.queryDefaultLimit = restApiOptions.queryDefaultLimit ?? DEFAULT_QUERY_LIMIT
     vars.queryMaxLimit = restApiOptions.queryMaxLimit ?? DEFAULT_MAX_QUERY_LIMIT
     // Checked here, against the default when one side is not given, so it does not wait for the first addResource.
@@ -96,14 +83,6 @@ export const RestApiPlugin = {
     vars.idProperty = restApiOptions.idProperty ?? 'id'
     vars.normalizeId = restApiOptions.normalizeId ?? defaultNormalizeResourceId
 
-    // Schema cache vars
-    vars.schemaProcessed = false
-    vars.schema = null
-
-    // ******************************
-    // Scope (resources) added hooks
-    // ******************************
-
     addHook('resource:added', 'validateRelationships', {}, validateRelationships)
     addHook('resource:added', 'compileResourceSchemas', {}, compileResourceSchemas)
     // Resources register in any order: a relationship or search path is checked against the resources it names once
@@ -113,10 +92,6 @@ export const RestApiPlugin = {
     addHook('resource:added', 'validateSearchPaths', {}, ({ api, context, scopes }) => api.anyapi ? undefined : validateSearchPaths(scopes, context.scopeName))
     addHook('schema:compiled', 'validateIncludeConfigurations', {}, validateIncludeConfigurations)
     addHook('resource:added', 'turnScopeInitIntoVars', {}, turnScopeInitIntoVars)
-
-    // *********
-    // Methods
-    // *********
 
     // A resource may be registered without storage for its own methods (guide 14); its built-in methods then say what to install.
     const needsStorage = (name, method) => request => {
@@ -172,13 +147,7 @@ export const RestApiPlugin = {
     addResourceMethod('checkPermissions', checkPermissionsMethod)
     addResourceMethod('applyQueryFilters', applyQueryFiltersMethod)
 
-    // *********
-    // Helpers
-    // *********
-
-    // Initialize default data helpers that throw errors until a storage plugin is installed
-    // These placeholders show storage plugin developers what methods to implement
-    // Example: helpers.dataGet, helpers.dataPost, etc. will throw "No storage implementation" errors
+    // Placeholders that throw until a storage plugin replaces them
     Object.assign(helpers, defaultDataHelpers)
 
     // Add default getLocation helper for generating resource URLs

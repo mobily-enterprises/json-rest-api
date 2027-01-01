@@ -11,7 +11,10 @@ Express connector supports real Busboy 1.x and Formidable 3.x multipart parsers.
 It takes a multipart body only on a POST, PUT or PATCH of a resource that declares
 file fields; any other write of the API (a resource without file fields, a
 relationship, a bulk route) answers multipart with 415, as Fastify does everywhere: Fastify
-currently accepts JSON resource documents and rejects multipart with 415.
+currently accepts JSON resource documents and rejects multipart with 415. On a
+route of a resource that has file fields the 415 says where its files go: `this
+route takes no file uploads; upload through POST /api/documents or PUT/PATCH
+/api/documents/{id}`.
 
 File attributes contain the storage adapter's URL or handle as a string.
 Ordinary file columns currently use binary SQL storage; their UTF-8 bytes are
@@ -101,7 +104,7 @@ plain/JSON:API defaults.
 | --- | --- |
 | `type: 'file'` | Store the resulting URL in this attribute |
 | `storage` | Adapter implementing `upload(file)`; `delete(url)` enables rollback cleanup; `acceptsStream: true` hands it a stream (see [Storage Adapters](#storage-adapters)). An `upload` or `delete` that is not a function throws when the resource is added. A field with no storage, or storage without `upload`, holds URLs written as JSON and refuses an upload with 422 |
-| `accepts` | Match the MIME type the client claims for the part; exact types, `image/*`, or `['*']` |
+| `accepts` | Match the MIME type the client claims for the part; exact types, `image/*` (never SVG: list `image/svg+xml` to take it), or `['*']` |
 | `maxSize` | Inclusive maximum in bytes, or a string such as `'10mb'` or `'1.5gb'`; a value that does not parse throws when the resource is added |
 | `required` | Ordinary resource schema requirement for creation/replacement; PATCH may omit it |
 
@@ -146,10 +149,13 @@ same 422 at the same pointer.
 
 The MIME check is not a content check. It compares the type the client sent
 with the part, which the client chooses: a part claiming `image/png` can hold
-any bytes, HTML included. `image/*` also admits `image/svg+xml`, and an SVG
-file can carry script; list exact types (`['image/png', 'image/jpeg']`) when
-that matters, and check the bytes yourself where the content must be what it
-claims.
+any bytes, HTML included. An SVG file can carry script, so a wildcard such as
+`image/*` refuses `image/svg+xml` (rule `file_type`, "Expected image/*, got
+image/svg+xml: an SVG is accepted only by a field that lists image/svg+xml");
+a field that takes SVG lists it (`['image/*', 'image/svg+xml']`), or accepts
+everything with `['*']`. List exact types (`['image/png', 'image/jpeg']`) when
+the rest matters too, and check the bytes yourself where the content must be
+what it claims.
 
 Resource POST, PUT and PATCH support multipart. PUT takes its identity from the
 URL, just like a regular resource call. PATCH may update only text fields while
@@ -199,7 +205,14 @@ than the 65536-byte limit` (both with `source.pointer`
 fields` (or files, or parts; with no pointer), `Malformed multipart body: it is
 cut short or not valid multipart/form-data`, and `Invalid multipart
 Content-Type: multipart/form-data needs a boundary parameter`. A repeated file
-field points at its field. Both also tell a file from a text field alike, as
+field points at its field. After a refusal the parser reads at most 64 KiB more
+of the body, so a client that sends a little more still reads the refusal; a
+client that keeps sending gets the refusal with `Connection: close` (when it is
+still unsent) and the connection closes once it is sent. A file over the
+parser's per-file limit is refused as soon as it passes it, by Formidable too.
+A write refused before its body is parsed (a caller without write permission,
+a 415) reads at most 64 KiB of the body in the same way, with `Connection:
+close` at once when the declared length is larger. Both also tell a file from a text field alike, as
 Busboy does: a part with a file name, or of type `application/octet-stream`, is a
 file; its type is the lower-case media type without parameters, `text/plain`
 when the part names none (RFC 7578), and a file part without a file name has
@@ -429,7 +442,9 @@ PATCH/PUT replacement and DELETE do not delete previously committed files,
 even after the last reference in that resource disappears. For example, if two
 documents use `/uploads/shared.png`, replacing one document's attachment keeps
 that file available to the other. Rolling back the replacement deletes only the
-new upload and restores the old field value.
+new upload and restores the old field value. Stored objects therefore
+accumulate with every replacement and deletion until the application reclaims
+them; reclaiming storage is the application's job.
 
 Applications that need garbage collection must track ownership and references
 across their own consumers, then call the storage adapter's `delete(url)` after

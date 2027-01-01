@@ -7,7 +7,7 @@ import v8 from 'node:v8'
 import vm from 'node:vm'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { request as httpRequest } from 'node:http'
+import { Agent, request as httpRequest } from 'node:http'
 import { once } from 'node:events'
 import express from 'express'
 import fastify from 'fastify'
@@ -22,6 +22,59 @@ import { multipartBody, waitForPartialUpload } from './helpers/multipart.js'
 
 // The refusal a caller reads; the write's transaction outcome is checked by the rollback tests.
 const errorsOf = response => response.body.errors?.map(({ meta, ...error }) => error)
+
+// Writes `body` in 64 KiB chunks as fast as the server reads it, stopping once the request is destroyed, then ends it.
+// Each wait removes its own listeners, so a long body never piles them up.
+async function writeAsServerReads (req, body) {
+  for (let offset = 0; !req.destroyed && offset < body.length; offset += 64 * 1024) {
+    if (req.write(body.subarray(offset, offset + 64 * 1024))) continue
+    await new Promise(resolve => {
+      const go = () => { req.off('drain', go); req.off('close', go); resolve() }
+      req.on('drain', go).on('close', go)
+    })
+  }
+  if (!req.destroyed) req.end()
+}
+
+// Sends `body` to a route that refuses it unread, on a keep-alive connection, as fast as the server reads it
+// (`chunked` declares no length), then asks GET /api/documents on the same agent. Returns the refusal's status
+// and Connection header, how many bytes the refused request's connection read, and the connections both took.
+async function sendToRefusal (server, { path: url = '/api/documents', contentType, body, chunked = false }) {
+  const agent = new Agent({ keepAlive: true, maxSockets: 1 })
+  const sockets = []
+  const onConnection = socket => sockets.push(socket)
+  server.on('connection', onConnection)
+  const ask = (method, url, headers = {}) => httpRequest({ method, path: url, hostname: '127.0.0.1', port: server.address().port, agent, headers: { accept: 'application/vnd.api+json', ...headers } })
+  const answer = req => new Promise((resolve, reject) => {
+    req.on('response', res => { res.resume(); res.on('end', () => resolve({ status: res.statusCode, connection: res.headers.connection })); res.on('error', reject) })
+    req.on('error', () => {})
+  })
+  try {
+    const req = ask('POST', url, { 'content-type': contentType, ...(chunked ? {} : { 'content-length': body.length }) })
+    const answered = answer(req)
+    const closed = new Promise(resolve => req.on('close', resolve))
+    await writeAsServerReads(req, body)
+    const { status, connection } = await answered
+    await closed
+    const next = ask('GET', '/api/documents')
+    next.end()
+    assert.equal((await answer(next)).status, 200)
+    return { status, connection, bytesRead: sockets[0].bytesRead, connections: sockets.length }
+  } finally {
+    server.off('connection', onConnection)
+    agent.destroy()
+  }
+}
+
+// A refusal answered before the body is read reads at most the 64 KiB bound more of a large body, then closes the
+// connection: it says so in its Connection header when the declared length is past the bound, while a chunked body
+// passes it after the refusal is sent. A small body is read to its end as before and the connection stays.
+// The socket reads ahead a little past the bound; a body refused at a size limit was read up to it (`read`) first.
+const assertBoundedRefusal = (outcome, { status, chunked }, where, read = 0) => assert.ok(
+  outcome.status === status && (chunked || outcome.connection === 'close') && outcome.connections === 2 && outcome.bytesRead < read + 1024 * 1024,
+  `${where}: ${JSON.stringify(outcome)}`)
+const assertKeptRefusal = (outcome, status, where) => assert.deepEqual(
+  [outcome.status, outcome.connection, outcome.connections], [status, 'keep-alive', 1], where)
 
 for (const parser of ['busboy', 'formidable']) {
   describe(`Real express multipart (${parser}, ${storageMode.mode})`, () => {
@@ -124,11 +177,14 @@ for (const parser of ['busboy', 'formidable']) {
       const id = created.body.data.id
       const kept = await readdir(stored)
       const upload = t.mock.method(storage, 'upload')
+      // The parsed detector: a refused caller's body is never parsed at all.
+      const parse = t.mock.method(api.rest.fileDetectors[0], 'parse')
       refuse = true
       for (const [label, part] of [['valid', file()], ['outside accepts', file(bytes, 'attachment', 'text/plain')], ['over maxSize', file(Buffer.alloc(16))], ['unknown field', file(bytes, 'unknown')]]) {
         for (const [method, url] of [['post', '/api/documents'], ['put', `/api/documents/${id}`], ['patch', `/api/documents/${id}`]]) {
           const response = await send([{ name: 'title', data: 'Changed' }, part], { method, url })
           const where = `${method} ${label}: ${JSON.stringify(response.body)}`
+          assert.equal(parse.mock.callCount(), 0, where)
           assert.equal(response.status, 403, where)
           assert.deepEqual(response.body.errors.map(error => [error.status, error.detail]), [['403', 'Write refused']], where)
           assert.doesNotMatch(JSON.stringify(response.body), /image\/png|text\/plain|Maximum size|Unknown file field/, where)
@@ -210,6 +266,59 @@ for (const parser of ['busboy', 'formidable']) {
         const response = await send(parts)
         assert.deepEqual([response.status, errorsOf(response)], [Number(error.status), [error]])
         await assertEmpty()
+      }
+    })
+
+    it('answers a part over the parser limit with 413, reads a bounded amount more of a body that keeps coming, then closes', { timeout: 10000 }, async () => {
+      const server = app.listen(0, '127.0.0.1')
+      await once(server, 'listening')
+      const connected = once(server, 'connection')
+      // 16 MiB after a part refused at 64 bytes; the client writes it as fast as the server reads.
+      const raw = multipartBody([title, file(Buffer.alloc(16 * 1024 * 1024))])
+      const req = httpRequest({ method: 'POST', path: '/api/documents', hostname: '127.0.0.1', port: server.address().port, agent: false, headers: { accept: 'application/vnd.api+json', 'content-type': raw.contentType, 'content-length': raw.body.length } })
+      const answered = new Promise((resolve, reject) => req.on('response', res => {
+        let text = ''
+        res.setEncoding('utf8')
+        res.on('data', chunk => { text += chunk })
+        res.on('end', () => resolve({ status: res.statusCode, errors: JSON.parse(text).errors.map(({ meta, ...error }) => error) }))
+        res.on('error', reject)
+      }))
+      const closed = new Promise(resolve => req.on('close', resolve))
+      req.on('error', () => {})
+      try {
+        const [socket] = await connected
+        await writeAsServerReads(req, raw.body)
+        assert.deepEqual(await answered, { status: 413, errors: [{ status: '413', code: 'REST_API_PAYLOAD', title: 'Content Too Large', detail: "File 'attachment' is larger than the 64-byte upload limit", source: { pointer: '/data/attributes/attachment' } }] })
+        await closed
+        // The refused part's first 64 bytes, at most 64 KiB more, and what the socket had read ahead before pausing.
+        assert.ok(socket.bytesRead < 1024 * 1024, `the server read ${socket.bytesRead} of ${raw.body.length} bytes`)
+        await assertEmpty()
+      } finally {
+        req.destroy()
+        server.closeAllConnections()
+        await new Promise(resolve => server.close(resolve))
+      }
+    })
+
+    it('refuses an unread body (permission, 415, 413), reads at most about 64 KiB more of a large one and closes; a small one keeps the connection', { timeout: 20000 }, async () => {
+      const server = app.listen(0, '127.0.0.1')
+      await once(server, 'listening')
+      const large = 16 * 1024 * 1024
+      const upload = multipartBody([title, file(Buffer.alloc(large))])
+      try {
+        refuse = true
+        for (const chunked of [false, true]) {
+          assertBoundedRefusal(await sendToRefusal(server, { ...upload, chunked }), { status: 403, chunked }, `permission, chunked ${chunked}`)
+          assertBoundedRefusal(await sendToRefusal(server, { contentType: 'text/plain', body: Buffer.alloc(large), chunked }), { status: 415, chunked }, `415, chunked ${chunked}`)
+          // Over the connector's 1mb requestSizeLimit, declared or found while reading.
+          assertBoundedRefusal(await sendToRefusal(server, { contentType: 'application/vnd.api+json', body: Buffer.alloc(large, ' '), chunked }), { status: 413, chunked }, `413, chunked ${chunked}`, 1024 * 1024)
+        }
+        assertKeptRefusal(await sendToRefusal(server, multipartBody([title, file()])), 403, 'small permission refusal')
+        assertKeptRefusal(await sendToRefusal(server, { contentType: 'text/plain', body: Buffer.alloc(1024), chunked: true }), 415, 'small 415')
+        await assertEmpty()
+      } finally {
+        server.closeAllConnections()
+        await new Promise(resolve => server.close(resolve))
       }
     })
 
@@ -336,10 +445,10 @@ for (const parser of ['busboy', 'formidable']) {
     it('refuses a multipart write to a resource without file fields, and to a relationship, as Fastify does, writing nothing', async () => {
       const note = await api.resources.notes.post({ document: { data: { type: 'notes', attributes: { text: 'Kept' } } }, format: 'jsonapi' })
       const { body, contentType } = multipartBody([{ name: 'text', data: 'Changed' }])
-      const refused = detail => [{ status: '415', title: 'Unsupported Media Type', detail }]
+      const refused = detail => [{ status: '415', code: 'REST_API_UNSUPPORTED_MEDIA_TYPE', title: 'Unsupported Media Type', detail }]
       const noFileFields = "multipart/form-data is not accepted: 'notes' has no file fields; send application/vnd.api+json or application/json"
       // documents has file fields: they are uploaded through its own writes, not its relationship routes.
-      const elsewhere = 'Content-Type must be application/vnd.api+json or application/json'
+      const elsewhere = 'multipart/form-data is not accepted: this route takes no file uploads; upload through POST /api/documents or PUT/PATCH /api/documents/{id}, and send this route application/vnd.api+json or application/json'
       for (const [method, url, detail] of [
         ['post', '/api/notes', noFileFields], ['patch', `/api/notes/${note.data.id}`, noFileFields], ['put', `/api/notes/${note.data.id}`, noFileFields],
         ['patch', '/api/documents/1/relationships/notes', elsewhere]
@@ -361,11 +470,11 @@ for (const parser of ['busboy', 'formidable']) {
       for (const [scope, detail] of [
         ['notes', "multipart/form-data is not accepted: 'notes' has no file fields; send application/vnd.api+json or application/json"],
         // documents has file fields, uploaded one record at a time through its own writes.
-        ['documents', 'Content-Type must be application/vnd.api+json or application/json']
+        ['documents', 'multipart/form-data is not accepted: this route takes no file uploads; upload through POST /api/documents or PUT/PATCH /api/documents/{id}, and send this route application/vnd.api+json or application/json']
       ]) {
         for (const method of ['post', 'patch', 'delete']) {
           const response = await request(app)[method](`/api/${scope}/bulk`).set('Accept', 'application/vnd.api+json').set('Content-Type', contentType).send(body)
-          assert.deepEqual([response.status, errorsOf(response)], [415, [{ status: '415', title: 'Unsupported Media Type', detail }]], `${method} ${scope}: ${JSON.stringify(response.body)}`)
+          assert.deepEqual([response.status, errorsOf(response)], [415, [{ status: '415', code: 'REST_API_UNSUPPORTED_MEDIA_TYPE', title: 'Unsupported Media Type', detail }]], `${method} ${scope}: ${JSON.stringify(response.body)}`)
         }
       }
       assert.deepEqual((await api.resources.notes.query()).data, [])
@@ -594,6 +703,24 @@ for (const parser of ['busboy', 'formidable']) {
       assert.equal(streaming.received[0].total, 100 * 1024)
     })
 
+    it('refuses a write whose one file of several is over its maxSize with 422, storing none of them', async () => {
+      const within = [part('streamed', Buffer.from('s'), 'a.png'), part('buffered', Buffer.from('b'), 'b.png')]
+      const over = part('limited', Buffer.alloc(200 * 1024, 1), 'c.png')
+      // The file over its limit after the others, and before them.
+      for (const files of [[...within, over], [over, ...within]]) {
+        const response = await send([{ name: 'title', data: 'Several' }, ...files])
+        assert.deepEqual([response.status, response.body.errors?.map(({ status, code, detail, source }) => ({ status, code, detail, source }))], [422, [{
+          status: '422',
+          code: 'REST_API_VALIDATION',
+          detail: 'Maximum size is 100.0KB (102400 bytes), got 200.0KB (204800 bytes)',
+          source: { pointer: '/data/attributes/limited' }
+        }]], JSON.stringify(response.body))
+        assert.deepEqual([streaming.received, buffered.received], [[], []])
+        await assertNothingKept()
+      }
+      assert.deepEqual((await api.resources.documents.query()).data, [])
+    })
+
     it('refuses a streamed file outside accepts before storing it', async () => {
       const response = await send([{ name: 'title', data: 'Text' }, part('streamed', Buffer.from('hello'), 'note.txt', 'text/plain')])
       assert.equal(response.status, 422, JSON.stringify(response.body))
@@ -658,5 +785,18 @@ describe(`Fastify multipart to a streaming and a buffered adapter (${storageMode
     assert.deepEqual([created.json().data.attributes.streamed, created.json().data.attributes.buffered], ['/streamed/kept.png', '/buffered/kept.png'])
     assert.deepEqual([streaming.received, buffered.received], [[], []])
     assert.equal(api.rest.fileDetectors.length, 0)
+  })
+
+  it('refuses an unread body (415, 413), reads at most about 64 KiB more of a large one and closes; a small one keeps the connection', { timeout: 20000 }, async () => {
+    await app.listen({ port: 0, host: '127.0.0.1' })
+    const large = 16 * 1024 * 1024
+    const upload = multipartBody([{ name: 'title', data: 'x' }, { name: 'streamed', data: Buffer.alloc(large), filename: 'a.png', mimetype: 'image/png' }])
+    for (const chunked of [false, true]) {
+      assertBoundedRefusal(await sendToRefusal(app.server, { ...upload, chunked }), { status: 415, chunked }, `multipart 415, chunked ${chunked}`)
+      // Over Fastify's default 1 MiB bodyLimit.
+      assertBoundedRefusal(await sendToRefusal(app.server, { contentType: 'application/vnd.api+json', body: Buffer.alloc(large, ' '), chunked }), { status: 413, chunked }, `413, chunked ${chunked}`, 1024 * 1024)
+    }
+    assertKeptRefusal(await sendToRefusal(app.server, multipartBody([{ name: 'title', data: 'x' }])), 415, 'small multipart 415')
+    assert.deepEqual([streaming.received, buffered.received], [[], []])
   })
 })

@@ -3,12 +3,25 @@
 // a unique index on (tenant_id, resource, unique_key_N). A trigger fills the
 // key columns from the row and the resource's mapping in any_unique_keys, so a
 // writer whose cached definition predates the mapping writes the keys anyway.
+//
+// The same trigger checks the schema version a write names (SCHEMA_VERSION_COLUMN)
+// against the resource's config row, which it reads under a shared lock: a write
+// that waited for a schema change, or that a server planned from a descriptor
+// it has not reloaded, is refused with ANYAPI_SCHEMA_CHANGED_MESSAGE instead of
+// writing slots the change moved or retired. PostgreSQL's and MySQL's clear the
+// column once checked, so an UPDATE that does not name it is never checked
+// against a version an earlier write left; SQLite's check only a statement that
+// names it (UPDATE OF), and the column keeps the value. An earlier release's
+// trigger, put back by a server of that release that starts during an upgrade,
+// clears nothing, so replacing one also clears the versions stored meanwhile.
 
 import { normalizeRows } from '../dbIntrospection.js'
 import { databaseFamily } from '../querying-writing/database-capabilities.js'
 import { RestApiUniqueViolationError } from '../../../../lib/rest-api-errors.js'
 import { causeChain } from '../../../../lib/error-context.js'
+import { ANYAPI_SCHEMA_CHANGED_MESSAGE } from '../../../../lib/database-errors.js'
 
+export const SCHEMA_VERSION_COLUMN = 'schema_version'
 export const UNIQUE_KEY_COUNT = 5
 export const UNIQUE_SCOPE_SLOTS = 3
 export const UNIQUE_KEY_LENGTH = 64
@@ -68,8 +81,15 @@ DECLARE
   v text;
   s text;
   part text;
+  cv integer;
 BEGIN
-  PERFORM 1 FROM any_resource_configs WHERE tenant_id = NEW.tenant_id AND resource = NEW.resource FOR KEY SHARE;
+  SELECT schema_version INTO cv FROM any_resource_configs WHERE tenant_id = NEW.tenant_id AND resource = NEW.resource FOR KEY SHARE;
+  IF NEW.${SCHEMA_VERSION_COLUMN} IS NOT NULL THEN
+    IF FOUND AND NEW.${SCHEMA_VERSION_COLUMN} <> cv THEN
+      RAISE EXCEPTION USING ERRCODE = 'JR001', MESSAGE = '${ANYAPI_SCHEMA_CHANGED_MESSAGE}';
+    END IF;
+    NEW.${SCHEMA_VERSION_COLUMN} := NULL;
+  END IF;
 ${keyIndexes.map(index => `  NEW.unique_key_${index} := NULL;`).join('\n')}
   FOR m IN SELECT * FROM any_unique_keys WHERE tenant_id = NEW.tenant_id AND resource = NEW.resource LOOP
     doc := coalesce(doc, to_jsonb(NEW));
@@ -103,7 +123,7 @@ const mysqlTriggerBody = columns => {
   const text = name => slotText(columns, name, value => `CAST(${value} AS CHAR CHARACTER SET utf8mb4) COLLATE utf8mb4_bin`)
   return `BEGIN
   DECLARE done INT DEFAULT 0;
-  DECLARE locked INT;
+  DECLARE cv INT;
   DECLARE k INT;
   DECLARE ic TINYINT;
   DECLARE vs, ls, s1, s2, s3 VARCHAR(64);
@@ -111,7 +131,13 @@ const mysqlTriggerBody = columns => {
   DECLARE c CURSOR FOR SELECT key_index, value_slot, ignore_case, scope_slot_1, scope_slot_2, scope_slot_3, live_slot
     FROM any_unique_keys WHERE tenant_id = NEW.tenant_id AND resource = NEW.resource LOCK IN SHARE MODE;
   DECLARE CONTINUE HANDLER FOR NOT FOUND SET done = 1;
-  SELECT COUNT(*) INTO locked FROM any_resource_configs WHERE tenant_id = NEW.tenant_id AND resource = NEW.resource LOCK IN SHARE MODE;
+  SELECT MAX(schema_version) INTO cv FROM any_resource_configs WHERE tenant_id = NEW.tenant_id AND resource = NEW.resource LOCK IN SHARE MODE;
+  IF NEW.${SCHEMA_VERSION_COLUMN} IS NOT NULL THEN
+    IF cv IS NOT NULL AND NEW.${SCHEMA_VERSION_COLUMN} <> cv THEN
+      SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = '${ANYAPI_SCHEMA_CHANGED_MESSAGE}';
+    END IF;
+    SET NEW.${SCHEMA_VERSION_COLUMN} = NULL;
+  END IF;
 ${keyIndexes.map(index => `  SET NEW.unique_key_${index} = NULL;`).join('\n')}
   OPEN c;
   each_key: LOOP
@@ -158,6 +184,18 @@ BEGIN
 END`
 }
 
+// SQLite's check of the schema version runs before the write; an UPDATE is
+// checked only when it names the column.
+const sqliteVersionTriggerSql = event => `CREATE TRIGGER any_records_schema_version_${event} BEFORE ${event === 'update' ? `UPDATE OF ${SCHEMA_VERSION_COLUMN}` : 'INSERT'} ON any_records FOR EACH ROW
+WHEN NEW.${SCHEMA_VERSION_COLUMN} IS NOT NULL AND NEW.${SCHEMA_VERSION_COLUMN} <> (SELECT schema_version FROM any_resource_configs WHERE tenant_id = NEW.tenant_id AND resource = NEW.resource)
+BEGIN
+  SELECT RAISE(ABORT, '${ANYAPI_SCHEMA_CHANGED_MESSAGE}');
+END`
+
+// What an earlier release's trigger left in the column: under this release's, an
+// UPDATE that names no version would be checked against it, and refused.
+const clearStoredVersions = db => db('any_records').whereNotNull(SCHEMA_VERSION_COLUMN).update({ [SCHEMA_VERSION_COLUMN]: null })
+
 const PG_INSTALLED_BODY = "(select p.prosrc from pg_proc p where p.proname = 'any_records_unique_keys' and pg_function_is_visible(p.oid) limit 1)"
 /** @param {string | null | undefined} body */
 const pgCollationOf = body => PG_FOLD_COLLATIONS.find(collation => body?.includes(pgFold(collation, 'v'))) ?? null
@@ -188,7 +226,7 @@ const refoldKeys = async (trx) => {
   }
 }
 
-const ensurePgTrigger = async (knex) => {
+const ensurePgTrigger = async (knex, { storedVersions }) => {
   const [installed] = normalizeRows(await knex.raw(`select ${PG_INSTALLED_BODY} as body,
       exists (select 1 from pg_trigger t join pg_class c on c.oid = t.tgrelid
         where c.relname = 'any_records' and t.tgname = 'any_records_unique_keys' and not t.tgisinternal) as attached,
@@ -204,17 +242,19 @@ const ensurePgTrigger = async (knex) => {
     const [{ body: previous }] = normalizeRows(await trx.raw(`select ${PG_INSTALLED_BODY} as body`))
     await trx.raw(`create or replace function any_records_unique_keys() returns trigger language plpgsql as $jra$${body}$jra$`)
     await trx.raw('create or replace trigger any_records_unique_keys before insert or update on any_records for each row execute function any_records_unique_keys()')
+    if (storedVersions && previous && !previous.includes(SCHEMA_VERSION_COLUMN)) await clearStoredVersions(trx)
     if (previous && pgCollationOf(previous) !== pgCollationOf(body)) await refoldKeys(trx)
   })
 }
 
-const ensureMysqlTriggers = async (knex, columns) => {
+const ensureMysqlTriggers = async (knex, columns, { storedVersions }) => {
   const body = mysqlTriggerBody(columns)
   const installed = normalizeRows(await knex.raw(`select trigger_name as name, action_statement as body from information_schema.triggers
     where event_object_schema = database() and event_object_table = 'any_records' and trigger_name like 'any_records_unique_keys_%'`))
   const current = name => installed.find(row => (row.name ?? row.NAME) === name)?.body
   const pending = ['insert', 'update'].filter(event => current(`any_records_unique_keys_${event}`) !== body)
   if (!pending.length) return
+  const replacesEarlier = storedVersions && pending.some(event => current(`any_records_unique_keys_${event}`)?.includes(SCHEMA_VERSION_COLUMN) === false)
   // A write between DROP and CREATE would skip its keys, so the table is locked meanwhile.
   const connection = await knex.client.acquireConnection()
   const run = sql => knex.raw(sql).connection(connection)
@@ -231,12 +271,16 @@ const ensureMysqlTriggers = async (knex, columns) => {
   } finally {
     await knex.client.releaseConnection(connection)
   }
+  if (replacesEarlier) await clearStoredVersions(knex)
 }
 
 const ensureSqliteTriggers = async (knex, columns) => {
   const installed = normalizeRows(await knex.raw("select name, sql from sqlite_master where type = 'trigger' and tbl_name = 'any_records'"))
   const pending = ['insert', 'update']
-    .map(event => ({ name: `any_records_unique_keys_${event}`, sql: sqliteTriggerSql(columns, event) }))
+    .flatMap(event => [
+      { name: `any_records_unique_keys_${event}`, sql: sqliteTriggerSql(columns, event) },
+      { name: `any_records_schema_version_${event}`, sql: sqliteVersionTriggerSql(event) }
+    ])
     .filter(({ name, sql }) => installed.find(row => row.name === name)?.sql !== sql)
   if (!pending.length) return
   await knex.transaction(async (trx) => {
@@ -248,18 +292,20 @@ const ensureSqliteTriggers = async (knex, columns) => {
 }
 
 /**
- * Installs the triggers that fill the key columns, or replaces them when the
- * slot columns they read changed. PostgreSQL's reads every slot by name, so
+ * Installs the triggers that fill the key columns and check the schema version
+ * a write names, or replaces them when the slot columns they read changed. PostgreSQL's reads every slot by name, so
  * only MySQL's and SQLite's depend on the layout; PostgreSQL's changes with the
  * collations the server has, and then recomputes the case-insensitive keys.
  * @param {import('knex').Knex} knex
  * @param {Iterable<string>} columns The columns of any_records.
+ * @param {{ storedVersions?: boolean }} [options] false when any_records cannot hold a stored
+ *   schema version yet (its column was added just now), so no earlier trigger left one.
  */
-export const ensureUniqueKeyTriggers = async (knex, columns) => {
+export const ensureUniqueKeyTriggers = async (knex, columns, { storedVersions = true } = {}) => {
   columns = [...columns]
   const kind = databaseFamily(knex)
-  if (kind === 'pg') return ensurePgTrigger(knex)
-  if (kind === 'mysql') return ensureMysqlTriggers(knex, columns)
+  if (kind === 'pg') return ensurePgTrigger(knex, { storedVersions })
+  if (kind === 'mysql') return ensureMysqlTriggers(knex, columns, { storedVersions })
   return ensureSqliteTriggers(knex, columns)
 }
 

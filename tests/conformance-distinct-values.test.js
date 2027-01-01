@@ -3,7 +3,9 @@ import assert from 'node:assert/strict'
 import { RestApiResourceError, RestApiValidationError } from '../index.js'
 import { storageMode } from './helpers/storage-mode.js'
 import { createDataAccessFixture, workspaceA, workspaceB } from './fixtures/data-access-api.js'
+import { causesOf } from './helpers/test-utils.js'
 
+// Describes a refusal for the whole-table comparison below.
 const cause = error => error?.cause ?? error
 // A viewer the row policy lets see every group of its workspace.
 const allOfA = () => ({ scopeValues: { workspaceId: 'ws-a' }, visibility: { all: true } })
@@ -94,7 +96,7 @@ describe(`distinctValues (${storageMode.mode})`, () => {
   it('refuses unknown options, fields it cannot list, limits outside the page limits and callers who may not query, before any statement', async () => {
     await seedEvents([['alice']])
     const refused = async (params, check, context = workspaceA()) => {
-      const { statements } = await fixture.measure(() => assert.rejects(events.distinctValues(params, context), error => check(cause(error))))
+      const { statements } = await fixture.measure(() => assert.rejects(events.distinctValues(params, context), error => causesOf(error).some(check)))
       assert.equal(statements, 0, `${JSON.stringify(params)} sends no statement`)
     }
     const invalid = field => error => error instanceof RestApiValidationError && error.details.fields.includes(field)
