@@ -234,12 +234,19 @@ describe(`Shared query conformance (${storageMode.mode})`, () => {
       }
     }
 
-    it(`keeps projection input out of storage and rejects invalid query fields (${format})`, async () => {
-      const attributes = { name: 'Created', rank: 3, displayName: 'Injected' }
-      const result = await items.post({
+    it(`refuses projection input, storing nothing, and rejects invalid query fields (${format})`, async () => {
+      const create = attributes => items.post({
         format,
         [format === 'plain' ? 'data' : 'document']: format === 'plain' ? { id: '100', ...attributes } : { data: { ...createJsonApiDocument('items', attributes).data, id: '100' } }
       })
+      await assert.rejects(create({ name: 'Created', rank: 3, displayName: 'Injected' }), error => {
+        assert.equal(error.code, 'REST_API_VALIDATION')
+        assert.deepEqual(error.details.violations.map(({ field, rule, message }) => [field, rule, message]),
+          [['data.attributes.displayName', 'FIELD_NOT_ALLOWED', "'displayName' is computed by items and cannot be written; leave it out"]])
+        return true
+      })
+      // The same id is free: the refused write stored nothing.
+      const result = await create({ name: 'Created', rank: 3 })
       assert.equal(format === 'plain' ? result.displayName : result.data.attributes.displayName, 'created ·')
       for (const [queryParams, code] of [
         [{ filters: { range: [] } }, 'REST_API_VALIDATION'],
