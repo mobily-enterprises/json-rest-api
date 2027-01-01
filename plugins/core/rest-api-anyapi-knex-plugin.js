@@ -23,7 +23,7 @@ import { polymorphicFiltersHook, crossTableFiltersHook, basicFiltersHook } from 
 import { validateSearchPaths } from './lib/querying/knex-cross-table-search.js'
 import { createStorageAdapterLookup } from './lib/storage/storage-adapter.js'
 import { isLogicalIdClash, translateCanonicalAttributesForStorage } from './lib/storage/canonical-storage-mapping.js'
-import { callbackTransaction, causeChain, onTransactionFinished } from '../../lib/error-context.js'
+import { callbackTransaction, causeChain, isRestApiError, onTransactionFinished } from '../../lib/error-context.js'
 import { applyDatabaseReadOptions, normalizeStoredFieldValue } from './lib/querying-writing/database-value-normalizers.js'
 import { assertSupportedKnexClient, databaseFamily, observingCapabilities } from './lib/querying-writing/database-capabilities.js'
 import { inverseVersionsChanged } from './lib/writing/resource-version.js'
@@ -50,8 +50,9 @@ const mayHaveCommitted = error => ['committed', 'unknown'].includes(error?.trans
 // A validation failure may come from a schema another server already changed.
 const isStaleSchemaRejection = error => error?.type === 'rest_api_validation' && !mayHaveCommitted(error)
 // The any_records trigger refused a write planned against a schema version another server changed since: nothing was written.
-const isSchemaChanged = error => !mayHaveCommitted(error) &&
-  causeChain(error).some(current => current instanceof RestApiWriteConflictError && current.details?.reason === 'schema_changed')
+// isRestApiError first: a thrown value's prototype trap must not replace the error.
+const isSchemaChanged = error => !mayHaveCommitted(error) && causeChain(error).some(current =>
+  isRestApiError(current) && current instanceof RestApiWriteConflictError && current.details?.reason === 'schema_changed')
 
 export const RestApiAnyapiKnexPlugin = {
   name: 'rest-api-anyapi-knex',

@@ -2130,8 +2130,9 @@ describe(`A deleteWhere limit under a record-stage permission refusal (${storage
 describe(`A patchWhere under an id normalizer that refuses every id (${storageMode.mode})`, () => {
   const closed = 'Entry ids are closed for renumbering'
   let fixture
+  let thrown
   before(async () => {
-    fixture = await createDataAccessFixture({ entryOptions: { normalizeId: () => { throw new RestApiValidationError(closed) } } })
+    fixture = await createDataAccessFixture({ entryOptions: { normalizeId: () => { throw thrown ?? new RestApiValidationError(closed) } } })
   })
   after(async () => { await fixture?.close() })
 
@@ -2145,6 +2146,18 @@ describe(`A patchWhere under an id normalizer that refuses every id (${storageMo
     const matching = await refusal(() => entries.patchWhere({ filters: { status: 'open' }, data: { amount: 1 } }, workspaceA()))
     assert.deepEqual(matching, [[], closed])
     assert.deepEqual(await refusal(() => entries.patchWhere({ filters: { status: 'nobody' }, data: { amount: 1 } }, workspaceA())), matching)
+  })
+
+  it('keeps a thrown value whose prototype cannot be read as the failure', async () => {
+    thrown = new Proxy({}, { getPrototypeOf: () => { throw new Error('Prototype inspection failed') } })
+    try {
+      await assert.rejects(fixture.api.resources.da_entries.patchWhere({ filters: { status: 'nobody' }, data: { amount: 1 } }, workspaceA()), error => {
+        let cause = error
+        while (cause !== thrown && cause && typeof cause === 'object' && Object.hasOwn(cause, 'cause')) cause = cause.cause
+        assert.equal(cause, thrown)
+        return true
+      })
+    } finally { thrown = undefined }
   })
 })
 

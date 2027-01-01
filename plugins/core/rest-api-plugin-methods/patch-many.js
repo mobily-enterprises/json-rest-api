@@ -6,7 +6,7 @@ import { processRelationships } from '../lib/writing/relationship-processor.js'
 import { rejectRemovedOptions, resolveFormat } from '../lib/querying-writing/response-options.js'
 import { requireDocumentResourceId, requireExistingResourceId } from '../lib/querying-writing/resource-id-normalization.js'
 import { validateUpdateRequest } from '../lib/querying-writing/request-contracts.js'
-import { atIndex, beginWriteTransaction } from '../../../lib/error-context.js'
+import { atIndex, beginWriteTransaction, isRestApiError } from '../../../lib/error-context.js'
 import { calledMethod } from '../../../lib/runtime/json-rest-api.js'
 import { RestApiRecordsNotFoundError, RestApiValidationError } from '../../../lib/rest-api-errors.js'
 import { chunk } from '../lib/storage/many-row-data-helpers.js'
@@ -380,7 +380,7 @@ async function refuseSharedRecord (args, shared) {
   } catch (error) {
     // A resource's id normalizer may refuse the placeholder; no row id is the caller's here.
     // A refusal that names no field is not known to be about the id.
-    const fields = error instanceof RestApiValidationError ? error.details.fields : []
+    const fields = isRestApiError(error) && error instanceof RestApiValidationError ? error.details.fields : []
     if (!fields.length || !fields.every(field => field === 'data.0.id')) throw error
     rowContext.inputRecord = entry.document
   }
