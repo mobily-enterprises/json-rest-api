@@ -52,7 +52,7 @@ for (const direction of ['unpaired', 'forward', 'inverse']) {
         await seed(ownerType, [{ id: '100000', name: 'Owner' }, { id: '100001', name: 'Other owner' }])
         await seed(targetType, Array.from({ length: 206 }, (_, i) => ({ id: String(i + 1), name: `Target ${i + 1}` })))
         await add(['1'])
-        const { id, ...row } = await fixture.knex('any_links').first()
+        const { id, ...row } = await fixture.knex('any_links').orderBy('id').first()
         template = row
         targetColumn = row.left_resource === targetType ? 'left_id' : 'right_id'
         await seedCanonicalLinkRows(fixture.knex, Array.from({ length: 500 }, (_, i) => ({ ...copy('1', i % 2 === 0), payload: JSON.stringify({ retained: i }) })))
@@ -142,7 +142,7 @@ for (const direction of ['unpaired', 'forward', 'inverse']) {
 
     if (direction !== 'unpaired') {
       it('repairs the first retained inverse marker without changing duplicate payloads', async () => {
-        const first = await fixture.knex('any_links').first()
+        const first = await fixture.knex('any_links').orderBy('id').first()
         await fixture.knex('any_links').where('id', first.id).update({ inverse_relationship: null })
         const before = await rows()
         await measure(() => add(['1']))
