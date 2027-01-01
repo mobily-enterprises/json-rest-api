@@ -2,7 +2,7 @@ import neostandard from 'neostandard'
 
 export default [
   ...neostandard({
-    ignores: ['node_modules/**', 'docs/**', 'examples/**', 'old/**']
+    ignores: ['node_modules/**', 'docs/**', 'examples/**', 'old/**', '.opencode/**', '.worktrees/**']
   }),
   {
     files: ['index.js'],
